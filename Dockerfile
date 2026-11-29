@@ -1,7 +1,8 @@
 FROM node:24-alpine AS web-build
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,id=llmwiki-web-npm,target=/root/.npm \
+    npm ci --prefer-offline --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
@@ -9,7 +10,8 @@ FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor/harnix ./vendor/harnix
-RUN npm ci
+RUN --mount=type=cache,id=llmwiki-server-npm,target=/root/.npm \
+    npm ci --prefer-offline --no-audit --no-fund
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev

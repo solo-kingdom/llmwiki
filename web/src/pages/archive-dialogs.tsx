@@ -13,6 +13,7 @@ import {
   updateArchiveFileLocation,
   updateArchiveFolder,
 } from "@/lib/api"
+import { folderLabel, formatFolderPathLabel, type UiLang } from "@/lib/folder-labels"
 import type { ArchiveFile, ArchiveFolder, FolderDeleteMode } from "@/types"
 
 export type ArchiveDialogState =
@@ -26,10 +27,12 @@ export type ArchiveDialogState =
 export function ArchiveTreeDialogs({
   state,
   folders,
+  lang,
   onClose,
 }: {
   state: ArchiveDialogState
   folders: ArchiveFolder[]
+  lang: UiLang
   onClose: () => void
 }) {
   if (!state) return null
@@ -39,22 +42,26 @@ export function ArchiveTreeDialogs({
       : state.kind === "move-file"
         ? `file:${state.file.id}`
         : `${state.kind}:${state.folder.path}`
-  return <ArchiveTreeDialogInner key={dialogKey} state={state} folders={folders} onClose={onClose} />
+  return <ArchiveTreeDialogInner key={dialogKey} state={state} folders={folders} lang={lang} onClose={onClose} />
 }
 
 function ArchiveTreeDialogInner({
   state,
   folders,
+  lang,
   onClose,
 }: {
   state: NonNullable<ArchiveDialogState>
   folders: ArchiveFolder[]
+  lang: UiLang
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
+  const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
   const [name, setName] = React.useState(() => {
     if (state.kind === "rename-folder") {
-      return state.folder.display_name || state.folder.path.split("/").pop() || ""
+      const seg = state.folder.path.split("/").pop() || state.folder.path
+      return folderLabel(seg, lang, state.folder)
     }
     if (state.kind === "move-file") return state.file.filename
     return ""
@@ -263,9 +270,14 @@ function ArchiveTreeDialogInner({
                 <SelectTrigger><SelectValue placeholder="选择目标目录" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__root__">（根目录）</SelectItem>
-                  {folders.map((f) => (
-                    <SelectItem key={f.path} value={f.path}>{f.path}</SelectItem>
-                  ))}
+                  {folders.map((f) => {
+                    const display = formatFolderPathLabel(f.path, lang, folderMap)
+                    return (
+                      <SelectItem key={f.path} value={f.path}>
+                        {display && display !== f.path ? `${display} (${f.path})` : f.path}
+                      </SelectItem>
+                    )
+                  })}
                 </SelectContent>
               </Select>
             </Stack>

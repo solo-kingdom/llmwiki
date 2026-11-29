@@ -66,6 +66,26 @@ describe("JobProcessor review & archive alignment helpers", () => {
   it("aligns archive file folder from ingest/ to target topic folder on finalizeWikiApply", async () => {
     const updateArchiveFileLocation = vi.fn(async () => undefined);
     const updateArchiveFolder = vi.fn(async () => undefined);
+    const folders = new Map([
+      [
+        "system-network",
+        {
+          path: "system-network",
+          display_name: "系统与网络",
+          description: "系统网络根",
+          sort_order: 10,
+        },
+      ],
+      [
+        "system-network/proxy-dns",
+        {
+          path: "system-network/proxy-dns",
+          display_name: "代理与 DNS",
+          description: "DNS 解析",
+          sort_order: 1,
+        },
+      ],
+    ]);
     const db = {
       listFolders: async () => [],
       listDocumentsWithContent: async () => [],
@@ -77,12 +97,7 @@ describe("JobProcessor review & archive alignment helpers", () => {
         filename: "dns.md",
       }),
       updateArchiveFileLocation,
-      getFolder: async () => ({
-        path: "system-network/proxy-dns",
-        display_name: "代理与 DNS",
-        description: "DNS 解析",
-        sort_order: 1,
-      }),
+      getFolder: async (path: string) => folders.get(path) ?? null,
       updateArchiveFolder,
       listDocumentsFiltered: async () => [],
       applyChangeSet: async () => undefined,
@@ -106,6 +121,10 @@ describe("JobProcessor review & archive alignment helpers", () => {
       "arch-2",
       "system-network/proxy-dns",
       "dns.md",
+    );
+    expect(updateArchiveFolder).toHaveBeenCalledWith(
+      "system-network",
+      expect.objectContaining({ display_name: "系统与网络", description: "系统网络根" }),
     );
     expect(updateArchiveFolder).toHaveBeenCalledWith(
       "system-network/proxy-dns",

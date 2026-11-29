@@ -27,6 +27,7 @@ import { useAppNavigate } from "@/components/blocks/router"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, Split, Stack } from "@/components/blocks/surfaces"
 import { ArchiveSearchDialog, useSearchShortcut } from "@/components/search-modal"
+import { useApp } from "@/context/app-context"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -46,6 +47,7 @@ import {
   uploadArchiveFiles,
 } from "@/lib/api"
 import { WikiFileIcon, WikiFolderIcon } from "@/lib/file-icons"
+import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
 import { ArchiveTreeDialogs, type ArchiveDialogState } from "@/pages/archive-dialogs"
 import type { ArchiveFile, ArchiveFolder } from "@/types"
 
@@ -139,7 +141,7 @@ function buildArchiveTree(folders: ArchiveFolder[], files: ArchiveFile[], showEm
   return { nodes, folderKeys }
 }
 
-function sortArchiveNodes(nodes: TreeNode[]): TreeNode[] {
+function sortArchiveNodes(nodes: TreeNode[], lang: UiLang): TreeNode[] {
   return [...nodes].sort((a, b) => {
     const folderA = a.children === undefined ? 1 : 0
     const folderB = b.children === undefined ? 1 : 0
@@ -149,15 +151,16 @@ function sortArchiveNodes(nodes: TreeNode[]): TreeNode[] {
       const sb = b.folder?.sort_order ?? 0
       if (sa !== sb) return sa - sb
     }
-    const nameA = a.children === undefined ? (a.file?.title || a.segment) : (a.folder?.display_name || a.segment)
-    const nameB = b.children === undefined ? (b.file?.title || b.segment) : (b.folder?.display_name || b.segment)
-    return nameA.localeCompare(nameB, "zh-Hans-CN")
+    const nameA = a.children === undefined ? (a.file?.title || a.segment) : folderLabel(a.segment, lang, a.folder)
+    const nameB = b.children === undefined ? (b.file?.title || b.segment) : folderLabel(b.segment, lang, b.folder)
+    return nameA.localeCompare(nameB, lang === "en" ? "en" : "zh-Hans-CN")
   })
 }
 
 function ArchiveTreeRows({
   nodes,
   depth,
+  lang,
   isOpen,
   toggle,
   currentId,
@@ -171,6 +174,7 @@ function ArchiveTreeRows({
 }: {
   nodes: TreeNode[]
   depth: number
+  lang: UiLang
   isOpen: (key: string) => boolean
   toggle: (key: string) => void
   currentId?: string | undefined
@@ -183,14 +187,14 @@ function ArchiveTreeRows({
   onDeleteFile: (file: ArchiveFile) => void
 }) {
   const clampedDepth = Math.min(3, depth)
-  const sorted = sortArchiveNodes(nodes)
+  const sorted = sortArchiveNodes(nodes, lang)
   return (
     <>
       {sorted.map((node) => {
         if (node.children !== undefined && node.folderPath !== undefined) {
           const folderPath = node.folderPath
           const open = isOpen(node.key)
-          const label = node.folder?.display_name || node.segment
+          const label = folderLabel(node.segment, lang, node.folder)
           const count = countTreeFiles(node.children ?? [])
           const isDropTarget = dragOverKey === node.key
           const menuItems = (
@@ -314,6 +318,7 @@ function ArchiveTreeRows({
                 <ArchiveTreeRows
                   nodes={node.children}
                   depth={depth + 1}
+                  lang={lang}
                   isOpen={isOpen}
                   toggle={toggle}
                   currentId={currentId}
@@ -407,6 +412,7 @@ function ArchiveTreeRows({
 function useArchivePane({
   folders,
   files,
+  lang,
   currentId,
   kindFilter,
   onKindFilterChange,
@@ -416,6 +422,7 @@ function useArchivePane({
 }: {
   folders: ArchiveFolder[]
   files: ArchiveFile[]
+  lang: UiLang
   currentId?: string | undefined
   kindFilter: string
   onKindFilterChange: (v: string) => void
@@ -638,6 +645,7 @@ function useArchivePane({
           <ArchiveTreeRows
             nodes={tree.nodes}
             depth={0}
+            lang={lang}
             isOpen={isOpen}
             toggle={toggle}
             currentId={currentId}
@@ -659,11 +667,15 @@ function useArchivePane({
 
 function ArchiveFileReader({
   fileId,
+  folders,
+  lang,
   sideHeader,
   side,
   onOpenDialog,
 }: {
   fileId: string
+  folders: ArchiveFolder[]
+  lang: UiLang
   sideHeader: React.ReactNode
   side: React.ReactNode
   onOpenDialog: (state: ArchiveDialogState) => void
@@ -740,14 +752,19 @@ function ArchiveFileReader({
     )
   }
 
+  const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
   const rawUrl = archiveFileRawUrl(file.id)
   const downloadUrl = archiveFileRawUrl(file.id, true)
-  const breadcrumbs = [
-    { label: "档案", to: "/archives" },
-    ...(file.folder_path
-      ? file.folder_path.split("/").map((seg) => ({ label: seg, to: "/archives" }))
-      : []),
-  ]
+  const breadcrumbs = React.useMemo(() => {
+    const items = [{ label: "档案", to: "/archives" }]
+    if (!file.folder_path) return items
+    let prefix = ""
+    for (const part of file.folder_path.split("/").filter(Boolean)) {
+      prefix = prefix === "" ? part : `${prefix}/${part}`
+      items.push({ label: folderLabel(part, lang, folderMap.get(prefix)), to: "/archives" })
+    }
+    return items
+  }, [file.folder_path, folderMap, lang])
 
   return (
     <Page
@@ -949,6 +966,8 @@ function ArchiveFileReader({
 
 export function ArchivesPage() {
   const { id } = useParams()
+  const { settings } = useApp()
+  const lang = resolveUiLang(settings?.ui_language)
   const navigate = useAppNavigate()
   const queryClient = useQueryClient()
   const fileInputRef = React.useRef<HTMLInputElement>(null)
@@ -985,6 +1004,7 @@ export function ArchivesPage() {
   const pane = useArchivePane({
     folders,
     files,
+    lang,
     currentId: id,
     kindFilter,
     onKindFilterChange: setKindFilter,
@@ -1035,6 +1055,8 @@ export function ArchivesPage() {
         <ArchiveFileReader
           key={id}
           fileId={id}
+          folders={folders}
+          lang={lang}
           sideHeader={pane.sideHeader}
           side={pane.side}
           onOpenDialog={setDialogState}
@@ -1074,7 +1096,7 @@ export function ArchivesPage() {
         </Page>
       )}
 
-      <ArchiveTreeDialogs state={dialogState} folders={folders} onClose={() => setDialogState(null)} />
+      <ArchiveTreeDialogs state={dialogState} folders={folders} lang={lang} onClose={() => setDialogState(null)} />
       <ArchiveSearchDialog
         open={searchOpen}
         onOpenChange={setSearchOpen}

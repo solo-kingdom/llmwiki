@@ -546,13 +546,18 @@ export class JobProcessor {
           if (af && (!af.folder_path || af.folder_path === "ingest" || af.folder_path.startsWith("ingest/"))) {
             await this.db.updateArchiveFileLocation(af.id, targetFolder, af.filename);
             if (typeof this.db.getFolder === "function" && typeof this.db.updateArchiveFolder === "function") {
-              const wf = await this.db.getFolder(targetFolder);
-              if (wf && (wf.display_name || wf.description)) {
-                await this.db.updateArchiveFolder(targetFolder, {
-                  display_name: wf.display_name || undefined,
-                  description: wf.description || undefined,
-                  sort_order: wf.sort_order,
-                });
+              const parts = targetFolder.split("/").filter(Boolean);
+              let prefix = "";
+              for (const part of parts) {
+                prefix = prefix === "" ? part : `${prefix}/${part}`;
+                const wf = await this.db.getFolder(prefix);
+                if (wf && (wf.display_name || wf.description)) {
+                  await this.db.updateArchiveFolder(prefix, {
+                    display_name: wf.display_name || undefined,
+                    description: wf.description || undefined,
+                    sort_order: wf.sort_order,
+                  });
+                }
               }
             }
           }

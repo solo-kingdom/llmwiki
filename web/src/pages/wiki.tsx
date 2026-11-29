@@ -53,6 +53,7 @@ import {
   updateDocumentMetadata,
 } from "@/lib/api"
 import { WikiFileIcon, WikiFolderIcon, WikiPageTypeIcon } from "@/lib/file-icons"
+import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
 import { WikiTreeDialogs, type TreeDialogState } from "@/pages/wiki-tree-dialogs"
 import type { DocumentListItem, WikiFolder } from "@/types"
 
@@ -74,26 +75,6 @@ type TreeModel = { nodes: TreeNode[]; folderKeys: string[]; ancestors: Map<strin
 type DragPayload = { kind: "doc"; id: string; folder: string } | { kind: "folder"; path: string }
 
 const TREE_OVERRIDES_KEY = "llmwiki:wiki:tree-overrides"
-
-const FOLDER_LABELS: Record<string, { zh: string; en: string }> = {
-  concepts: { zh: "概念", en: "Concepts" },
-  entities: { zh: "实体", en: "Entities" },
-  experiences: { zh: "经验", en: "Experiences" },
-  ledgers: { zh: "台账", en: "Ledgers" },
-  sources: { zh: "来源", en: "Sources" },
-  synthesis: { zh: "综合", en: "Synthesis" },
-  comparisons: { zh: "对比", en: "Comparisons" },
-  queries: { zh: "问题", en: "Queries" },
-  sessions: { zh: "会话", en: "Sessions" },
-  "web-ingest": { zh: "网页抓取", en: "Web ingest" },
-  archive: { zh: "归档", en: "Archive" },
-}
-
-function folderLabel(segment: string, lang: "zh" | "en", folder?: WikiFolder): string {
-  if (folder?.display_name) return folder.display_name
-  const entry = FOLDER_LABELS[segment.toLowerCase()]
-  return entry === undefined ? segment : lang === "en" ? entry.en : entry.zh
-}
 
 function folderPathOfDoc(doc: { relative_path?: string | undefined; path?: string | undefined }): string {
   const raw = (doc.relative_path ?? doc.path ?? "").replace(/^\/+/, "").replace(/^wiki\//, "")
@@ -498,7 +479,7 @@ function useWikiPane({
   const navigate = useAppNavigate()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
-  const lang: "zh" | "en" = settings?.ui_language === "en" ? "en" : "zh"
+  const lang: UiLang = resolveUiLang(settings?.ui_language)
   const [dialogState, setDialogState] = React.useState<TreeDialogState>(null)
   const [dragOverKey, setDragOverKey] = React.useState<string | null>(null)
   // Folders are collapsed by default; only the open page's ancestors are expanded. `overrides` records
@@ -809,7 +790,7 @@ function Reader({
   const navigate = useAppNavigate()
   const confirm = useConfirm()
   const { settings } = useApp()
-  const lang: "zh" | "en" = settings?.ui_language === "en" ? "en" : "zh"
+  const lang: UiLang = resolveUiLang(settings?.ui_language)
   // Keep the previous page on screen while the next one loads: the tree and header must not unmount (no flash).
   const documentQuery = useQuery({ queryKey: ["document", docId], queryFn: () => getDocument(docId), enabled: docId !== "", placeholderData: keepPreviousData })
   const doc = documentQuery.data

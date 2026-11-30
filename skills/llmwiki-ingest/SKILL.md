@@ -9,17 +9,17 @@ metadata:
 
 # llmwiki-ingest
 
-Ingest turns source material into vault knowledge: the server extracts text, writes it under `raw/`, has the configured model draft source summaries and page updates, and (in the review flow) commits only after approval. `$LLMWIKI_URL` and auth come from the `llmwiki` entry skill.
+Ingest turns source material into vault knowledge: the server stores raw sources in `archives`, extracts text, has the configured model plan and update wiki pages under `wiki/<topic-domain>/<topic-group>/`, and (in the review flow) commits only after approval. `$LLMWIKI_URL` and auth come from the `llmwiki` entry skill.
 
 Prerequisite: `job_instance_id` and `job_model` must be set (`llmwiki-guide` §3), otherwise jobs fail with a configuration error.
 
 ## Fast path: one source, one job
 
 ```bash
-# pasted text or a small document
+# pasted text or a small document (set archive_folder by inspecting GET /api/v1/archives/tree, e.g. experience or knowledge)
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/jobs/text" \
   -H 'Content-Type: application/json' \
-  -d '{"content":"<text>","title":"<title>","filename":"note.md","source_ref":"user-paste"}'
+  -d '{"content":"<text>","title":"<title>","filename":"note.md","source_ref":"user-paste","archive_folder":"knowledge"}'
 # → 201 {"job":{"id":"…","status":"queued",…}}
 
 # files (multipart, repeat -F files=@… for several)
@@ -91,7 +91,7 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/sessions/{id}/message
 # stream a model reply (SSE)
 curl -fsS -N "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/sessions/{id}/messages?stream=1" \
   -H 'Content-Type: application/json' \
-  -d '{"content":"请把这份纪要整理成 wiki/sources 下的来源页","wiki_refs":[{"path":"wiki/产品与项目/llmwiki/foo.md"}]}'
+  -d '{"content":"请把这份纪要整理到对应主题组","wiki_refs":[{"path":"wiki/products/llmwiki/foo.md"}]}'
 ```
 
 SSE events: `user_message`, `assistant_start`, `token`, `thought`, `tool_start`, `tool_done`, `plan`, `permission`, `warning`, `done` (final message object), `error`. One stream at a time per session — a second request returns `409`. Attachment upload is `POST /ingest/sessions/{id}/attachments` (multipart `file`); attachments are archived with the session.
@@ -104,7 +104,7 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/sessions/{id}/archive
 # → 201 {"review_id":"…","status":"planning","source_path":"raw/sources/…","plan_job_id":"…"}
 ```
 
-The archive transcript becomes a source file under `raw/sources/`; the review then plans how to fold it into the wiki. `deep_organize: true` lets the planner touch existing pages, not just add new ones.
+The archive transcript becomes a source file in `archives`; the review then plans how to fold it into the wiki. `deep_organize: true` lets the planner touch existing pages, not just add new ones.
 
 Review statuses: `planning → ready_for_review → (revising ⇄) → approved → applying → succeeded | failed | cancelled`. Read plans and request changes:
 
@@ -142,4 +142,4 @@ Queues a deterministic rollback job: each page in the change set returns to its 
 - One concern per session. A session archive becomes one source file; mixing unrelated material makes the plan unmergeable.
 - Never approve a plan the user has not seen, and never approve twice — the second call returns `409`.
 - If a job fails for a missing dependency or unavailable model, stop and report; retrying cannot fix configuration.
-- Ingest writes `raw/` and `wiki/` itself. Do not hand-edit those files while a job on them is running.
+- Ingest writes `archives` and `wiki/` itself. Do not hand-edit those pages while a job on them is running. Always pass an explicit `archive_folder` (e.g. `experience` or `knowledge`) after checking `GET /api/v1/archives/tree` rather than copying `wiki/` topic folders or leaving it empty.

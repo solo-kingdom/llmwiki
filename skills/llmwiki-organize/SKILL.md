@@ -13,7 +13,7 @@ Writes go through the API so the file, the index and the graph stay consistent. 
 
 ## Page contract
 
-Use `wiki/<topic-domain>/<topic-group>/<page>.md` with two folder levels by default. Page type is independent of folders; one topic group may mix entity, concept, and experience pages. `concepts/`, `entities/`, `devices/`, and similar type roots are legacy paths for existing-page updates only.
+Use `wiki/<topic-domain>/<topic-group>/<page>.md` with two folder levels by default (`^[a-z0-9]+(?:-[a-z0-9]+)*$` lowercase kebab-case slugs). Folder slugs and `display_name` must be stable noun phrases (never verb/action phrases); never place business pages directly at `wiki/` root or level-1 domain folders, and always fill folder `description` ("covers / excludes") when creating folders. Page type is independent of folders; one topic group may mix entity, concept, and experience pages. `concepts/`, `entities/`, `devices/`, and similar type roots are legacy paths for existing-page updates only.
 
 | `type` | Independent-page threshold | Required sections |
 |---|---|---|
@@ -44,8 +44,8 @@ Rules the linter enforces:
 
 - `type` must be valid (`entity`, `concept`, `source`, `synthesis`, `comparison`, `query`, `experience`, `ledger`, `page`). Only `wiki/sources/` requires `type: source`; business pages can live in any nested topic folder under `wiki/`.
 - `experience` requires `status` (`draft`/`validated`/`deprecated`) and supports `kind` (`practice`/`pitfall`/`pattern`) and `symptoms`; `ledger` requires `status`; `confidence: high` requires `last_verified`, and `validated` experience requires `last_verified` and `review_after`.
-- Business pages live inside topic subfolders (e.g. `wiki/AI-Engineering/Agent/harness.md`). `wiki/foo.md` is `misplaced_wiki_page`; only `wiki/overview.md` may sit at the top level.
-- Links use Obsidian syntax: `[[AI-Engineering/Agent/harness|Harness]]`, `[[entities/transformer|Transformer]]`, or bare `[[attention]]` when the slug is unique. Markdown links `[text](/wiki/concepts/attention.md)` work too. A link to a missing page is `dead_link`.
+- Business pages live inside topic subfolders (e.g. `wiki/ai-agent/agent-runtime/harness.md`). `wiki/foo.md` is `misplaced_wiki_page`; only `wiki/overview.md` may sit at the top level.
+- Links use Obsidian syntax: `[[ai-agent/agent-runtime/harness|Harness]]`, `[[entities/transformer|Transformer]]`, or bare `[[attention]]` when the slug is unique. Markdown links `[text](/wiki/concepts/attention.md)` work too. A link to a missing page is `dead_link`.
 - One page, one subject. If a page grows two subjects, split it and link the halves.
 
 ## Create a page
@@ -59,14 +59,14 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/documents" \
   -H 'Content-Type: application/json' \
   -d '{
     "filename": "attention-mechanism.md",
-    "path": "/wiki/AI与Agent/Skills与工具",
+    "path": "/wiki/ai-agent/skills-tools",
     "title": "注意力机制",
     "tags": ["transformer"],
     "content": "---\ntitle: 注意力机制\ntype: concept\ndate: 2025-01-31\n---\n\n# 定义\n…\n"
   }'
 ```
 
-The response is the created row: check `source_kind == "wiki"` and `relative_path == "wiki/AI与Agent/Skills与工具/attention-mechanism.md"`. `content` must contain the frontmatter — the API stores the body verbatim and does not invent metadata.
+The response is the created row: check `source_kind == "wiki"` and `relative_path == "wiki/ai-agent/skills-tools/attention-mechanism.md"`. `content` must contain the frontmatter — the API stores the body verbatim and does not invent metadata.
 
 ## Edit a page
 
@@ -110,7 +110,7 @@ Read many pages at once with `POST /api/v1/documents/batch-get` (`{"ids": [...],
 
 ## Move or rename
 
-Use `POST /api/v1/documents/{id}/move` (`{"target_folder": "AI-Engineering/Agent", "filename": "new-name.md"}`) or `POST /api/v1/folders/move` (`{"from_path": "old", "to_path": "new", "on_conflict": "fail|merge"}`). `on_conflict: "merge"` merges folders/subfolders transactionally and returns `409` with `conflicts[]` on filename collision. Moves preserve `document_id`, version history, and automatically rewrite explicit path-qualified wikilinks/markdown links. Use `GET /api/v1/tree` and `POST/PATCH/DELETE /api/v1/folders` (`exist_ok: true` for idempotent mkdir) to inspect and manage the folder tree.
+Use `POST /api/v1/documents/{id}/move` (`{"target_folder": "ai-agent/agent-runtime", "filename": "new-name.md"}`) or `POST /api/v1/folders/move` (`{"from_path": "old", "to_path": "new", "on_conflict": "fail|merge"}`). `on_conflict: "merge"` merges folders/subfolders transactionally and returns `409` with `conflicts[]` on filename collision. Moves preserve `document_id`, version history, and automatically rewrite explicit path-qualified wikilinks/markdown links. Use `GET /api/v1/tree` and `POST/PATCH/DELETE /api/v1/folders` (`exist_ok: true` for idempotent mkdir) to inspect and manage the folder tree.
 
 ## Archive and reopen (in-place, distinct from delete)
 

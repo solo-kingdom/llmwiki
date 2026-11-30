@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { composeSystemPrompt } from "./prompts.js";
+
+describe("ingest prompts A1 folder & path consistency", () => {
+  const baseContext = {
+    docLang: "zh",
+    rulesSupplement: "",
+  };
+
+  it("plan/plan_organize/plan_qa (zh & en) do not emit legacy Chinese/uppercase wiki paths", () => {
+    for (const lang of ["zh", "en"]) {
+      for (const step of ["plan", "plan_organize", "plan_qa"] as const) {
+        const prompt = composeSystemPrompt(step, { ...baseContext, docLang: lang });
+        expect(prompt).not.toContain("wiki/产品与项目/");
+        expect(prompt).not.toContain("Example.md");
+      }
+    }
+  });
+
+  it("analysis (zh & en) forbids wiki/sources/ summary pages and requires noun-phrase folders", () => {
+    const zh = composeSystemPrompt("analysis", { ...baseContext, docLang: "zh" });
+    expect(zh).toContain("名词或名词短语");
+    expect(zh).toContain("不要规划或生成 wiki/sources/");
+
+    const en = composeSystemPrompt("analysis", { ...baseContext, docLang: "en" });
+    expect(en).toContain("noun phrases");
+    expect(en).toContain("do not plan or generate wiki/sources/");
+  });
+});

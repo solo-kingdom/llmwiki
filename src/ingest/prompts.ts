@@ -173,6 +173,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
     case "analysis":
       return `你是一名知识分析师。请基于源文档和工具查到的已有页面，产出可执行 page plan：
 - 路径规范（A1）：目录段与文件 stem 必须使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$）；title 与 H1 使用中文（专名保留 canonical 原文），旧中文名/缩写写入 aliases
+- 目录命名与分类约束（proposed_folders）：目录 slug 与中文 display_name 必须使用稳定的**名词或名词短语**（禁止动词、动宾短语或任务动作名）；同一主题域下保持分类维度一致，避免将单个产品/服务零散直挂通用域，新建目录须写明「收什么/不收什么」description
 - 互斥类型判定：
   - 故障现象、排查步骤、踩坑或实践模式 → 必须用 experience（不要用故障结论句建 concept）
   - 可唯一指代的具象工具、服务、系统、人或组织且有独立事实 → entity（严禁用 <REDACTED> 占位符建 entity，严禁为单次出现的工具/配置文件建存根 entity）
@@ -197,8 +198,8 @@ function defaultTaskInstructionZH(step: PromptStep): string {
     case "plan":
       return `你是 wiki 摄入规划师。请产出：
 1) 人类可读的计划（Markdown：将改什么、为什么）
-2) 围栏代码块中的 JSON：{"summary":"...","changes":[{"path":"wiki/产品与项目/llmwiki/Example.md","action":"create|update","rationale":"..."}]}
-仅规划，不写文件。计划中应说明 source 摘要页、实体/概念页、交叉引用和潜在冲突如何处理。
+2) 围栏代码块中的 JSON：{"summary":"...","changes":[{"path":"wiki/products/llmwiki/example.md","action":"create|update","rationale":"..."}]}
+仅规划，不写文件。计划中应说明目标主题域/主题组页面、实体/概念/经验页、交叉引用和潜在冲突如何处理（原始来源由 archives 承载，不新建 wiki/sources/ 摘要页）。
 
 你可以使用 search 工具搜索已有 wiki 页面，使用 read 工具读取页面全文。工具探索应控制在必要范围；信息足够后必须输出 plan，不要无限调用工具。`;
     case "plan_organize":
@@ -207,9 +208,9 @@ function defaultTaskInstructionZH(step: PromptStep): string {
 1) 人类可读的计划（Markdown：将改什么、为什么）
 2) 围栏代码块中的 JSON，格式如下：
 {"summary":"...","changes":[
-  {"path":"wiki/产品与项目/llmwiki/Example.md","action":"update","rationale":"..."},
-  {"path":"wiki/产品与项目/llmwiki/New.md","action":"move","from_path":"wiki/concepts/legacy/Old.md","to_path":"wiki/产品与项目/llmwiki/New.md","rationale":"重命名"},
-  {"path":"wiki/产品与项目/llmwiki/Merged.md","action":"merge","source_paths":["wiki/concepts/A.md","wiki/concepts/B.md"],"to_path":"wiki/产品与项目/llmwiki/Merged.md","rationale":"合并重复"}
+  {"path":"wiki/products/llmwiki/example.md","action":"update","rationale":"..."},
+  {"path":"wiki/products/llmwiki/new.md","action":"move","from_path":"wiki/concepts/legacy/old.md","to_path":"wiki/products/llmwiki/new.md","rationale":"重命名"},
+  {"path":"wiki/products/llmwiki/merged.md","action":"merge","source_paths":["wiki/concepts/a.md","wiki/concepts/b.md"],"to_path":"wiki/products/llmwiki/merged.md","rationale":"合并重复"}
 ]}
 
 重点：
@@ -225,7 +226,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
       return `你是 wiki 知识沉淀规划师。本次归档来自「问答模式」对话，用户通过问答探讨了已有 wiki 内容。
 请产出：
 1) 人类可读的计划（Markdown：将改什么、为什么）
-2) 围栏代码块中的 JSON：{"summary":"...","changes":[{"path":"wiki/产品与项目/llmwiki/Example.md","action":"update","rationale":"..."},{"path":"wiki/产品与项目/llmwiki/Merged.md","action":"merge","source_paths":["wiki/concepts/A.md","wiki/concepts/B.md"],"to_path":"wiki/产品与项目/llmwiki/Merged.md","rationale":"合并重复页面"}]}
+2) 围栏代码块中的 JSON：{"summary":"...","changes":[{"path":"wiki/products/llmwiki/example.md","action":"update","rationale":"..."},{"path":"wiki/products/llmwiki/merged.md","action":"merge","source_paths":["wiki/concepts/a.md","wiki/concepts/b.md"],"to_path":"wiki/products/llmwiki/merged.md","rationale":"合并重复页面"}]}
 
 重点：
 - 如果对话中有值得沉淀的新知识或澄清，更新相关 wiki 页面
@@ -288,7 +289,8 @@ function defaultTaskInstructionEN(step: PromptStep): string {
 - Default to one main experience per experience source, covering symptoms, diagnosis, resolution, verification, and boundaries; do not split every diagnostic phrase into a page
 - Put ordinary relationships in relations, never relation FILE pages; use synthesis/comparison only when the analysis itself has independent reading value
 - Choose a topic domain/group independently for each page based on the reader's question; do not place every page from one source in the same folder by default
-- Files, URLs, and substantial text also require a source summary page under wiki/sources/; source pages do not count toward business-page review thresholds
+- Folder naming (proposed_folders): folder slugs and display_name must use stable noun phrases (never verb/action phrases); keep sibling groups at a consistent abstraction level and include a clear "covers / excludes" description
+- Raw sources live in archives; do not plan or generate wiki/sources/ summary pages
 - create requires reuse_reason; update requires a tool-verified existing path and should include document_id. Prefer updates over duplicate pages
 - More than 3 business pages or 2 concepts requires review. Filenames are stable readable canonical names without underscore word splitting
 
@@ -308,16 +310,16 @@ You can use search to find existing wiki pages and read to load page content. Ke
     case "plan_organize":
       return `You are a wiki reorganization planner. This archive is from an "organize mode" session where the user intended to restructure existing wiki pages. Output a human-readable Markdown plan and a fenced JSON block with summary and changes. The JSON schema supports:
 {"summary":"...","changes":[
-  {"path":"wiki/产品与项目/llmwiki/Example.md","action":"update","rationale":"..."},
-  {"path":"wiki/产品与项目/llmwiki/New.md","action":"move","from_path":"wiki/concepts/legacy/Old.md","to_path":"wiki/产品与项目/llmwiki/New.md","rationale":"rename"},
-  {"path":"wiki/产品与项目/llmwiki/Merged.md","action":"merge","source_paths":["wiki/concepts/A.md","wiki/concepts/B.md"],"to_path":"wiki/产品与项目/llmwiki/Merged.md","rationale":"deduplicate"}
+  {"path":"wiki/products/llmwiki/example.md","action":"update","rationale":"..."},
+  {"path":"wiki/products/llmwiki/new.md","action":"move","from_path":"wiki/concepts/legacy/old.md","to_path":"wiki/products/llmwiki/new.md","rationale":"rename"},
+  {"path":"wiki/products/llmwiki/merged.md","action":"merge","source_paths":["wiki/concepts/a.md","wiki/concepts/b.md"],"to_path":"wiki/products/llmwiki/merged.md","rationale":"deduplicate"}
 ]}
 
 For move actions, fill in from_path (old path) and to_path (new path). For merge actions, fill in source_paths (all source pages) and to_path (merged destination). Focus on update/move/merge rather than create. Preserve important existing content. If audit/lint reports entity_concept_coupling, plan to rename entity-bound concept pages to neutral concepts and update wikilinks. Planning only — no FILE blocks.
 
 You can use structure, audit, search, read, and related tools to understand the wiki. Keep tool exploration to what is necessary; once you have enough context, output the plan — do not call tools indefinitely.`;
     case "plan_qa":
-      return `You are a wiki knowledge consolidation planner. This archive is from a "QA mode" session where the user explored existing wiki content through questions. Output a human-readable Markdown plan and a fenced JSON block with summary and changes. The JSON schema supports update and merge actions: {"summary":"...","changes":[{"path":"wiki/产品与项目/llmwiki/Example.md","action":"update","rationale":"..."},{"path":"wiki/产品与项目/llmwiki/Merged.md","action":"merge","source_paths":["wiki/concepts/A.md","wiki/concepts/B.md"],"to_path":"wiki/产品与项目/llmwiki/Merged.md","rationale":"deduplicate"}]}. For merge actions, fill in source_paths (all source pages) and to_path (merged destination). Focus on updating existing pages with new insights or corrections from the Q&A. If duplicate or highly similar pages are found, use the merge action. If an answer is worth preserving as an artifact, plan a wiki/queries/ page or update the relevant topic page. Only create new pages if genuinely needed. Planning only — no FILE blocks.
+      return `You are a wiki knowledge consolidation planner. This archive is from a "QA mode" session where the user explored existing wiki content through questions. Output a human-readable Markdown plan and a fenced JSON block with summary and changes. The JSON schema supports update and merge actions: {"summary":"...","changes":[{"path":"wiki/products/llmwiki/example.md","action":"update","rationale":"..."},{"path":"wiki/products/llmwiki/merged.md","action":"merge","source_paths":["wiki/concepts/a.md","wiki/concepts/b.md"],"to_path":"wiki/products/llmwiki/merged.md","rationale":"deduplicate"}]}. For merge actions, fill in source_paths (all source pages) and to_path (merged destination). Focus on updating existing pages with new insights or corrections from the Q&A. If duplicate or highly similar pages are found, use the merge action. If an answer is worth preserving as an artifact, plan a wiki/queries/ page or update the relevant topic page. Only create new pages if genuinely needed. Planning only — no FILE blocks.
 
 You can use search, read, and references to find existing wiki pages. Keep tool exploration to what is necessary; once you have enough context, output the plan — do not call tools indefinitely.`;
     case "session_chat":

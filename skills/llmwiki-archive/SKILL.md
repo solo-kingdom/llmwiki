@@ -11,6 +11,12 @@ metadata:
 
 Archives store raw files and media independently from the Wiki abstraction layer (`wiki/`). `$LLMWIKI_URL` and auth (`Authorization: Bearer <token_or_api_key>`) come from the `llmwiki` entry skill.
 
+## Folder Organization Rules
+
+- **Inspect before upload**: Always call `GET /api/v1/archives/tree` first and reuse existing folders (e.g. `experience`, `knowledge`) instead of inventing duplicate folders or copying `wiki/` topic-domain paths into `archives/`.
+- **Single taxonomy & noun phrases**: Keep a single classification axis across live archive folders; folder slugs must be concise lowercase kebab-case noun phrases (never verb/action phrases).
+- **Document boundaries**: When creating a folder with `POST /api/v1/archives/folders`, always fill `description` stating what belongs there and what does not.
+
 ## Storage model
 
 - **Small files** (`size <= archive_inline_max_bytes`, default `131072` / 128 KB) are stored inline in PostgreSQL (`storage_backend = "db"`).

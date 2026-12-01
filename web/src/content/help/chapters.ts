@@ -14,6 +14,8 @@ import organizationEn from "./organization.en.md?raw"
 import organizationZh from "./organization.zh.md?raw"
 import sessionEn from "./session.en.md?raw"
 import sessionZh from "./session.zh.md?raw"
+import spacesEn from "./spaces.en.md?raw"
+import spacesZh from "./spaces.zh.md?raw"
 import startEn from "./start.en.md?raw"
 import startZh from "./start.zh.md?raw"
 import webEn from "./web.en.md?raw"
@@ -37,6 +39,7 @@ export const helpChapters: HelpChapter[] = [
   { id: "session", zh: sessionZh, en: sessionEn },
   { id: "health", zh: healthZh, en: healthEn },
   { id: "workflows", zh: workflowsZh, en: workflowsEn },
+  { id: "spaces", zh: spacesZh, en: spacesEn },
   { id: "cli", zh: cliZh, en: cliEn },
   { id: "mcp", zh: mcpZh, en: mcpEn },
   { id: "faq", zh: faqZh, en: faqEn },

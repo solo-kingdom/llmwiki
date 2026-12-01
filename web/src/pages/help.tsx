@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Navigate, Outlet, useParams } from "react-router"
-import { BookOpenIcon, CircleHelpIcon, FolderTreeIcon, HeartPulseIcon, LightbulbIcon, MessageSquareIcon, MonitorIcon, PlugIcon, TerminalIcon, WorkflowIcon, ZapIcon, type LucideIcon } from "lucide-react"
+import { BookOpenIcon, CircleHelpIcon, FolderTreeIcon, HeartPulseIcon, LayersIcon, LightbulbIcon, MessageSquareIcon, MonitorIcon, PlugIcon, TerminalIcon, WorkflowIcon, ZapIcon, type LucideIcon } from "lucide-react"
 import { Markdown } from "@/components/blocks/markdown"
 import { useUrlState } from "@/components/blocks/router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
@@ -17,6 +17,7 @@ const CHAPTER_META: Record<string, { icon: LucideIcon; tone: string }> = {
   session: { icon: MessageSquareIcon, tone: "llmwiki-tone-violet" },
   health: { icon: HeartPulseIcon, tone: "llmwiki-tone-emerald" },
   workflows: { icon: WorkflowIcon, tone: "llmwiki-tone-indigo" },
+  spaces: { icon: LayersIcon, tone: "llmwiki-tone-emerald" },
   cli: { icon: TerminalIcon, tone: "llmwiki-tone-slate" },
   mcp: { icon: PlugIcon, tone: "llmwiki-tone-violet" },
   faq: { icon: CircleHelpIcon, tone: "llmwiki-tone-rose" },

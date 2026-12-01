@@ -9,7 +9,7 @@ import {
   getApiStatsOverview,
   getApiStatsRoutes,
 } from "./api"
-import { ApiStatsSection, ApiStatsTrendChart } from "@/pages/settings/api-stats"
+import { ApiStatsOverviewCard, ApiStatsSection, ApiStatsTrendChart } from "@/pages/settings/api-stats"
 
 function mockFetch(body: unknown, ok = true, status = 200) {
   const fetchMock = vi.fn(async () => ({
@@ -101,5 +101,55 @@ describe("api-stats client & panel render", () => {
     expect(html).toContain("API Key 专项")
     expect(html).toContain("1 小时")
     expect(html).toContain("24 小时")
+  })
+
+  it("renders ApiStatsOverviewCard as a unified card with pie chart and empty state", () => {
+    const populatedHtml = renderToStaticMarkup(
+      React.createElement(ApiStatsOverviewCard, {
+        summary: {
+          total_requests: 608,
+          rps: 0.01,
+          success_rate: 92.5,
+          error_4xx_rate: 5,
+          error_5xx_rate: 2.5,
+          avg_duration_ms: 63.28,
+          p50_ms: 9,
+          p95_ms: 368.55,
+          p99_ms: 876.93,
+          active_routes: 40,
+        },
+      }),
+    )
+    expect(populatedHtml).toContain("接口概览")
+    expect(populatedHtml).toContain("请求成功率与错误率饼图")
+    expect(populatedHtml).toContain("92.5%")
+    expect(populatedHtml).toContain("5%")
+    expect(populatedHtml).toContain("2.5%")
+    expect(populatedHtml).toContain("608")
+    expect(populatedHtml).toContain("0.01")
+    expect(populatedHtml).toContain("40")
+    expect(populatedHtml).toContain("63.28 ms")
+    expect(populatedHtml).toContain("9 ms")
+    expect(populatedHtml).toContain("368.55 ms")
+    expect(populatedHtml).toContain("876.93 ms")
+
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(ApiStatsOverviewCard, {
+        summary: {
+          total_requests: 0,
+          rps: 0,
+          success_rate: 0,
+          error_4xx_rate: 0,
+          error_5xx_rate: 0,
+          avg_duration_ms: 0,
+          p50_ms: 0,
+          p95_ms: 0,
+          p99_ms: 0,
+          active_routes: 0,
+        },
+      }),
+    )
+    expect(emptyHtml).toContain("暂无请求")
+    expect(emptyHtml).toContain("—")
   })
 })

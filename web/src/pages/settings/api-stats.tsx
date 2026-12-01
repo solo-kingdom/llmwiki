@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { RefreshCwIcon, RotateCcwIcon, ShieldAlertIcon } from "lucide-react"
 import { DataTable } from "@/components/blocks/data-table"
-import { Time } from "@/components/blocks/format"
+import { Num, Time } from "@/components/blocks/format"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { Actions, Grid, Inline, Panel, Properties, Row, Rows, Section, Stack, Toolbar } from "@/components/blocks/surfaces"
@@ -24,6 +24,7 @@ import type {
   ApiAuthType,
   ApiStatsApiKeyItem,
   ApiStatsErrorItem,
+  ApiStatsOverviewResponse,
   ApiStatsQuery,
   ApiStatsRange,
   ApiStatsRouteItem,
@@ -388,6 +389,131 @@ function KeyDetailSheet({
   )
 }
 
+export function ApiStatsOverviewCard({ summary }: { summary: ApiStatsOverviewResponse["summary"] }) {
+  const radius = 46
+  const circumference = 2 * Math.PI * radius
+  const segments = [
+    { key: "success", label: "成功", rate: summary.success_rate, color: "var(--success)", dotClass: "llmwiki-api-pie-dot--success" },
+    { key: "4xx", label: "4xx 错误", rate: summary.error_4xx_rate, color: "var(--warning)", dotClass: "llmwiki-api-pie-dot--warn" },
+    { key: "5xx", label: "5xx 错误", rate: summary.error_5xx_rate, color: "var(--destructive)", dotClass: "llmwiki-api-pie-dot--error" },
+  ]
+  const totalRate = segments.reduce((acc, s) => acc + Math.max(0, s.rate), 0)
+  const hasRequests = summary.total_requests > 0 && totalRate > 0
+
+  let accOffset = 0
+  const arcs = hasRequests
+    ? segments
+        .filter((s) => s.rate > 0)
+        .map((s) => {
+          const len = (s.rate / totalRate) * circumference
+          const offset = accOffset
+          accOffset += len
+          return { ...s, len, offset }
+        })
+    : []
+
+  const latencyItems = [
+    { label: "平均", value: summary.avg_duration_ms },
+    { label: "P50", value: summary.p50_ms },
+    { label: "P95", value: summary.p95_ms },
+    { label: "P99", value: summary.p99_ms },
+  ]
+  const maxLatency = Math.max(0, ...latencyItems.map((item) => item.value))
+
+  return (
+    <Panel title="接口概览">
+      <div className="llmwiki-api-overview-container">
+        <div className="llmwiki-api-overview">
+          <div className="llmwiki-api-overview-chart">
+            <div className="llmwiki-api-pie-wrap">
+              <svg
+                viewBox="0 0 128 128"
+                className="llmwiki-api-pie-svg"
+                role="img"
+                aria-label="请求成功率与错误率饼图"
+              >
+                <circle cx={64} cy={64} r={radius} fill="none" stroke="var(--muted)" strokeWidth={14} />
+                {arcs.map((arc) => (
+                  <circle
+                    key={arc.key}
+                    cx={64}
+                    cy={64}
+                    r={radius}
+                    fill="none"
+                    stroke={arc.color}
+                    strokeWidth={14}
+                    strokeDasharray={`${arc.len.toFixed(2)} ${Math.max(0, circumference - arc.len).toFixed(2)}`}
+                    strokeDashoffset={(-arc.offset).toFixed(2)}
+                    transform="rotate(-90 64 64)"
+                  >
+                    <title>{`${arc.label}: ${arc.rate}%`}</title>
+                  </circle>
+                ))}
+              </svg>
+              <div className="llmwiki-api-pie-center">
+                <span className="llmwiki-api-pie-value">{summary.total_requests > 0 ? `${summary.success_rate}%` : "—"}</span>
+                <span className="llmwiki-api-pie-caption">{summary.total_requests > 0 ? "成功率" : "暂无请求"}</span>
+              </div>
+            </div>
+
+            <div className="llmwiki-api-pie-legend">
+              {segments.map((seg) => (
+                <div key={seg.key} className="llmwiki-api-pie-legend-row">
+                  <span className="llmwiki-api-pie-legend-label">
+                    <span className={`llmwiki-api-pie-dot ${seg.dotClass}`} aria-hidden="true" />
+                    <span>{seg.label}</span>
+                  </span>
+                  <span className="llmwiki-api-pie-legend-val">{`${seg.rate}%`}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="llmwiki-api-overview-metrics">
+            <div className="llmwiki-api-metric-group">
+              <div className="llmwiki-api-metric-title">请求规模</div>
+              <div className="llmwiki-api-kpi-grid">
+                <div className="llmwiki-api-kpi-item">
+                  <span className="llmwiki-api-kpi-label">总请求量</span>
+                  <span className="llmwiki-api-kpi-value"><Num value={summary.total_requests} /></span>
+                </div>
+                <div className="llmwiki-api-kpi-item">
+                  <span className="llmwiki-api-kpi-label">RPS</span>
+                  <span className="llmwiki-api-kpi-value"><Num value={summary.rps} /></span>
+                </div>
+                <div className="llmwiki-api-kpi-item">
+                  <span className="llmwiki-api-kpi-label">活跃路由</span>
+                  <span className="llmwiki-api-kpi-value"><Num value={summary.active_routes} /></span>
+                </div>
+              </div>
+            </div>
+
+            <div className="llmwiki-api-metric-group">
+              <div className="llmwiki-api-metric-title">延迟分位</div>
+              <div className="llmwiki-api-latency-grid">
+                {latencyItems.map((item) => {
+                  const pct = maxLatency > 0 && item.value > 0 ? Math.max(4, Math.min(100, (item.value / maxLatency) * 100)) : 0
+                  return (
+                    <div key={item.label} className="llmwiki-api-latency-item">
+                      <div className="llmwiki-api-latency-head">
+                        <span className="llmwiki-api-latency-label">{item.label}</span>
+                        <span className="llmwiki-api-latency-val">{`${item.value} ms`}</span>
+                      </div>
+                      <div className="llmwiki-api-latency-track">
+                        <div className="llmwiki-api-latency-fill" style={{ width: `${pct.toFixed(1)}%` }} />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Panel>
+  )
+}
+
 export function ApiStatsSection() {
   const [tab, setTab] = React.useState<"overview" | "api-keys">("overview")
   const [range, setRange] = React.useState<ApiStatsRange>("24h")
@@ -558,35 +684,7 @@ export function ApiStatsSection() {
                 <ErrorState error={overviewQuery.error as Error} onRetry={() => void overviewQuery.refetch()} />
               ) : overview ? (
                 <>
-                  <Grid columns={3} gap="md">
-                    <Panel title="总请求量">
-                      <Properties
-                        items={[
-                          { label: "请求数", value: overview.summary.total_requests },
-                          { label: "RPS", value: overview.summary.rps },
-                          { label: "活跃路由", value: overview.summary.active_routes },
-                        ]}
-                      />
-                    </Panel>
-                    <Panel title="成功率与错误率">
-                      <Properties
-                        items={[
-                          { label: "成功率", value: `${overview.summary.success_rate}%` },
-                          { label: "4xx 错误率", value: `${overview.summary.error_4xx_rate}%` },
-                          { label: "5xx 错误率", value: `${overview.summary.error_5xx_rate}%` },
-                        ]}
-                      />
-                    </Panel>
-                    <Panel title="延迟分位">
-                      <Properties
-                        items={[
-                          { label: "平均 / P50", value: `${overview.summary.avg_duration_ms} / ${overview.summary.p50_ms} ms` },
-                          { label: "P95", value: `${overview.summary.p95_ms} ms` },
-                          { label: "P99", value: `${overview.summary.p99_ms} ms` },
-                        ]}
-                      />
-                    </Panel>
-                  </Grid>
+                  <ApiStatsOverviewCard summary={overview.summary} />
 
                   <Panel title="请求量与错误趋势">
                     <ApiStatsTrendChart series={overview.series} bucket={overview.range.bucket} />

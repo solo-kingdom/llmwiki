@@ -10,6 +10,7 @@ import {
 import type {
   SpaceKind,
   SpaceNotifyPolicy,
+  SpaceRole,
   SpaceStorageConfig,
   SpaceVisibility,
 } from "../store/types.js";
@@ -18,6 +19,7 @@ import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./c
 const VALID_KINDS = new Set<SpaceKind>(["private", "shared"]);
 const VALID_VISIBILITIES = new Set<SpaceVisibility>(["private", "public_readonly"]);
 const VALID_NOTIFY_POLICIES = new Set<SpaceNotifyPolicy>(["full", "redacted", "mute"]);
+const VALID_SPACE_ROLES = new Set<SpaceRole>(["r", "rw", "admin"]);
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val && typeof val === "object" && !Array.isArray(val));
@@ -360,6 +362,95 @@ export function spacesApi(ctx: ApiContext) {
       } catch (error) {
         if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
         if (error instanceof SpaceNotFoundError) return writeError(c, 404, error.message);
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async listSpaceMembers(c: Context): Promise<Response> {
+      if (typeof ctx.db.getSpace !== "function" || typeof ctx.db.listSpaceMembers !== "function") {
+        return writeError(c, 501, "space members management is not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !hasSpaceRole(auth, id, "admin")) {
+        return writeError(c, 403, "forbidden: space admin required");
+      }
+      try {
+        const space = await ctx.db.getSpace(id);
+        if (!space) return writeError(c, 404, "space not found");
+        const members = await ctx.db.listSpaceMembers(id);
+        return writeJson(c, 200, {
+          space_id: id,
+          owner_user_id: space.owner_user_id ?? null,
+          members,
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async upsertSpaceMember(c: Context): Promise<Response> {
+      if (
+        typeof ctx.db.getSpace !== "function" ||
+        typeof ctx.db.getUserById !== "function" ||
+        typeof ctx.db.upsertSpaceMember !== "function"
+      ) {
+        return writeError(c, 501, "space members management is not supported by this store");
+      }
+      const id = getID(c);
+      const userId = getID(c, "userId");
+      if (!id || !userId) return writeError(c, 400, "space id and userId are required");
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !hasSpaceRole(auth, id, "admin")) {
+        return writeError(c, 403, "forbidden: space admin required");
+      }
+      const body = await readJsonBody<{ role?: unknown }>(c);
+      if (!body || typeof body.role !== "string" || !VALID_SPACE_ROLES.has(body.role as SpaceRole)) {
+        return writeError(c, 400, "invalid role: must be r, rw, or admin");
+      }
+      try {
+        const space = await ctx.db.getSpace(id);
+        if (!space) return writeError(c, 404, "space not found");
+        const user = await ctx.db.getUserById(userId);
+        if (!user) return writeError(c, 404, "user not found");
+        const member = await ctx.db.upsertSpaceMember(id, userId, body.role as SpaceRole);
+        record(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "space_member_updated",
+          message: `已更新空间「${space.id}」成员「${user.username}」权限为 ${body.role}`,
+          resourceType: "space",
+          resourceId: id,
+          source: "api",
+        });
+        return writeJson(c, 200, { member });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async deleteSpaceMember(c: Context): Promise<Response> {
+      if (typeof ctx.db.getSpace !== "function" || typeof ctx.db.deleteSpaceMember !== "function") {
+        return writeError(c, 501, "space members management is not supported by this store");
+      }
+      const id = getID(c);
+      const userId = getID(c, "userId");
+      if (!id || !userId) return writeError(c, 400, "space id and userId are required");
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !hasSpaceRole(auth, id, "admin")) {
+        return writeError(c, 403, "forbidden: space admin required");
+      }
+      try {
+        const space = await ctx.db.getSpace(id);
+        if (!space) return writeError(c, 404, "space not found");
+        if (!auth.isGlobalAdmin && space.owner_user_id === userId) {
+          return writeError(c, 403, "cannot remove space owner");
+        }
+        const deleted = await ctx.db.deleteSpaceMember(id, userId);
+        if (!deleted) return writeError(c, 404, "space member not found");
+        return writeJson(c, 200, { deleted: true });
+      } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
     },

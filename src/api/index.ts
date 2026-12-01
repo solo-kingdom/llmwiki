@@ -19,6 +19,7 @@ import { publicWikiApi } from "./public_wiki.js";
 import { searchApi } from "./search.js";
 import { settingsApi } from "./settings.js";
 import { spacesApi } from "./spaces.js";
+import { usersApi } from "./users.js";
 import { workspaceApi } from "./workspace.js";
 
 export type Api = ReturnType<typeof createApi>;
@@ -58,9 +59,11 @@ export function createApi(ctx: ApiContext) {
     ...wrapSpaceScoped(ctx, organizeApi),
     ...wrapSpaceScoped(ctx, promoteApi),
     ...spacesApi(ctx),
+    ...usersApi(ctx),
   };
 }
 
 export type { ApiContext } from "./context.js";
 export { createApiContext } from "./context.js";
 export { authApi, type AuthApiDeps } from "./auth.js";
+export { oauthApi, type OAuthApiDeps } from "./oauth.js";

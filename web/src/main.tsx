@@ -16,7 +16,7 @@ import { GraphPage } from "./pages/graph"
 import { HelpLayout, HelpSection } from "./pages/help"
 import { JobsPage } from "./pages/jobs"
 import { LogsPage } from "./pages/logs"
-import { SettingsLayout, ModelsSection, IngestSection, StorageSection, AccessSection, ApiStatsSection, IntegrationsSection, RulesSection, SpacesSection } from "./pages/settings"
+import { SettingsLayout, AccountSection, ModelsSection, IngestSection, StorageSection, AccessSection, ApiStatsSection, IntegrationsSection, RulesSection, SpacesSection, UsersSection } from "./pages/settings"
 import { TimelinePage } from "./pages/timeline"
 import { WikiReaderPage } from "./pages/wiki"
 import { Root } from "./root"
@@ -34,11 +34,13 @@ const router = createBrowserRouter([{
     { path: "logs", element: <LogsPage /> },
     { path: "settings", element: <SettingsLayout />, children: [
       { index: true, element: <Navigate to="models" replace /> },
+      { path: "account", element: <AccountSection /> },
       { path: "models", element: <ModelsSection /> },
       { path: "harness", element: <Navigate to="/settings/models" replace /> },
       { path: "ingest", element: <IngestSection /> },
       { path: "storage", element: <StorageSection /> },
       { path: "spaces", element: <SpacesSection /> },
+      { path: "users", element: <UsersSection /> },
       { path: "access", element: <AccessSection /> },
       { path: "api-stats", element: <ApiStatsSection /> },
       { path: "integrations", element: <IntegrationsSection /> },

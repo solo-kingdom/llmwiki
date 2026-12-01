@@ -22,10 +22,12 @@ function mapRow(row: unknown[]): ApiKeyRecord {
   const defaultSpaceId = asString(row[5]) || DEFAULT_SPACE_ID;
   const scopesRaw = asString(row[6]);
   const legacyWildcard = Boolean(row[7]);
+  const userId = row[8] == null || asString(row[8]).trim() === "" ? null : asString(row[8]);
   return {
     id: asString(row[0]),
     name: asString(row[1]),
     prefix: asString(row[2]),
+    user_id: userId,
     created_at: asUtcTimestamp(row[3]),
     last_used_at: row[4] == null || asString(row[4]).trim() === "" ? null : asUtcTimestamp(row[4]),
     default_space_id: defaultSpaceId,
@@ -34,7 +36,7 @@ function mapRow(row: unknown[]): ApiKeyRecord {
   };
 }
 
-const API_KEY_SELECT = `id, name, prefix, created_at, last_used_at, default_space_id, scopes_json, legacy_wildcard`;
+const API_KEY_SELECT = `id, name, prefix, created_at, last_used_at, default_space_id, scopes_json, legacy_wildcard, user_id`;
 
 export function apiKeysRepo(pool: Pool): ApiKeyStore {
   return {
@@ -46,14 +48,15 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
       };
       const row = await queryOne<unknown[]>(
         pool,
-        `INSERT INTO api_keys (id, name, key_hash, prefix, default_space_id, scopes_json, legacy_wildcard, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, ${NOW_TEXT})
+        `INSERT INTO api_keys (id, name, key_hash, prefix, user_id, default_space_id, scopes_json, legacy_wildcard, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${NOW_TEXT})
          RETURNING ${API_KEY_SELECT}`,
         [
           input.id,
           input.name,
           input.key_hash,
           input.prefix,
+          input.user_id ?? null,
           defaultSpaceId,
           JSON.stringify(scopes),
           legacyWildcard,
@@ -73,8 +76,29 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
       return rows.map(mapRow);
     },
 
+    async listApiKeysByUser(userId: string): Promise<ApiKeyRecord[]> {
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT ${API_KEY_SELECT}
+         FROM api_keys
+         WHERE user_id = $1
+         ORDER BY created_at DESC, id DESC`,
+        [userId],
+      );
+      return rows.map(mapRow);
+    },
+
     async countApiKeys(): Promise<number> {
       const row = await queryOne<unknown[]>(pool, `SELECT COUNT(*)::int FROM api_keys`);
+      return row ? asNumber(row[0]) : 0;
+    },
+
+    async countApiKeysByUser(userId: string): Promise<number> {
+      const row = await queryOne<unknown[]>(
+        pool,
+        `SELECT COUNT(*)::int FROM api_keys WHERE user_id = $1`,
+        [userId],
+      );
       return row ? asNumber(row[0]) : 0;
     },
 

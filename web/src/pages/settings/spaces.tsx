@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link2Icon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
+import { Link2Icon, PencilIcon, PlusIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -13,8 +13,18 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { createSpace, deleteSpace, listSpaces, setSpaceMounts, updateSpace } from "@/lib/api"
-import type { SpaceNotifyPolicy, SpaceRecord, SpaceVisibility } from "@/types"
+import {
+  createSpace,
+  deleteSpace,
+  deleteSpaceMember,
+  listSpaceMembers,
+  listSpaces,
+  listUsers,
+  setSpaceMounts,
+  updateSpace,
+  upsertSpaceMember,
+} from "@/lib/api"
+import type { SpaceNotifyPolicy, SpaceRecord, SpaceRole, SpaceVisibility } from "@/types"
 
 export function SpacesSection() {
   const confirm = useConfirm()
@@ -44,6 +54,45 @@ export function SpacesSection() {
 
   const [mountOwner, setMountOwner] = React.useState<SpaceRecord | null>(null)
   const [mountTargets, setMountTargets] = React.useState<string[]>([])
+
+  const [memberSpace, setMemberSpace] = React.useState<SpaceRecord | null>(null)
+  const [selectedUserId, setSelectedUserId] = React.useState("")
+  const [selectedMemberRole, setSelectedMemberRole] = React.useState<SpaceRole>("rw")
+
+  const usersQuery = useQuery({
+    queryKey: ["admin-users"],
+    queryFn: listUsers,
+    enabled: memberSpace !== null,
+  })
+  const membersQuery = useQuery({
+    queryKey: ["space-members", memberSpace?.id ?? ""],
+    queryFn: () => listSpaceMembers(memberSpace!.id),
+    enabled: memberSpace !== null,
+  })
+
+  const upsertMemberMut = useMutation({
+    mutationFn: () => {
+      if (!memberSpace || !selectedUserId) throw new Error("请选择用户")
+      return upsertSpaceMember(memberSpace.id, selectedUserId, selectedMemberRole)
+    },
+    onSuccess: async () => {
+      notify.success("成员权限已更新")
+      setSelectedUserId("")
+      await queryClient.invalidateQueries({ queryKey: ["space-members", memberSpace?.id ?? ""] })
+      await queryClient.invalidateQueries({ queryKey: ["admin-users"] })
+    },
+    onError: (err: Error) => notify.error(err, "更新成员失败"),
+  })
+
+  const removeMemberMut = useMutation({
+    mutationFn: (userId: string) => deleteSpaceMember(memberSpace!.id, userId),
+    onSuccess: async () => {
+      notify.success("成员已移除")
+      await queryClient.invalidateQueries({ queryKey: ["space-members", memberSpace?.id ?? ""] })
+      await queryClient.invalidateQueries({ queryKey: ["admin-users"] })
+    },
+    onError: (err: Error) => notify.error(err, "移除成员失败"),
+  })
 
   const invalidateSpaces = async () => {
     await queryClient.invalidateQueries({ queryKey: ["spaces"] })
@@ -182,6 +231,19 @@ export function SpacesSection() {
                       </div>
                     </div>
                     <Inline gap="xs">
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`成员管理 ${space.name}`}
+                        title="成员管理"
+                        onClick={() => {
+                          setMemberSpace(space)
+                          setSelectedUserId("")
+                          setSelectedMemberRole("rw")
+                        }}
+                      >
+                        <UsersIcon />
+                      </Button>
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -480,6 +542,81 @@ export function SpacesSection() {
             <Button onClick={() => mountMut.mutate()} disabled={mountMut.isPending}>
               保存挂载
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={memberSpace !== null} onOpenChange={(open) => { if (!open) setMemberSpace(null) }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>空间成员：{memberSpace?.name}</DialogTitle>
+            <DialogDescription>分配或调整用户在此空间的读写权限（r / rw / admin）。</DialogDescription>
+          </DialogHeader>
+          <Stack gap="md">
+            <Inline gap="sm">
+              <Select value={selectedUserId} onValueChange={setSelectedUserId}>
+                <SelectTrigger aria-label="选择成员用户">
+                  <SelectValue placeholder="选择用户" />
+                </SelectTrigger>
+                <SelectContent>
+                  {(usersQuery.data ?? []).map((u) => (
+                    <SelectItem key={u.id} value={u.id}>
+                      {u.display_name || u.username} ({u.username})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={selectedMemberRole} onValueChange={(v) => setSelectedMemberRole(v as SpaceRole)}>
+                <SelectTrigger aria-label="选择成员角色">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="r">只读 (r)</SelectItem>
+                  <SelectItem value="rw">读写 (rw)</SelectItem>
+                  <SelectItem value="admin">空间管理 (admin)</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                size="sm"
+                onClick={() => upsertMemberMut.mutate()}
+                disabled={!selectedUserId || upsertMemberMut.isPending}
+              >
+                添加 / 更新
+              </Button>
+            </Inline>
+
+            <Panel padding="none">
+              {membersQuery.isLoading ? (
+                <RowsSkeleton rows={2} />
+              ) : (membersQuery.data?.members ?? []).length === 0 ? (
+                <EmptyState title="暂无显式成员" description="全局管理员默认拥有全空间权限；可在此为普通成员授权。" />
+              ) : (
+                <Rows label="空间成员">
+                  {(membersQuery.data?.members ?? []).map((m) => (
+                    <Row key={m.user_id}>
+                      <Actions align="between">
+                        <Inline gap="sm">
+                          <span className="font-medium">{m.display_name || m.username || m.user_id}</span>
+                          {m.username ? <Badge variant="outline">{m.username}</Badge> : null}
+                          <Badge variant="secondary">{m.role}</Badge>
+                        </Inline>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={`移除成员 ${m.username || m.user_id}`}
+                          onClick={() => removeMemberMut.mutate(m.user_id)}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      </Actions>
+                    </Row>
+                  ))}
+                </Rows>
+              )}
+            </Panel>
+          </Stack>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMemberSpace(null)}>关闭</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

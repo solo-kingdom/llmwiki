@@ -59,12 +59,22 @@ import type {
   SessionMessageEvent,
   SourceBlob,
   Space,
+  SpaceMemberRecord,
   SpaceMount,
   SpaceNotifyPolicy,
+  SpaceRole,
   SpaceStorageConfig,
   SpaceVisibility,
   StalePage,
   UncitedSource,
+  UserIdentityRecord,
+  UserRecord,
+  UserRole,
+  UserStatus,
+  UserWithSecret,
+  OAuthProviderPreset,
+  OAuthProviderRecord,
+  OAuthStateRecord,
   WikiFolder,
   WikiFolderWithCounts,
   Workspace,
@@ -328,12 +338,15 @@ export interface ApiKeyStore {
     name: string;
     key_hash: string;
     prefix: string;
+    user_id?: string | null;
     default_space_id?: string;
     scopes?: ApiKeyScopes;
     legacy_wildcard?: boolean;
   }): Promise<ApiKeyRecord>;
   listApiKeys(): Promise<ApiKeyRecord[]>;
+  listApiKeysByUser?(userId: string): Promise<ApiKeyRecord[]>;
   countApiKeys(): Promise<number>;
+  countApiKeysByUser?(userId: string): Promise<number>;
   findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
   getApiKeyById?(id: string): Promise<ApiKeyRecord | null>;
   touchApiKey(id: string): Promise<void>;
@@ -465,6 +478,7 @@ export interface SpaceManagementStore {
     kind?: "private" | "shared";
     visibility?: SpaceVisibility;
     allow_public?: boolean;
+    owner_user_id?: string | null;
     purpose?: string;
     rules?: string;
     prompts_step_appends?: string;
@@ -503,6 +517,86 @@ export interface MultiSpaceReadStore {
   ): Promise<ArchiveSearchHit[]>;
 }
 
+export interface UserStore {
+  countUsers?(): Promise<number>;
+  countActiveAdmins?(): Promise<number>;
+  listUsers?(): Promise<UserRecord[]>;
+  getUserById?(id: string): Promise<UserWithSecret | null>;
+  getUserByUsername?(username: string): Promise<UserWithSecret | null>;
+  createUser?(input: {
+    id?: string;
+    username: string;
+    display_name?: string;
+    email?: string;
+    password_hash?: string;
+    role?: UserRole;
+    status?: UserStatus;
+    default_space_id?: string;
+    allow_promote?: boolean;
+  }): Promise<UserRecord>;
+  updateUser?(
+    id: string,
+    patch: {
+      display_name?: string;
+      email?: string;
+      password_hash?: string;
+      role?: UserRole;
+      status?: UserStatus;
+      default_space_id?: string;
+      allow_promote?: boolean;
+      bump_session_version?: boolean;
+    },
+  ): Promise<UserRecord | null>;
+  deleteUser?(id: string): Promise<boolean>;
+  touchUserLogin?(id: string): Promise<void>;
+
+  listUserSpaceRoles?(userId: string): Promise<Record<string, SpaceRole>>;
+  listSpaceMembers?(spaceId: string): Promise<SpaceMemberRecord[]>;
+  upsertSpaceMember?(spaceId: string, userId: string, role: SpaceRole): Promise<SpaceMemberRecord>;
+  deleteSpaceMember?(spaceId: string, userId: string): Promise<boolean>;
+
+  listUserIdentities?(userId: string): Promise<UserIdentityRecord[]>;
+  findUserIdentity?(providerId: string, subject: string): Promise<UserIdentityRecord | null>;
+  createUserIdentity?(input: {
+    id?: string;
+    user_id: string;
+    provider_id: string;
+    subject: string;
+    username?: string;
+    email?: string;
+    avatar_url?: string;
+  }): Promise<UserIdentityRecord>;
+  deleteUserIdentity?(id: string, userId?: string): Promise<boolean>;
+}
+
+export interface OAuthStore {
+  listOAuthProviders?(onlyEnabled?: boolean): Promise<OAuthProviderRecord[]>;
+  getOAuthProvider?(id: string): Promise<OAuthProviderRecord | null>;
+  upsertOAuthProvider?(input: {
+    id: string;
+    name: string;
+    preset: OAuthProviderPreset;
+    enabled: boolean;
+    client_id: string;
+    client_secret?: string;
+    issuer_url?: string;
+    authorize_url: string;
+    token_url: string;
+    userinfo_url?: string;
+    jwks_url?: string;
+    scopes?: string;
+    allowed_origins?: string[];
+    auto_create_user?: boolean;
+    admin_subjects?: string[];
+    admin_usernames?: string[];
+    sort_order?: number;
+  }): Promise<OAuthProviderRecord>;
+  deleteOAuthProvider?(id: string): Promise<boolean>;
+  createOAuthState?(input: Omit<OAuthStateRecord, "created_at">): Promise<OAuthStateRecord>;
+  consumeOAuthState?(state: string): Promise<OAuthStateRecord | null>;
+  purgeExpiredOAuthStates?(nowIso?: string): Promise<number>;
+}
+
 export interface Store
   extends DocumentStore,
     FolderStore,
@@ -520,7 +614,9 @@ export interface Store
     ApiKeyStore,
     IngestCacheStore,
     ApiAccessStatsStore,
-    SpaceManagementStore {
+    SpaceManagementStore,
+    UserStore,
+    OAuthStore {
   readonly spaceId?: string;
   forSpace?(spaceId: string): Store;
   forSpaces?(spaceIds: string[]): MultiSpaceReadStore;

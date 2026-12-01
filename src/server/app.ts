@@ -4,9 +4,11 @@ import path from "node:path";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { resolveAllOAuthProviders } from "../auth/oauth.js";
+import { resolvePersistentCookieSecret } from "../auth/provision.js";
 import { HarnessManager, hasEnabledAcpAgent, loadHarnixSettings } from "../harness/index.js";
 import { record } from "../activity/index.js";
-import { authApi, createApi, createApiContext } from "../api/index.js";
+import { authApi, createApi, createApiContext, oauthApi } from "../api/index.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
 import { writeError } from "../api/context.js";
 import { rebuildDerived } from "../ingest/rebuild.js";
@@ -56,8 +58,37 @@ export function createApp(deps: AppDeps): Hono {
     }
   }
 
+  async function hasUsers(): Promise<boolean> {
+    if (typeof deps.db.countUsers !== "function") return false;
+    try {
+      return (await deps.db.countUsers()) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async function hasEnabledOAuthProviders(): Promise<boolean> {
+    try {
+      return (await resolveAllOAuthProviders(deps.db, true)).length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async function resolveCookieSecret(): Promise<Buffer> {
+    return resolvePersistentCookieSecret(deps.db, await effectiveToken(), cookieSecretFallback);
+  }
+
   const authRoutes = authApi(apiCtx, {
     resolveToken: effectiveToken,
+    resolveCookieSecret,
+    hasUsers,
+    hasEnabledOAuthProviders,
+    cookieSecretFallback,
+  });
+  const oauthRoutes = oauthApi(apiCtx, {
+    resolveToken: effectiveToken,
+    resolveCookieSecret,
     cookieSecretFallback,
   });
 
@@ -93,6 +124,11 @@ export function createApp(deps: AppDeps): Hono {
       findApiKeyByHash: (keyHash) => deps.db.findApiKeyByHash(keyHash),
       getApiKeyById: deps.db.getApiKeyById ? (id) => deps.db.getApiKeyById!(id) : undefined,
       touchApiKey: (id) => deps.db.touchApiKey(id),
+      resolveCookieSecret,
+      hasUsers,
+      hasEnabledOAuthProviders,
+      getUserById: deps.db.getUserById ? (id) => deps.db.getUserById!(id) : undefined,
+      listUserSpaceRoles: deps.db.listUserSpaceRoles ? (uid) => deps.db.listUserSpaceRoles!(uid) : undefined,
       cookieSecretFallback,
     }),
   );
@@ -119,7 +155,7 @@ export function createApp(deps: AppDeps): Hono {
     "/api/v1/health",
     healthHandler(async () => ({
       mcpEnabled: !deps.noMcp,
-      authRequired: (await effectiveToken()) !== "",
+      authRequired: (await effectiveToken()) !== "" || (await hasUsers()) || (await hasEnabledOAuthProviders()),
       mcpAllowWrite: deps.mcpAllowWrite,
       acpEnabled: await acpEnabled(),
     })),
@@ -132,10 +168,21 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/public/wiki/documents/:id", api.getPublicWikiDocument);
   app.get("/api/public/wiki/search", api.searchPublicWiki);
 
-  // Auth session
+  // Auth session & OAuth2
   app.get("/api/v1/auth/me", authRoutes.authMe);
+  app.post("/api/v1/auth/setup", authRoutes.authSetup);
+  app.post("/api/v1/auth/register", authRoutes.authRegister);
   app.post("/api/v1/auth/login", authRoutes.authLogin);
   app.post("/api/v1/auth/logout", authRoutes.authLogout);
+  app.post("/api/v1/auth/change-password", authRoutes.authChangePassword);
+  app.get("/api/v1/auth/identities", authRoutes.listMyIdentities);
+  app.delete("/api/v1/auth/identities/:id", authRoutes.deleteMyIdentity);
+  app.get("/api/v1/auth/oauth/:providerId/start", oauthRoutes.oauthStart);
+  app.get("/api/v1/auth/oauth/:providerId/callback", oauthRoutes.oauthCallback);
+  app.get("/api/v1/oauth/providers", oauthRoutes.listOAuthProviders);
+  app.post("/api/v1/oauth/providers", oauthRoutes.upsertOAuthProvider);
+  app.put("/api/v1/oauth/providers/:id", oauthRoutes.upsertOAuthProvider);
+  app.delete("/api/v1/oauth/providers/:id", oauthRoutes.deleteOAuthProvider);
 
   // Spaces & mounts
   app.get("/api/v1/spaces", api.listSpaces);
@@ -145,6 +192,15 @@ export function createApp(deps: AppDeps): Hono {
   app.delete("/api/v1/spaces/:id", api.deleteSpace);
   app.get("/api/v1/spaces/:id/mounts", api.listSpaceMounts);
   app.put("/api/v1/spaces/:id/mounts", api.setSpaceMounts);
+  app.get("/api/v1/spaces/:id/members", api.listSpaceMembers);
+  app.put("/api/v1/spaces/:id/members/:userId", api.upsertSpaceMember);
+  app.delete("/api/v1/spaces/:id/members/:userId", api.deleteSpaceMember);
+
+  // Users
+  app.get("/api/v1/users", api.listUsers);
+  app.post("/api/v1/users", api.createUser);
+  app.patch("/api/v1/users/:id", api.updateUser);
+  app.delete("/api/v1/users/:id", api.deleteUser);
 
   // Workspace and system
   app.get("/api/v1/workspace", api.getWorkspace);

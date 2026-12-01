@@ -469,7 +469,8 @@ describe("S2 Auth Matrix, Scoped API Keys, Web Cookie & Space-level Public Wiki"
     const unauthMe = await app.request("/api/v1/auth/me");
     expect(unauthMe.status).toBe(200);
     const unauthJson = (await unauthMe.json()) as Record<string, unknown>;
-    expect(unauthJson).toEqual({ auth_required: true, authenticated: false });
+    expect(unauthJson).toMatchObject({ auth_required: true, authenticated: false });
+    expect(unauthJson.visible_spaces).toBeUndefined();
 
     // Invalid login rejected
     expect(

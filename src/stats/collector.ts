@@ -293,7 +293,7 @@ export function apiStatsMiddleware(collector: ApiStatsCollector): MiddlewareHand
       status_code: statusCode,
       duration_ms: durationMs,
       auth_type: authType,
-      user_id: null,
+      user_id: auth.userId ?? null,
       api_key_id: auth.keyId ?? null,
       api_key_prefix: auth.keyPrefix ?? null,
       api_key_name: auth.keyName ?? null,

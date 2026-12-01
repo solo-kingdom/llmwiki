@@ -9,7 +9,7 @@ import {
   WIKI_HIDDEN_SUBDIRS,
 } from "../../engine/wiki_org.js";
 import type { DocumentStore } from "../interfaces.js";
-import type { Chunk, Document, ListDocumentsFilter } from "../types.js";
+import { DEFAULT_SPACE_ID, type Chunk, type Document, type ListDocumentsFilter } from "../types.js";
 import {
   parseStringArrayJson,
   stringArrayJson,
@@ -32,7 +32,7 @@ const DOCUMENT_SELECT = `
   COALESCE(d.confidence, ''), COALESCE(d.page_status, ''), COALESCE(d.experience_kind, ''),
   COALESCE(d.last_verified, ''), COALESCE(d.review_after, ''), COALESCE(d.archived_at, ''),
   COALESCE(d.archive_reason, ''), COALESCE(d.superseded_by, ''),
-  COALESCE(d.aliases, '[]'), COALESCE(d.symptoms, '[]')`;
+  COALESCE(d.aliases, '[]'), COALESCE(d.symptoms, '[]'), COALESCE(d.space_id, 'default')`;
 
 function scanDocument(row: unknown[]): Document {
   const tagsRaw = asString(row[13]);
@@ -76,6 +76,7 @@ function scanDocument(row: unknown[]): Document {
     superseded_by: asString(row[33]),
     aliases: parseStringArrayJson(asString(row[34])),
     symptoms: parseStringArrayJson(asString(row[35])),
+    space_id: asString(row[36]) || DEFAULT_SPACE_ID,
   };
 }
 
@@ -85,10 +86,12 @@ export function hiddenSubdirsWhere(column: string): string {
     .join(" OR ");
 }
 
-export function documentsRepo(pool: Pool): DocumentStore {
+export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentStore {
   return {
     async createDocument(doc: Document): Promise<void> {
       const id = doc.id || randomUUID();
+      const targetSpace = doc.space_id || spaceId;
+      doc.space_id = targetSpace;
       syncDocumentMetaFromContent(doc);
       const tags = stringArrayJson(doc.tags);
       const pageType =
@@ -96,22 +99,27 @@ export function documentsRepo(pool: Pool): DocumentStore {
           ? resolvePageType("", doc.page_type ?? "", doc.relative_path)
           : (doc.page_type ?? "");
       await withTransaction(pool, async (client) => {
-        const row = await queryOne<[number]>(client, "SELECT COALESCE(MAX(document_number), 0) + 1 FROM documents");
+        const row = await queryOne<[number]>(
+          client,
+          "SELECT COALESCE(MAX(document_number), 0) + 1 FROM documents WHERE space_id = $1",
+          [targetSpace],
+        );
         const documentNumber = row ? asNumber(row[0]) : 1;
         await exec(
           client,
           `INSERT INTO documents (
-            id, user_id, filename, title, path, relative_path, source_kind,
+            id, space_id, user_id, filename, title, path, relative_path, source_kind,
             file_type, file_size, document_number, status, content, tags, date,
             metadata, version, parser, content_hash, highlights, page_type,
             confidence, page_status, experience_kind, last_verified, review_after,
             archived_at, archive_reason, superseded_by, aliases, symptoms
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-            $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31
           )`,
           [
             id,
+            targetSpace,
             doc.user_id,
             doc.filename,
             doc.title,
@@ -145,7 +153,7 @@ export function documentsRepo(pool: Pool): DocumentStore {
         );
         if (doc.source_kind === "wiki") {
           const folder = folderPathFromWikiRelPath(doc.relative_path);
-          if (folder) await ensureFolderAncestorsTx(client, folder);
+          if (folder) await ensureFolderAncestorsTx(client, folder, targetSpace);
         }
         doc.id = id;
         doc.document_number = documentNumber;
@@ -156,8 +164,8 @@ export function documentsRepo(pool: Pool): DocumentStore {
     async getDocument(id: string): Promise<Document | null> {
       const row = await queryOne<unknown[]>(
         pool,
-        `SELECT ${DOCUMENT_SELECT} FROM documents d WHERE d.id = $1 AND d.status != 'failed'`,
-        [id],
+        `SELECT ${DOCUMENT_SELECT} FROM documents d WHERE d.id = $1 AND d.space_id = $2 AND d.status != 'failed'`,
+        [id, spaceId],
       );
       return row ? scanDocument(row) : null;
     },
@@ -172,10 +180,11 @@ export function documentsRepo(pool: Pool): DocumentStore {
       const row = await queryOne<unknown[]>(
         pool,
         `SELECT ${DOCUMENT_SELECT} FROM documents d
-         WHERE (lower(d.filename) = lower($1) OR lower(d.title) = lower($1))
+         WHERE d.space_id = $2
+           AND (lower(d.filename) = lower($1) OR lower(d.title) = lower($1))
            AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
          LIMIT 1`,
-        [name],
+        [name, spaceId],
       );
       return row ? scanDocument(row) : null;
     },
@@ -184,9 +193,9 @@ export function documentsRepo(pool: Pool): DocumentStore {
       const row = await queryOne<unknown[]>(
         pool,
         `SELECT ${DOCUMENT_SELECT} FROM documents d
-         WHERE d.relative_path = $1 AND COALESCE(d.deleted_at, '') = ''
+         WHERE d.space_id = $2 AND d.relative_path = $1 AND COALESCE(d.deleted_at, '') = ''
          LIMIT 1`,
-        [relativePath],
+        [relativePath, spaceId],
       );
       return row ? scanDocument(row) : null;
     },
@@ -195,9 +204,9 @@ export function documentsRepo(pool: Pool): DocumentStore {
       const row = await queryOne<unknown[]>(
         pool,
         `SELECT ${DOCUMENT_SELECT} FROM documents d
-         WHERE d.filename = $1 AND d.path = $2 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+         WHERE d.space_id = $3 AND d.filename = $1 AND d.path = $2 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
          LIMIT 1`,
-        [filename, dirPath],
+        [filename, dirPath, spaceId],
       );
       return row ? scanDocument(row) : null;
     },
@@ -236,7 +245,7 @@ export function documentsRepo(pool: Pool): DocumentStore {
           page_type = CASE WHEN source_kind = 'wiki' AND $17 != '' THEN $17 ELSE page_type END,
           version = COALESCE(version, 0) + 1,
           updated_at = ${NOW_TEXT}
-        WHERE id = $6`,
+        WHERE id = $6 AND space_id = $18`,
         [
           content,
           title,
@@ -255,6 +264,7 @@ export function documentsRepo(pool: Pool): DocumentStore {
           stringArrayJson(fm.aliases),
           stringArrayJson(fm.symptoms),
           pageTypeFromFm,
+          spaceId,
         ],
       );
     },
@@ -265,15 +275,22 @@ export function documentsRepo(pool: Pool): DocumentStore {
         const archived = await exec(
           client,
           `UPDATE documents SET deleted_at = ${NOW_TEXT}
-           WHERE id = ANY($1::text[]) AND COALESCE(deleted_at, '') = ''`,
-          [ids],
+           WHERE space_id = $2 AND id = ANY($1::text[]) AND COALESCE(deleted_at, '') = ''`,
+          [ids, spaceId],
         );
-        await exec(client, "DELETE FROM document_chunks WHERE document_id = ANY($1::text[])", [ids]);
+        await exec(
+          client,
+          `DELETE FROM document_chunks
+           WHERE document_id = ANY($1::text[])
+             AND document_id IN (SELECT id FROM documents WHERE space_id = $2)`,
+          [ids, spaceId],
+        );
         await exec(
           client,
           `DELETE FROM document_references
-           WHERE source_document_id = ANY($1::text[]) OR target_document_id = ANY($1::text[])`,
-          [ids],
+           WHERE (source_document_id = ANY($1::text[]) OR target_document_id = ANY($1::text[]))
+             AND source_document_id IN (SELECT id FROM documents WHERE space_id = $2)`,
+          [ids, spaceId],
         );
         return archived;
       });
@@ -292,8 +309,8 @@ export function documentsRepo(pool: Pool): DocumentStore {
           COALESCE(archive_reason, ''), COALESCE(superseded_by, ''),
           COALESCE(aliases, '[]'), COALESCE(symptoms, '[]'), COALESCE(tags, '[]'),
           COALESCE(created_at, '')
-        FROM documents WHERE status != 'failed' AND COALESCE(deleted_at, '') = '' `;
-      const args: unknown[] = [];
+        FROM documents WHERE space_id = $1 AND status != 'failed' AND COALESCE(deleted_at, '') = '' `;
+      const args: unknown[] = [spaceId];
 
       const archivedMode = filter.archived ?? "exclude";
       if (archivedMode === "exclude") {
@@ -385,6 +402,7 @@ export function documentsRepo(pool: Pool): DocumentStore {
           superseded_by: asString(row[17]),
           aliases: parseStringArrayJson(asString(row[18])),
           symptoms: parseStringArrayJson(asString(row[19])),
+          space_id: spaceId,
         };
         doc.page_type = storedType || wikiPageTypeFromPaths(doc.relative_path, doc.path);
         if (filter.page_types?.length && !filter.page_types.includes(doc.page_type)) continue;
@@ -420,7 +438,8 @@ export function documentsRepo(pool: Pool): DocumentStore {
           COALESCE(last_verified, ''), COALESCE(review_after, ''), COALESCE(archived_at, ''),
           COALESCE(archive_reason, ''), COALESCE(superseded_by, ''),
           COALESCE(aliases, '[]'), COALESCE(symptoms, '[]')
-        FROM documents WHERE status != 'failed' AND COALESCE(deleted_at, '') = '' ORDER BY path, filename`,
+        FROM documents WHERE space_id = $1 AND status != 'failed' AND COALESCE(deleted_at, '') = '' ORDER BY path, filename`,
+        [spaceId],
       );
       return rows.map((row) => {
         const pathVal = asString(row[3]);
@@ -462,6 +481,7 @@ export function documentsRepo(pool: Pool): DocumentStore {
           content_hash: "",
           created_at: "",
           updated_at: "",
+          space_id: spaceId,
         };
       });
     },

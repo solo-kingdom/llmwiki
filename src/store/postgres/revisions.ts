@@ -18,7 +18,16 @@ import {
   type ChangeSetListFilter,
   type ChangeSetListResult,
 } from "../history_list.js";
-import type { ChangeSet, Chunk, Document, PageRevision, PageWrite, RefEdge, RevisionOperation } from "../types.js";
+import {
+  DEFAULT_SPACE_ID,
+  type ChangeSet,
+  type Chunk,
+  type Document,
+  type PageRevision,
+  type PageWrite,
+  type RefEdge,
+  type RevisionOperation,
+} from "../types.js";
 import { parseStringArrayJson, stringArrayJson, syncDocumentMetaFromContent } from "./doc_meta.js";
 import { ensureFolderAncestorsTx, releaseSoftDeletedPath } from "./folders.js";
 import {
@@ -171,11 +180,11 @@ function writePath(write: PageWrite): string {
   return write.document ? write.document.relative_path : write.relative_path;
 }
 
-async function lockWorkspace(client: PoolClient): Promise<void> {
-  await client.query("SELECT pg_advisory_xact_lock(hashtext('llmwiki:workspace'))");
+async function lockWorkspace(client: PoolClient, spaceId: string): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`llmwiki:workspace:${spaceId}`]);
 }
 
-async function lockCanonicalPages(client: PoolClient, writes: PageWrite[]): Promise<void> {
+async function lockCanonicalPages(client: PoolClient, spaceId: string, writes: PageWrite[]): Promise<void> {
   const keys = new Set<string>();
   for (const write of writes) {
     const pathKey = canonicalPathLockKey(writePath(write));
@@ -185,16 +194,21 @@ async function lockCanonicalPages(client: PoolClient, writes: PageWrite[]): Prom
     }
   }
   for (const key of [...keys].sort()) {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`llmwiki:canonical:${key}`]);
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`llmwiki:canonical:${spaceId}:${key}`]);
   }
 }
 
-async function assertNoCanonicalPageConflicts(client: PoolClient, writes: PageWrite[]): Promise<void> {
+async function assertNoCanonicalPageConflicts(
+  client: PoolClient,
+  spaceId: string,
+  writes: PageWrite[],
+): Promise<void> {
   if (!writes.some((write) => write.document)) return;
   const rows = await queryRows(
     client,
     `SELECT ${REVISION_DOCUMENT_COLUMNS} FROM documents
-     WHERE source_kind='wiki' AND COALESCE(deleted_at,'')='' AND COALESCE(archived_at,'')=''`,
+     WHERE space_id = $1 AND source_kind='wiki' AND COALESCE(deleted_at,'')='' AND COALESCE(archived_at,'')=''`,
+    [spaceId],
   );
   const deletingPaths = new Set(
     writes.filter((w) => w.operation === "delete" || !w.document).map((w) => writePath(w)),
@@ -209,13 +223,16 @@ async function assertNoCanonicalPageConflicts(client: PoolClient, writes: PageWr
   }
 }
 
-async function insertChangeSet(client: PoolClient, changeSet: ChangeSet): Promise<void> {
+async function insertChangeSet(client: PoolClient, spaceId: string, changeSet: ChangeSet): Promise<void> {
+  const targetSpace = changeSet.space_id || spaceId;
+  changeSet.space_id = targetSpace;
   await client.query(
-    `INSERT INTO change_sets (id, kind, job_id, review_id, source_blob_id, archive_file_id, source_filename,
+    `INSERT INTO change_sets (id, space_id, kind, job_id, review_id, source_blob_id, archive_file_id, source_filename,
       normalized_content, summary, rollback_of)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
     [
       changeSet.id,
+      targetSpace,
       changeSet.kind,
       changeSet.job_id ?? "",
       changeSet.review_id ?? "",
@@ -231,27 +248,29 @@ async function insertChangeSet(client: PoolClient, changeSet: ChangeSet): Promis
 
 async function findDocumentForUpdate(
   client: PoolClient,
+  spaceId: string,
   id: string,
   relPath: string,
 ): Promise<Document | null> {
   if (id) {
     const row = await queryOne(
       client,
-      `SELECT ${REVISION_DOCUMENT_COLUMNS} FROM documents WHERE id=$1 FOR UPDATE`,
-      [id],
+      `SELECT ${REVISION_DOCUMENT_COLUMNS} FROM documents WHERE id=$1 AND space_id=$2 FOR UPDATE`,
+      [id, spaceId],
     );
     if (row) return scanRevisionDocument(row);
   }
   const row = await queryOne(
     client,
-    `SELECT ${REVISION_DOCUMENT_COLUMNS} FROM documents WHERE relative_path=$1 FOR UPDATE`,
-    [relPath],
+    `SELECT ${REVISION_DOCUMENT_COLUMNS} FROM documents WHERE space_id=$1 AND relative_path=$2 FOR UPDATE`,
+    [spaceId, relPath],
   );
   return row ? scanRevisionDocument(row) : null;
 }
 
 async function insertRevision(
   client: PoolClient,
+  spaceId: string,
   changeSetID: string,
   kind: string,
   documentID: string,
@@ -272,12 +291,13 @@ async function insertRevision(
     if (parentNo > 0) revisionNo = parentNo + 1;
   }
   await client.query(
-    `INSERT INTO page_revisions (id, document_id, relative_path, revision_no, parent_revision_id,
+    `INSERT INTO page_revisions (id, space_id, document_id, relative_path, revision_no, parent_revision_id,
       change_set_id, operation, title, content, metadata, content_hash, source_kind,
       file_type, actor)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
     [
       randomUUID(),
+      spaceId,
       documentID,
       relPath,
       revisionNo,
@@ -329,6 +349,7 @@ async function replaceRefs(client: PoolClient, sourceID: string, refs: RefEdge[]
 
 async function applyPageWrite(
   client: PoolClient,
+  spaceId: string,
   changeSetID: string,
   kind: string,
   write: PageWrite,
@@ -336,18 +357,19 @@ async function applyPageWrite(
   const relPath = writePath(write);
   if (!relPath) throw new Error("relative path is required");
 
-  const existing = await findDocumentForUpdate(client, write.document?.id ?? "", relPath);
+  const existing = await findDocumentForUpdate(client, spaceId, write.document?.id ?? "", relPath);
 
   if (!write.document) {
     if (!existing) throw new Error(`document not found: ${relPath}`);
     await client.query(
-      `UPDATE documents SET deleted_at = (${NOW_TEXT}), updated_at = (${NOW_TEXT}) WHERE id = $1`,
-      [existing.id],
+      `UPDATE documents SET deleted_at = (${NOW_TEXT}), updated_at = (${NOW_TEXT}) WHERE id = $1 AND space_id = $2`,
+      [existing.id, spaceId],
     );
     await client.query("DELETE FROM document_chunks WHERE document_id = $1", [existing.id]);
     await client.query("DELETE FROM document_references WHERE source_document_id = $1", [existing.id]);
     await insertRevision(
       client,
+      spaceId,
       changeSetID,
       kind,
       existing.id,
@@ -358,7 +380,7 @@ async function applyPageWrite(
     return;
   }
 
-  const doc: Document = { ...write.document, tags: [...(write.document.tags ?? [])] };
+  const doc: Document = { ...write.document, space_id: spaceId, tags: [...(write.document.tags ?? [])] };
   doc.relative_path = relPath;
   if (!doc.path) doc.path = pathDir(relPath);
   if (!doc.filename) doc.filename = path.posix.basename(relPath);
@@ -371,25 +393,27 @@ async function applyPageWrite(
       : (doc.page_type ?? "");
 
   if (!existing) {
-    await releaseSoftDeletedPath(client, relPath);
+    await releaseSoftDeletedPath(client, relPath, spaceId);
     if (!doc.id) doc.id = randomUUID();
     if (!doc.document_number) {
       const row = await queryOne<[number]>(
         client,
-        "SELECT COALESCE(MAX(document_number), 0) + 1 FROM documents",
+        "SELECT COALESCE(MAX(document_number), 0) + 1 FROM documents WHERE space_id = $1",
+        [spaceId],
       );
       doc.document_number = row ? asNumber(row[0]) : 1;
     }
     await client.query(
-      `INSERT INTO documents (id, user_id, filename, title, path, relative_path, source_kind,
+      `INSERT INTO documents (id, space_id, user_id, filename, title, path, relative_path, source_kind,
         file_type, file_size, document_number, status, page_count, content, tags, date,
         metadata, error_message, version, parser, content_hash, stale_since, highlights,
         page_type, confidence, page_status, experience_kind, last_verified, review_after,
         archived_at, archive_reason, superseded_by, aliases, symptoms,
         deleted_at, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,'',${NOW_TEXT},${NOW_TEXT})`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,'',${NOW_TEXT},${NOW_TEXT})`,
       [
         doc.id,
+        spaceId,
         doc.user_id,
         doc.filename,
         doc.title,
@@ -428,7 +452,7 @@ async function applyPageWrite(
     doc.id = existing.id;
     if (!doc.document_number) doc.document_number = existing.document_number;
     if (existing.relative_path !== relPath) {
-      await releaseSoftDeletedPath(client, relPath);
+      await releaseSoftDeletedPath(client, relPath, spaceId);
     }
     await client.query(
       `UPDATE documents SET user_id=$2, filename=$3, title=$4, path=$5, relative_path=$6,
@@ -438,7 +462,7 @@ async function applyPageWrite(
         page_type=$23, confidence=$24, page_status=$25, experience_kind=$26,
         last_verified=$27, review_after=$28, archived_at=$29, archive_reason=$30,
         superseded_by=$31, aliases=$32, symptoms=$33, deleted_at='', updated_at=(${NOW_TEXT})
-       WHERE id=$1`,
+       WHERE id=$1 AND space_id=$34`,
       [
         doc.id,
         doc.user_id,
@@ -473,6 +497,7 @@ async function applyPageWrite(
         doc.superseded_by ?? "",
         stringArrayJson(doc.aliases),
         stringArrayJson(doc.symptoms),
+        spaceId,
       ],
     );
     doc.version = existing.version + 1;
@@ -480,12 +505,12 @@ async function applyPageWrite(
 
   if (doc.source_kind === "wiki") {
     const folder = folderPathFromWikiRelPath(relPath);
-    if (folder) await ensureFolderAncestorsTx(client, folder);
+    if (folder) await ensureFolderAncestorsTx(client, folder, spaceId);
   }
 
   const operation: RevisionOperation =
     write.operation || (existing ? "update" : "create");
-  await insertRevision(client, changeSetID, kind, doc.id, relPath, operation, doc);
+  await insertRevision(client, spaceId, changeSetID, kind, doc.id, relPath, operation, doc);
   await replaceChunks(client, doc.id, write.chunks);
   await replaceRefs(client, doc.id, write.refs);
 }
@@ -526,19 +551,19 @@ function documentFromRevision(revision: PageRevision): Document {
   return doc;
 }
 
-export function revisionsRepo(pool: Pool): RevisionStore {
+export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionStore {
   return {
     async applyChangeSet(changeSet: ChangeSet, writes: PageWrite[]): Promise<void> {
       if (!changeSet) throw new Error("nil change set");
       if (!changeSet.kind) throw new Error("change set kind is required");
       await withTransaction(pool, async (client) => {
-        await lockCanonicalPages(client, writes);
-        await assertNoCanonicalPageConflicts(client, writes);
+        await lockCanonicalPages(client, spaceId, writes);
+        await assertNoCanonicalPageConflicts(client, spaceId, writes);
         if (!changeSet.id) changeSet.id = randomUUID();
-        await insertChangeSet(client, changeSet);
+        await insertChangeSet(client, spaceId, changeSet);
         for (const write of writes) {
           if (write.document && !write.document.id) write.document.id = randomUUID();
-          await applyPageWrite(client, changeSet.id, changeSet.kind, write);
+          await applyPageWrite(client, spaceId, changeSet.id, changeSet.kind, write);
         }
       });
     },
@@ -546,8 +571,8 @@ export function revisionsRepo(pool: Pool): RevisionStore {
     async getChangeSet(id: string): Promise<ChangeSet | null> {
       const row = await queryOne(
         pool,
-        `SELECT ${CHANGE_SET_COLUMNS} FROM change_sets cs WHERE cs.id=$1`,
-        [id],
+        `SELECT ${CHANGE_SET_COLUMNS} FROM change_sets cs WHERE cs.id=$1 AND cs.space_id=$2`,
+        [id, spaceId],
       );
       return row ? scanChangeSet(row) : null;
     },
@@ -555,8 +580,8 @@ export function revisionsRepo(pool: Pool): RevisionStore {
     async listChangeSets(filter: ChangeSetListFilter): Promise<ChangeSetListResult> {
       const limit = clampHistoryListLimit(filter.limit);
       const offset = clampHistoryListOffset(filter.offset);
-      const filteredWhere = buildChangeSetListWhere(filter, { includeKinds: true });
-      const countsWhere = buildChangeSetListWhere(filter, { includeKinds: false });
+      const filteredWhere = buildChangeSetListWhere(filter, { includeKinds: true, spaceId });
+      const countsWhere = buildChangeSetListWhere(filter, { includeKinds: false, spaceId });
       const limitParam = filteredWhere.params.length + 1;
       const offsetParam = filteredWhere.params.length + 2;
 
@@ -601,35 +626,37 @@ export function revisionsRepo(pool: Pool): RevisionStore {
     },
 
     async listChangeSetRevisions(changeSetID: string): Promise<PageRevision[]> {
-      return queryRevisions(pool, "WHERE r.change_set_id=$1 ORDER BY r.relative_path, r.revision_no", [
-        changeSetID,
-      ]);
+      return queryRevisions(
+        pool,
+        "WHERE r.change_set_id=$1 AND r.space_id=$2 ORDER BY r.relative_path, r.revision_no",
+        [changeSetID, spaceId],
+      );
     },
 
     async listPageRevisions(relativePathOrDocId: string, limit: number): Promise<PageRevision[]> {
       const effectiveLimit = limit <= 0 ? 100 : limit;
       const docRow = await queryOne<[string]>(
         pool,
-        `SELECT id FROM documents WHERE id = $1 OR relative_path = $1 LIMIT 1`,
-        [relativePathOrDocId],
+        `SELECT id FROM documents WHERE space_id = $2 AND (id = $1 OR relative_path = $1) LIMIT 1`,
+        [relativePathOrDocId, spaceId],
       );
       if (docRow) {
         return queryRevisions(
           pool,
-          "WHERE r.document_id=$1 ORDER BY r.revision_no DESC LIMIT $2",
-          [asString(docRow[0]), effectiveLimit],
+          "WHERE r.document_id=$1 AND r.space_id=$2 ORDER BY r.revision_no DESC LIMIT $3",
+          [asString(docRow[0]), spaceId, effectiveLimit],
         );
       }
       const revRow = await queryOne<[string]>(
         pool,
-        `SELECT document_id FROM page_revisions WHERE relative_path=$1 ORDER BY revision_no DESC LIMIT 1`,
-        [relativePathOrDocId],
+        `SELECT document_id FROM page_revisions WHERE space_id=$2 AND relative_path=$1 ORDER BY revision_no DESC LIMIT 1`,
+        [relativePathOrDocId, spaceId],
       );
       if (revRow) {
         return queryRevisions(
           pool,
-          "WHERE r.document_id=$1 ORDER BY r.revision_no DESC LIMIT $2",
-          [asString(revRow[0]), effectiveLimit],
+          "WHERE r.document_id=$1 AND r.space_id=$2 ORDER BY r.revision_no DESC LIMIT $3",
+          [asString(revRow[0]), spaceId, effectiveLimit],
         );
       }
       return [];
@@ -639,8 +666,8 @@ export function revisionsRepo(pool: Pool): RevisionStore {
       const row = await queryOne(
         pool,
         `SELECT ${REVISION_COLUMNS} FROM page_revisions r
-         WHERE r.document_id=$1 ORDER BY r.revision_no DESC LIMIT 1`,
-        [documentID],
+         WHERE r.document_id=$1 AND r.space_id=$2 ORDER BY r.revision_no DESC LIMIT 1`,
+        [documentID, spaceId],
       );
       return row ? scanRevision(row) : null;
     },
@@ -648,26 +675,26 @@ export function revisionsRepo(pool: Pool): RevisionStore {
     async getRevision(id: string): Promise<PageRevision | null> {
       const row = await queryOne(
         pool,
-        `SELECT ${REVISION_COLUMNS} FROM page_revisions r WHERE r.id=$1`,
-        [id],
+        `SELECT ${REVISION_COLUMNS} FROM page_revisions r WHERE r.id=$1 AND r.space_id=$2`,
+        [id, spaceId],
       );
       return row ? scanRevision(row) : null;
     },
 
     async undoChangeSet(changeSetID: string, actor: string): Promise<ChangeSet> {
       return withTransaction(pool, async (client) => {
-        await lockWorkspace(client);
+        await lockWorkspace(client, spaceId);
         const targetRow = await queryOne(
           client,
-          `SELECT ${CHANGE_SET_COLUMNS} FROM change_sets cs WHERE cs.id=$1`,
-          [changeSetID],
+          `SELECT ${CHANGE_SET_COLUMNS} FROM change_sets cs WHERE cs.id=$1 AND cs.space_id=$2`,
+          [changeSetID, spaceId],
         );
         if (!targetRow) throw new Error(`load change set: not found ${changeSetID}`);
         const target = scanChangeSet(targetRow);
         const revisions = await queryRevisions(
           client,
-          "WHERE r.change_set_id=$1 ORDER BY r.document_id, r.revision_no",
-          [changeSetID],
+          "WHERE r.change_set_id=$1 AND r.space_id=$2 ORDER BY r.document_id, r.revision_no",
+          [changeSetID, spaceId],
         );
         const latest = new Map<string, PageRevision>();
         for (const revision of revisions) {
@@ -681,13 +708,14 @@ export function revisionsRepo(pool: Pool): RevisionStore {
 
         const newChangeSet: ChangeSet = {
           id: randomUUID(),
+          space_id: spaceId,
           kind: "rollback",
           rollback_of: changeSetID,
           summary: `rollback: ${target.summary}`,
           page_count: 0,
           created_at: "",
         };
-        await insertChangeSet(client, newChangeSet);
+        await insertChangeSet(client, spaceId, newChangeSet);
 
         for (const revision of ordered) {
           let write: PageWrite;
@@ -702,8 +730,8 @@ export function revisionsRepo(pool: Pool): RevisionStore {
           } else {
             const parentRow = await queryOne(
               client,
-              `SELECT ${REVISION_COLUMNS} FROM page_revisions r WHERE r.id=$1`,
-              [revision.parent_revision_id],
+              `SELECT ${REVISION_COLUMNS} FROM page_revisions r WHERE r.id=$1 AND r.space_id=$2`,
+              [revision.parent_revision_id, spaceId],
             );
             if (parentRow) {
               const parentRev = scanRevision(parentRow);
@@ -724,7 +752,7 @@ export function revisionsRepo(pool: Pool): RevisionStore {
               };
             }
           }
-          await applyPageWrite(client, newChangeSet.id, newChangeSet.kind, write);
+          await applyPageWrite(client, spaceId, newChangeSet.id, newChangeSet.kind, write);
           newChangeSet.page_count += 1;
         }
 
@@ -735,23 +763,24 @@ export function revisionsRepo(pool: Pool): RevisionStore {
 
     async restoreRevision(revisionID: string, actor: string): Promise<ChangeSet> {
       return withTransaction(pool, async (client) => {
-        await lockWorkspace(client);
+        await lockWorkspace(client, spaceId);
         const revisionRow = await queryOne(
           client,
-          `SELECT ${REVISION_COLUMNS} FROM page_revisions r WHERE r.id=$1`,
-          [revisionID],
+          `SELECT ${REVISION_COLUMNS} FROM page_revisions r WHERE r.id=$1 AND r.space_id=$2`,
+          [revisionID, spaceId],
         );
         if (!revisionRow) throw new Error(`load revision: not found ${revisionID}`);
         const revision = scanRevision(revisionRow);
         const newChangeSet: ChangeSet = {
           id: randomUUID(),
+          space_id: spaceId,
           kind: "rollback",
           rollback_of: revision.change_set_id,
           summary: `restore revision ${revision.revision_no} of ${revision.relative_path}`,
           page_count: 1,
           created_at: "",
         };
-        await insertChangeSet(client, newChangeSet);
+        await insertChangeSet(client, spaceId, newChangeSet);
         const write: PageWrite =
           revision.operation === "delete"
             ? {
@@ -768,7 +797,7 @@ export function revisionsRepo(pool: Pool): RevisionStore {
                 chunks: [],
                 refs: [],
               };
-        await applyPageWrite(client, newChangeSet.id, newChangeSet.kind, write);
+        await applyPageWrite(client, spaceId, newChangeSet.id, newChangeSet.kind, write);
         newChangeSet.created_at = nowString();
         return newChangeSet;
       });
@@ -777,32 +806,35 @@ export function revisionsRepo(pool: Pool): RevisionStore {
     async seedInitialRevisions(actor: string): Promise<number> {
       const effectiveActor = actor || "migration";
       return withTransaction(pool, async (client) => {
-        await lockWorkspace(client);
+        await lockWorkspace(client, spaceId);
         const rows = await queryRows(
           client,
           `SELECT d.id, d.relative_path, COALESCE(d.title,''), COALESCE(d.content,''),
             COALESCE(d.metadata,''), COALESCE(d.content_hash,''), COALESCE(d.source_kind,''),
             COALESCE(d.file_type,'')
            FROM documents d
-           WHERE COALESCE(d.deleted_at,'') = ''
+           WHERE d.space_id = $1 AND COALESCE(d.deleted_at,'') = ''
              AND NOT EXISTS (SELECT 1 FROM page_revisions r WHERE r.document_id = d.id)`,
+          [spaceId],
         );
         if (rows.length === 0) return 0;
         const changeSet: ChangeSet = {
           id: randomUUID(),
+          space_id: spaceId,
           kind: "import",
           summary: `import ${rows.length} page(s)`,
           page_count: rows.length,
           created_at: "",
         };
-        await insertChangeSet(client, changeSet);
+        await insertChangeSet(client, spaceId, changeSet);
         for (const row of rows) {
           await client.query(
-            `INSERT INTO page_revisions (id, document_id, relative_path, revision_no, parent_revision_id,
+            `INSERT INTO page_revisions (id, space_id, document_id, relative_path, revision_no, parent_revision_id,
               change_set_id, operation, title, content, metadata, content_hash, source_kind, file_type, actor)
-             VALUES ($1,$2,$3,1,'',$4,'create',$5,$6,$7,$8,$9,$10,$11)`,
+             VALUES ($1,$2,$3,$4,1,'',$5,'create',$6,$7,$8,$9,$10,$11,$12)`,
             [
               randomUUID(),
+              spaceId,
               asString(row[0]),
               asString(row[1]),
               changeSet.id,

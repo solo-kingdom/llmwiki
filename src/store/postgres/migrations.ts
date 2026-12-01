@@ -606,6 +606,117 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_api_access_logs_key_occurred ON api_access_logs(api_key_id, occurred_at DESC)`,
     ],
   },
+  {
+    version: 14,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS spaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'private' CHECK (kind IN ('private','shared')),
+        visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','public_readonly')),
+        allow_public BOOLEAN NOT NULL DEFAULT FALSE,
+        purpose TEXT NOT NULL DEFAULT '',
+        rules TEXT NOT NULL DEFAULT '',
+        prompts_step_appends TEXT NOT NULL DEFAULT '',
+        rules_supplement TEXT NOT NULL DEFAULT '',
+        structure_policy_mode TEXT NOT NULL DEFAULT '',
+        storage_config_json TEXT NOT NULL DEFAULT '{}',
+        redaction_terms_json TEXT NOT NULL DEFAULT '[]',
+        notify_policy TEXT NOT NULL DEFAULT 'full' CHECK (notify_policy IN ('full','redacted','mute')),
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        archived_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (${nowText}),
+        updated_at TEXT NOT NULL DEFAULT (${nowText})
+      )`,
+      `CREATE TABLE IF NOT EXISTS space_mounts (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        target_space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL DEFAULT 'readonly' CHECK (mode IN ('readonly')),
+        created_at TEXT NOT NULL DEFAULT (${nowText}),
+        PRIMARY KEY (space_id, target_space_id),
+        CHECK (space_id <> target_space_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_space_mounts_target ON space_mounts(target_space_id)`,
+
+      `INSERT INTO spaces (
+        id, name, description, kind, visibility, allow_public,
+        purpose, rules, prompts_step_appends, rules_supplement, structure_policy_mode
+      ) VALUES (
+        'default',
+        COALESCE(NULLIF((SELECT name FROM workspace ORDER BY created_at ASC, id ASC LIMIT 1), ''), 'Default'),
+        COALESCE((SELECT description FROM workspace ORDER BY created_at ASC, id ASC LIMIT 1), ''),
+        'private',
+        'private',
+        FALSE,
+        COALESCE((SELECT value FROM app_config WHERE key = 'workspace_purpose'), ''),
+        COALESCE((SELECT value FROM app_config WHERE key = 'workspace_rules'), ''),
+        COALESCE((SELECT value FROM app_config WHERE key = 'prompts_step_appends'), ''),
+        COALESCE((SELECT value FROM app_config WHERE key = 'rules_supplement'), ''),
+        COALESCE((SELECT value FROM app_config WHERE key = 'structure_policy_mode'), '')
+      ) ON CONFLICT (id) DO NOTHING`,
+
+      `ALTER TABLE documents ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_relative_path_key`,
+      `ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_space_relative_path_key`,
+      `ALTER TABLE documents ADD CONSTRAINT documents_space_relative_path_key UNIQUE (space_id, relative_path)`,
+      `CREATE INDEX IF NOT EXISTS idx_documents_space_kind ON documents(space_id, source_kind, deleted_at)`,
+
+      `ALTER TABLE wiki_folders ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `ALTER TABLE wiki_folders DROP CONSTRAINT IF EXISTS wiki_folders_pkey`,
+      `ALTER TABLE wiki_folders ADD PRIMARY KEY (space_id, path)`,
+
+      `ALTER TABLE archive_folders ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `ALTER TABLE archive_folders DROP CONSTRAINT IF EXISTS archive_folders_pkey`,
+      `ALTER TABLE archive_folders ADD PRIMARY KEY (space_id, path)`,
+
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `ALTER TABLE archive_files DROP CONSTRAINT IF EXISTS archive_files_relative_path_key`,
+      `ALTER TABLE archive_files DROP CONSTRAINT IF EXISTS archive_files_folder_path_filename_key`,
+      `ALTER TABLE archive_files DROP CONSTRAINT IF EXISTS archive_files_space_relative_path_key`,
+      `ALTER TABLE archive_files DROP CONSTRAINT IF EXISTS archive_files_space_folder_filename_key`,
+      `ALTER TABLE archive_files ADD CONSTRAINT archive_files_space_relative_path_key UNIQUE (space_id, relative_path)`,
+      `ALTER TABLE archive_files ADD CONSTRAINT archive_files_space_folder_filename_key UNIQUE (space_id, folder_path, filename)`,
+      `CREATE INDEX IF NOT EXISTS idx_archive_files_space_sha256 ON archive_files(space_id, sha256)`,
+
+      `ALTER TABLE source_blobs ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `ALTER TABLE source_blobs DROP CONSTRAINT IF EXISTS source_blobs_sha256_key`,
+      `ALTER TABLE source_blobs DROP CONSTRAINT IF EXISTS source_blobs_space_sha256_key`,
+      `ALTER TABLE source_blobs ADD CONSTRAINT source_blobs_space_sha256_key UNIQUE (space_id, sha256)`,
+
+      `ALTER TABLE change_sets ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `ALTER TABLE change_sets DROP CONSTRAINT IF EXISTS change_sets_kind_check`,
+      `ALTER TABLE change_sets ADD CONSTRAINT change_sets_kind_check CHECK (kind IN ('ingest','review_apply','rollback','manual','delete','import','promote'))`,
+      `CREATE INDEX IF NOT EXISTS idx_change_sets_space_created ON change_sets(space_id, created_at DESC)`,
+
+      `ALTER TABLE page_revisions ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `CREATE INDEX IF NOT EXISTS idx_page_revisions_space_path ON page_revisions(space_id, relative_path, created_at DESC)`,
+
+      `ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `CREATE INDEX IF NOT EXISTS idx_ingest_jobs_space_status ON ingest_jobs(space_id, status, created_at DESC)`,
+
+      `ALTER TABLE ingest_sessions ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `CREATE INDEX IF NOT EXISTS idx_ingest_sessions_space_updated ON ingest_sessions(space_id, updated_at DESC)`,
+
+      `ALTER TABLE ingest_reviews ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `CREATE INDEX IF NOT EXISTS idx_ingest_reviews_space_status ON ingest_reviews(space_id, status, created_at DESC)`,
+
+      `ALTER TABLE ingest_cache ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `ALTER TABLE ingest_cache DROP CONSTRAINT IF EXISTS ingest_cache_pkey`,
+      `ALTER TABLE ingest_cache ADD PRIMARY KEY (space_id, cache_key)`,
+
+      `ALTER TABLE activity_logs ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default' REFERENCES spaces(id)`,
+      `CREATE INDEX IF NOT EXISTS idx_activity_logs_space_created ON activity_logs(space_id, created_at DESC)`,
+
+      `ALTER TABLE api_access_logs ADD COLUMN IF NOT EXISTS space_id TEXT`,
+      `CREATE INDEX IF NOT EXISTS idx_api_access_logs_space_occurred ON api_access_logs(space_id, occurred_at DESC)`,
+
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS default_space_id TEXT NOT NULL DEFAULT 'default'`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scopes_json TEXT NOT NULL DEFAULT '{}'`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS legacy_wildcard BOOLEAN NOT NULL DEFAULT FALSE`,
+      `UPDATE api_keys SET legacy_wildcard = TRUE, scopes_json = '{"spaces":{"*":"admin"}}' WHERE scopes_json = '{}'`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

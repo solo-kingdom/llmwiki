@@ -7,6 +7,7 @@ export const CHANGE_SET_KINDS = [
   "manual",
   "delete",
   "import",
+  "promote",
 ] as const;
 
 export type ChangeSetKind = (typeof CHANGE_SET_KINDS)[number];
@@ -33,6 +34,7 @@ export interface ChangeSetKindCounts {
   manual: number;
   delete: number;
   import: number;
+  promote: number;
 }
 
 export interface ChangeSetListResult {
@@ -52,6 +54,7 @@ export function emptyChangeSetKindCounts(): ChangeSetKindCounts {
     manual: 0,
     delete: 0,
     import: 0,
+    promote: 0,
   };
 }
 
@@ -179,10 +182,15 @@ export function escapeLikePattern(value: string): string {
 
 export function buildChangeSetListWhere(
   filter: Pick<ChangeSetListFilter, "kinds" | "query" | "from" | "to" | "before">,
-  options: { includeKinds?: boolean } = {},
+  options: { includeKinds?: boolean; spaceId?: string } = {},
 ): { clause: string; params: unknown[] } {
   const parts: string[] = [];
   const params: unknown[] = [];
+
+  if (options.spaceId) {
+    params.push(options.spaceId);
+    parts.push(`cs.space_id = $${params.length}`);
+  }
 
   if (options.includeKinds !== false && filter.kinds.length > 0) {
     params.push(filter.kinds);

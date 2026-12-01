@@ -9,6 +9,7 @@ import type {
 } from "../types.js";
 import {
   DEFAULT_SESSION_MSG_EVENTS_MAX_COUNT,
+  DEFAULT_SPACE_ID,
   MAX_SESSION_MSG_EVENTS_MAX_COUNT,
   MIN_SESSION_MSG_EVENTS_MAX_COUNT,
   SESSION_REF_SOURCE_TOOL_READ,
@@ -20,7 +21,7 @@ const SESSION_COLUMNS = `
   COALESCE(id, ''), COALESCE(title, ''), COALESCE(status, ''),
   COALESCE(storage_path, ''), COALESCE(llm_instance_id, ''), COALESCE(llm_model, ''),
   COALESCE(mode, 'ingest'), COALESCE(agent_kind, 'native'), COALESCE(acp_agent_id, ''),
-  COALESCE(created_at, ''), COALESCE(updated_at, '')`;
+  COALESCE(created_at, ''), COALESCE(updated_at, ''), COALESCE(space_id, 'default')`;
 
 const MESSAGE_COLUMNS = `
   COALESCE(id, ''), COALESCE(session_id, ''), COALESCE(role, ''),
@@ -46,6 +47,7 @@ function scanSession(row: unknown[]): IngestSession {
     acp_agent_id: asString(row[8]),
     created_at: asUtcTimestamp(row[9]),
     updated_at: asUtcTimestamp(row[10]),
+    space_id: asString(row[11]) || DEFAULT_SPACE_ID,
   };
 }
 
@@ -99,7 +101,7 @@ async function configValue(pool: Pool, key: string): Promise<string> {
   return row ? asString(row[0]) : "";
 }
 
-export function ingestSessionsRepo(pool: Pool): SessionStore {
+export function ingestSessionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): SessionStore {
   async function trimMessageEvents(messageID: string, maxCount: number): Promise<void> {
     if (maxCount <= 0) return;
     await exec(
@@ -118,7 +120,11 @@ export function ingestSessionsRepo(pool: Pool): SessionStore {
 
   return {
     async countIngestSessions(): Promise<number> {
-      const row = await queryOne<[number]>(pool, "SELECT COUNT(*) FROM ingest_sessions");
+      const row = await queryOne<[number]>(
+        pool,
+        "SELECT COUNT(*) FROM ingest_sessions WHERE space_id = $1",
+        [spaceId],
+      );
       return row ? asNumber(row[0]) : 0;
     },
 
@@ -127,15 +133,18 @@ export function ingestSessionsRepo(pool: Pool): SessionStore {
       if (!session.status) session.status = "active";
       if (!session.mode) session.mode = "ingest";
       if (!session.agent_kind) session.agent_kind = "native";
+      const targetSpace = session.space_id || spaceId;
+      session.space_id = targetSpace;
       const row = await queryOne(
         pool,
         `INSERT INTO ingest_sessions (
-          id, title, status, storage_path, llm_instance_id, llm_model,
+          id, space_id, title, status, storage_path, llm_instance_id, llm_model,
           mode, agent_kind, acp_agent_id, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${NOW_TEXT}, ${NOW_TEXT})
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ${NOW_TEXT}, ${NOW_TEXT})
         RETURNING ${SESSION_COLUMNS}`,
         [
           randomUUID(),
+          targetSpace,
           session.title.trim(),
           session.status,
           session.storage_path.trim(),
@@ -153,8 +162,8 @@ export function ingestSessionsRepo(pool: Pool): SessionStore {
     async getIngestSession(id: string): Promise<IngestSession | null> {
       const row = await queryOne(
         pool,
-        `SELECT ${SESSION_COLUMNS} FROM ingest_sessions WHERE id = $1`,
-        [id],
+        `SELECT ${SESSION_COLUMNS} FROM ingest_sessions WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
       );
       return row ? scanSession(row) : null;
     },
@@ -162,7 +171,8 @@ export function ingestSessionsRepo(pool: Pool): SessionStore {
     async listIngestSessions(): Promise<IngestSession[]> {
       const rows = await queryRows(
         pool,
-        `SELECT ${SESSION_COLUMNS} FROM ingest_sessions ORDER BY updated_at DESC, id DESC`,
+        `SELECT ${SESSION_COLUMNS} FROM ingest_sessions WHERE space_id = $1 ORDER BY updated_at DESC, id DESC`,
+        [spaceId],
       );
       return rows.map(scanSession);
     },
@@ -170,32 +180,32 @@ export function ingestSessionsRepo(pool: Pool): SessionStore {
     async updateIngestSessionStoragePath(id: string, storagePath: string): Promise<void> {
       await exec(
         pool,
-        `UPDATE ingest_sessions SET storage_path = $1, updated_at = ${NOW_TEXT} WHERE id = $2`,
-        [storagePath, id],
+        `UPDATE ingest_sessions SET storage_path = $1, updated_at = ${NOW_TEXT} WHERE id = $2 AND space_id = $3`,
+        [storagePath, id, spaceId],
       );
     },
 
     async updateIngestSessionTitle(id: string, title: string): Promise<void> {
       await exec(
         pool,
-        `UPDATE ingest_sessions SET title = $1, updated_at = ${NOW_TEXT} WHERE id = $2`,
-        [title.trim(), id],
+        `UPDATE ingest_sessions SET title = $1, updated_at = ${NOW_TEXT} WHERE id = $2 AND space_id = $3`,
+        [title.trim(), id, spaceId],
       );
     },
 
     async updateIngestSessionStatus(id: string, status: string): Promise<void> {
       await exec(
         pool,
-        `UPDATE ingest_sessions SET status = $1, updated_at = ${NOW_TEXT} WHERE id = $2`,
-        [status, id],
+        `UPDATE ingest_sessions SET status = $1, updated_at = ${NOW_TEXT} WHERE id = $2 AND space_id = $3`,
+        [status, id, spaceId],
       );
     },
 
     async updateIngestSessionMode(id: string, mode: string): Promise<void> {
       await exec(
         pool,
-        `UPDATE ingest_sessions SET mode = $1, updated_at = ${NOW_TEXT} WHERE id = $2`,
-        [mode, id],
+        `UPDATE ingest_sessions SET mode = $1, updated_at = ${NOW_TEXT} WHERE id = $2 AND space_id = $3`,
+        [mode, id, spaceId],
       );
     },
 
@@ -204,8 +214,8 @@ export function ingestSessionsRepo(pool: Pool): SessionStore {
         pool,
         `UPDATE ingest_sessions
          SET agent_kind = $1, acp_agent_id = $2, updated_at = ${NOW_TEXT}
-         WHERE id = $3`,
-        [agentKind, acpAgentID, id],
+         WHERE id = $3 AND space_id = $4`,
+        [agentKind, acpAgentID, id, spaceId],
       );
     },
 
@@ -213,28 +223,32 @@ export function ingestSessionsRepo(pool: Pool): SessionStore {
       await exec(
         pool,
         `UPDATE ingest_sessions SET llm_instance_id = $1, llm_model = $2, updated_at = ${NOW_TEXT}
-         WHERE id = $3`,
-        [instanceID, model, id],
+         WHERE id = $3 AND space_id = $4`,
+        [instanceID, model, id, spaceId],
       );
     },
 
     async updateIngestSessionStatusAndTitle(id: string, status: string, title: string): Promise<void> {
       await withTransaction(pool, async (client) => {
         await client.query(
-          `UPDATE ingest_sessions SET status=$2, updated_at=(${NOW_TEXT}) WHERE id=$1`,
-          [id, status],
+          `UPDATE ingest_sessions SET status=$2, updated_at=(${NOW_TEXT}) WHERE id=$1 AND space_id=$3`,
+          [id, status, spaceId],
         );
         if (title) {
           await client.query(
-            `UPDATE ingest_sessions SET title=$2, updated_at=(${NOW_TEXT}) WHERE id=$1`,
-            [id, title],
+            `UPDATE ingest_sessions SET title=$2, updated_at=(${NOW_TEXT}) WHERE id=$1 AND space_id=$3`,
+            [id, title, spaceId],
           );
         }
       });
     },
 
     async deleteIngestSession(id: string): Promise<void> {
-      const affected = await exec(pool, "DELETE FROM ingest_sessions WHERE id = $1", [id]);
+      const affected = await exec(
+        pool,
+        "DELETE FROM ingest_sessions WHERE id = $1 AND space_id = $2",
+        [id, spaceId],
+      );
       if (affected === 0) throw new Error("session not found");
     },
 

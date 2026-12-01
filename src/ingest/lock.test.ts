@@ -215,6 +215,34 @@ describe("PageLockManager.lockAll", () => {
     ).rejects.toThrow("boom");
     expect(manager.activeLocks()).toEqual([]);
   });
+
+  it("isolates locks across spaces while serializing within the same space", async () => {
+    const manager = new PageLockManager();
+    const personal = manager.forSpace("personal");
+    const work = manager.forSpace("work");
+
+    const releasePersonal = await personal.lock("wiki/overview.md");
+    // Different space can acquire the same relative path immediately without waiting
+    const releaseWork = await Promise.race([
+      work.lock("wiki/overview.md"),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("cross-space lock blocked")), 50)),
+    ]);
+
+    let sameSpaceSecondAcquired = false;
+    const secondWorkPromise = work.lock("wiki/overview.md").then((release) => {
+      sameSpaceSecondAcquired = true;
+      release();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(sameSpaceSecondAcquired).toBe(false);
+
+    releaseWork();
+    await secondWorkPromise;
+    expect(sameSpaceSecondAcquired).toBe(true);
+
+    releasePersonal();
+    expect(manager.activeLocks()).toEqual([]);
+  });
 });
 
 describe("IngestCache under concurrency", () => {

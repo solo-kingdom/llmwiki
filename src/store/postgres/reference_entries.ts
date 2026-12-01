@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { IndexStore } from "../interfaces.js";
-import type { ReferenceEntryInput, ReferenceEntryView } from "../types.js";
+import { DEFAULT_SPACE_ID, type ReferenceEntryInput, type ReferenceEntryView } from "../types.js";
 import { asNumber, asString, queryRows } from "./sql.js";
 
 /** Structured reference entries (trailing 相关/来源 sections extracted from
@@ -9,6 +9,7 @@ import { asNumber, asString, queryRows } from "./sql.js";
  * carry annotations and free-text rows with no resolvable target. */
 export function referenceEntriesRepo(
   pool: Pool,
+  spaceId = DEFAULT_SPACE_ID,
 ): Pick<IndexStore, "replaceReferenceEntriesInTx" | "mergeReferenceEntriesInTx" | "listReferenceEntries"> {
   return {
     async replaceReferenceEntriesInTx(docID: string, entries: ReferenceEntryInput[]): Promise<void> {
@@ -124,10 +125,20 @@ export function referenceEntriesRepo(
         `SELECT e.kind, e.raw_text, COALESCE(e.target_document_id, ''), e.annotation, e.position,
                 COALESCE(d.title, ''), COALESCE(d.path, ''), COALESCE(d.filename, '')
          FROM document_reference_entries e
-         LEFT JOIN documents d ON e.target_document_id = d.id AND COALESCE(d.deleted_at, '') = ''
+         JOIN documents src ON src.id = e.document_id AND src.space_id = $2
+         LEFT JOIN documents d ON e.target_document_id = d.id
+           AND COALESCE(d.deleted_at, '') = ''
+           AND (
+             d.space_id = $2
+             OR EXISTS (
+               SELECT 1 FROM space_mounts m
+               JOIN spaces ts ON ts.id = m.target_space_id
+               WHERE m.space_id = $2 AND m.target_space_id = d.space_id AND ts.kind = 'shared'
+             )
+           )
          WHERE e.document_id = $1
          ORDER BY e.position, e.raw_text`,
-        [docID],
+        [docID, spaceId],
       );
       return rows.map((row) => ({
         kind: asString(row[0]) === "source" ? "source" : "related",

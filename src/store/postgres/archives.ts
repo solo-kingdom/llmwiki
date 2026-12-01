@@ -2,22 +2,23 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Pool, PoolClient } from "pg";
 import type { ArchiveStore } from "../interfaces.js";
-import type {
-  ArchiveFile,
-  ArchiveFileKind,
-  ArchiveFileOrigin,
-  ArchiveFolder,
-  ArchiveFolderWithCounts,
-  ArchiveLinkedDocument,
-  ArchiveSearchHit,
-  ArchiveSearchMatchType,
-  ArchiveSearchOptions,
-  ArchiveSourceSummary,
-  ArchiveStorageBackend,
-  DeleteArchiveFolderResult,
-  FolderDeleteMode,
-  MatchedLine,
-  MoveArchiveFolderResult,
+import {
+  DEFAULT_SPACE_ID,
+  type ArchiveFile,
+  type ArchiveFileKind,
+  type ArchiveFileOrigin,
+  type ArchiveFolder,
+  type ArchiveFolderWithCounts,
+  type ArchiveLinkedDocument,
+  type ArchiveSearchHit,
+  type ArchiveSearchMatchType,
+  type ArchiveSearchOptions,
+  type ArchiveSourceSummary,
+  type ArchiveStorageBackend,
+  type DeleteArchiveFolderResult,
+  type FolderDeleteMode,
+  type MatchedLine,
+  type MoveArchiveFolderResult,
 } from "../types.js";
 import {
   buildTokenGroupMatchSql,
@@ -150,7 +151,7 @@ function isPgUniqueViolation(error: unknown): boolean {
 
 const ARCHIVE_FILE_COLUMNS = `
   id, folder_path, filename, title, relative_path, media_type, kind, size, sha256,
-  storage_backend, storage_key, origin, source_ref, ingest_job_id, created_at, updated_at`;
+  storage_backend, storage_key, origin, source_ref, ingest_job_id, created_at, updated_at, space_id`;
 
 function scanFolder(row: unknown[]): ArchiveFolder {
   return {
@@ -181,10 +182,15 @@ function scanArchiveFile(row: unknown[]): ArchiveFile {
     ingest_job_id: asString(row[13]),
     created_at: asUtcTimestamp(row[14]),
     updated_at: asUtcTimestamp(row[15]),
+    space_id: asString(row[16]) || DEFAULT_SPACE_ID,
   };
 }
 
-async function ensureArchiveFoldersTx(client: PoolClient, folderPaths: string[]): Promise<void> {
+async function ensureArchiveFoldersTx(
+  client: PoolClient,
+  folderPaths: string[],
+  spaceId = DEFAULT_SPACE_ID,
+): Promise<void> {
   const all = new Set<string>();
   for (const raw of folderPaths) {
     const norm = normalizeArchiveFolderPath(raw);
@@ -195,24 +201,34 @@ async function ensureArchiveFoldersTx(client: PoolClient, folderPaths: string[])
   for (const folder of sorted) {
     const baseName = path.posix.basename(folder);
     await client.query(
-      `INSERT INTO archive_folders (path, display_name)
-       VALUES ($1, $2)
-       ON CONFLICT (path) DO NOTHING`,
-      [folder, baseName],
+      `INSERT INTO archive_folders (space_id, path, display_name)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (space_id, path) DO NOTHING`,
+      [spaceId, folder, baseName],
     );
   }
 }
 
-export function archivesRepo(pool: Pool): ArchiveStore {
+export function archivesRepo(
+  pool: Pool,
+  spaceScope: string | string[] = DEFAULT_SPACE_ID,
+): ArchiveStore {
+  const spaceIds = Array.isArray(spaceScope)
+    ? [...new Set(spaceScope.filter(Boolean))]
+    : [spaceScope || DEFAULT_SPACE_ID];
+  const spaceId = spaceIds[0] ?? DEFAULT_SPACE_ID;
+
   return {
     async listArchiveFolders(): Promise<ArchiveFolderWithCounts[]> {
       const rows = await queryRows(
         pool,
         `SELECT f.path, f.display_name, f.description, f.sort_order, f.created_at, f.updated_at,
-          (SELECT COUNT(*)::int FROM archive_files af WHERE af.folder_path = f.path) AS direct_count,
-          (SELECT COUNT(*)::int FROM archive_files af WHERE af.folder_path = f.path OR af.folder_path LIKE f.path || '/%') AS total_count
+          (SELECT COUNT(*)::int FROM archive_files af WHERE af.space_id = $1 AND af.folder_path = f.path) AS direct_count,
+          (SELECT COUNT(*)::int FROM archive_files af WHERE af.space_id = $1 AND (af.folder_path = f.path OR af.folder_path LIKE f.path || '/%')) AS total_count
          FROM archive_folders f
+         WHERE f.space_id = $1
          ORDER BY f.sort_order ASC, f.path ASC`,
+        [spaceId],
       );
       return rows.map((row) => ({
         ...scanFolder(row),
@@ -227,32 +243,36 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       const row = await queryOne(
         pool,
         `SELECT path, display_name, description, sort_order, created_at, updated_at
-         FROM archive_folders WHERE path = $1`,
-        [norm],
+         FROM archive_folders WHERE space_id = $1 AND path = $2`,
+        [spaceId, norm],
       );
       return row ? scanFolder(row) : null;
     },
 
     async ensureArchiveFolders(folderPaths: string[]): Promise<void> {
       await withTransaction(pool, async (client) => {
-        await ensureArchiveFoldersTx(client, folderPaths);
+        await ensureArchiveFoldersTx(client, folderPaths, spaceId);
       });
     },
 
     async createArchiveFolder(input): Promise<ArchiveFolder> {
       const folderPath = validateArchiveFolderPath(input.path);
       return withTransaction(pool, async (client) => {
-        const existing = await queryOne(client, `SELECT path FROM archive_folders WHERE path = $1`, [folderPath]);
+        const existing = await queryOne(
+          client,
+          `SELECT path FROM archive_folders WHERE space_id = $1 AND path = $2`,
+          [spaceId, folderPath],
+        );
         if (existing) throw new ArchiveConflictError(`folder already exists: ${folderPath}`);
         const parent = parentFolderOf(folderPath);
-        if (parent) await ensureArchiveFoldersTx(client, [parent]);
+        if (parent) await ensureArchiveFoldersTx(client, [parent], spaceId);
         const displayName = (input.display_name ?? "").trim() || path.posix.basename(folderPath);
         const row = await queryOne(
           client,
-          `INSERT INTO archive_folders (path, display_name, description, sort_order, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, ${NOW_TEXT}, ${NOW_TEXT})
+          `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, ${NOW_TEXT}, ${NOW_TEXT})
            RETURNING path, display_name, description, sort_order, created_at, updated_at`,
-          [folderPath, displayName, (input.description ?? "").trim(), input.sort_order ?? 0],
+          [spaceId, folderPath, displayName, (input.description ?? "").trim(), input.sort_order ?? 0],
         );
         if (!row) throw new Error("create archive folder failed");
         return scanFolder(row);
@@ -269,10 +289,10 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       const row = await queryOne(
         pool,
         `UPDATE archive_folders
-         SET display_name = $2, description = $3, sort_order = $4, updated_at = ${NOW_TEXT}
-         WHERE path = $1
+         SET display_name = $3, description = $4, sort_order = $5, updated_at = ${NOW_TEXT}
+         WHERE space_id = $1 AND path = $2
          RETURNING path, display_name, description, sort_order, created_at, updated_at`,
-        [norm, displayName, description, sortOrder],
+        [spaceId, norm, displayName, description, sortOrder],
       );
       return row ? scanFolder(row) : null;
     },
@@ -293,33 +313,37 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       }
 
       return withTransaction(pool, async (client) => {
-        const src = await queryOne(client, `SELECT path FROM archive_folders WHERE path = $1 FOR UPDATE`, [fromPath]);
+        const src = await queryOne(
+          client,
+          `SELECT path FROM archive_folders WHERE space_id = $1 AND path = $2 FOR UPDATE`,
+          [spaceId, fromPath],
+        );
         if (!src) throw new ArchiveNotFoundError(`folder not found: ${fromPath}`);
 
         if (onConflict === "fail") {
           const conflict = await queryOne(
             client,
-            `SELECT path FROM archive_folders WHERE path = $1 OR path LIKE $2 LIMIT 1`,
-            [toPath, `${toPath}/%`],
+            `SELECT path FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3) LIMIT 1`,
+            [spaceId, toPath, `${toPath}/%`],
           );
           if (conflict) throw new ArchiveConflictError(`target folder already exists: ${toPath}`);
         }
 
         const parent = parentFolderOf(toPath);
-        if (parent) await ensureArchiveFoldersTx(client, [parent]);
+        if (parent) await ensureArchiveFoldersTx(client, [parent], spaceId);
 
         const subFolders = await queryRows<[string, string, string, number, string]>(
           client,
           `SELECT path, display_name, description, sort_order, created_at
-           FROM archive_folders WHERE path = $1 OR path LIKE $2 ORDER BY length(path) ASC`,
-          [fromPath, `${fromPath}/%`],
+           FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3) ORDER BY length(path) ASC`,
+          [spaceId, fromPath, `${fromPath}/%`],
         );
 
         const files = await queryRows<[string, string, string]>(
           client,
           `SELECT id, folder_path, filename FROM archive_files
-           WHERE folder_path = $1 OR folder_path LIKE $2 FOR UPDATE`,
-          [fromPath, `${fromPath}/%`],
+           WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) FOR UPDATE`,
+          [spaceId, fromPath, `${fromPath}/%`],
         );
 
         if (onConflict === "merge" && files.length > 0) {
@@ -329,8 +353,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
           });
           const conflictRows = await queryRows<[string]>(
             client,
-            `SELECT relative_path FROM archive_files WHERE relative_path = ANY($1::text[])`,
-            [nextRels],
+            `SELECT relative_path FROM archive_files WHERE space_id = $1 AND relative_path = ANY($2::text[])`,
+            [spaceId, nextRels],
           );
           if (conflictRows.length > 0) {
             const conflicts = conflictRows.map((r) => asString(r[0]));
@@ -345,10 +369,10 @@ export function archivesRepo(pool: Pool): ArchiveStore {
           const suffix = oldFolder.slice(fromPath.length);
           const nextFolder = `${toPath}${suffix}`;
           await client.query(
-            `INSERT INTO archive_folders (path, display_name, description, sort_order, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, ${NOW_TEXT})
-             ON CONFLICT (path) DO NOTHING`,
-            [nextFolder, displayName, description, sortOrder, createdAt],
+            `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, ${NOW_TEXT})
+             ON CONFLICT (space_id, path) DO NOTHING`,
+            [spaceId, nextFolder, displayName, description, sortOrder, createdAt],
           );
         }
 
@@ -360,8 +384,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
             await client.query(
               `UPDATE archive_files
                SET folder_path = $2, relative_path = $3, updated_at = ${NOW_TEXT}
-               WHERE id = $1`,
-              [fileId, nextFolder, nextRel],
+               WHERE id = $1 AND space_id = $4`,
+              [fileId, nextFolder, nextRel, spaceId],
             );
           } catch (error) {
             if (isPgUniqueViolation(error)) {
@@ -372,8 +396,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         }
 
         await client.query(
-          `DELETE FROM archive_folders WHERE path = $1 OR path LIKE $2`,
-          [fromPath, `${fromPath}/%`],
+          `DELETE FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
+          [spaceId, fromPath, `${fromPath}/%`],
         );
 
         return {
@@ -396,28 +420,33 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         targetFolderRaw !== undefined ? normalizeArchiveFolderPath(targetFolderRaw) : fallbackParent;
 
       return withTransaction(pool, async (client) => {
-        const exists = await queryOne(client, `SELECT path FROM archive_folders WHERE path = $1 FOR UPDATE`, [
-          folderPath,
-        ]);
+        const exists = await queryOne(
+          client,
+          `SELECT path FROM archive_folders WHERE space_id = $1 AND path = $2 FOR UPDATE`,
+          [spaceId, folderPath],
+        );
         if (!exists) throw new ArchiveNotFoundError(`folder not found: ${folderPath}`);
 
         const subFolders = await queryRows<[string]>(
           client,
-          `SELECT path FROM archive_folders WHERE path = $1 OR path LIKE $2`,
-          [folderPath, `${folderPath}/%`],
+          `SELECT path FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
+          [spaceId, folderPath, `${folderPath}/%`],
         );
         const files = await queryRows<[string, string, string, string, string]>(
           client,
           `SELECT id, folder_path, filename, storage_backend, storage_key FROM archive_files
-           WHERE folder_path = $1 OR folder_path LIKE $2 FOR UPDATE`,
-          [folderPath, `${folderPath}/%`],
+           WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) FOR UPDATE`,
+          [spaceId, folderPath, `${folderPath}/%`],
         );
 
         if (mode === "empty") {
           if (subFolders.length > 1 || files.length > 0) {
             throw new ArchiveConflictError("folder is not empty");
           }
-          await client.query(`DELETE FROM archive_folders WHERE path = $1`, [folderPath]);
+          await client.query(`DELETE FROM archive_folders WHERE space_id = $1 AND path = $2`, [
+            spaceId,
+            folderPath,
+          ]);
           return {
             path: folderPath,
             mode,
@@ -432,7 +461,7 @@ export function archivesRepo(pool: Pool): ArchiveStore {
           if (targetFolder === folderPath || targetFolder.startsWith(`${folderPath}/`)) {
             throw new ArchiveValidationError("target_folder cannot be inside the deleted folder");
           }
-          if (targetFolder) await ensureArchiveFoldersTx(client, [targetFolder]);
+          if (targetFolder) await ensureArchiveFoldersTx(client, [targetFolder], spaceId);
 
           // Pre-check all target file paths before mutating
           const nextMoves: Array<{ fileId: string; nextFolder: string; nextRel: string }> = [];
@@ -445,8 +474,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
           if (nextMoves.length > 0) {
             const conflictRows = await queryRows<[string]>(
               client,
-              `SELECT relative_path FROM archive_files WHERE relative_path = ANY($1::text[])`,
-              [nextMoves.map((m) => m.nextRel)],
+              `SELECT relative_path FROM archive_files WHERE space_id = $1 AND relative_path = ANY($2::text[])`,
+              [spaceId, nextMoves.map((m) => m.nextRel)],
             );
             if (conflictRows.length > 0) {
               const conflicts = conflictRows.map((r) => asString(r[0]));
@@ -467,14 +496,15 @@ export function archivesRepo(pool: Pool): ArchiveStore {
             const nextChild = targetFolder ? `${targetFolder}/${subTail}` : subTail;
             const metaRow = await queryOne<[string, string, number, string]>(
               client,
-              `SELECT display_name, description, sort_order, created_at FROM archive_folders WHERE path = $1`,
-              [oldChild],
+              `SELECT display_name, description, sort_order, created_at FROM archive_folders WHERE space_id = $1 AND path = $2`,
+              [spaceId, oldChild],
             );
             await client.query(
-              `INSERT INTO archive_folders (path, display_name, description, sort_order, created_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, ${NOW_TEXT})
-               ON CONFLICT (path) DO NOTHING`,
+              `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, ${NOW_TEXT})
+               ON CONFLICT (space_id, path) DO NOTHING`,
               [
+                spaceId,
                 nextChild,
                 asString(metaRow?.[0]) || path.posix.basename(nextChild),
                 asString(metaRow?.[1]),
@@ -488,14 +518,14 @@ export function archivesRepo(pool: Pool): ArchiveStore {
             await client.query(
               `UPDATE archive_files
                SET folder_path = $2, relative_path = $3, updated_at = ${NOW_TEXT}
-               WHERE id = $1`,
-              [m.fileId, m.nextFolder, m.nextRel],
+               WHERE id = $1 AND space_id = $4`,
+              [m.fileId, m.nextFolder, m.nextRel, spaceId],
             );
           }
           const deletedFolders = await exec(
             client,
-            `DELETE FROM archive_folders WHERE path = $1 OR path LIKE $2`,
-            [folderPath, `${folderPath}/%`],
+            `DELETE FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
+            [spaceId, folderPath, `${folderPath}/%`],
           );
           return {
             path: folderPath,
@@ -516,13 +546,13 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         }
         const deletedFiles = await exec(
           client,
-          `DELETE FROM archive_files WHERE folder_path = $1 OR folder_path LIKE $2`,
-          [folderPath, `${folderPath}/%`],
+          `DELETE FROM archive_files WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3)`,
+          [spaceId, folderPath, `${folderPath}/%`],
         );
         const deletedFolders = await exec(
           client,
-          `DELETE FROM archive_folders WHERE path = $1 OR path LIKE $2`,
-          [folderPath, `${folderPath}/%`],
+          `DELETE FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
+          [spaceId, folderPath, `${folderPath}/%`],
         );
         return {
           path: folderPath,
@@ -536,8 +566,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
     },
 
     async listArchiveFiles(filter = {}): Promise<ArchiveFile[]> {
-      const clauses: string[] = [];
-      const params: unknown[] = [];
+      const clauses: string[] = [`space_id = $1`];
+      const params: unknown[] = [spaceId];
       if (filter.folder_path !== undefined && filter.folder_path !== "") {
         const norm = normalizeArchiveFolderPath(filter.folder_path);
         params.push(norm, `${norm}/%`);
@@ -551,7 +581,7 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         params.push(`%${filter.q.trim()}%`);
         clauses.push(`(filename ILIKE $${params.length} OR title ILIKE $${params.length} OR relative_path ILIKE $${params.length})`);
       }
-      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const where = `WHERE ${clauses.join(" AND ")}`;
       const rows = await queryRows(
         pool,
         `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files ${where} ORDER BY folder_path ASC, filename ASC`,
@@ -563,8 +593,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
     async getArchiveFile(id: string): Promise<ArchiveFile | null> {
       const row = await queryOne(
         pool,
-        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE id = $1`,
-        [id],
+        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
       );
       return row ? scanArchiveFile(row) : null;
     },
@@ -574,8 +604,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       if (!cleaned) return null;
       const row = await queryOne(
         pool,
-        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE relative_path = $1`,
-        [cleaned],
+        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE space_id = $1 AND relative_path = $2`,
+        [spaceId, cleaned],
       );
       return row ? scanArchiveFile(row) : null;
     },
@@ -588,18 +618,18 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         const row = await queryOne(
           pool,
           `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
-           WHERE sha256 = $1 AND folder_path = $2
+           WHERE space_id = $1 AND sha256 = $2 AND folder_path = $3
            ORDER BY created_at ASC LIMIT 1`,
-          [clean, norm],
+          [spaceId, clean, norm],
         );
         if (row) return scanArchiveFile(row);
       }
       const row = await queryOne(
         pool,
         `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
-         WHERE sha256 = $1
+         WHERE space_id = $1 AND sha256 = $2
          ORDER BY created_at ASC LIMIT 1`,
-        [clean],
+        [spaceId, clean],
       );
       return row ? scanArchiveFile(row) : null;
     },
@@ -607,8 +637,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
     async getArchiveFileInlineBytes(id: string): Promise<Uint8Array | null> {
       const row = await queryOne<[Buffer | null]>(
         pool,
-        `SELECT inline_bytes FROM archive_files WHERE id = $1`,
-        [id],
+        `SELECT inline_bytes FROM archive_files WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
       );
       if (!row || !row[0]) return null;
       return new Uint8Array(row[0]);
@@ -623,20 +653,22 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       const filename = validateArchiveFilename(file.filename);
       const relPath = buildArchiveRelativePath(folderPath, filename);
       const id = file.id || randomUUID();
+      const targetSpace = file.space_id || spaceId;
 
       return withTransaction(pool, async (client) => {
-        if (folderPath) await ensureArchiveFoldersTx(client, [folderPath]);
+        if (folderPath) await ensureArchiveFoldersTx(client, [folderPath], targetSpace);
         try {
           const row = await queryOne(
             client,
             `INSERT INTO archive_files (
-              id, folder_path, filename, title, relative_path, media_type, kind, size, sha256,
+              id, space_id, folder_path, filename, title, relative_path, media_type, kind, size, sha256,
               storage_backend, storage_key, inline_bytes, searchable_text, origin, source_ref, ingest_job_id,
               created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,${NOW_TEXT},${NOW_TEXT})
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,${NOW_TEXT},${NOW_TEXT})
             RETURNING ${ARCHIVE_FILE_COLUMNS}`,
             [
               id,
+              targetSpace,
               folderPath,
               filename,
               file.title ?? "",
@@ -671,17 +703,21 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       const relPath = buildArchiveRelativePath(folderPath, filename);
 
       return withTransaction(pool, async (client) => {
-        const existing = await queryOne(client, `SELECT id FROM archive_files WHERE id = $1 FOR UPDATE`, [id]);
+        const existing = await queryOne(
+          client,
+          `SELECT id FROM archive_files WHERE id = $1 AND space_id = $2 FOR UPDATE`,
+          [id, spaceId],
+        );
         if (!existing) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
-        if (folderPath) await ensureArchiveFoldersTx(client, [folderPath]);
+        if (folderPath) await ensureArchiveFoldersTx(client, [folderPath], spaceId);
         try {
           const row = await queryOne(
             client,
             `UPDATE archive_files
              SET folder_path = $2, filename = $3, relative_path = $4, updated_at = ${NOW_TEXT}
-             WHERE id = $1
+             WHERE id = $1 AND space_id = $5
              RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-            [id, folderPath, filename, relPath],
+            [id, folderPath, filename, relPath, spaceId],
           );
           if (!row) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
           return scanArchiveFile(row);
@@ -698,16 +734,16 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       if (!id || !jobId) return;
       await exec(
         pool,
-        `UPDATE archive_files SET ingest_job_id = $2, updated_at = ${NOW_TEXT} WHERE id = $1`,
-        [id, jobId],
+        `UPDATE archive_files SET ingest_job_id = $2, updated_at = ${NOW_TEXT} WHERE id = $1 AND space_id = $3`,
+        [id, jobId, spaceId],
       );
     },
 
     async updateArchiveFileTitle(id: string, title: string): Promise<ArchiveFile | null> {
       const row = await queryOne(
         pool,
-        `UPDATE archive_files SET title = $2, updated_at = ${NOW_TEXT} WHERE id = $1 RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-        [id, title.trim()],
+        `UPDATE archive_files SET title = $2, updated_at = ${NOW_TEXT} WHERE id = $1 AND space_id = $3 RETURNING ${ARCHIVE_FILE_COLUMNS}`,
+        [id, title.trim(), spaceId],
       );
       return row ? scanArchiveFile(row) : null;
     },
@@ -725,9 +761,9 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         pool,
         `UPDATE archive_files
          SET title = $2, source_ref = $3, updated_at = ${NOW_TEXT}
-         WHERE id = $1
+         WHERE id = $1 AND space_id = $4
          RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-        [id, nextTitle, nextSourceRef],
+        [id, nextTitle, nextSourceRef, spaceId],
       );
       return row ? scanArchiveFile(row) : null;
     },
@@ -741,8 +777,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       return withTransaction(pool, async (client) => {
         const keeperRow = await queryOne(
           client,
-          `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE id = $1 FOR UPDATE`,
-          [keepId],
+          `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE id = $1 AND space_id = $2 FOR UPDATE`,
+          [keepId, spaceId],
         );
         if (!keeperRow) throw new ArchiveNotFoundError(`archive file not found: ${keepId}`);
         let keeper = scanArchiveFile(keeperRow);
@@ -750,31 +786,41 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         for (const dropId of cleanDrops) {
           await client.query(
             `INSERT INTO document_archive_sources (document_id, archive_file_id, change_set_id, relation, created_at)
-             SELECT document_id, $2, change_set_id, relation, created_at
-             FROM document_archive_sources
-             WHERE archive_file_id = $1
+             SELECT das.document_id, $2, das.change_set_id, das.relation, das.created_at
+             FROM document_archive_sources das
+             JOIN archive_files af ON af.id = das.archive_file_id AND af.space_id = $3
+             WHERE das.archive_file_id = $1
              ON CONFLICT (document_id, archive_file_id) DO NOTHING`,
-            [dropId, keepId],
+            [dropId, keepId, spaceId],
           );
-          await client.query(`UPDATE change_sets SET archive_file_id = $2 WHERE archive_file_id = $1`, [dropId, keepId]);
-          await client.query(`UPDATE ingest_jobs SET archive_file_id = $2 WHERE archive_file_id = $1`, [dropId, keepId]);
-          await client.query(`UPDATE ingest_reviews SET archive_file_id = $2 WHERE archive_file_id = $1`, [dropId, keepId]);
-          await client.query(`DELETE FROM archive_files WHERE id = $1`, [dropId]);
+          await client.query(
+            `UPDATE change_sets SET archive_file_id = $2 WHERE archive_file_id = $1 AND space_id = $3`,
+            [dropId, keepId, spaceId],
+          );
+          await client.query(
+            `UPDATE ingest_jobs SET archive_file_id = $2 WHERE archive_file_id = $1 AND space_id = $3`,
+            [dropId, keepId, spaceId],
+          );
+          await client.query(
+            `UPDATE ingest_reviews SET archive_file_id = $2 WHERE archive_file_id = $1 AND space_id = $3`,
+            [dropId, keepId, spaceId],
+          );
+          await client.query(`DELETE FROM archive_files WHERE id = $1 AND space_id = $2`, [dropId, spaceId]);
         }
 
         const nextFolder = patch?.folderPath !== undefined ? normalizeArchiveFolderPath(patch.folderPath) : keeper.folder_path;
         const nextFilename = patch?.filename !== undefined ? validateArchiveFilename(patch.filename) : keeper.filename;
         const nextTitle = patch?.title !== undefined ? patch.title.trim() : (keeper.title ?? "");
         const nextRel = buildArchiveRelativePath(nextFolder, nextFilename);
-        if (nextFolder) await ensureArchiveFoldersTx(client, [nextFolder]);
+        if (nextFolder) await ensureArchiveFoldersTx(client, [nextFolder], spaceId);
 
         const updatedRow = await queryOne(
           client,
           `UPDATE archive_files
            SET folder_path = $2, filename = $3, relative_path = $4, title = $5, updated_at = ${NOW_TEXT}
-           WHERE id = $1
+           WHERE id = $1 AND space_id = $6
            RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-          [keepId, nextFolder, nextFilename, nextRel, nextTitle],
+          [keepId, nextFolder, nextFilename, nextRel, nextTitle, spaceId],
         );
         if (updatedRow) keeper = scanArchiveFile(updatedRow);
         return keeper;
@@ -796,7 +842,7 @@ export function archivesRepo(pool: Pool): ArchiveStore {
              kind = COALESCE($8, kind),
              searchable_text = COALESCE($9, searchable_text),
              updated_at = ${NOW_TEXT}
-         WHERE id = $1
+         WHERE id = $1 AND space_id = $10
          RETURNING ${ARCHIVE_FILE_COLUMNS}`,
         [
           id,
@@ -808,6 +854,7 @@ export function archivesRepo(pool: Pool): ArchiveStore {
           patch.media_type ?? null,
           patch.kind ?? null,
           patch.searchable_text ?? null,
+          spaceId,
         ],
       );
       if (!row) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
@@ -819,10 +866,10 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       const rows = await queryRows(
         pool,
         `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
-         WHERE searchable_text IS NULL
+         WHERE space_id = $1 AND searchable_text IS NULL
          ORDER BY updated_at DESC
-         LIMIT $1`,
-        [safeLimit],
+         LIMIT $2`,
+        [spaceId, safeLimit],
       );
       return rows.map(scanArchiveFile);
     },
@@ -830,8 +877,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
     async updateArchiveFileSearchableText(id: string, searchableText: string): Promise<void> {
       await exec(
         pool,
-        `UPDATE archive_files SET searchable_text = $2 WHERE id = $1`,
-        [id, searchableText],
+        `UPDATE archive_files SET searchable_text = $2 WHERE id = $1 AND space_id = $3`,
+        [id, searchableText, spaceId],
       );
     },
 
@@ -840,7 +887,7 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       options: ArchiveSearchOptions = {},
     ): Promise<ArchiveSearchHit[]> {
       const trimmed = query.trim();
-      if (!trimmed) return [];
+      if (!trimmed || spaceIds.length === 0) return [];
       const safeLimit = Math.max(1, Math.min(100, options.limit ?? 20));
       const matchMode = options.match ?? "fuzzy";
       const caseSensitive = Boolean(options.case_sensitive);
@@ -849,8 +896,8 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       }
 
       const likePattern = `%${escapeLikePattern(trimmed)}%`;
-      const clauses: string[] = [];
-      const baseArgs: unknown[] = [trimmed, likePattern];
+      const baseArgs: unknown[] = [trimmed, likePattern, spaceIds];
+      const clauses: string[] = [`space_id = ANY($3::text[])`];
       if (options.kind && options.kind.trim() && options.kind.trim().toLowerCase() !== "all") {
         baseArgs.push(options.kind.trim().toLowerCase());
         clauses.push(`kind = $${baseArgs.length}`);
@@ -1010,9 +1057,9 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       const lowerQ = trimmed.toLowerCase();
       return rows.map((row) => {
         const file = scanArchiveFile(row);
-        const searchableText = asString(row[16]);
-        const score = Number(row[17] ?? 0);
-        const tier = asNumber(row[18]);
+        const searchableText = asString(row[17]);
+        const score = Number(row[18] ?? 0);
+        const tier = asNumber(row[19]);
         const nameHit = file.filename.toLowerCase().includes(lowerQ);
         const titleHit = (file.title ?? "").toLowerCase().includes(lowerQ);
         const pathHit = file.relative_path.toLowerCase().includes(lowerQ);
@@ -1032,6 +1079,7 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         }
         return {
           file,
+          space_id: file.space_id,
           match_type: matchType,
           snippet,
           score,
@@ -1043,7 +1091,7 @@ export function archivesRepo(pool: Pool): ArchiveStore {
     async deleteArchiveFile(id: string): Promise<ArchiveFile | null> {
       const existing = await this.getArchiveFile(id);
       if (!existing) return null;
-      await exec(pool, `DELETE FROM archive_files WHERE id = $1`, [id]);
+      await exec(pool, `DELETE FROM archive_files WHERE id = $1 AND space_id = $2`, [id, spaceId]);
       return existing;
     },
 
@@ -1053,6 +1101,16 @@ export function archivesRepo(pool: Pool): ArchiveStore {
       changeSetId = "",
       relation = "ingest_source",
     ): Promise<void> {
+      const [docRow, fileRow] = await Promise.all([
+        queryOne<[string]>(pool, `SELECT space_id FROM documents WHERE id = $1`, [documentId]),
+        queryOne<[string]>(pool, `SELECT space_id FROM archive_files WHERE id = $1`, [archiveFileId]),
+      ]);
+      if (!docRow || asString(docRow[0]) !== spaceId) {
+        throw new ArchiveValidationError(`document not found in space ${spaceId}: ${documentId}`);
+      }
+      if (!fileRow || asString(fileRow[0]) !== spaceId) {
+        throw new ArchiveValidationError(`archive file not found in space ${spaceId}: ${archiveFileId}`);
+      }
       await pool.query(
         `INSERT INTO document_archive_sources (document_id, archive_file_id, change_set_id, relation, created_at)
          VALUES ($1, $2, $3, $4, ${NOW_TEXT})
@@ -1065,8 +1123,11 @@ export function archivesRepo(pool: Pool): ArchiveStore {
     async unlinkDocumentArchiveSource(documentId: string, archiveFileId: string): Promise<boolean> {
       const affected = await exec(
         pool,
-        `DELETE FROM document_archive_sources WHERE document_id = $1 AND archive_file_id = $2`,
-        [documentId, archiveFileId],
+        `DELETE FROM document_archive_sources das
+         USING documents d
+         WHERE das.document_id = d.id
+           AND das.document_id = $1 AND das.archive_file_id = $2 AND d.space_id = $3`,
+        [documentId, archiveFileId, spaceId],
       );
       return affected > 0;
     },
@@ -1077,10 +1138,11 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         `SELECT af.id, af.filename, af.folder_path, af.relative_path, af.kind, af.media_type,
                 af.size, af.origin, das.relation, das.created_at
          FROM document_archive_sources das
-         JOIN archive_files af ON af.id = das.archive_file_id
+         JOIN documents d ON d.id = das.document_id AND d.space_id = $2
+         JOIN archive_files af ON af.id = das.archive_file_id AND af.space_id = $2
          WHERE das.document_id = $1
          ORDER BY das.created_at DESC, af.filename ASC`,
-        [documentId],
+        [documentId, spaceId],
       );
       return rows.map((row) => ({
         id: asString(row[0]),
@@ -1102,11 +1164,12 @@ export function archivesRepo(pool: Pool): ArchiveStore {
         `SELECT d.id, COALESCE(d.title, d.filename), d.relative_path, COALESCE(d.page_type, ''),
                 das.relation, das.created_at
          FROM document_archive_sources das
-         JOIN documents d ON d.id = das.document_id
+         JOIN archive_files af ON af.id = das.archive_file_id AND af.space_id = $2
+         JOIN documents d ON d.id = das.document_id AND d.space_id = $2
          WHERE das.archive_file_id = $1
            AND COALESCE(d.deleted_at, '') = ''
          ORDER BY das.created_at DESC, d.relative_path ASC`,
-        [archiveFileId],
+        [archiveFileId, spaceId],
       );
       return rows.map((row) => ({
         document_id: asString(row[0]),

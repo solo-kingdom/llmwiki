@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { wikiPageTypeFromPaths, WIKI_HIDDEN_SUBDIRS } from "../../engine/wiki_org.js";
 import type { IndexStore } from "../interfaces.js";
-import type { Chunk, MatchedLine, SearchChunk, SearchOptions, SearchSortMode } from "../types.js";
+import { DEFAULT_SPACE_ID, type Chunk, type MatchedLine, type SearchChunk, type SearchOptions, type SearchSortMode } from "../types.js";
 import { parseStringArrayJson, todayIsoDate } from "./doc_meta.js";
 import { asNumber, asString, asUtcTimestamp, exec, queryRows } from "./sql.js";
 
@@ -245,7 +245,8 @@ const SEARCH_DOC_META_COLS = `
   COALESCE(d.page_type, ''), COALESCE(d.confidence, ''), COALESCE(d.page_status, ''),
   COALESCE(d.experience_kind, ''), COALESCE(d.last_verified, ''), COALESCE(d.review_after, ''),
   COALESCE(d.archived_at, ''), COALESCE(d.symptoms, '[]'),
-  COALESCE(d.relative_path, ''), COALESCE(d.tags, '[]'), COALESCE(d.updated_at, '')`;
+  COALESCE(d.relative_path, ''), COALESCE(d.tags, '[]'), COALESCE(d.updated_at, ''),
+  COALESCE(d.space_id, 'default')`;
 
 function scanSearchChunk(row: unknown[]): SearchChunk {
   const pathVal = asString(row[7]);
@@ -276,6 +277,7 @@ function scanSearchChunk(row: unknown[]): SearchChunk {
     symptoms: parseStringArrayJson(asString(row[17])),
     tags: parseStringArrayJson(asString(row[19])),
     updated_at: asUtcTimestamp(row[20]),
+    space_id: asString(row[21]) || DEFAULT_SPACE_ID,
   };
 }
 
@@ -323,10 +325,22 @@ function filterBySearchOptions(results: SearchChunk[], options: SearchOptions): 
 
 export function chunksRepo(
   pool: Pool,
+  spaceScope: string | string[] = DEFAULT_SPACE_ID,
 ): Omit<
   IndexStore,
   "listWikiGraphEdges" | "buildKnowledgeGraph" | "replaceReferenceEntriesInTx" | "mergeReferenceEntriesInTx" | "listReferenceEntries"
 > {
+  const spaceIds = Array.isArray(spaceScope)
+    ? [...new Set(spaceScope.filter(Boolean))]
+    : [spaceScope || DEFAULT_SPACE_ID];
+  const primarySpaceId = spaceIds[0] ?? DEFAULT_SPACE_ID;
+
+  function spaceFilterClause(args: unknown[]): string {
+    if (spaceIds.length === 0) return "AND 1=0 ";
+    args.push(spaceIds);
+    return `AND d.space_id = ANY($${args.length}::text[]) `;
+  }
+
   async function searchFTS(query: string, limit: number, pathFilter: string, options: SearchOptions) {
     const tokens = tokenizeSearchQuery(query);
     const requireAll = options.match === "all_terms";
@@ -339,6 +353,7 @@ export function chunksRepo(
         : `(to_tsvector('simple', dc.content) @@ websearch_to_tsquery('simple', $1)
              OR dc.content ILIKE '%' || $1 || '%'
              ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
+    const spaceSql = spaceFilterClause(args);
     const filterSql = buildSearchFilterClause(pathFilter, options, args);
     const orderSql = searchSortOrderClause(options.sort, "chunk_index ASC");
 
@@ -353,12 +368,13 @@ export function chunksRepo(
         COALESCE(d.last_verified, '') AS last_verified, COALESCE(d.review_after, '') AS review_after,
         COALESCE(d.archived_at, '') AS archived_at, COALESCE(d.symptoms, '[]') AS symptoms,
         COALESCE(d.relative_path, '') AS relative_path, COALESCE(d.tags, '[]') AS tags,
-        COALESCE(d.updated_at, '') AS updated_at`;
+        COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id`;
 
     const whereBody = `
       FROM document_chunks dc
       JOIN documents d ON dc.document_id = d.id
       WHERE d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+        ${spaceSql}
         AND ${matchExpr} ${filterSql}`;
 
     const sql =
@@ -377,7 +393,7 @@ export function chunksRepo(
              filename, title, path, file_type, score,
              page_type, confidence, page_status, experience_kind,
              last_verified, review_after, archived_at, symptoms,
-             relative_path, tags, updated_at
+             relative_path, tags, updated_at, space_id
            FROM ranked
            WHERE rn = 1
            ORDER BY ${orderSql}
@@ -404,6 +420,7 @@ export function chunksRepo(
       FROM document_chunks dc
       JOIN documents d ON dc.document_id = d.id
       WHERE ${matchExpr} AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' `;
+    sql += spaceFilterClause(args);
     sql += buildSearchFilterClause(pathFilter, options, args);
     sql += `ORDER BY ${options.sort === "updated_desc" ? "d.updated_at DESC, score DESC" : options.sort === "updated_asc" ? "d.updated_at ASC, score DESC" : "score DESC"} LIMIT $2`;
     const rows = await queryRows(pool, sql, args);
@@ -442,6 +459,7 @@ export function chunksRepo(
       FROM documents d
       WHERE d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
         AND ${matchExpr} `;
+    sql += spaceFilterClause(args);
     sql += buildSearchFilterClause(pathFilter, options, args);
     sql += `ORDER BY ${options.sort === "updated_desc" ? "d.updated_at DESC, score DESC" : options.sort === "updated_asc" ? "d.updated_at ASC, score DESC" : "score DESC, d.updated_at DESC"} LIMIT $2`;
     const rows = await queryRows(pool, sql, args);
@@ -476,6 +494,7 @@ export function chunksRepo(
       FROM documents d
       WHERE d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
         AND ${matchSql} `;
+    sql += spaceFilterClause(args);
     sql += buildSearchFilterClause(pathFilter, options, args);
     sql += `ORDER BY ${options.sort === "updated_desc" ? "d.updated_at DESC, score DESC" : options.sort === "updated_asc" ? "d.updated_at ASC, score DESC" : "score DESC, d.updated_at DESC"} LIMIT $2`;
     const rows = await queryRows(pool, sql, args);
@@ -601,9 +620,10 @@ export function chunksRepo(
         `SELECT d.path, d.filename, d.title, dr.reference_type
          FROM document_references dr
          JOIN documents d ON dr.source_document_id = d.id
-         WHERE dr.target_document_id = $1 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+         WHERE dr.target_document_id = $1 AND d.space_id = $2
+           AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
          ORDER BY d.path, d.filename`,
-        [docID],
+        [docID, primarySpaceId],
       );
       return rows.map((row) => ({
         path: asString(row[0]),
@@ -619,10 +639,19 @@ export function chunksRepo(
         pool,
         `SELECT d.filename, d.title, d.path, dr.reference_type, dr.page
          FROM document_references dr
+         JOIN documents src ON dr.source_document_id = src.id AND src.space_id = $2
          JOIN documents d ON dr.target_document_id = d.id
          WHERE dr.source_document_id = $1 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+           AND (
+             d.space_id = $2
+             OR EXISTS (
+               SELECT 1 FROM space_mounts m
+               JOIN spaces ts ON ts.id = m.target_space_id
+               WHERE m.space_id = $2 AND m.target_space_id = d.space_id AND ts.kind = 'shared'
+             )
+           )
          ORDER BY dr.reference_type, d.path, d.filename`,
-        [docID],
+        [docID, primarySpaceId],
       );
       return rows.map((row) => ({
         filename: asString(row[0]),
@@ -638,12 +667,13 @@ export function chunksRepo(
         pool,
         `SELECT d.filename, d.title, d.path, d.file_type
          FROM documents d
-         WHERE d.source_kind != 'wiki' AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+         WHERE d.space_id = $1 AND d.source_kind != 'wiki' AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
            AND NOT EXISTS (
              SELECT 1 FROM document_references dr
              WHERE dr.target_document_id = d.id AND dr.reference_type = 'cites'
            )
          ORDER BY d.filename`,
+        [primarySpaceId],
       );
       return rows.map((row) => ({
         filename: asString(row[0]),
@@ -658,8 +688,9 @@ export function chunksRepo(
         pool,
         `SELECT d.filename, d.title, d.path, d.stale_since
          FROM documents d
-         WHERE d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = '' AND d.stale_since IS NOT NULL
+         WHERE d.space_id = $1 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = '' AND d.stale_since IS NOT NULL
          ORDER BY d.stale_since DESC`,
+        [primarySpaceId],
       );
       return rows.map((row) => ({
         filename: asString(row[0]),
@@ -711,6 +742,7 @@ export function chunksRepo(
       if (vector.length === 0 || limit <= 0) return [];
       const options = normalizeSearchOptions(rawOptions);
       const args: unknown[] = [formatVector(vector), model, limit];
+      const spaceSql = spaceFilterClause(args);
       const filterSql = buildSearchFilterClause(pathFilter, options, args);
       const orderSql = searchSortOrderClause(options.sort, "chunk_index ASC");
 
@@ -724,13 +756,13 @@ export function chunksRepo(
           COALESCE(d.last_verified, '') AS last_verified, COALESCE(d.review_after, '') AS review_after,
           COALESCE(d.archived_at, '') AS archived_at, COALESCE(d.symptoms, '[]') AS symptoms,
           COALESCE(d.relative_path, '') AS relative_path, COALESCE(d.tags, '[]') AS tags,
-          COALESCE(d.updated_at, '') AS updated_at`;
+          COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id`;
 
       const whereBody = `
         FROM chunk_embeddings ce
         JOIN document_chunks dc ON dc.id = ce.chunk_id
         JOIN documents d ON dc.document_id = d.id
-        WHERE ce.model = $2 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' ${filterSql}`;
+        WHERE ce.model = $2 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' ${spaceSql}${filterSql}`;
 
       const sql =
         options.group_by === "chunk"
@@ -747,7 +779,7 @@ export function chunksRepo(
                filename, title, path, file_type, score,
                page_type, confidence, page_status, experience_kind,
                last_verified, review_after, archived_at, symptoms,
-               relative_path, tags, updated_at
+               relative_path, tags, updated_at, space_id
              FROM ranked
              WHERE rn = 1
              ORDER BY ${orderSql}
@@ -766,10 +798,10 @@ export function chunksRepo(
          FROM document_chunks dc
          JOIN documents d ON dc.document_id = d.id
          LEFT JOIN chunk_embeddings ce ON ce.chunk_id = dc.id AND ce.model = $1
-         WHERE ce.chunk_id IS NULL AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+         WHERE d.space_id = $3 AND ce.chunk_id IS NULL AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
          ORDER BY dc.document_id, dc.chunk_index
          LIMIT $2`,
-        [model, limit],
+        [model, limit, primarySpaceId],
       );
       return rows.map((row) => ({
         id: asString(row[0]),

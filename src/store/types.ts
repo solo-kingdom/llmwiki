@@ -14,8 +14,54 @@ export const MIN_CONCURRENT_JOBS = 1;
 export const MAX_CONCURRENT_JOBS = 32;
 export const STALE_HEARTBEAT_SECONDS = 120;
 
+export const DEFAULT_SPACE_ID = "default";
+
+export type SpaceKind = "private" | "shared";
+export type SpaceVisibility = "private" | "public_readonly";
+export type SpaceNotifyPolicy = "full" | "redacted" | "mute";
+export type SpaceRole = "r" | "rw" | "admin";
+
+export interface SpaceStorageConfig {
+  local_dir?: string;
+  s3_prefix?: string;
+}
+
+export interface Space {
+  id: string;
+  name: string;
+  description: string;
+  kind: SpaceKind;
+  visibility: SpaceVisibility;
+  allow_public: boolean;
+  purpose: string;
+  rules: string;
+  prompts_step_appends: string;
+  rules_supplement: string;
+  structure_policy_mode: string;
+  storage_config: SpaceStorageConfig;
+  redaction_terms: string[];
+  notify_policy: SpaceNotifyPolicy;
+  sort_order: number;
+  archived_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SpaceMount {
+  space_id: string;
+  target_space_id: string;
+  mode: "readonly";
+  created_at: string;
+}
+
+export interface ApiKeyScopes {
+  spaces: Record<string, SpaceRole>;
+  allow_promote?: boolean;
+}
+
 export interface Document {
   id: string;
+  space_id?: string;
   user_id: string;
   filename: string;
   title: string;
@@ -130,6 +176,8 @@ export interface Chunk {
 
 export interface SearchChunk {
   document_id: string;
+  space_id?: string;
+  space_name?: string;
   content: string;
   snippet?: string;
   page: number;
@@ -233,6 +281,7 @@ export interface GraphData {
 
 export interface IngestJob {
   id: string;
+  space_id?: string;
   parent_job_id: string;
   input_type: string;
   source_path: string;
@@ -265,6 +314,7 @@ export interface IngestJobEvent {
 
 export interface IngestSession {
   id: string;
+  space_id?: string;
   title: string;
   status: string;
   storage_path: string;
@@ -312,6 +362,7 @@ export interface SessionMessageEvent {
 
 export interface IngestReview {
   id: string;
+  space_id?: string;
   session_id: string;
   archive_source_path: string;
   archive_file_id?: string;
@@ -352,6 +403,7 @@ export interface IngestReviewPlan {
 
 export interface ActivityLog {
   id: number;
+  space_id?: string;
   created_at: string;
   level: string;
   category: string;
@@ -428,6 +480,7 @@ export interface Workspace {
 
 export interface SourceBlob {
   id: string;
+  space_id?: string;
   document_id: string;
   filename: string;
   media_type: string;
@@ -438,6 +491,7 @@ export interface SourceBlob {
 
 export interface ChangeSet {
   id: string;
+  space_id?: string;
   kind: string;
   job_id?: string;
   review_id?: string;
@@ -454,6 +508,7 @@ export interface ChangeSet {
 export type RevisionOperation = "create" | "update" | "delete" | "restore" | "move" | "archive" | "reopen";
 
 export interface WikiFolder {
+  space_id?: string;
   path: string;
   display_name: string;
   description: string;
@@ -497,6 +552,7 @@ export interface DeleteFolderResult {
 
 export interface PageRevision {
   id: string;
+  space_id?: string;
   document_id?: string;
   relative_path: string;
   revision_no: number;
@@ -568,6 +624,7 @@ export type ArchiveFileOrigin =
   | "ingest_session";
 
 export interface ArchiveFolder {
+  space_id?: string;
   path: string;
   display_name: string;
   description: string;
@@ -583,6 +640,7 @@ export interface ArchiveFolderWithCounts extends ArchiveFolder {
 
 export interface ArchiveFile {
   id: string;
+  space_id?: string;
   folder_path: string;
   filename: string;
   title?: string;
@@ -627,6 +685,8 @@ export type ArchiveSearchMatchType = "filename" | "title" | "path" | "content" |
 
 export interface ArchiveSearchHit {
   file: ArchiveFile;
+  space_id?: string;
+  space_name?: string;
   match_type: ArchiveSearchMatchType;
   snippet: string;
   score: number;
@@ -656,6 +716,9 @@ export interface ApiKeyRecord {
   id: string;
   name: string;
   prefix: string;
+  default_space_id?: string;
+  scopes?: ApiKeyScopes;
+  legacy_wildcard?: boolean;
   created_at: string;
   last_used_at: string | null;
 }
@@ -668,6 +731,7 @@ export type ApiStatsRouteSort = "count" | "error_rate" | "p95";
 
 export interface ApiAccessLogInput {
   occurred_at: string;
+  space_id?: string | null;
   method: string;
   route_template: string;
   status_code: number;

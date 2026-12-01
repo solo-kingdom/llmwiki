@@ -343,6 +343,7 @@ describe("Postgres SQL contracts (chunksRepo & archivesRepo)", () => {
       "",
       "2026-11-28 00:00:00",
       "2026-11-28 00:00:00",
+      "default",
       "第一行\n网关限流规范正文\n第三行",
       2.5,
       3,

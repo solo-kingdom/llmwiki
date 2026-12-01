@@ -30,6 +30,7 @@ import {
   CONFIG_ARCHIVE_S3_SECRET_ACCESS_KEY,
   CONFIG_ARCHIVE_STORAGE_BACKEND,
   DEFAULT_ARCHIVE_INLINE_MAX_BYTES,
+  DEFAULT_SPACE_ID,
   type ArchiveFile,
   type ArchiveFileKind,
   type ArchiveFileOrigin,
@@ -420,15 +421,32 @@ export function ingestAutoFolder(origin: ArchiveFileOrigin, now = new Date()): s
 }
 
 export class ArchiveStorageService {
+  private readonly spaceId: string;
+
   constructor(
     private readonly db: Store,
     private readonly workspace: string,
     private readonly s3Factory: S3ClientFactory = defaultS3ClientFactory,
-  ) {}
+    spaceId?: string,
+  ) {
+    this.spaceId = (spaceId ?? db.spaceId ?? DEFAULT_SPACE_ID).trim() || DEFAULT_SPACE_ID;
+  }
 
   async getConfig(): Promise<ArchiveStorageConfig> {
     const all = await this.db.getAllConfig();
-    return parseArchiveStorageConfig(all, this.workspace);
+    const base = parseArchiveStorageConfig(all, this.workspace);
+    if (typeof this.db.getSpace === "function") {
+      const space = await this.db.getSpace(this.spaceId).catch(() => null);
+      if (space?.storage_config) {
+        if (space.storage_config.local_dir?.trim()) {
+          base.localDir = space.storage_config.local_dir.trim();
+        }
+        if (space.storage_config.s3_prefix?.trim()) {
+          base.s3.prefix = space.storage_config.s3_prefix.trim().replace(/^\/+|\/+$/g, "");
+        }
+      }
+    }
+    return base;
   }
 
   private resolveLocalPath(cfg: ArchiveStorageConfig, storageKey: string): string {
@@ -453,7 +471,7 @@ export class ArchiveStorageService {
   ): Promise<{ backend: "local" | "s3"; key: string }> {
     const shard = sha256.slice(0, 2) || "00";
     if (cfg.backend === "s3") {
-      const key = [cfg.s3.prefix, shard, fileId].filter(Boolean).join("/");
+      const key = [cfg.s3.prefix, this.spaceId, shard, fileId].filter(Boolean).join("/");
       const client = this.s3Factory(cfg.s3);
       await client.send(
         new PutObjectCommand({
@@ -465,7 +483,7 @@ export class ArchiveStorageService {
       );
       return { backend: "s3", key };
     }
-    const key = `${shard}/${fileId}`;
+    const key = `${this.spaceId}/${shard}/${fileId}`;
     const fullPath = this.resolveLocalPath(cfg, key);
     await mkdir(path.dirname(fullPath), { recursive: true, mode: 0o755 });
     const tmp = `${fullPath}.tmp-${randomUUID()}`;
@@ -573,6 +591,7 @@ export class ArchiveStorageService {
 
     const record: ArchiveFile = {
       id,
+      space_id: this.spaceId,
       folder_path: folderPath,
       filename,
       title: extractedTitle,

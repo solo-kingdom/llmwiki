@@ -729,6 +729,19 @@ function ArchiveFileReader({
     onError: (err: Error) => notify.error(err, "删除文件失败"),
   })
 
+  const folderPath = file?.folder_path
+  const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
+  const breadcrumbs = React.useMemo(() => {
+    const items = [{ label: "档案", to: "/archives" }]
+    if (!folderPath) return items
+    let prefix = ""
+    for (const part of folderPath.split("/").filter(Boolean)) {
+      prefix = prefix === "" ? part : `${prefix}/${part}`
+      items.push({ label: folderLabel(part, lang, folderMap.get(prefix)), to: "/archives" })
+    }
+    return items
+  }, [folderPath, folderMap, lang])
+
   if (detailQuery.isLoading) {
     return (
       <Page title="档案" layout="fill">
@@ -752,19 +765,8 @@ function ArchiveFileReader({
     )
   }
 
-  const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
   const rawUrl = archiveFileRawUrl(file.id)
   const downloadUrl = archiveFileRawUrl(file.id, true)
-  const breadcrumbs = React.useMemo(() => {
-    const items = [{ label: "档案", to: "/archives" }]
-    if (!file.folder_path) return items
-    let prefix = ""
-    for (const part of file.folder_path.split("/").filter(Boolean)) {
-      prefix = prefix === "" ? part : `${prefix}/${part}`
-      items.push({ label: folderLabel(part, lang, folderMap.get(prefix)), to: "/archives" })
-    }
-    return items
-  }, [file.folder_path, folderMap, lang])
 
   return (
     <Page

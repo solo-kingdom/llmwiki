@@ -717,6 +717,90 @@ export const MIGRATIONS: Migration[] = [
       `UPDATE api_keys SET legacy_wildcard = TRUE, scopes_json = '{"spaces":{"*":"admin"}}' WHERE scopes_json = '{}'`,
     ],
   },
+  {
+    version: 15,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+        default_space_id TEXT NOT NULL DEFAULT 'default',
+        allow_promote BOOLEAN NOT NULL DEFAULT FALSE,
+        session_version INTEGER NOT NULL DEFAULT 1,
+        last_login_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (${nowText}),
+        updated_at TEXT NOT NULL DEFAULT (${nowText})
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
+
+      `CREATE TABLE IF NOT EXISTS user_identities (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider_id TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        username TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        avatar_url TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (${nowText}),
+        updated_at TEXT NOT NULL DEFAULT (${nowText}),
+        UNIQUE (provider_id, subject)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id)`,
+
+      `CREATE TABLE IF NOT EXISTS space_members (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL DEFAULT 'r' CHECK (role IN ('r', 'rw', 'admin')),
+        created_at TEXT NOT NULL DEFAULT (${nowText}),
+        updated_at TEXT NOT NULL DEFAULT (${nowText}),
+        PRIMARY KEY (space_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_space_members_user ON space_members(user_id)`,
+
+      `CREATE TABLE IF NOT EXISTS oauth_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        preset TEXT NOT NULL DEFAULT 'oidc' CHECK (preset IN ('casdoor', 'github', 'oidc', 'custom')),
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        client_id TEXT NOT NULL,
+        client_secret TEXT NOT NULL DEFAULT '',
+        issuer_url TEXT NOT NULL DEFAULT '',
+        authorize_url TEXT NOT NULL,
+        token_url TEXT NOT NULL,
+        userinfo_url TEXT NOT NULL DEFAULT '',
+        jwks_url TEXT NOT NULL DEFAULT '',
+        scopes TEXT NOT NULL DEFAULT 'openid profile email',
+        allowed_origins_json TEXT NOT NULL DEFAULT '[]',
+        auto_create_user BOOLEAN NOT NULL DEFAULT TRUE,
+        admin_subjects_json TEXT NOT NULL DEFAULT '[]',
+        admin_usernames_json TEXT NOT NULL DEFAULT '[]',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (${nowText}),
+        updated_at TEXT NOT NULL DEFAULT (${nowText})
+      )`,
+
+      `CREATE TABLE IF NOT EXISTS oauth_states (
+        state TEXT PRIMARY KEY,
+        provider_id TEXT NOT NULL,
+        code_verifier TEXT NOT NULL,
+        nonce_hash TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        return_to TEXT NOT NULL DEFAULT '/',
+        mode TEXT NOT NULL DEFAULT 'login' CHECK (mode IN ('login', 'bind')),
+        bind_user_id TEXT,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (${nowText})
+      )`,
+
+      `ALTER TABLE spaces ADD COLUMN IF NOT EXISTS owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE CASCADE`,
+      `CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id)`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

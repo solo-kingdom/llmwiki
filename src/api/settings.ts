@@ -53,6 +53,8 @@ import {
 } from "../notify/hela.js";
 import {
   CONFIG_API_TOKEN,
+  CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
+  CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
   CONFIG_HELA_NOTIFY_API_KEY,
   CONFIG_HELA_NOTIFY_BASE_URL,
   CONFIG_HELA_NOTIFY_ENABLED,
@@ -216,6 +218,8 @@ const ALLOWED_KEYS = new Set([
   CONFIG_EMBEDDING_MODEL,
   CONFIG_EMBEDDING_DIM,
   CONFIG_API_TOKEN,
+  CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
+  CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
   CONFIG_HELA_NOTIFY_ENABLED,
   CONFIG_HELA_NOTIFY_BASE_URL,
   CONFIG_HELA_NOTIFY_API_KEY,
@@ -316,6 +320,10 @@ export function settingsApi(ctx: ApiContext) {
       hela_notify_api_key_masked: maskKey(helaConfig.apiKey),
       hela_notify_source: helaConfig.source,
       hela_notify_events: formatHelaNotifyEvents(helaConfig.events),
+      auth_self_registration_enabled:
+        value(CONFIG_AUTH_SELF_REGISTRATION_ENABLED).trim().toLowerCase() === "true",
+      auth_auto_create_personal_space:
+        value(CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE).trim().toLowerCase() !== "false",
     });
   }
 
@@ -337,6 +345,12 @@ export function settingsApi(ctx: ApiContext) {
 
       if (!getAuthContext(c).canAccessGlobalSettings) {
         const globalInfraKeys = [
+          CONFIG_API_TOKEN,
+          CONFIG_ARCHIVE_S3_ACCESS_KEY_ID,
+          CONFIG_ARCHIVE_S3_SECRET_ACCESS_KEY,
+          CONFIG_HELA_NOTIFY_API_KEY,
+          CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
+          CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
           CONFIG_ARCHIVE_STORAGE_BACKEND,
           CONFIG_ARCHIVE_LOCAL_DIR,
           CONFIG_ARCHIVE_S3_ENDPOINT,
@@ -804,7 +818,7 @@ export function settingsApi(ctx: ApiContext) {
     async checkArchiveStorage(c: Context): Promise<Response> {
       const body = (await readJsonBody<Record<string, unknown>>(c)) ?? {};
       const override: Record<string, string> = {};
-      if (!isApiKeyRequest(c)) {
+      if (!isApiKeyRequest(c) && getAuthContext(c).canAccessGlobalSettings) {
         const candidateKeys = [
           CONFIG_ARCHIVE_STORAGE_BACKEND,
           CONFIG_ARCHIVE_LOCAL_DIR,
@@ -841,6 +855,9 @@ export function settingsApi(ctx: ApiContext) {
     async testHelaNotification(c: Context): Promise<Response> {
       if (isApiKeyRequest(c)) {
         return writeError(c, 403, "api key cannot test notification credentials");
+      }
+      if (!getAuthContext(c).canAccessGlobalSettings) {
+        return writeError(c, 403, "forbidden: global admin required");
       }
       const body = (await readJsonBody<Record<string, unknown>>(c)) ?? {};
       const override: { baseUrl?: string; apiKey?: string } = {};

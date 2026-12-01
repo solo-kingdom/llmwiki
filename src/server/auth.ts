@@ -7,6 +7,8 @@ import {
   type ApiAuthType,
   type ApiKeyRecord,
   type SpaceRole,
+  type UserRecord,
+  type UserRole,
 } from "../store/types.js";
 
 export const SESSION_COOKIE_NAME = "llmwiki_session";
@@ -25,6 +27,10 @@ export interface AuthContext {
   canManageCredentials: boolean;
   canAccessGlobalSettings: boolean;
   legacyWildcard?: boolean;
+  userId?: string;
+  username?: string;
+  displayName?: string;
+  userRole?: UserRole;
   keyId?: string;
   keyName?: string;
   keyPrefix?: string;
@@ -36,16 +42,30 @@ export interface AuthOptions {
   findApiKeyByHash?: (keyHash: string) => Promise<ApiKeyRecord | null>;
   getApiKeyById?: (id: string) => Promise<ApiKeyRecord | null>;
   touchApiKey?: (id: string) => Promise<void>;
+  resolveCookieSecret?: () => Promise<Buffer>;
+  hasUsers?: () => Promise<boolean>;
+  hasEnabledOAuthProviders?: () => Promise<boolean>;
+  getUserById?: (id: string) => Promise<UserRecord | null>;
+  listUserSpaceRoles?: (userId: string) => Promise<Record<string, SpaceRole>>;
   cookieSecretFallback?: string;
 }
 
-export interface SessionCookiePayload {
-  v: 1;
-  k: "admin" | "api_key";
-  kid?: string;
-  iat: number;
-  exp: number;
-}
+export type SessionCookiePayload =
+  | {
+      v: 1;
+      k: "admin" | "api_key";
+      kid?: string;
+      iat: number;
+      exp: number;
+    }
+  | {
+      v: 2;
+      k: "user";
+      uid: string;
+      sv: number;
+      iat: number;
+      exp: number;
+    };
 
 const ROLE_LEVEL: Record<SpaceRole, number> = {
   r: 1,
@@ -119,6 +139,28 @@ export function authContextFromApiKey(
   };
 }
 
+export function authContextFromUser(
+  user: UserRecord,
+  spaceRoles: Record<string, SpaceRole>,
+): AuthContext {
+  const isAdmin = user.role === "admin";
+  return {
+    kind: "web_cookie",
+    authType: "session",
+    authenticated: true,
+    isGlobalAdmin: isAdmin,
+    defaultSpaceId: user.default_space_id || DEFAULT_SPACE_ID,
+    spaceRoles: isAdmin ? { "*": "admin" } : spaceRoles,
+    allowPromote: isAdmin || Boolean(user.allow_promote),
+    canManageCredentials: true,
+    canAccessGlobalSettings: isAdmin,
+    userId: user.id,
+    username: user.username,
+    displayName: user.display_name,
+    userRole: user.role,
+  };
+}
+
 export function getEffectiveSpaceRole(auth: AuthContext, spaceId: string): SpaceRole | null {
   if (!auth.authenticated) return null;
   if (auth.isGlobalAdmin) return "admin";
@@ -145,7 +187,7 @@ export function getAuthContext(c: Context): AuthContext {
 
 export function isApiKeyRequest(c: Context): boolean {
   const auth = getAuthContext(c);
-  return auth.authenticated && !auth.canManageCredentials;
+  return auth.authenticated && auth.authType === "api_key";
 }
 
 export function deriveCookieSecret(token: string, fallbackSecret: string): Buffer {
@@ -173,13 +215,22 @@ export function verifySessionCookie(
   const expectedSig = createHmac("sha256", secret).update(payloadB64).digest("base64url");
   if (!timingSafeEqual(sig, expectedSig)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Partial<SessionCookiePayload>;
-    if (!parsed || parsed.v !== 1) return null;
-    if (parsed.k !== "admin" && parsed.k !== "api_key") return null;
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (!parsed) return null;
     if (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp) || parsed.exp <= nowSec) return null;
     if (typeof parsed.iat !== "number" || !Number.isFinite(parsed.iat)) return null;
-    if (parsed.k === "api_key" && (typeof parsed.kid !== "string" || !parsed.kid.trim())) return null;
-    return parsed as SessionCookiePayload;
+    if (parsed.v === 1) {
+      if (parsed.k !== "admin" && parsed.k !== "api_key") return null;
+      if (parsed.k === "api_key" && (typeof parsed.kid !== "string" || !parsed.kid.trim())) return null;
+      return parsed as unknown as SessionCookiePayload;
+    }
+    if (parsed.v === 2) {
+      if (parsed.k !== "user") return null;
+      if (typeof parsed.uid !== "string" || !parsed.uid.trim()) return null;
+      if (typeof parsed.sv !== "number" || !Number.isFinite(parsed.sv) || parsed.sv < 1) return null;
+      return parsed as unknown as SessionCookiePayload;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -233,6 +284,7 @@ function isAlwaysPublicPath(reqPath: string): boolean {
     reqPath === "/api/public/wiki/status" ||
     reqPath.startsWith("/api/public/wiki/") ||
     reqPath === "/api/v1/auth/login" ||
+    reqPath === "/api/v1/auth/register" ||
     reqPath === "/api/v1/auth/logout"
   ) {
     return true;
@@ -347,10 +399,28 @@ async function resolveRequestAuth(
   const cookieRaw = parseCookieValue(c.req.header("cookie"), SESSION_COOKIE_NAME);
   if (cookieRaw) {
     const token = await resolveToken();
-    const secret = deriveCookieSecret(token, options.cookieSecretFallback ?? "");
+    const secret = options.resolveCookieSecret
+      ? await options.resolveCookieSecret()
+      : deriveCookieSecret(token, options.cookieSecretFallback ?? "");
     const payload = verifySessionCookie(cookieRaw, secret);
     if (!payload) {
       return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    if (payload.v === 2) {
+      if (!options.getUserById) {
+        return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+      }
+      const user = await options.getUserById(payload.uid);
+      if (!user || user.status !== "active" || user.session_version !== payload.sv) {
+        return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+      }
+      const roles =
+        user.role === "admin"
+          ? { "*": "admin" as const }
+          : options.listUserSpaceRoles
+            ? await options.listUserSpaceRoles(user.id)
+            : {};
+      return { auth: authContextFromUser(user, roles), rejected401: false };
     }
     if (payload.k === "admin") {
       if (!token) {
@@ -370,7 +440,9 @@ async function resolveRequestAuth(
   }
 
   const token = await resolveToken();
-  if (!token) {
+  const hasUsers = options.hasUsers ? await options.hasUsers() : false;
+  const hasOAuth = options.hasEnabledOAuthProviders ? await options.hasEnabledOAuthProviders() : false;
+  if (!token && !hasUsers && !hasOAuth) {
     return { auth: makeAdminAuthContext("none"), rejected401: false };
   }
   return { auth: makeUnauthenticatedContext("anonymous"), rejected401: true };
@@ -391,7 +463,11 @@ export function bearerAuth(
     const { auth, rejected401 } = await resolveRequestAuth(c, resolveToken, options);
     requestAuthMap.set(c.req.raw, auth);
 
-    if (reqPath === "/api/v1/auth/me") {
+    if (
+      reqPath === "/api/v1/auth/me" ||
+      reqPath === "/api/v1/auth/setup" ||
+      reqPath.startsWith("/api/v1/auth/oauth/")
+    ) {
       await next();
       return;
     }

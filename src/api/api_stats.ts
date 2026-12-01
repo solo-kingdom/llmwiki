@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import { isApiKeyRequest } from "../server/auth.js";
+import { getAuthContext } from "../server/auth.js";
 import type {
   ApiAuthType,
   ApiStatsFilter,
@@ -90,8 +90,9 @@ function parseLimit(raw: string | undefined, fallback: number, max: number): num
 }
 
 function guardApiKey(c: Context): Response | null {
-  if (isApiKeyRequest(c)) {
-    return writeError(c, 403, "api key cannot access api stats");
+  const auth = getAuthContext(c);
+  if (!auth.isGlobalAdmin) {
+    return writeError(c, 403, "forbidden: global admin required for api stats");
   }
   return null;
 }

@@ -1,0 +1,520 @@
+import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
+import {
+  BookOpenIcon,
+  FolderArchiveIcon,
+  HistoryIcon,
+  ListChecksIcon,
+  MessageSquarePlusIcon,
+  NetworkIcon,
+  RefreshCwIcon,
+} from "lucide-react"
+import { Num, Time, formatBytes } from "@/components/blocks/format"
+import { AppLink, useAppNavigate } from "@/components/blocks/router"
+import { RowLink } from "@/components/blocks/row-link"
+import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
+import { StatusBadge } from "@/components/blocks/status-badge"
+import { Grid, Inline, Page, Panel, Rows, Stack, Toolbar } from "@/components/blocks/surfaces"
+import { Button } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useApp } from "@/context/app-context"
+import { getDashboard } from "@/lib/api"
+import {
+  dashboardChangeTitle,
+  dashboardFolderLabel,
+  dashboardJobTitle,
+  dashboardPageTitle,
+  formatActivityDateLabel,
+  nonZeroPageTypes,
+} from "@/lib/dashboard"
+import { WikiFileIcon } from "@/lib/file-icons"
+import { statusEntry } from "@/lib/vocab"
+import type { DashboardDailyPoint, DashboardPageItem } from "@/types"
+
+const WINDOW_OPTIONS = [
+  { value: 7, label: "近 7 天" },
+  { value: 30, label: "近 30 天" },
+] as const
+
+function ActivitySparkBars({ points }: { points: DashboardDailyPoint[] }) {
+  if (points.length === 0) return null
+  const width = 280
+  const height = 52
+  const padX = 2
+  const padY = 4
+  const chartH = height - padY * 2
+  const step = (width - padX * 2) / points.length
+  const barW = Math.max(3, Math.min(14, step * 0.62))
+  const maxTotal = Math.max(1, ...points.map((p) => p.created + p.updated))
+
+  return (
+    <div className="llmwiki-dash-activity">
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="每日新建与更新动态">
+        <line x1={padX} y1={padY + chartH} x2={width - padX} y2={padY + chartH} stroke="currentColor" strokeOpacity={0.14} />
+        {points.map((pt, idx) => {
+          const total = pt.created + pt.updated
+          const x = padX + idx * step + (step - barW) / 2
+          const totalH = total > 0 ? Math.max(3, (total / maxTotal) * chartH) : 2
+          const createdH = total > 0 ? (pt.created / total) * totalH : 0
+          const updatedH = Math.max(0, totalH - createdH)
+          const updatedY = padY + chartH - totalH
+          const createdY = padY + chartH - createdH
+          return (
+            <g key={pt.date}>
+              <title>{`${formatActivityDateLabel(pt.date)} · 新建 ${pt.created} · 更新 ${pt.updated}`}</title>
+              {total === 0 ? (
+                <rect
+                  x={x}
+                  y={padY + chartH - 2}
+                  width={barW}
+                  height={2}
+                  rx={1}
+                  fill="currentColor"
+                  fillOpacity={0.12}
+                />
+              ) : (
+                <>
+                  {updatedH > 0 && (
+                    <rect
+                      x={x}
+                      y={updatedY}
+                      width={barW}
+                      height={updatedH}
+                      rx={1.5}
+                      fill="var(--primary)"
+                      fillOpacity={0.35}
+                    />
+                  )}
+                  {createdH > 0 && (
+                    <rect
+                      x={x}
+                      y={createdY}
+                      width={barW}
+                      height={createdH}
+                      rx={1.5}
+                      fill="var(--primary)"
+                      fillOpacity={0.9}
+                    />
+                  )}
+                </>
+              )}
+            </g>
+          )
+        })}
+      </svg>
+      <div className="llmwiki-dash-legend">
+        <span>{formatActivityDateLabel(points[0]?.date ?? "")}</span>
+        <span>深色：新建 · 浅色：更新</span>
+        <span>{formatActivityDateLabel(points[points.length - 1]?.date ?? "")}</span>
+      </div>
+    </div>
+  )
+}
+
+function PageListRows({
+  pages,
+  timeField,
+  uiLanguage,
+  folderNames,
+  emptyTitle,
+  emptyDescription,
+}: {
+  pages: DashboardPageItem[]
+  timeField: "created_at" | "updated_at"
+  uiLanguage: string | undefined
+  folderNames: Record<string, string>
+  emptyTitle: string
+  emptyDescription: string
+}) {
+  if (pages.length === 0) {
+    return (
+      <EmptyState
+        title={emptyTitle}
+        description={emptyDescription}
+        action={<Button variant="outline" size="sm" asChild><AppLink to="/chat">去对话创建</AppLink></Button>}
+      />
+    )
+  }
+
+  return (
+    <Rows>
+      {pages.map((page) => {
+        const title = dashboardPageTitle(page)
+        const folderLabel = dashboardFolderLabel(page.folder_path, uiLanguage, folderNames)
+        const ts = timeField === "created_at" ? page.created_at || page.updated_at : page.updated_at || page.created_at
+        return (
+          <li key={page.id} className="llmwiki-dash-row">
+            <RowLink to={`/wiki/${page.id}`} label={title} />
+            <WikiFileIcon doc={{ filename: page.filename, relative_path: page.relative_path, page_type: page.page_type }} />
+            <div className="llmwiki-dash-row-main">
+              <span className="llmwiki-dash-row-title">{title}</span>
+              <div className="llmwiki-dash-row-sub">
+                <span>{folderLabel}</span>
+                {page.page_type ? <StatusBadge status={page.page_type} /> : null}
+                {page.page_status ? <StatusBadge status={page.page_status} /> : null}
+              </div>
+            </div>
+            <div className="llmwiki-dash-row-meta">
+              <Time value={ts} />
+            </div>
+          </li>
+        )
+      })}
+    </Rows>
+  )
+}
+
+export function DashboardPage() {
+  const navigate = useAppNavigate()
+  const { settings } = useApp()
+  const [days, setDays] = React.useState<7 | 30>(7)
+  const [opsTab, setOpsTab] = React.useState<"jobs" | "archives" | "overdue">("jobs")
+
+  const dashboardQuery = useQuery({
+    queryKey: ["dashboard", days],
+    queryFn: () => getDashboard({ limit: 8, days }),
+  })
+
+  const data = dashboardQuery.data
+  const uiLanguage = settings?.ui_language
+  const typeEntries = React.useMemo(() => nonZeroPageTypes(data?.page_types), [data?.page_types])
+
+  return (
+    <Page
+      title="看板"
+      primary={
+        <Button size="sm" asChild>
+          <AppLink to="/chat">
+            <MessageSquarePlusIcon />
+            新建对话
+          </AppLink>
+        </Button>
+      }
+      actions={[
+        {
+          label: "刷新",
+          icon: <RefreshCwIcon />,
+          iconOnly: true,
+          onSelect: () => void dashboardQuery.refetch(),
+        },
+        {
+          label: "浏览 Wiki",
+          icon: <BookOpenIcon />,
+          onSelect: () => navigate("/wiki"),
+        },
+      ]}
+    >
+      <Toolbar
+        end={
+          <Inline gap="xs" wrap>
+            {data?.summary.last_updated ? (
+              <span className="text-xs text-muted-foreground">
+                最近动态 <Time value={data.summary.last_updated} />
+              </span>
+            ) : null}
+            <Button variant="ghost" size="sm" asChild>
+              <AppLink to="/archives">
+                <FolderArchiveIcon />
+                档案
+              </AppLink>
+            </Button>
+            <Button variant="ghost" size="sm" asChild>
+              <AppLink to="/wiki/graph">
+                <NetworkIcon />
+                图谱
+              </AppLink>
+            </Button>
+          </Inline>
+        }
+      >
+        <Inline gap="xs">
+          {WINDOW_OPTIONS.map((opt) => (
+            <Button
+              key={opt.value}
+              size="sm"
+              variant={days === opt.value ? "default" : "outline"}
+              onClick={() => setDays(opt.value)}
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </Inline>
+      </Toolbar>
+
+      {dashboardQuery.isLoading ? (
+        <RowsSkeleton rows={8} />
+      ) : dashboardQuery.error ? (
+        <ErrorState error={dashboardQuery.error as Error} onRetry={() => void dashboardQuery.refetch()} />
+      ) : data ? (
+        <Stack gap="lg">
+          <Grid columns={3} gap="md">
+            <Panel
+              title="Wiki 页面"
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/wiki">打开</AppLink></Button>}
+            >
+              <Stack gap="sm">
+                <div className="llmwiki-dash-kpi-value">
+                  <Num value={data.summary.wiki_active} unit="页" />
+                </div>
+                <div className="llmwiki-dash-kpi-meta">
+                  <span>已验证 <Num value={data.summary.wiki_validated} /></span>
+                  <span>草稿 <Num value={data.summary.wiki_draft} /></span>
+                  <span>已归档 <Num value={data.summary.wiki_archived} /></span>
+                  {data.summary.review_overdue > 0 ? (
+                    <span className="text-destructive">复审逾期 <Num value={data.summary.review_overdue} /></span>
+                  ) : null}
+                </div>
+                {typeEntries.length > 0 ? (
+                  <div className="llmwiki-dash-type-list">
+                    {typeEntries.slice(0, 6).map(([type, count]) => (
+                      <span key={type} className="llmwiki-dash-type-pill">
+                        <span>{statusEntry(type).label}</span>
+                        <strong>{count}</strong>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </Stack>
+            </Panel>
+
+            <Panel
+              title={`近 ${data.window_days} 天动态`}
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/timeline">时间线</AppLink></Button>}
+            >
+              <Stack gap="sm">
+                <div className="llmwiki-dash-kpi-value">
+                  <Num value={data.summary.recent_created_pages} unit="新建" />
+                </div>
+                <div className="llmwiki-dash-kpi-meta">
+                  <span>更新页面 <Num value={data.summary.recent_updated_pages} /></span>
+                  <span>变更集 <Num value={data.summary.recent_changes} /></span>
+                </div>
+                <ActivitySparkBars points={data.daily_activity} />
+              </Stack>
+            </Panel>
+
+            <Panel
+              title="档案与摄入"
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/jobs">任务</AppLink></Button>}
+            >
+              <Stack gap="sm">
+                <div className="llmwiki-dash-kpi-value">
+                  <Num value={data.summary.archive_files} unit="份档案" />
+                </div>
+                <div className="llmwiki-dash-kpi-meta">
+                  <span>进行中任务 <Num value={data.summary.jobs_running} /></span>
+                  <span>失败 <Num value={data.summary.jobs_failed} /></span>
+                  <span>待评审 <Num value={data.summary.reviews_pending} /></span>
+                </div>
+                <Inline gap="xs" wrap>
+                  {data.summary.jobs_running > 0 ? (
+                    <StatusBadge status="running" />
+                  ) : (
+                    <StatusBadge status="ok" />
+                  )}
+                  {data.summary.reviews_pending > 0 ? (
+                    <StatusBadge status="ready_for_review" />
+                  ) : null}
+                  {data.summary.jobs_failed > 0 ? (
+                    <StatusBadge status="failed" />
+                  ) : null}
+                </Inline>
+              </Stack>
+            </Panel>
+          </Grid>
+
+          <Grid columns={2} gap="md">
+            <Panel
+              title="新建的页面"
+              description="按创建时间倒序展示"
+              padding="none"
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/wiki">全部页面</AppLink></Button>}
+            >
+              <PageListRows
+                pages={data.recent_created}
+                timeField="created_at"
+                uiLanguage={uiLanguage}
+                folderNames={data.folder_names}
+                emptyTitle="暂无新建 Wiki 页面"
+                emptyDescription="通过对话或上传档案摄入后，新生成的页面会出现在这里。"
+              />
+            </Panel>
+
+            <Panel
+              title="最近更新"
+              description="按最后更新时间倒序展示"
+              padding="none"
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/wiki">打开 Wiki</AppLink></Button>}
+            >
+              <PageListRows
+                pages={data.recent_updated}
+                timeField="updated_at"
+                uiLanguage={uiLanguage}
+                folderNames={data.folder_names}
+                emptyTitle="暂无更新动态"
+                emptyDescription="编辑或修订 Wiki 页面后，更新记录会出现在这里。"
+              />
+            </Panel>
+          </Grid>
+
+          <Grid columns={2} gap="md">
+            <Panel
+              title="近期变更动态"
+              description="知识库写入与摄入变更集"
+              padding="none"
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/timeline">全部时间线</AppLink></Button>}
+            >
+              {data.recent_changes.length === 0 ? (
+                <EmptyState
+                  title="暂无变更记录"
+                  description="摄入或手动保存页面后，时间线动态会显示在这里。"
+                />
+              ) : (
+                <Rows>
+                  {data.recent_changes.map((change) => {
+                    const title = dashboardChangeTitle(change)
+                    return (
+                      <li key={change.id} className="llmwiki-dash-row">
+                        <RowLink to="/timeline" label={title} />
+                        <HistoryIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <div className="llmwiki-dash-row-main">
+                          <span className="llmwiki-dash-row-title">{title}</span>
+                          <div className="llmwiki-dash-row-sub">
+                            <StatusBadge status={change.kind} />
+                            <span><Num value={change.page_count} unit="页" /></span>
+                            {change.source_filename ? <span>{change.source_filename}</span> : null}
+                          </div>
+                        </div>
+                        <div className="llmwiki-dash-row-meta">
+                          <Time value={change.created_at} />
+                        </div>
+                      </li>
+                    )
+                  })}
+                </Rows>
+              )}
+            </Panel>
+
+            <Panel
+              title="运行与待关注"
+              description="近期摄入任务、最新档案与待复核页面"
+              padding="none"
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/jobs">查看任务</AppLink></Button>}
+            >
+              <Tabs value={opsTab} onValueChange={(v) => setOpsTab(v as "jobs" | "archives" | "overdue")}>
+                <div className="llmwiki-dash-tabs-bar">
+                  <TabsList>
+                    <TabsTrigger value="jobs">摄入任务</TabsTrigger>
+                    <TabsTrigger value="archives">最新档案</TabsTrigger>
+                    <TabsTrigger value="overdue">
+                      待复核{data.summary.review_overdue > 0 ? ` (${data.summary.review_overdue})` : ""}
+                    </TabsTrigger>
+                  </TabsList>
+                </div>
+
+                <TabsContent value="jobs" tabIndex={-1}>
+                  {data.recent_jobs.length === 0 ? (
+                    <EmptyState
+                      title="暂无摄入任务"
+                      description="上传文档或发起文本摄入后，任务状态会显示在这里。"
+                      action={<Button variant="outline" size="sm" asChild><AppLink to="/chat">去创建摄入</AppLink></Button>}
+                    />
+                  ) : (
+                    <Rows>
+                      {data.recent_jobs.map((job) => {
+                        const title = dashboardJobTitle(job)
+                        return (
+                          <li key={job.id} className="llmwiki-dash-row">
+                            <RowLink to="/jobs" label={title} />
+                            <ListChecksIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <div className="llmwiki-dash-row-main">
+                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <div className="llmwiki-dash-row-sub">
+                                <StatusBadge status={job.status} />
+                                {job.error_message ? (
+                                  <span className="text-destructive">{job.error_message}</span>
+                                ) : job.result_summary ? (
+                                  <span>{job.result_summary}</span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="llmwiki-dash-row-meta">
+                              <Time value={job.updated_at || job.created_at} />
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </Rows>
+                  )}
+                </TabsContent>
+
+                <TabsContent value="archives" tabIndex={-1}>
+                  {data.recent_archives.length === 0 ? (
+                    <EmptyState
+                      title="暂无档案文件"
+                      description="上传 Markdown、PDF、图片或音视频档案后会展示在这里。"
+                      action={<Button variant="outline" size="sm" asChild><AppLink to="/archives">打开档案</AppLink></Button>}
+                    />
+                  ) : (
+                    <Rows>
+                      {data.recent_archives.map((file) => {
+                        const title = file.title || file.filename
+                        return (
+                          <li key={file.id} className="llmwiki-dash-row">
+                            <RowLink to={`/archives/${file.id}`} label={title} />
+                            <WikiFileIcon doc={{ filename: file.filename, file_type: file.kind, relative_path: file.relative_path }} />
+                            <div className="llmwiki-dash-row-main">
+                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <div className="llmwiki-dash-row-sub">
+                                <span>{dashboardFolderLabel(file.folder_path, uiLanguage, undefined)}</span>
+                                <span>{formatBytes(file.size)}</span>
+                              </div>
+                            </div>
+                            <div className="llmwiki-dash-row-meta">
+                              <Time value={file.created_at || file.updated_at} />
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </Rows>
+                  )}
+                </TabsContent>
+
+                <TabsContent value="overdue" tabIndex={-1}>
+                  {data.overdue_pages.length === 0 ? (
+                    <EmptyState
+                      title="暂无待复核页面"
+                      description="所有设置过复审周期的页面均在有效期内。"
+                    />
+                  ) : (
+                    <Rows>
+                      {data.overdue_pages.map((page) => {
+                        const title = dashboardPageTitle(page)
+                        return (
+                          <li key={page.id} className="llmwiki-dash-row">
+                            <RowLink to={`/wiki/${page.id}`} label={title} />
+                            <WikiFileIcon doc={{ filename: page.filename, relative_path: page.relative_path, page_type: page.page_type }} />
+                            <div className="llmwiki-dash-row-main">
+                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <div className="llmwiki-dash-row-sub">
+                                <StatusBadge status="overdue" />
+                                <span>应复审：{page.review_after}</span>
+                              </div>
+                            </div>
+                            <div className="llmwiki-dash-row-meta">
+                              <Time value={page.updated_at} />
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </Rows>
+                  )}
+                </TabsContent>
+              </Tabs>
+            </Panel>
+          </Grid>
+        </Stack>
+      ) : null}
+    </Page>
+  )
+}

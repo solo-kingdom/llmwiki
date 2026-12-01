@@ -320,7 +320,7 @@ export function JobsPage() {
         <EmptyState
           title={knownTotal === 0 ? "还没有摄入任务" : "没有匹配的任务"}
           description={knownTotal === 0 ? "从对话或文本创建摄入后，任务会显示在这里。" : "没有符合当前状态、类型或关键词的任务。"}
-          action={knownTotal === 0 ? <Button variant="outline" asChild><AppLink to="/">去创建摄入</AppLink></Button> : undefined}
+          action={knownTotal === 0 ? <Button variant="outline" asChild><AppLink to="/chat">去创建摄入</AppLink></Button> : undefined}
         />
       ) : null}
       {jobs.length > 0 ? (

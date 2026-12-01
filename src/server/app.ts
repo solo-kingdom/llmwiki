@@ -126,6 +126,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // Workspace and system
   app.get("/api/v1/workspace", api.getWorkspace);
+  app.get("/api/v1/dashboard", api.getDashboard);
   app.get("/api/v1/skills", (c) => skillIndex(c, deps.skillsRoot));
   app.post("/api/v1/reindex", async (c) => {
     if (c.req.method !== "POST") return c.json({ error: "method not allowed" }, 405);

@@ -15,7 +15,8 @@
 
 | 路由 | 页面模板 | 备注 |
 | --- | --- | --- |
-| `/`、`/chat/:id` | conversation | 会话列表（pane）+ 对话区；会话动作在页头 |
+| `/` | dashboard | 默认首页：Wiki 规模概览、近 7/30 天动态柱状条、最近新建/更新页面、近期变更与摄入/档案/待复核动态 |
+| `/chat`、`/chat/:id` | conversation | 会话列表（pane）+ 对话区；会话动作在页头 |
 | `/jobs` | collection | |
 | `/timeline` | collection | 详情用 Sheet |
 | `/logs` | log-viewer | |

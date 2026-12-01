@@ -290,7 +290,8 @@ export function documentsRepo(pool: Pool): DocumentStore {
           COALESCE(confidence, ''), COALESCE(page_status, ''), COALESCE(experience_kind, ''),
           COALESCE(last_verified, ''), COALESCE(review_after, ''), COALESCE(archived_at, ''),
           COALESCE(archive_reason, ''), COALESCE(superseded_by, ''),
-          COALESCE(aliases, '[]'), COALESCE(symptoms, '[]'), COALESCE(tags, '[]')
+          COALESCE(aliases, '[]'), COALESCE(symptoms, '[]'), COALESCE(tags, '[]'),
+          COALESCE(created_at, '')
         FROM documents WHERE status != 'failed' AND COALESCE(deleted_at, '') = '' `;
       const args: unknown[] = [];
 
@@ -373,7 +374,7 @@ export function documentsRepo(pool: Pool): DocumentStore {
           content_hash: "",
           stale_since: "",
           highlights: "",
-          created_at: "",
+          created_at: asUtcTimestamp(row[21]),
           confidence: asString(row[10]),
           page_status: asString(row[11]),
           experience_kind: asString(row[12]),

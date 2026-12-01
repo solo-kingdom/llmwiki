@@ -3,6 +3,7 @@ import { apiKeysApi } from "./api_keys.js";
 import { apiStatsApi } from "./api_stats.js";
 import { archivesApi } from "./archives.js";
 import { capabilitiesApi } from "./capabilities.js";
+import { dashboardApi } from "./dashboard.js";
 import { documentsApi } from "./documents.js";
 import { foldersApi } from "./folders.js";
 import { graphApi, lintApi } from "./graph.js";
@@ -27,6 +28,7 @@ export function createApi(ctx: ApiContext) {
     ...graphApi(ctx),
     ...lintApi(ctx),
     ...workspaceApi(ctx),
+    ...dashboardApi(ctx),
     ...settingsApi(ctx),
     ...historyApi(ctx),
     ...providersApi(ctx),

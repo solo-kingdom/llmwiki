@@ -10,6 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { AppProvider } from "@/context/app-context"
 import { ArchivesPage } from "./pages/archives"
 import { ChatPage } from "./pages/chat"
+import { DashboardPage } from "./pages/dashboard"
 import { GraphPage } from "./pages/graph"
 import { HelpLayout, HelpSection } from "./pages/help"
 import { JobsPage } from "./pages/jobs"
@@ -24,7 +25,8 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30
 
 const router = createBrowserRouter([{
   element: <Root />, errorElement: <RouteError />, children: [
-    { index: true, element: <ChatPage /> },
+    { index: true, element: <DashboardPage /> },
+    { path: "chat", element: <ChatPage /> },
     { path: "chat/:id", element: <ChatPage /> },
     { path: "jobs", element: <JobsPage /> },
     { path: "timeline", element: <TimelinePage /> },

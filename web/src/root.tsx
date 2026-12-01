@@ -5,6 +5,7 @@ import {
   CircleHelpIcon,
   FolderArchiveIcon,
   HistoryIcon,
+  LayoutDashboardIcon,
   ListChecksIcon,
   MessageSquareIcon,
   NetworkIcon,
@@ -26,6 +27,11 @@ function tinted(Icon: LucideIcon, tone: string): LucideIcon {
 
 const nav: NavGroup[] = [
   {
+    items: [
+      { label: "看板", to: "/", icon: tinted(LayoutDashboardIcon, "llmwiki-tone-indigo") },
+    ],
+  },
+  {
     label: "知识库",
     items: [
       { label: "Wiki", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
@@ -36,7 +42,7 @@ const nav: NavGroup[] = [
   {
     label: "工作台",
     items: [
-      { label: "对话", to: "/", icon: tinted(MessageSquareIcon, "llmwiki-tone-sky") },
+      { label: "对话", to: "/chat", icon: tinted(MessageSquareIcon, "llmwiki-tone-sky") },
       { label: "任务", to: "/jobs", icon: tinted(ListChecksIcon, "llmwiki-tone-emerald") },
       { label: "时间线", to: "/timeline", icon: tinted(HistoryIcon, "llmwiki-tone-amber") },
       { label: "日志", to: "/logs", icon: tinted(ScrollTextIcon, "llmwiki-tone-cyan") },

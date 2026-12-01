@@ -61,6 +61,7 @@ export interface DocumentListItem {
   symptoms?: string[]
   file_type: string
   page_count: number
+  created_at?: string
   updated_at: string
 }
 
@@ -1096,4 +1097,90 @@ export interface ApiStatsApiKeyDetailResponse {
   top_routes: ApiStatsRouteItem[]
   error_routes: ApiStatsRouteItem[]
   recent_errors: ApiStatsErrorItem[]
+}
+
+export interface DashboardSummary {
+  wiki_active: number
+  wiki_archived: number
+  wiki_draft: number
+  wiki_validated: number
+  wiki_deprecated: number
+  review_overdue: number
+  archive_files: number
+  recent_created_pages: number
+  recent_updated_pages: number
+  recent_changes: number
+  jobs_running: number
+  jobs_failed: number
+  reviews_pending: number
+  last_updated: string
+}
+
+export interface DashboardDailyPoint {
+  date: string
+  created: number
+  updated: number
+}
+
+export interface DashboardPageItem {
+  id: string
+  title: string
+  filename: string
+  relative_path: string
+  folder_path: string
+  page_type: string
+  page_status: string
+  confidence: string
+  created_at: string
+  updated_at: string
+  review_after: string
+}
+
+export interface DashboardChangeItem {
+  id: string
+  kind: string
+  summary: string
+  source_filename: string
+  page_count: number
+  created_at: string
+}
+
+export interface DashboardJobItem {
+  id: string
+  input_type: string
+  source_path: string
+  source_ref: string
+  status: string
+  result_summary: string
+  error_message: string
+  created_at: string
+  updated_at: string
+}
+
+export interface DashboardArchiveItem {
+  id: string
+  title: string
+  filename: string
+  folder_path: string
+  relative_path: string
+  media_type: string
+  kind: string
+  size: number
+  origin: string
+  created_at: string
+  updated_at: string
+}
+
+export interface DashboardResponse {
+  window_days: number
+  summary: DashboardSummary
+  page_types: Record<string, number>
+  daily_activity: DashboardDailyPoint[]
+  recent_created: DashboardPageItem[]
+  recent_updated: DashboardPageItem[]
+  recent_changes: DashboardChangeItem[]
+  recent_jobs: DashboardJobItem[]
+  recent_archives: DashboardArchiveItem[]
+  overdue_pages: DashboardPageItem[]
+  folder_names: Record<string, string>
 }

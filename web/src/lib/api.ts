@@ -69,6 +69,7 @@ import type {
   ApiStatsErrorsResponse,
   ApiStatsApiKeysResponse,
   ApiStatsApiKeyDetailResponse,
+  DashboardResponse,
 } from "@/types"
 
 const BASE = ""
@@ -1225,4 +1226,12 @@ export function getApiStatsApiKeyDetail(
   query?: ApiStatsQuery,
 ): Promise<ApiStatsApiKeyDetailResponse> {
   return request(`/api/v1/api-stats/api-keys/${encodeURIComponent(keyId)}${buildApiStatsSearch(query)}`)
+}
+
+export function getDashboard(params?: { limit?: number; days?: number }): Promise<DashboardResponse> {
+  const q = new URLSearchParams()
+  if (params?.limit !== undefined) q.set("limit", String(params.limit))
+  if (params?.days !== undefined) q.set("days", String(params.days))
+  const qs = q.toString()
+  return request<DashboardResponse>(`/api/v1/dashboard${qs ? `?${qs}` : ""}`)
 }

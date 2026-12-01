@@ -1,4 +1,15 @@
-import { BarChart3Icon, CpuIcon, DatabaseIcon, HardDriveIcon, KeyRoundIcon, LayersIcon, PlugIcon, ScrollTextIcon } from "lucide-react"
+import {
+  BarChart3Icon,
+  CpuIcon,
+  DatabaseIcon,
+  HardDriveIcon,
+  KeyRoundIcon,
+  LayersIcon,
+  PlugIcon,
+  ScrollTextIcon,
+  UserCircleIcon,
+  UsersIcon,
+} from "lucide-react"
 import { Navigate, Outlet, useLocation } from "react-router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
 import { ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -12,24 +23,34 @@ export const SETTINGS_SECTIONS: SectionNavItem[] = [
   { label: "摄入与检索", to: "/settings/ingest", icon: <DatabaseIcon className="llmwiki-tone-cyan" /> },
   { label: "存储", to: "/settings/storage", icon: <HardDriveIcon className="llmwiki-tone-teal" /> },
   { label: "空间管理", to: "/settings/spaces", icon: <LayersIcon className="llmwiki-tone-teal" /> },
+  { label: "用户管理", to: "/settings/users", icon: <UsersIcon className="llmwiki-tone-indigo" /> },
   { label: "访问控制", to: "/settings/access", icon: <KeyRoundIcon className="llmwiki-tone-amber" /> },
   { label: "接口统计", to: "/settings/api-stats", icon: <BarChart3Icon className="llmwiki-tone-indigo" /> },
   { label: "外部集成", to: "/settings/integrations", icon: <PlugIcon className="llmwiki-tone-violet" /> },
   { label: "知识库规则", to: "/settings/rules", icon: <ScrollTextIcon className="llmwiki-tone-emerald" /> },
+  { label: "个人账号", to: "/settings/account", icon: <UserCircleIcon className="llmwiki-tone-sky" /> },
 ]
 
 export function SettingsLayout() {
   const { settings, isLoading, error, refresh } = useApp()
-  const { isGlobalAdmin } = useAuth()
+  const { isGlobalAdmin, user } = useAuth()
   const location = useLocation()
 
-  if (!isGlobalAdmin && location.pathname !== "/settings/rules") {
-    return <Navigate to="/settings/rules" replace />
+  if (!isGlobalAdmin) {
+    if (user) {
+      if (location.pathname !== "/settings/account" && location.pathname !== "/settings/rules") {
+        return <Navigate to="/settings/account" replace />
+      }
+    } else if (location.pathname !== "/settings/rules") {
+      return <Navigate to="/settings/rules" replace />
+    }
   }
 
   const visibleSections = isGlobalAdmin
-    ? SETTINGS_SECTIONS
-    : SETTINGS_SECTIONS.filter((item) => item.to === "/settings/rules")
+    ? SETTINGS_SECTIONS.filter((item) => Boolean(user) || item.to !== "/settings/account")
+    : user
+      ? SETTINGS_SECTIONS.filter((item) => item.to === "/settings/account" || item.to === "/settings/rules")
+      : SETTINGS_SECTIONS.filter((item) => item.to === "/settings/rules")
 
   if (isLoading) return <RowsSkeleton rows={10} />
   if (error) return <ErrorState error={error} onRetry={() => void refresh()} />

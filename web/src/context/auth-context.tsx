@@ -3,16 +3,20 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   getAuthMe,
   loginWithCredential,
+  loginWithPassword,
   logoutSession,
+  registerAccount,
   setActiveSpaceId,
   setUnauthorizedHandler,
+  setupInitialAdmin,
 } from "@/lib/api"
-import type { AuthMeResponse, SpaceRole, SpaceSummary } from "@/types"
+import type { AuthMeResponse, AuthUserSummary, SpaceRole, SpaceSummary } from "@/types"
 
 const SPACE_STORAGE_KEY = "llmwiki:active-space"
 
 export interface AuthContextValue {
   me: AuthMeResponse | undefined
+  user: AuthUserSummary | null
   isLoading: boolean
   authRequired: boolean
   authenticated: boolean
@@ -24,6 +28,21 @@ export interface AuthContextValue {
   activeSpaceRole: SpaceRole | null
   switchSpace: (spaceId: string) => void
   login: (credential: string) => Promise<AuthMeResponse>
+  loginWithPassword: (username: string, password: string) => Promise<AuthMeResponse>
+  setupAdmin: (payload: {
+    username: string
+    password: string
+    display_name?: string
+    email?: string
+    api_token?: string
+  }) => Promise<AuthMeResponse>
+  register: (payload: {
+    username: string
+    password: string
+    display_name?: string
+    email?: string
+  }) => Promise<AuthMeResponse>
+  refreshMe: () => Promise<void>
   logout: () => Promise<void>
 }
 
@@ -74,7 +93,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return visibleSpaces[0]?.id ?? defaultSpaceId ?? "default"
   }, [authenticated, selectedSpaceId, visibleSpaces, defaultSpaceId])
 
-  // Keep the module-level API header in sync during render so child queries see the right space immediately.
   setActiveSpaceId(effectiveSpaceId)
 
   React.useEffect(() => {
@@ -83,6 +101,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })
     return () => setUnauthorizedHandler(null)
   }, [queryClient])
+
+  const applyAuthResult = React.useCallback(
+    async (result: AuthMeResponse): Promise<AuthMeResponse> => {
+      const nextSpace = result.default_space_id || result.visible_spaces?.[0]?.id || "default"
+      setActiveSpaceId(nextSpace)
+      setSelectedSpaceId(nextSpace)
+      writeStoredSpaceId(nextSpace)
+      queryClient.setQueryData(["auth-me"], result)
+      await queryClient.invalidateQueries({
+        predicate: (q) => q.queryKey[0] !== "auth-me",
+      })
+      return result
+    },
+    [queryClient],
+  )
 
   const switchSpace = React.useCallback(
     (nextSpaceId: string) => {
@@ -98,20 +131,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   )
 
   const login = React.useCallback(
-    async (credential: string): Promise<AuthMeResponse> => {
-      const result = await loginWithCredential(credential)
-      const nextSpace = result.default_space_id || result.visible_spaces?.[0]?.id || "default"
-      setActiveSpaceId(nextSpace)
-      setSelectedSpaceId(nextSpace)
-      writeStoredSpaceId(nextSpace)
-      queryClient.setQueryData(["auth-me"], result)
-      await queryClient.invalidateQueries({
-        predicate: (q) => q.queryKey[0] !== "auth-me",
-      })
-      return result
-    },
-    [queryClient],
+    async (credential: string): Promise<AuthMeResponse> => applyAuthResult(await loginWithCredential(credential)),
+    [applyAuthResult],
   )
+
+  const loginPassword = React.useCallback(
+    async (username: string, password: string): Promise<AuthMeResponse> =>
+      applyAuthResult(await loginWithPassword(username, password)),
+    [applyAuthResult],
+  )
+
+  const setupAdmin = React.useCallback(
+    async (payload: {
+      username: string
+      password: string
+      display_name?: string
+      email?: string
+      api_token?: string
+    }): Promise<AuthMeResponse> => applyAuthResult(await setupInitialAdmin(payload)),
+    [applyAuthResult],
+  )
+
+  const register = React.useCallback(
+    async (payload: {
+      username: string
+      password: string
+      display_name?: string
+      email?: string
+    }): Promise<AuthMeResponse> => applyAuthResult(await registerAccount(payload)),
+    [applyAuthResult],
+  )
+
+  const refreshMe = React.useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: ["auth-me"] })
+  }, [queryClient])
 
   const logout = React.useCallback(async () => {
     await logoutSession().catch(() => undefined)
@@ -138,6 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = React.useMemo<AuthContextValue>(
     () => ({
       me,
+      user: me?.user ?? null,
       isLoading: meQuery.isLoading,
       authRequired,
       authenticated,
@@ -149,6 +203,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       activeSpaceRole,
       switchSpace,
       login,
+      loginWithPassword: loginPassword,
+      setupAdmin,
+      register,
+      refreshMe,
       logout,
     }),
     [
@@ -162,6 +220,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       activeSpaceRole,
       switchSpace,
       login,
+      loginPassword,
+      setupAdmin,
+      register,
+      refreshMe,
       logout,
     ],
   )

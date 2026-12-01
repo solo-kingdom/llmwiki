@@ -449,6 +449,8 @@ export interface Settings {
   hela_notify_api_key_masked?: string
   hela_notify_source?: "settings" | "env" | "none"
   hela_notify_events?: string
+  auth_self_registration_enabled?: boolean
+  auth_auto_create_personal_space?: boolean
 }
 
 export interface HelaNotifyTestResult {
@@ -574,6 +576,8 @@ export interface ApiKey {
   id: string
   name: string
   prefix: string
+  user_id?: string | null
+  owner_username?: string | null
   default_space_id?: string
   scopes?: ApiKeyScopes
   legacy_wildcard?: boolean
@@ -610,15 +614,117 @@ export interface SpaceRecord extends SpaceSummary {
   updated_at: string
 }
 
+export type UserRole = "admin" | "member"
+export type UserStatus = "active" | "disabled"
+export type OAuthProviderPreset = "casdoor" | "github" | "oidc" | "custom"
+
+export interface AuthUserSummary {
+  id: string
+  username: string
+  display_name: string
+  email: string
+  role: UserRole
+  allow_promote: boolean
+  has_password: boolean
+}
+
+export interface OAuthProviderPublicSummary {
+  id: string
+  name: string
+  preset: OAuthProviderPreset
+}
+
+export interface OAuthProviderAdminItem {
+  id: string
+  name: string
+  preset: OAuthProviderPreset
+  enabled: boolean
+  client_id: string
+  client_secret_set: boolean
+  client_secret_masked: string
+  issuer_url: string
+  authorize_url: string
+  token_url: string
+  userinfo_url: string
+  jwks_url: string
+  scopes: string
+  allowed_origins: string[]
+  auto_create_user: boolean
+  admin_subjects: string[]
+  admin_usernames: string[]
+  sort_order: number
+  source: "db" | "env"
+  created_at: string
+  updated_at: string
+}
+
+export interface UserIdentityItem {
+  id: string
+  user_id: string
+  provider_id: string
+  subject: string
+  username: string
+  email: string
+  avatar_url?: string
+  created_at?: string
+}
+
+export interface UserAdminItem {
+  id: string
+  username: string
+  display_name: string
+  email: string
+  role: UserRole
+  status: UserStatus
+  default_space_id: string
+  allow_promote: boolean
+  session_version: number
+  has_password: boolean
+  last_login_at: string | null
+  created_at: string
+  updated_at: string
+  space_roles: Record<string, SpaceRole>
+  identities: Array<{
+    id: string
+    provider_id: string
+    subject: string
+    username: string
+    email: string
+  }>
+  api_key_count: number
+}
+
+export interface SpaceMemberItem {
+  space_id: string
+  user_id: string
+  role: SpaceRole
+  username?: string
+  display_name?: string
+  email?: string
+  user_role?: UserRole
+  user_status?: UserStatus
+  created_at: string
+  updated_at: string
+}
+
 export interface AuthMeResponse {
   auth_required: boolean
   authenticated: boolean
   auth_kind?: "none" | "legacy_token" | "api_key" | "web_cookie"
+  auth_type?: "session" | "api_key" | "anonymous" | "invalid_key"
   is_global_admin?: boolean
   can_manage_credentials?: boolean
   can_access_global_settings?: boolean
   allow_promote?: boolean
   default_space_id?: string
+  user?: AuthUserSummary | null
+  multi_user_enabled?: boolean
+  setup_required?: boolean
+  can_bootstrap_admin?: boolean
+  setup_requires_api_token?: boolean
+  self_registration_enabled?: boolean
+  legacy_token_enabled?: boolean
+  oauth_providers?: OAuthProviderPublicSummary[]
   key_id?: string | null
   key_name?: string | null
   key_prefix?: string | null

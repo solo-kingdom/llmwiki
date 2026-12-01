@@ -135,10 +135,12 @@ function SpaceMenu() {
 }
 
 function SidebarSessionFooter() {
-  const { me, authRequired, isGlobalAdmin, visibleSpaces, logout } = useAuth()
-  const identityLabel = isGlobalAdmin
-    ? "管理员 · 全空间"
-    : `受限会话 · ${visibleSpaces.map((s) => s.id).join(" + ") || "无空间"}`
+  const { me, user, authRequired, isGlobalAdmin, visibleSpaces, logout } = useAuth()
+  const identityLabel = user
+    ? `${user.display_name || user.username} · ${user.role === "admin" ? "管理员" : "成员"}`
+    : isGlobalAdmin
+      ? "管理员 · 全空间"
+      : `受限会话 · ${visibleSpaces.map((s) => s.id).join(" + ") || "无空间"}`
   const canLogout = authRequired || me?.auth_kind === "web_cookie"
 
   return (

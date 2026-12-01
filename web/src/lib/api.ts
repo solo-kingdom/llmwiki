@@ -71,8 +71,16 @@ import type {
   ApiStatsApiKeyDetailResponse,
   DashboardResponse,
   AuthMeResponse,
+  OAuthProviderAdminItem,
+  OAuthProviderPreset,
+  SpaceMemberItem,
   SpaceRecord,
+  SpaceRole,
   SpaceSummary,
+  UserAdminItem,
+  UserIdentityItem,
+  UserRole,
+  UserStatus,
   ApiKeyScopes,
   PromotePreviewResponse,
   PromoteApplyResponse,
@@ -1046,8 +1054,9 @@ export function getWorkspace(): Promise<WorkspaceOverview> {
   return request<WorkspaceOverview>("/api/v1/workspace")
 }
 
-export async function listApiKeys(): Promise<ApiKey[]> {
-  const res = await request<{ api_keys: ApiKey[] }>("/api/v1/api-keys")
+export async function listApiKeys(mineOnly = false): Promise<ApiKey[]> {
+  const qs = mineOnly ? "?mine=1" : ""
+  const res = await request<{ api_keys: ApiKey[] }>(`/api/v1/api-keys${qs}`)
   return res.api_keys
 }
 
@@ -1290,6 +1299,179 @@ export function loginWithCredential(credential: string): Promise<AuthMeResponse>
   return request<AuthMeResponse>("/api/v1/auth/login", {
     method: "POST",
     body: JSON.stringify({ credential }),
+  })
+}
+
+export function loginWithPassword(username: string, password: string): Promise<AuthMeResponse> {
+  return request<AuthMeResponse>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  })
+}
+
+export function setupInitialAdmin(payload: {
+  username: string
+  password: string
+  display_name?: string
+  email?: string
+  api_token?: string
+}): Promise<AuthMeResponse> {
+  return request<AuthMeResponse>("/api/v1/auth/setup", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function registerAccount(payload: {
+  username: string
+  password: string
+  display_name?: string
+  email?: string
+}): Promise<AuthMeResponse> {
+  return request<AuthMeResponse>("/api/v1/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function changeMyPassword(payload: {
+  current_password?: string
+  new_password?: string
+  display_name?: string
+}): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/api/v1/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function listMyIdentities(): Promise<UserIdentityItem[]> {
+  const res = await request<{ identities: UserIdentityItem[] }>("/api/v1/auth/identities")
+  return res.identities
+}
+
+export function deleteMyIdentity(id: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/v1/auth/identities/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  })
+}
+
+export async function listUsers(): Promise<UserAdminItem[]> {
+  const res = await request<{ users: UserAdminItem[] }>("/api/v1/users")
+  return res.users
+}
+
+export function createUser(payload: {
+  username: string
+  display_name?: string
+  email?: string
+  password?: string
+  role?: UserRole
+  status?: UserStatus
+  allow_promote?: boolean
+  create_personal_space?: boolean
+  space_roles?: Record<string, SpaceRole>
+}): Promise<{ user: UserAdminItem }> {
+  return request<{ user: UserAdminItem }>("/api/v1/users", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateUser(
+  id: string,
+  patch: Partial<{
+    display_name: string
+    email: string
+    role: UserRole
+    status: UserStatus
+    allow_promote: boolean
+    password: string
+    default_space_id: string
+  }>,
+): Promise<{ user: UserAdminItem }> {
+  return request<{ user: UserAdminItem }>(`/api/v1/users/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  })
+}
+
+export function deleteUser(id: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/v1/users/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  })
+}
+
+export async function listSpaceMembers(spaceId: string): Promise<{
+  space_id: string
+  owner_user_id: string | null
+  members: SpaceMemberItem[]
+}> {
+  return request(`/api/v1/spaces/${encodeURIComponent(spaceId)}/members`)
+}
+
+export function upsertSpaceMember(
+  spaceId: string,
+  userId: string,
+  role: SpaceRole,
+): Promise<{ member: SpaceMemberItem }> {
+  return request(`/api/v1/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}`, {
+    method: "PUT",
+    body: JSON.stringify({ role }),
+  })
+}
+
+export function deleteSpaceMember(spaceId: string, userId: string): Promise<{ deleted: boolean }> {
+  return request(`/api/v1/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+  })
+}
+
+export async function listOAuthProviders(): Promise<OAuthProviderAdminItem[]> {
+  const res = await request<{ providers: OAuthProviderAdminItem[] }>("/api/v1/oauth/providers")
+  return res.providers
+}
+
+export function saveOAuthProvider(
+  payload: {
+    id: string
+    name: string
+    preset: OAuthProviderPreset
+    enabled: boolean
+    client_id: string
+    client_secret?: string
+    issuer_url?: string
+    authorize_url?: string
+    token_url?: string
+    userinfo_url?: string
+    jwks_url?: string
+    scopes?: string
+    allowed_origins?: string[]
+    auto_create_user?: boolean
+    admin_subjects?: string[]
+    admin_usernames?: string[]
+    sort_order?: number
+  },
+  existingId?: string,
+): Promise<{ provider: OAuthProviderAdminItem }> {
+  if (existingId) {
+    return request<{ provider: OAuthProviderAdminItem }>(
+      `/api/v1/oauth/providers/${encodeURIComponent(existingId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      },
+    )
+  }
+  return request<{ provider: OAuthProviderAdminItem }>("/api/v1/oauth/providers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteOAuthProvider(id: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/v1/oauth/providers/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   })
 }
 

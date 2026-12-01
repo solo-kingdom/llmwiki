@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CopyIcon, ExternalLinkIcon, PlusIcon, Trash2Icon } from "lucide-react"
+import { CopyIcon, ExternalLinkIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -13,9 +13,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useApp } from "@/context/app-context"
-import { createApiKey, deleteApiKey, listApiKeys, listSpaces } from "@/lib/api"
+import {
+  createApiKey,
+  deleteApiKey,
+  deleteOAuthProvider,
+  listApiKeys,
+  listOAuthProviders,
+  listSpaces,
+  saveOAuthProvider,
+} from "@/lib/api"
 import { agentHandoffText, apiKeyCurlExample } from "@/lib/apikeys"
-import type { CreatedApiKey, SpaceRole } from "@/types"
+import type { CreatedApiKey, OAuthProviderAdminItem, OAuthProviderPreset, SpaceRole } from "@/types"
 import { SettingRow, useSettingsSave } from "./shared"
 
 async function copyText(text: string, label: string) {
@@ -41,7 +49,7 @@ function AgentApiKeysSection() {
 
   const keysQuery = useQuery({
     queryKey: ["api-keys"],
-    queryFn: listApiKeys,
+    queryFn: () => listApiKeys(),
   })
   const spacesQuery = useQuery({
     queryKey: ["spaces"],
@@ -129,6 +137,9 @@ function AgentApiKeysSection() {
                   <div className="min-w-0 flex-1">
                     <Inline gap="xs">
                       <span className="truncate text-sm font-medium">{item.name}</span>
+                      {item.owner_username ? (
+                        <Badge variant="outline">归属: {item.owner_username}</Badge>
+                      ) : null}
                       {item.default_space_id ? (
                         <Badge variant="outline">默认: {item.default_space_id}</Badge>
                       ) : null}
@@ -374,6 +385,341 @@ export function AccessSection() {
       </Section>
 
       <AgentApiKeysSection />
+      <OAuthProvidersSection />
     </>
+  )
+}
+
+function OAuthProvidersSection() {
+  const confirm = useConfirm()
+  const queryClient = useQueryClient()
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8868"
+
+  const providersQuery = useQuery({
+    queryKey: ["oauth-providers"],
+    queryFn: listOAuthProviders,
+  })
+
+  const [dialogOpen, setDialogOpen] = React.useState(false)
+  const [editingId, setEditingId] = React.useState<string | undefined>(undefined)
+  const [id, setId] = React.useState("")
+  const [name, setName] = React.useState("")
+  const [preset, setPreset] = React.useState<OAuthProviderPreset>("casdoor")
+  const [enabled, setEnabled] = React.useState(true)
+  const [clientId, setClientId] = React.useState("")
+  const [clientSecret, setClientSecret] = React.useState("")
+  const [issuerUrl, setIssuerUrl] = React.useState("")
+  const [authorizeUrl, setAuthorizeUrl] = React.useState("")
+  const [tokenUrl, setTokenUrl] = React.useState("")
+  const [userinfoUrl, setUserinfoUrl] = React.useState("")
+  const [jwksUrl, setJwksUrl] = React.useState("")
+  const [scopes, setScopes] = React.useState("openid profile email")
+  const [allowedOrigins, setAllowedOrigins] = React.useState("")
+  const [autoCreateUser, setAutoCreateUser] = React.useState(true)
+  const [adminSubjects, setAdminSubjects] = React.useState("")
+  const [adminUsernames, setAdminUsernames] = React.useState("")
+
+  function resetForm() {
+    setEditingId(undefined)
+    setId("")
+    setName("")
+    setPreset("casdoor")
+    setEnabled(true)
+    setClientId("")
+    setClientSecret("")
+    setIssuerUrl("")
+    setAuthorizeUrl("")
+    setTokenUrl("")
+    setUserinfoUrl("")
+    setJwksUrl("")
+    setScopes("openid profile email")
+    setAllowedOrigins("")
+    setAutoCreateUser(true)
+    setAdminSubjects("")
+    setAdminUsernames("")
+  }
+
+  function openCreate() {
+    resetForm()
+    setDialogOpen(true)
+  }
+
+  function openEdit(item: OAuthProviderAdminItem) {
+    setEditingId(item.id)
+    setId(item.id)
+    setName(item.name)
+    setPreset(item.preset)
+    setEnabled(item.enabled)
+    setClientId(item.client_id)
+    setClientSecret("")
+    setIssuerUrl(item.issuer_url)
+    setAuthorizeUrl(item.authorize_url)
+    setTokenUrl(item.token_url)
+    setUserinfoUrl(item.userinfo_url)
+    setJwksUrl(item.jwks_url)
+    setScopes(item.scopes)
+    setAllowedOrigins(item.allowed_origins.join(", "))
+    setAutoCreateUser(item.auto_create_user)
+    setAdminSubjects(item.admin_subjects.join(", "))
+    setAdminUsernames(item.admin_usernames.join(", "))
+    setDialogOpen(true)
+  }
+
+  const saveMut = useMutation({
+    mutationFn: () =>
+      saveOAuthProvider(
+        {
+          id: id.trim().toLowerCase(),
+          name: name.trim(),
+          preset,
+          enabled,
+          client_id: clientId.trim(),
+          ...(clientSecret.trim() ? { client_secret: clientSecret.trim() } : {}),
+          issuer_url: issuerUrl.trim(),
+          authorize_url: authorizeUrl.trim(),
+          token_url: tokenUrl.trim(),
+          userinfo_url: userinfoUrl.trim(),
+          jwks_url: jwksUrl.trim(),
+          scopes: scopes.trim(),
+          allowed_origins: allowedOrigins.split(",").map((v) => v.trim()).filter(Boolean),
+          auto_create_user: autoCreateUser,
+          admin_subjects: adminSubjects.split(",").map((v) => v.trim()).filter(Boolean),
+          admin_usernames: adminUsernames.split(",").map((v) => v.trim().toLowerCase()).filter(Boolean),
+        },
+        editingId,
+      ),
+    onSuccess: async () => {
+      notify.success("OAuth2 提供方已保存")
+      setDialogOpen(false)
+      resetForm()
+      await queryClient.invalidateQueries({ queryKey: ["oauth-providers"] })
+      await queryClient.invalidateQueries({ queryKey: ["auth-me"] })
+    },
+    onError: (err: Error) => notify.error(err, "保存 OAuth2 提供方失败"),
+  })
+
+  const deleteMut = useMutation({
+    mutationFn: (providerId: string) => deleteOAuthProvider(providerId),
+    onSuccess: async () => {
+      notify.success("已删除 OAuth2 提供方")
+      await queryClient.invalidateQueries({ queryKey: ["oauth-providers"] })
+      await queryClient.invalidateQueries({ queryKey: ["auth-me"] })
+    },
+    onError: (err: Error) => notify.error(err, "删除失败"),
+  })
+
+  const providers = providersQuery.data ?? []
+
+  return (
+    <Section
+      size="lg"
+      gap="lg"
+      title="OAuth2 / OIDC 认证提供方"
+      description="配置外部统一认证（支持 Casdoor、GitHub、标准 OIDC Discovery 及自定义 OAuth2）。"
+    >
+      <Stack gap="md">
+        <Panel padding="none">
+          {providersQuery.isLoading ? (
+            <RowsSkeleton rows={2} />
+          ) : providers.length === 0 ? (
+            <EmptyState
+              title="还没有配置 OAuth2 提供方"
+              description="新增提供方后，登录页将自动展示对应的单点登录按钮。"
+              action={
+                <Button size="sm" variant="outline" onClick={openCreate}>
+                  <PlusIcon />新增 OAuth2 提供方
+                </Button>
+              }
+            />
+          ) : (
+            <Rows label="OAuth2 提供方列表">
+              {providers.map((item) => {
+                const callbackUrl = `${origin}/api/v1/auth/oauth/${encodeURIComponent(item.id)}/callback`
+                return (
+                  <Row key={item.id}>
+                    <Actions align="between">
+                      <Stack gap="xs">
+                        <Inline gap="xs" wrap>
+                          <span className="font-medium">{item.name}</span>
+                          <Badge variant="outline">{item.preset}</Badge>
+                          <Badge variant="outline">{item.source === "env" ? "Env" : "DB"}</Badge>
+                          <Badge variant={item.enabled ? "secondary" : "outline"}>
+                            {item.enabled ? "已启用" : "已停用"}
+                          </Badge>
+                          {item.client_secret_set ? (
+                            <Badge variant="outline">Secret: {item.client_secret_masked}</Badge>
+                          ) : null}
+                        </Inline>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          回调地址：{callbackUrl}
+                        </span>
+                      </Stack>
+                      <Inline gap="xs">
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          title="复制回调地址"
+                          aria-label={`复制 ${item.name} 回调地址`}
+                          onClick={() => void copyText(callbackUrl, "回调地址")}
+                        >
+                          <CopyIcon />
+                        </Button>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={`编辑 ${item.name}`}
+                          onClick={() => openEdit(item)}
+                        >
+                          <PencilIcon />
+                        </Button>
+                        {item.source === "db" ? (
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`删除 ${item.name}`}
+                            onClick={async () => {
+                              const ok = await confirm({
+                                title: `删除 OAuth2 提供方「${item.name}」？`,
+                                description: "删除后用户将无法继续通过该提供方登录。",
+                                confirmLabel: "删除",
+                                destructive: true,
+                              })
+                              if (ok) deleteMut.mutate(item.id)
+                            }}
+                          >
+                            <Trash2Icon />
+                          </Button>
+                        ) : null}
+                      </Inline>
+                    </Actions>
+                  </Row>
+                )
+              })}
+            </Rows>
+          )}
+        </Panel>
+        {providers.length > 0 ? (
+          <Actions align="end">
+            <Button size="sm" variant="outline" onClick={openCreate}>
+              <PlusIcon />新增 OAuth2 提供方
+            </Button>
+          </Actions>
+        ) : null}
+      </Stack>
+
+      <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm() }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{editingId ? `编辑 OAuth2 提供方：${editingId}` : "新增 OAuth2 提供方"}</DialogTitle>
+            <DialogDescription>选择预设后仅需填写 Issuer URL（或端点）与 Client 凭证即可。</DialogDescription>
+          </DialogHeader>
+          <Stack gap="sm">
+            <Inline gap="sm">
+              <label className="llmwiki-auth-field">
+                <span className="llmwiki-auth-label">ID（小写字母/数字/-）</span>
+                <Input
+                  aria-label="OAuth ID"
+                  disabled={Boolean(editingId)}
+                  placeholder="casdoor"
+                  value={id}
+                  onChange={(e) => setId(e.target.value)}
+                />
+              </label>
+              <label className="llmwiki-auth-field">
+                <span className="llmwiki-auth-label">显示名称</span>
+                <Input aria-label="OAuth 名称" placeholder="Casdoor SSO" value={name} onChange={(e) => setName(e.target.value)} />
+              </label>
+            </Inline>
+            <Actions align="between">
+              <span>协议预设</span>
+              <Select
+                value={preset}
+                onValueChange={(v) => {
+                  const next = v as OAuthProviderPreset
+                  setPreset(next)
+                  if (next === "github") setScopes("read:user user:email")
+                  else setScopes("openid profile email")
+                }}
+              >
+                <SelectTrigger aria-label="OAuth 预设"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="casdoor">Casdoor</SelectItem>
+                  <SelectItem value="oidc">标准 OIDC (Discovery)</SelectItem>
+                  <SelectItem value="github">GitHub</SelectItem>
+                  <SelectItem value="custom">自定义 OAuth2</SelectItem>
+                </SelectContent>
+              </Select>
+            </Actions>
+            <label className="llmwiki-auth-field">
+              <span className="llmwiki-auth-label">Issuer URL（Casdoor / OIDC 自动补全端点）</span>
+              <Input aria-label="Issuer URL" placeholder="https://auth.wii.pub" value={issuerUrl} onChange={(e) => setIssuerUrl(e.target.value)} />
+            </label>
+            <Inline gap="sm">
+              <label className="llmwiki-auth-field">
+                <span className="llmwiki-auth-label">Client ID</span>
+                <Input aria-label="Client ID" value={clientId} onChange={(e) => setClientId(e.target.value)} />
+              </label>
+              <label className="llmwiki-auth-field">
+                <span className="llmwiki-auth-label">Client Secret（编辑留空保留原值）</span>
+                <Input type="password" aria-label="Client Secret" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
+              </label>
+            </Inline>
+            {preset === "custom" ? (
+              <>
+                <label className="llmwiki-auth-field">
+                  <span className="llmwiki-auth-label">Authorize URL</span>
+                  <Input aria-label="Authorize URL" value={authorizeUrl} onChange={(e) => setAuthorizeUrl(e.target.value)} />
+                </label>
+                <label className="llmwiki-auth-field">
+                  <span className="llmwiki-auth-label">Token URL</span>
+                  <Input aria-label="Token URL" value={tokenUrl} onChange={(e) => setTokenUrl(e.target.value)} />
+                </label>
+                <label className="llmwiki-auth-field">
+                  <span className="llmwiki-auth-label">Userinfo URL（可选）</span>
+                  <Input aria-label="Userinfo URL" value={userinfoUrl} onChange={(e) => setUserinfoUrl(e.target.value)} />
+                </label>
+                <label className="llmwiki-auth-field">
+                  <span className="llmwiki-auth-label">JWKS URL（可选）</span>
+                  <Input aria-label="JWKS URL" value={jwksUrl} onChange={(e) => setJwksUrl(e.target.value)} />
+                </label>
+              </>
+            ) : null}
+            <label className="llmwiki-auth-field">
+              <span className="llmwiki-auth-label">Scopes</span>
+              <Input aria-label="OAuth Scopes" value={scopes} onChange={(e) => setScopes(e.target.value)} />
+            </label>
+            <label className="llmwiki-auth-field">
+              <span className="llmwiki-auth-label">允许的 Origin 白名单（逗号分隔，留空仅允许同源）</span>
+              <Input aria-label="Allowed Origins" placeholder="https://wiki.example.com" value={allowedOrigins} onChange={(e) => setAllowedOrigins(e.target.value)} />
+            </label>
+            <label className="llmwiki-auth-field">
+              <span className="llmwiki-auth-label">管理员 Subject 白名单（逗号分隔，可选）</span>
+              <Input aria-label="Admin Subjects" value={adminSubjects} onChange={(e) => setAdminSubjects(e.target.value)} />
+            </label>
+            <label className="llmwiki-auth-field">
+              <span className="llmwiki-auth-label">管理员用户名白名单（逗号分隔，可选）</span>
+              <Input aria-label="Admin Usernames" value={adminUsernames} onChange={(e) => setAdminUsernames(e.target.value)} />
+            </label>
+            <Actions align="between">
+              <span>启用此提供方</span>
+              <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="启用 OAuth2 提供方" />
+            </Actions>
+            <Actions align="between">
+              <span>首次登录自动创建账号</span>
+              <Switch checked={autoCreateUser} onCheckedChange={setAutoCreateUser} aria-label="自动创建账号" />
+            </Actions>
+          </Stack>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>取消</Button>
+            <Button
+              onClick={() => saveMut.mutate()}
+              disabled={!id.trim() || !name.trim() || !clientId.trim() || saveMut.isPending}
+            >
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Section>
   )
 }

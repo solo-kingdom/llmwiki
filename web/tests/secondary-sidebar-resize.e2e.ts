@@ -8,7 +8,7 @@ async function loginAsAdmin(page: Page) {
   await expect(credentialInput).toBeVisible()
   await credentialInput.fill(ADMIN_TOKEN)
   await page.getByRole("button", { name: "登录" }).click()
-  await expect(page.getByText("管理员 · 全空间")).toBeVisible()
+  await expect(page.locator('[data-sidebar="footer"]').getByLabel("当前用户")).toContainText("管理员")
 }
 
 async function dragHandleBy(page: Page, handle: Locator, deltaX: number) {

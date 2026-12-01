@@ -850,6 +850,13 @@ button.llmwiki-stat-pill:focus-visible {
   gap: 0.125rem;
 }
 
+/* Desktop sidebar collapse control lives in SidebarFooter; keep header trigger for mobile sheet only. */
+@media (min-width: 768px) {
+  header [data-sidebar="trigger"] {
+    display: none;
+  }
+}
+
 .llmwiki-space-option {
   display: inline-flex;
   align-items: center;
@@ -863,18 +870,6 @@ button.llmwiki-stat-pill:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.llmwiki-session-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 2px 6px;
-}
-
-[data-collapsible="icon"] .llmwiki-session-footer {
-  display: none;
 }
 
 .llmwiki-promote-textarea {

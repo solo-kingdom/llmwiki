@@ -15,19 +15,51 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     const footer = page.locator('[data-sidebar="footer"]')
     const switcher = footer.getByLabel("切换知识空间")
     await expect(switcher).toBeVisible()
-    await expect(page.getByText("管理员 · 全空间")).toBeVisible()
 
-    // Verify space switcher is placed above theme switcher and aligned in size/position
+    // Verify footer stack order (space -> theme -> collapse -> user at bottom) and aligned sizing
     const themeBtn = footer.getByRole("button", { name: "主题" })
+    const collapseBtn = footer.getByLabel("收起侧边栏")
+    const userBtn = footer.getByLabel("当前用户")
     await expect(themeBtn).toBeVisible()
+    await expect(collapseBtn).toBeVisible()
+    await expect(userBtn).toBeVisible()
+    await expect(userBtn.locator("svg")).toBeVisible()
+    await expect(userBtn).toContainText("管理员")
+
     const switcherBox = await switcher.boundingBox()
     const themeBox = await themeBtn.boundingBox()
+    const collapseBox = await collapseBtn.boundingBox()
+    const userBox = await userBtn.boundingBox()
     expect(switcherBox).not.toBeNull()
     expect(themeBox).not.toBeNull()
+    expect(collapseBox).not.toBeNull()
+    expect(userBox).not.toBeNull()
     expect(switcherBox!.y).toBeLessThan(themeBox!.y)
-    expect(Math.abs(switcherBox!.x - themeBox!.x)).toBeLessThanOrEqual(1)
-    expect(Math.abs(switcherBox!.width - themeBox!.width)).toBeLessThanOrEqual(1)
-    expect(Math.abs(switcherBox!.height - themeBox!.height)).toBeLessThanOrEqual(1)
+    expect(themeBox!.y).toBeLessThan(collapseBox!.y)
+    expect(collapseBox!.y).toBeLessThan(userBox!.y)
+    for (const box of [switcherBox!, collapseBox!, userBox!]) {
+      expect(Math.abs(box.x - themeBox!.x)).toBeLessThanOrEqual(1)
+      expect(Math.abs(box.width - themeBox!.width)).toBeLessThanOrEqual(1)
+      expect(Math.abs(box.height - themeBox!.height)).toBeLessThanOrEqual(1)
+    }
+
+    // Verify user menu displays full identity and logout action
+    await userBtn.click()
+    await expect(page.getByText("管理员 · 全空间")).toBeVisible()
+    await expect(page.getByRole("menuitem", { name: "退出登录" })).toBeVisible()
+    await page.keyboard.press("Escape")
+
+    // Desktop header sidebar trigger is hidden; footer collapse button toggles icon-only sidebar
+    await expect(page.locator('header [data-sidebar="trigger"]').first()).toBeHidden()
+    const sidebar = page.locator('[data-slot="sidebar"]')
+    await expect(sidebar).toHaveAttribute("data-state", "expanded")
+    await collapseBtn.click()
+    await expect(sidebar).toHaveAttribute("data-state", "collapsed")
+    const expandBtn = footer.getByLabel("展开侧边栏")
+    await expect(expandBtn).toBeVisible()
+    await expect(userBtn).toBeVisible()
+    await expandBtn.click()
+    await expect(sidebar).toHaveAttribute("data-state", "expanded")
 
     // Open space switcher and verify all 3 spaces exist
     await switcher.click()
@@ -70,7 +102,8 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     await createKeyDialog.getByRole("button", { name: "取消" }).click()
 
     // Logout returns to AuthGate
-    await page.getByLabel("退出登录").click()
+    await footer.getByLabel("当前用户").click()
+    await page.getByRole("menuitem", { name: "退出登录" }).click()
     await expect(page.getByLabel("管理员令牌或 API Key")).toBeVisible()
   })
 
@@ -84,7 +117,11 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     await credentialInput.fill(WORK_KEY)
     await page.getByRole("button", { name: "登录" }).click()
 
-    await expect(page.getByText(/受限会话/)).toBeVisible()
+    const userBtn = page.locator('[data-sidebar="footer"]').getByLabel("当前用户")
+    await expect(userBtn).toContainText("受限会话")
+    await userBtn.click()
+    await expect(page.getByText(/受限会话 ·/)).toBeVisible()
+    await page.keyboard.press("Escape")
 
     // Space switcher only contains work and common, never personal
     const switcher = page.getByLabel("切换知识空间")

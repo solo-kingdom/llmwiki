@@ -11,7 +11,12 @@ test.describe("Multi-user local auth, space members, user API keys & OAuth2 E2E"
     await page.getByLabel("显示名").fill("Root Admin")
     await page.getByRole("button", { name: "初始化并登录" }).click()
 
+    const footer = page.locator('[data-sidebar="footer"]')
+    const userBtn = footer.getByLabel("当前用户")
+    await expect(userBtn).toContainText("Root Admin")
+    await userBtn.click()
     await expect(page.getByText("Root Admin · 管理员")).toBeVisible()
+    await page.keyboard.press("Escape")
 
     // Create member "alice" in /settings/users
     await page.goto("/settings/users")
@@ -43,7 +48,8 @@ test.describe("Multi-user local auth, space members, user API keys & OAuth2 E2E"
     await expect(page.getByText("Casdoor Demo")).toBeVisible()
 
     // Logout
-    await page.getByLabel("退出登录").click()
+    await userBtn.click()
+    await page.getByRole("menuitem", { name: "退出登录" }).click()
     await expect(page.getByRole("heading", { name: /账号登录/ })).toBeVisible()
   })
 
@@ -54,7 +60,11 @@ test.describe("Multi-user local auth, space members, user API keys & OAuth2 E2E"
     await page.getByLabel("密码").fill("alice-password-1")
     await page.getByRole("button", { name: "登录", exact: true }).click()
 
+    const userBtn = page.locator('[data-sidebar="footer"]').getByLabel("当前用户")
+    await expect(userBtn).toContainText("Alice")
+    await userBtn.click()
     await expect(page.getByText("Alice · 成员")).toBeVisible()
+    await page.keyboard.press("Escape")
 
     // Switcher only shows u-alice and team (not default)
     const switcher = page.getByLabel("切换知识空间")
@@ -86,13 +96,17 @@ test.describe("Multi-user local auth, space members, user API keys & OAuth2 E2E"
     await expect(page.getByText("个人账号信息已更新")).toBeVisible()
 
     // Logout
-    await page.getByLabel("退出登录").click()
+    await userBtn.click()
+    await page.getByRole("menuitem", { name: "退出登录" }).click()
     await expect(page.getByRole("heading", { name: /账号登录/ })).toBeVisible()
   })
 
   test("3. OAuth2 / OIDC browser redirect login via Mock IdP", async ({ page }) => {
     await page.goto("/")
     await page.getByRole("button", { name: "使用 Mock OIDC 登录" }).click()
+    const userBtn = page.locator('[data-sidebar="footer"]').getByLabel("当前用户")
+    await expect(userBtn).toContainText("Charlie OIDC")
+    await userBtn.click()
     await expect(page.getByText("Charlie OIDC · 成员")).toBeVisible()
   })
 })

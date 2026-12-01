@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Outlet } from "react-router"
+import { Outlet, useNavigate } from "react-router"
 import {
   BookOpenIcon,
   CircleHelpIcon,
@@ -11,8 +11,11 @@ import {
   LogOutIcon,
   MessageSquareIcon,
   NetworkIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   ScrollTextIcon,
   SettingsIcon,
+  UserCircleIcon,
   type LucideIcon,
   type LucideProps,
 } from "lucide-react"
@@ -21,17 +24,17 @@ import { AppShell, type NavGroup } from "@/components/blocks/app-shell"
 import { RowsSkeleton } from "@/components/blocks/state-boundary"
 import { ThemeMenu } from "@/components/blocks/theme-menu"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar"
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useAuth } from "@/context/auth-context"
 
 function tinted(Icon: LucideIcon, tone: string): LucideIcon {
@@ -134,38 +137,89 @@ function SpaceMenu() {
   )
 }
 
-function SidebarSessionFooter() {
+function SidebarToggleMenu() {
+  const { state, isMobile, toggleSidebar } = useSidebar()
+  const collapsed = !isMobile && state === "collapsed"
+  const label = collapsed ? "展开侧边栏" : "收起侧边栏"
+  const Icon = collapsed ? PanelLeftOpenIcon : PanelLeftCloseIcon
+
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          type="button"
+          aria-label={label}
+          tooltip={label}
+          onClick={toggleSidebar}
+        >
+          <Icon />
+          <span>{label}</span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  )
+}
+
+function UserMenu() {
   const { me, user, authRequired, isGlobalAdmin, visibleSpaces, logout } = useAuth()
+  const navigate = useNavigate()
+  const displayName = user
+    ? (user.display_name || user.username)
+    : isGlobalAdmin
+      ? "管理员"
+      : "受限会话"
   const identityLabel = user
-    ? `${user.display_name || user.username} · ${user.role === "admin" ? "管理员" : "成员"}`
+    ? `${displayName} · ${user.role === "admin" ? "管理员" : "成员"}`
     : isGlobalAdmin
       ? "管理员 · 全空间"
       : `受限会话 · ${visibleSpaces.map((s) => s.id).join(" + ") || "无空间"}`
   const canLogout = authRequired || me?.auth_kind === "web_cookie"
 
   return (
-    <>
-      <div className="llmwiki-session-footer">
-        <Badge variant={isGlobalAdmin ? "secondary" : "outline"} title={identityLabel}>
-          {identityLabel}
-        </Badge>
-        {canLogout ? (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="退出登录"
-            title="退出登录"
-            onClick={() => void logout()}
-          >
-            <LogOutIcon />
-          </Button>
-        ) : null}
-      </div>
-      <div className="llmwiki-sidebar-footer-menus">
-        <SpaceMenu />
-        <ThemeMenu />
-      </div>
-    </>
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <SidebarMenuButton aria-label="当前用户" tooltip={identityLabel}>
+              <UserCircleIcon />
+              <span>{displayName}</span>
+            </SidebarMenuButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="start">
+            <DropdownMenuLabel>{identityLabel}</DropdownMenuLabel>
+            {user ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => navigate("/settings/account")}>
+                  <UserCircleIcon />
+                  个人账号
+                </DropdownMenuItem>
+              </>
+            ) : null}
+            {canLogout ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => void logout()}>
+                  <LogOutIcon />
+                  退出登录
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  )
+}
+
+function SidebarSessionFooter() {
+  return (
+    <div className="llmwiki-sidebar-footer-menus">
+      <SpaceMenu />
+      <ThemeMenu />
+      <SidebarToggleMenu />
+      <UserMenu />
+    </div>
   )
 }
 

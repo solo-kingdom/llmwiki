@@ -15,17 +15,21 @@ An LLM Wiki is a markdown vault (`wiki/` + `raw/`) backed by a PostgreSQL store 
 
 - **API Base**: Use the server URL from the handoff prompt (e.g. `http://127.0.0.1:8080` or `https://wiki.lan`).
 - **Authentication**: Send `Authorization: Bearer <API Key>` on every `/api/v1/*` business request. Keys use the `llmwiki_sk_…` prefix and are created in **Settings › Access Control** (with `default_space_id` and per-space `r` / `rw` / `admin` scopes; the legacy `--token` / `api_token` is also accepted).
-- **Multi-Space Addressing**: Pass `?space=<id>` or header `X-LLMWiki-Space: <id>` to target a specific space (e.g. `personal`, `work`, `common`). If omitted, requests default to the credential's `default_space_id` (`default` for admin). Configure `APP_API_KEY` per device (e.g. work key vs personal key) to reuse the exact same skills across isolated spaces.
+- **Multi-Space Addressing & Smart Routing**: Pass `?space=<id>` or header `X-LLMWiki-Space: <id>` to target a specific space. If omitted, requests default to the credential's `default_space_id` (`default` for admin). **Before writing, call `GET /api/v1/spaces` to inspect each visible space's `description`, intelligently pick the space that best fits the content, and pass `X-LLMWiki-Space` explicitly** rather than blindly relying on `default_space_id`. Configure per-device scoped keys (via environment variables / `senv env` groups) to reuse the exact same skills across isolated spaces.
 - **Public endpoints** (no auth required): `GET /api/v1/health`, `GET /api/public/wiki/status` (and `/api/public/wiki/*?space=<id>` when `--public-wiki` is enabled and the target space has `visibility=public_readonly` + `allow_public=true`), `GET /skill.md`, `GET /skills/*`, `GET /api/v1/skills`.
 - **Boundary**: Scoped API Keys cannot access unauthorized spaces (`403`), write with read-only (`r`) scopes (`403`), manage credentials (`GET/POST/PATCH/DELETE /api/v1/api-keys*`), or mutate global infrastructure settings/providers (`403`). Inspect visible spaces and roles via `GET /api/v1/auth/me` or `GET /api/v1/spaces`.
 - **401 handling**: `401` means the key is invalid or revoked — stop retrying and ask the user to recreate a key in **Settings › Access Control** and update `~/.agent-state/app-keys/llmwiki.env`. Never print full keys in output or logs; only show the prefix (`llmwiki_sk_xxxx…`).
 
 ```bash
-source ~/.agent-state/app-keys/llmwiki.env   # APP_API_BASE, APP_API_KEY
-AUTH=(-H "Authorization: Bearer $APP_API_KEY")
+# Prefer env vars (e.g. LLMWIKI_API_BASE / LLMWIKI_API_KEY from `senv env export`),
+# falling back to ~/.agent-state/app-keys/llmwiki.env (APP_API_BASE / APP_API_KEY)
+[ -z "${LLMWIKI_API_KEY:-}" ] && [ -r ~/.agent-state/app-keys/llmwiki.env ] && source ~/.agent-state/app-keys/llmwiki.env
+B="${LLMWIKI_API_BASE:-${APP_API_BASE:-https://wiki.lan}}"
+K="${LLMWIKI_API_KEY:-$APP_API_KEY}"
+AUTH=(-H "Authorization: Bearer $K")
 
-curl -fsS "$APP_API_BASE/api/v1/health"                   # {"status":"ok"}
-curl -fsS "${AUTH[@]}" "$APP_API_BASE/api/v1/workspace"   # vault layout & counts
+curl -fsS "$B/api/v1/health"                   # {"status":"ok"}
+curl -fsS "${AUTH[@]}" "$B/api/v1/workspace"   # vault layout & counts
 ```
 
 `GET /api/v1/workspace` is the first call of every task. It returns `root`, `layout` (which parts of the vault exist), `counts`, `page_types`, `wiki_dirs`. Empty counts + `layout.index_db: false` means PostgreSQL is not initialized: check `--database-url` and run `llmwiki init` before anything else.

@@ -524,7 +524,8 @@ async function guideText(
           const mountedIds = await resolveReadableMountIds(rootDb, s.id, auth);
           const mountNote = mountedIds.length > 0 ? `, mounts=[${mountedIds.join(", ")}]` : "";
           const activeNote = s.id === activeSpaceId ? " **(active)**" : "";
-          output += `- \`${s.id}\` (${s.name}, kind=${s.kind}${mountNote})${activeNote}\n`;
+          const descNote = s.description?.trim() ? ` — ${s.description.trim()}` : "";
+          output += `- \`${s.id}\` (${s.name}, kind=${s.kind}${mountNote})${activeNote}${descNote}\n`;
         }
       }
     } catch {

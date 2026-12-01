@@ -16,17 +16,21 @@ LLM Wiki 是由 PostgreSQL 驱动的 markdown 知识库（`wiki/` + `raw/`）。
 
 - **API Base**：以接入话术为准（形如 `http://127.0.0.1:8080` 或 `https://wiki.lan`）。
 - **认证**：全部 `/api/v1/*` 业务接口带 Header `Authorization: Bearer <API Key>`（`llmwiki_sk_…`，在 Web **设置 › 访问控制**创建，可绑定 `default_space_id` 与各空间 `r` / `rw` / `admin` 作用域；同时也兼容传统 `--token` / `api_token`）。
-- **多空间寻址**：通过 `?space=<id>` 或 Header `X-LLMWiki-Space: <id>` 指定目标空间（如 `personal`、`work`、`common`）；不传时默认落入当前凭证的 `default_space_id`。工作机与个人机只需分别配置各自作用域的 `APP_API_KEY`，即可无感复用同一套 Skills。
+- **多空间寻址与智能路由**：通过 `?space=<id>` 或 Header `X-LLMWiki-Space: <id>` 指定目标空间（如 `default`、`work`、`development`、`advertisement`）；不传时默认落入当前凭证的 `default_space_id`。**写入前先调 `GET /api/v1/spaces` 读取各可见空间的 `description`，根据内容归属智能选择最匹配的空间并显式传 `X-LLMWiki-Space`**，不要机械落入默认空间。工作机与个人机只需分别配置各自作用域的 Key（环境变量或 `senv env` 分组），即可无感复用同一套 Skills。
 - **免鉴权端点**：`GET /api/v1/health`、`GET /api/public/wiki/status`（开启 `--public-wiki` 且目标空间同时满足 `visibility=public_readonly` + `allow_public=true` 时含 `/api/public/wiki/*?space=<id>`）、`GET /skill.md`、`GET /skills/*`、`GET /api/v1/skills`。
 - **权限边界**：Scoped Key 访问未授权空间、用只读权限写、管理凭证（`/api/v1/api-keys*`）或改全局基础设施设置一律返回 `403`。可通过 `GET /api/v1/auth/me` 与 `GET /api/v1/spaces` 查看当前可见空间与权限。
-- **401 处理**：`401` 表示 Key 无效或已吊销，停止重试，提醒用户在 **设置 › 访问控制**重建并更新 `~/.agent-state/app-keys/llmwiki.env`。输出与日志只显示 Key 前缀（如 `llmwiki_sk_abcd…`）。
+- **401 处理**：`401` 表示 Key 无效或已吊销，停止重试，提醒用户在 **设置 › 访问控制**重建并更新本机凭证（环境变量 / `senv env` 分组或 `~/.agent-state/app-keys/llmwiki.env`）。输出与日志只显示 Key 前缀（如 `llmwiki_sk_abcd…`）。
 
 ```bash
-source ~/.agent-state/app-keys/llmwiki.env   # APP_API_BASE、APP_API_KEY
-AUTH=(-H "Authorization: Bearer $APP_API_KEY")
+# 优先用环境变量（如 eval "$(senv env export --if-session)" 导出的 LLMWIKI_API_BASE / LLMWIKI_API_KEY），
+# 未设置时再回退读取 ~/.agent-state/app-keys/llmwiki.env（APP_API_BASE / APP_API_KEY）
+[ -z "${LLMWIKI_API_KEY:-}" ] && [ -r ~/.agent-state/app-keys/llmwiki.env ] && source ~/.agent-state/app-keys/llmwiki.env
+B="${LLMWIKI_API_BASE:-${APP_API_BASE:-https://wiki.lan}}"
+K="${LLMWIKI_API_KEY:-$APP_API_KEY}"
+AUTH=(-H "Authorization: Bearer $K")
 
-curl -fsS "$APP_API_BASE/api/v1/health"                   # {"status":"ok"} 表示可达
-curl -fsS "${AUTH[@]}" "$APP_API_BASE/api/v1/workspace"   # 知识库布局与统计
+curl -fsS "$B/api/v1/health"                   # {"status":"ok"} 表示可达
+curl -fsS "${AUTH[@]}" "$B/api/v1/workspace"   # 知识库布局与统计
 ```
 
 每次都先调 `GET /api/v1/workspace`。它返回 `root`、`layout`（知识库各部分是否存在）、`counts`、`page_types`、`wiki_dirs`。计数全 0 且 `layout.index_db: false` 表示 PostgreSQL 未初始化：检查 `--database-url` 并先跑 `llmwiki init`。

@@ -217,6 +217,7 @@ function makeMcpMultiSpaceStore() {
       const space = makeSpace({
         id: input.id,
         name: input.name,
+        description: input.description ?? "",
         kind: input.kind ?? "private",
         redaction_terms: input.redaction_terms ?? [],
       });
@@ -312,9 +313,9 @@ describe("S4 MCP AuthContext Pass-Through, Dynamic Policy, Space Routing & Promo
     const adminToken = "admin-secret-token-123";
     const adminHeader = { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" };
 
-    await store.createSpace!({ id: "personal", name: "Personal", kind: "private" });
-    await store.createSpace!({ id: "work", name: "Work", kind: "private" });
-    await store.createSpace!({ id: "common", name: "Common", kind: "shared" });
+    await store.createSpace!({ id: "personal", name: "Personal", kind: "private", description: "Private personal notes" });
+    await store.createSpace!({ id: "work", name: "Work", kind: "private", description: "Internal company engineering" });
+    await store.createSpace!({ id: "common", name: "Common", kind: "shared", description: "Shared cross-project knowledge" });
     await store.setSpaceMounts!("work", ["common"]);
 
     const roKey = (await (
@@ -377,8 +378,11 @@ describe("S4 MCP AuthContext Pass-Through, Dynamic Policy, Space Routing & Promo
     });
     const workGuideText = ((workGuide.result?.content as Array<{ text: string }>) ?? [])[0]?.text ?? "";
     expect(workGuideText).toContain("work");
+    expect(workGuideText).toContain("Internal company engineering");
     expect(workGuideText).toContain("common");
+    expect(workGuideText).toContain("Shared cross-project knowledge");
     expect(workGuideText).not.toContain("personal");
+    expect(workGuideText).not.toContain("Private personal notes");
 
     // guide with admin token DOES see "personal"
     const adminGuide = await mcpRpc(app, adminToken, "tools/call", {
@@ -387,6 +391,7 @@ describe("S4 MCP AuthContext Pass-Through, Dynamic Policy, Space Routing & Promo
     });
     const adminGuideText = ((adminGuide.result?.content as Array<{ text: string }>) ?? [])[0]?.text ?? "";
     expect(adminGuideText).toContain("personal");
+    expect(adminGuideText).toContain("Private personal notes");
   });
 
   it("enforces space isolation, federated search, and sanitized promote over /mcp", async () => {

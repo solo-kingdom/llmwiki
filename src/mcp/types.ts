@@ -1,3 +1,5 @@
+import type { AuthContext } from "../server/auth.js";
+
 export interface JSONRPCRequest {
   jsonrpc: string;
   id?: unknown;
@@ -28,6 +30,12 @@ export interface ToolCallParams {
   arguments: Record<string, unknown>;
 }
 
+export interface McpCallContext {
+  auth?: AuthContext;
+  headerSpaceId?: string;
+}
+
 export type ToolHandler = (
   args: Record<string, unknown>,
+  ctx?: McpCallContext,
 ) => string | Promise<string>;

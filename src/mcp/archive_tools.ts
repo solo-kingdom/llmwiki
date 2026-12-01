@@ -7,19 +7,47 @@ import { recordRulesSnapshot } from "../ingest/processor.js";
 import { buildArchiveRelativePath, normalizeArchiveFolderPath, validateArchiveFilename } from "../store/postgres/archives.js";
 import { SearchValidationError, validateSearchRegex } from "../store/postgres/chunks.js";
 import type { Store } from "../store/interfaces.js";
-import type { FolderDeleteMode, IngestJob, SearchMatchMode } from "../store/types.js";
-import type { Tool, ToolHandler } from "./types.js";
+import type { FolderDeleteMode, IngestJob, SearchMatchMode, SpaceRole } from "../store/types.js";
+import { resolveMcpSpace } from "./tools.js";
+import type { McpCallContext, Tool, ToolHandler } from "./types.js";
 
 const MAX_MCP_TEXT_READ_BYTES = 256 * 1024;
+const READONLY_ARCHIVE_TOOLS = new Set(["archive_list", "archive_search", "archive_read"]);
 
 export function registerArchiveTools(
   register: (tool: Tool, handler: ToolHandler) => void,
   workspace: string,
-  db: Store,
+  rootDb: Store,
 ): void {
-  const storage = () => new ArchiveStorageService(db, workspace);
+  const storageFor = (targetDb: Store) => new ArchiveStorageService(targetDb, workspace);
+  const reg = (
+    tool: Tool,
+    fn: (
+      args: Record<string, unknown>,
+      db: Store,
+      storage: () => ArchiveStorageService,
+    ) => Promise<string>,
+  ) => {
+    const props = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+    const scopedTool: Tool = {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          space: { type: "string", description: "Optional target space ID" },
+          ...props,
+        },
+      },
+    };
+    const requiredRole: SpaceRole = READONLY_ARCHIVE_TOOLS.has(tool.name) ? "r" : "rw";
+    register(scopedTool, async (args: Record<string, unknown>, callCtx?: McpCallContext) => {
+      const resolved = resolveMcpSpace(rootDb, args, callCtx, requiredRole);
+      if (resolved.error) return resolved.error;
+      return fn(args, resolved.db, () => storageFor(resolved.db));
+    });
+  };
 
-  register(
+  reg(
     {
       name: "archive_list",
       description:
@@ -38,7 +66,7 @@ export function registerArchiveTools(
         required: [],
       },
     },
-    async (args) => {
+    async (args, db) => {
       if (!db) return "Error: database not connected";
       const folder = typeof args["folder"] === "string" ? args["folder"] : "";
       const kind = typeof args["kind"] === "string" ? args["kind"] : "";
@@ -68,7 +96,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_search",
       description:
@@ -92,7 +120,7 @@ export function registerArchiveTools(
         required: ["query"],
       },
     },
-    async (args) => {
+    async (args, db) => {
       if (!db) return "Error: database not connected";
       const query = typeof args["query"] === "string" ? args["query"].trim() : "";
       if (!query) return "Error: query is required";
@@ -138,7 +166,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_read",
       description:
@@ -152,7 +180,7 @@ export function registerArchiveTools(
         required: [],
       },
     },
-    async (args) => {
+    async (args, db, storage) => {
       if (!db) return "Error: database not connected";
       const id = typeof args["id"] === "string" ? args["id"].trim() : "";
       const relPath = typeof args["path"] === "string" ? args["path"].trim() : "";
@@ -190,7 +218,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_mkdir",
       description: "Create a folder (and missing parent folders) in Archives.",
@@ -204,7 +232,7 @@ export function registerArchiveTools(
         required: ["path"],
       },
     },
-    async (args) => {
+    async (args, db) => {
       if (!db) return "Error: database not connected";
       const folderPath = typeof args["path"] === "string" ? args["path"] : "";
       if (!folderPath.trim()) return "Error: path is required";
@@ -217,7 +245,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_upload",
       description:
@@ -235,7 +263,7 @@ export function registerArchiveTools(
         required: ["filename"],
       },
     },
-    async (args) => {
+    async (args, db, storage) => {
       if (!db) return "Error: database not connected";
       const filename = typeof args["filename"] === "string" ? args["filename"].trim() : "";
       if (!filename) return "Error: filename is required";
@@ -261,7 +289,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_patch",
       description:
@@ -282,7 +310,7 @@ export function registerArchiveTools(
         required: ["edits"],
       },
     },
-    async (args) => {
+    async (args, db, storage) => {
       if (!db) return "Error: database not connected";
       const id = typeof args["id"] === "string" ? args["id"].trim() : "";
       const relPath = typeof args["path"] === "string" ? args["path"].trim() : "";
@@ -316,7 +344,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_move",
       description: "Move or rename an archive file or folder.",
@@ -339,7 +367,7 @@ export function registerArchiveTools(
         required: ["target_type"],
       },
     },
-    async (args) => {
+    async (args, db) => {
       if (!db) return "Error: database not connected";
       const targetType = args["target_type"];
       if (targetType === "folder") {
@@ -371,7 +399,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_delete",
       description: "Delete an archive file or folder (and clean up external storage objects).",
@@ -390,7 +418,7 @@ export function registerArchiveTools(
         required: ["target_type"],
       },
     },
-    async (args) => {
+    async (args, db, storage) => {
       if (!db) return "Error: database not connected";
       const targetType = args["target_type"];
       if (targetType === "file") {
@@ -411,7 +439,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_link",
       description: "Link or unlink an archive file to a Wiki document as its source.",
@@ -427,7 +455,7 @@ export function registerArchiveTools(
         required: ["action", "document_id"],
       },
     },
-    async (args) => {
+    async (args, db) => {
       if (!db) return "Error: database not connected";
       const action = args["action"];
       const docId = typeof args["document_id"] === "string" ? args["document_id"].trim() : "";
@@ -461,7 +489,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_ingest",
       description: "Queue a Wiki ingest job from an existing file in Archives.",
@@ -475,7 +503,7 @@ export function registerArchiveTools(
         required: [],
       },
     },
-    async (args) => {
+    async (args, db) => {
       if (!db) return "Error: database not connected";
       const id = typeof args["id"] === "string" ? args["id"].trim() : "";
       const relPath = typeof args["path"] === "string" ? args["path"].trim().replace(/^\/+/, "") : "";
@@ -516,7 +544,7 @@ export function registerArchiveTools(
     },
   );
 
-  register(
+  reg(
     {
       name: "archive_batch",
       description:
@@ -534,7 +562,7 @@ export function registerArchiveTools(
         required: ["action"],
       },
     },
-    async (args) => {
+    async (args, db, storage) => {
       if (!db) return "Error: database not connected";
       const action = typeof args["action"] === "string" ? args["action"].trim() : "";
       const ids = Array.isArray(args["ids"]) ? (args["ids"] as unknown[]).map((v) => String(v).trim()).filter(Boolean) : [];

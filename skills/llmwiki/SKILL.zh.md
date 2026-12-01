@@ -17,9 +17,10 @@ LLM Wiki 是由 PostgreSQL 驱动的 markdown 知识库（`wiki/` + `raw/`）。
 ## 接入与认证
 
 - **API Base**：以接入话术为准（形如 `http://127.0.0.1:8080` 或 `https://wiki.lan`）。
-- **认证**：全部 `/api/v1/*` 业务接口带 Header `Authorization: Bearer <API Key>`（`llmwiki_sk_…`，在 Web **设置 › 访问控制**创建；同时也兼容传统 `--token` / `api_token`）。
-- **免鉴权端点**：`GET /api/v1/health`、`GET /api/public/wiki/status`（开启公开 wiki 时含 `/api/public/wiki/*`）、`GET /skill.md`、`GET /skills/*`、`GET /api/v1/skills`。
-- **权限边界**：API Key 可调用全部业务接口，但**不能管理凭证**（`GET/POST/DELETE /api/v1/api-keys*` 及通过 `PUT /api/v1/settings` 修改 `api_token` 一律返回 `403`），凭证管理请在 Web 端完成。
+- **认证**：全部 `/api/v1/*` 业务接口带 Header `Authorization: Bearer <API Key>`（`llmwiki_sk_…`，在 Web **设置 › 访问控制**创建，可绑定 `default_space_id` 与各空间 `r` / `rw` / `admin` 作用域；同时也兼容传统 `--token` / `api_token`）。
+- **多空间寻址**：通过 `?space=<id>` 或 Header `X-LLMWiki-Space: <id>` 指定目标空间（如 `personal`、`work`、`common`）；不传时默认落入当前凭证的 `default_space_id`。工作机与个人机只需分别配置各自作用域的 `APP_API_KEY`，即可无感复用同一套 Skills。
+- **免鉴权端点**：`GET /api/v1/health`、`GET /api/public/wiki/status`（开启 `--public-wiki` 且目标空间同时满足 `visibility=public_readonly` + `allow_public=true` 时含 `/api/public/wiki/*?space=<id>`）、`GET /skill.md`、`GET /skills/*`、`GET /api/v1/skills`。
+- **权限边界**：Scoped Key 访问未授权空间、用只读权限写、管理凭证（`/api/v1/api-keys*`）或改全局基础设施设置一律返回 `403`。可通过 `GET /api/v1/auth/me` 与 `GET /api/v1/spaces` 查看当前可见空间与权限。
 - **401 处理**：`401` 表示 Key 无效或已吊销，停止重试，提醒用户在 **设置 › 访问控制**重建并更新 `~/.agent-state/app-keys/llmwiki.env`。输出与日志只显示 Key 前缀（如 `llmwiki_sk_abcd…`）。
 
 ```bash
@@ -55,7 +56,9 @@ curl -fsS "$APP_API_BASE/skills/<name>.zh.md" # 各阶段中文文档（英文�
 | 文档 | `GET/POST /api/v1/documents`、`GET /api/v1/documents/by-path`、`GET/PATCH/DELETE /api/v1/documents/:id` | 列出（支持 `folder`/`tags`/`updated_*`/`paginated`）、按路径寻址、CRUD |
 | 正文 | `GET/PUT/PATCH /api/v1/documents/:id/content` | 读取、整篇替换或局部原子 `edits[]` 补丁（支持 `dry_run` 与乐观锁） |
 | 生命周期与批量 | `POST /api/v1/documents/:id/{move,archive,reopen}`、`POST /api/v1/documents/{batch,batch-get,bulk-delete}` | 单 `change_set` 原子批处理（支持 `dry_run`）与批量读 `batch-get` |
-| 搜索 | `GET /api/v1/search?q=&scope=&mode=&match=&limit=` | Wiki/档案/联合检索（`fuzzy\|all_terms\|phrase\|regex`、分页、`effective_mode` 降级透出） |
+| 空间与鉴权 | `GET /api/v1/auth/me`、`GET/POST/PATCH/DELETE /api/v1/spaces*`、`GET/PUT /api/v1/spaces/:id/mounts` | 当前会话权限、空间管理、共享空间只读挂载 |
+| 搜索 | `GET /api/v1/search?q=&scope=&mode=&match=&include_mounts=&spaces=` | Wiki/档案/联合检索与权限内跨空间联合检索（结果标注 `space_id` / `space_name`） |
+| 跨空间提炼 | `POST /api/v1/documents/:id/promote` | 跨空间脱敏 `preview` 与单向无溯源 `apply` |
 | 图谱与检查 | `GET /api/v1/graph`、`GET /api/v1/graph/{backlinks/:id,forward/:id,uncited,stale}`、`GET /api/v1/lint` | 知识图谱与健康检查 |
 | 摄取 | `GET/POST /api/v1/ingest/jobs*`（`/text`、`/conversation` 支持 `?wait=30s` 短等待同步返回终态，上限 55s）、`GET/POST /api/v1/ingest/sessions*`、`GET/POST /api/v1/ingest/reviews*` | 摄取任务、对话会话、审阅计划 |
 | 历史 | `GET /api/v1/history?kind=&from=&to=&q=&limit=&offset=`、`GET /api/v1/history/:id{,/diff}`、`POST /api/v1/history/:id/rollback`、`GET /api/v1/pages/history`、`POST /api/v1/revisions/:id/restore` | 变更集、差异、回滚、版本恢复 |

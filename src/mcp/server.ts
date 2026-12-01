@@ -1,11 +1,20 @@
 import { createInterface } from "node:readline";
+import type { AuthContext } from "../server/auth.js";
 import {
   defaultToolPolicy,
+  effectivePolicyForAuth,
   toolPolicyAllows,
   toolPolicyFilter,
   type ToolPolicy,
 } from "./policy.js";
-import type { JSONRPCRequest, JSONRPCResponse, Tool, ToolCallParams, ToolHandler } from "./types.js";
+import type {
+  JSONRPCRequest,
+  JSONRPCResponse,
+  McpCallContext,
+  Tool,
+  ToolCallParams,
+  ToolHandler,
+} from "./types.js";
 
 export interface AuditDb {
   recordMcpToolCall(
@@ -67,7 +76,7 @@ export class McpServer {
     }
   }
 
-  async handleHttp(request: Request): Promise<Response> {
+  async handleHttp(request: Request, auth?: AuthContext): Promise<Response> {
     if (request.method !== "POST") {
       return jsonResponse(
         { jsonrpc: "2.0", error: { code: -32600, message: "Method not allowed" } },
@@ -89,7 +98,8 @@ export class McpServer {
       clientAgent: request.headers.get("mcp-client-name") ?? (userAgent.length > 100 ? userAgent.slice(0, 100) : userAgent),
       userAgent,
     };
-    const response = await this.handleRequest(body, audit);
+    const headerSpaceId = request.headers.get("x-llmwiki-space")?.trim() || undefined;
+    const response = await this.handleRequest(body, audit, { auth, headerSpaceId });
     if (!response) return new Response(null, { status: 204 });
     return jsonResponse(response, 200);
   }
@@ -97,16 +107,17 @@ export class McpServer {
   async handleRequest(
     request: JSONRPCRequest,
     audit?: HttpAudit,
+    callCtx?: McpCallContext,
   ): Promise<JSONRPCResponse | null> {
     switch (request.method) {
       case "initialize":
-        return this.handleInitialize(request);
+        return this.handleInitialize(request, callCtx);
       case "notifications/initialized":
         return null;
       case "tools/list":
-        return this.handleToolsList(request);
+        return this.handleToolsList(request, callCtx);
       case "tools/call":
-        return this.handleToolsCall(request, audit);
+        return this.handleToolsCall(request, audit, callCtx);
       default:
         return {
           jsonrpc: "2.0",
@@ -116,8 +127,9 @@ export class McpServer {
     }
   }
 
-  private handleInitialize(request: JSONRPCRequest): JSONRPCResponse {
-    const defaultPolicy = this.policy.allowWriteTools ? "readwrite" : "readonly";
+  private handleInitialize(request: JSONRPCRequest, callCtx?: McpCallContext): JSONRPCResponse {
+    const effective = effectivePolicyForAuth(this.policy, callCtx?.auth);
+    const defaultPolicy = effective.allowWriteTools ? "readwrite" : "readonly";
     return {
       jsonrpc: "2.0",
       id: request.id,
@@ -138,17 +150,19 @@ export class McpServer {
     };
   }
 
-  private handleToolsList(request: JSONRPCRequest): JSONRPCResponse {
+  private handleToolsList(request: JSONRPCRequest, callCtx?: McpCallContext): JSONRPCResponse {
+    const effective = effectivePolicyForAuth(this.policy, callCtx?.auth);
     return {
       jsonrpc: "2.0",
       id: request.id,
-      result: { tools: toolPolicyFilter(this.policy, this.tools) },
+      result: { tools: toolPolicyFilter(effective, this.tools) },
     };
   }
 
   private async handleToolsCall(
     request: JSONRPCRequest,
     audit?: HttpAudit,
+    callCtx?: McpCallContext,
   ): Promise<JSONRPCResponse> {
     const params = (request.params ?? {}) as Partial<ToolCallParams>;
     const name = typeof params.name === "string" ? params.name : "";
@@ -157,7 +171,8 @@ export class McpServer {
         ? (params.arguments as Record<string, unknown>)
         : {};
     const handler = this.handlers.get(name);
-    const allowed = handler !== undefined && toolPolicyAllows(this.policy, name);
+    const effective = effectivePolicyForAuth(this.policy, callCtx?.auth);
+    const allowed = handler !== undefined && toolPolicyAllows(effective, name);
     if (!allowed) {
       if (audit) {
         const errorType = handler ? "policy_denied" : "unknown_tool";
@@ -175,7 +190,7 @@ export class McpServer {
 
     const started = Date.now();
     try {
-      const result = await handler(args);
+      const result = await handler(args, callCtx);
       if (audit) {
         await this.auditDb?.recordMcpToolCall(
           name,

@@ -343,7 +343,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // MCP RPC
   if (!deps.noMcp && deps.mcpServer) {
-    app.post("/mcp", (c) => deps.mcpServer!.handleHttp(c.req.raw));
+    app.post("/mcp", (c) => deps.mcpServer!.handleHttp(c.req.raw, getAuthContext(c)));
   }
 
   // Agent skills

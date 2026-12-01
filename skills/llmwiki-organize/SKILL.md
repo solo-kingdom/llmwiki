@@ -149,3 +149,10 @@ Report the changed paths, the lint summary, and the change set id if you rolled 
 - Create pages at `wiki/` root, in singular dirs (`entity/`, `concept/`) or in `wiki/raw/`.
 - Write a page whose body contradicts its frontmatter (`type`, `date`).
 - Leave a batch of edits unlinted or unreindexed.
+
+## Promote sanitized knowledge to a shared space
+
+To extract reusable engineering knowledge from a private space (e.g. `work` or `personal`) into a `shared` space (e.g. `common`) without leaking secrets or private backpointers:
+
+1. **Preview first**: `POST /api/v1/documents/{id}/promote?space=work` with `{"target_space_id":"common","target_path":"wiki/topic/page.md","mode":"preview"}`. Inspect `findings`, `blocked_reasons`, and `sanitized_content`.
+2. **Apply**: Re-call with `"mode":"apply"` and the reviewed `title` / `content_override`. Any remaining secret or space `redaction_terms` hit is blocked (`422`). Target pages never record source `document_id` or private paths.

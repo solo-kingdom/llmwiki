@@ -23,19 +23,24 @@ import {
   rebuildReferences,
   storeReferenceEntries,
 } from "../ingest/dbapply.js";
-import type { Store } from "../store/interfaces.js";
-import type { Document } from "../store/types.js";
 import {
+  sanitizeForPromote,
+  scanUnredactedForApply,
+  stripPrivateSourceReferences,
+} from "../promote/sanitize.js";
+import { hasSpaceRole, type AuthContext } from "../server/auth.js";
+import { scopedStore, type Store } from "../store/interfaces.js";
+import { DEFAULT_SPACE_ID, type Document, type SpaceRole } from "../store/types.js";
+import {
+  executeLocalRead,
   executeLocalSearch,
   extractMarkdownOutline,
-  formatDocumentRead,
-  parseReadFormatOptions,
   resolveDocumentByIdOrPath,
 } from "./local_tools.js";
 import { registerArchiveTools } from "./archive_tools.js";
 import type { AuditDb } from "./server.js";
 import { McpServer } from "./server.js";
-import type { Tool, ToolHandler } from "./types.js";
+import type { McpCallContext, Tool, ToolHandler } from "./types.js";
 
 export interface McpActivity {
   logMcpTool(db: Store, toolName: string): void | Promise<void>;
@@ -87,6 +92,59 @@ export async function runLocalMcp(
   await server.runStdio();
 }
 
+export function resolveMcpSpace(
+  rootDb: Store,
+  args: Record<string, unknown>,
+  callCtx: McpCallContext | undefined,
+  requiredRole: SpaceRole,
+): { spaceId: string; db: Store; auth?: AuthContext; error?: string } {
+  const auth = callCtx?.auth;
+  const argSpace = typeof args["space"] === "string" ? args["space"].trim() : "";
+  const spaceId =
+    argSpace || callCtx?.headerSpaceId || auth?.defaultSpaceId || rootDb?.spaceId || DEFAULT_SPACE_ID;
+  if (auth && !hasSpaceRole(auth, spaceId, requiredRole)) {
+    return {
+      spaceId,
+      db: rootDb,
+      auth,
+      error: `Error: forbidden: insufficient ${requiredRole} permission for space "${spaceId}"`,
+    };
+  }
+  return {
+    spaceId,
+    db: rootDb ? scopedStore(rootDb, spaceId) : rootDb,
+    auth,
+  };
+}
+
+async function resolveReadableMountIds(
+  rootDb: Store,
+  spaceId: string,
+  auth?: AuthContext,
+): Promise<string[]> {
+  if (!rootDb) return [];
+  const out: string[] = [];
+  if (typeof rootDb.listMountedSpaces === "function") {
+    const mounted = await rootDb.listMountedSpaces(spaceId).catch(() => []);
+    for (const s of mounted) {
+      if (s.kind === "shared" && (!auth || hasSpaceRole(auth, s.id, "r"))) {
+        out.push(s.id);
+      }
+    }
+  } else if (typeof rootDb.listSpaceMounts === "function") {
+    const mounts = await rootDb.listSpaceMounts(spaceId).catch(() => []);
+    for (const m of mounts) {
+      if (auth && !hasSpaceRole(auth, m.target_space_id, "r")) continue;
+      if (typeof rootDb.getSpace === "function") {
+        const target = await rootDb.getSpace(m.target_space_id).catch(() => null);
+        if (!target || target.kind !== "shared") continue;
+      }
+      out.push(m.target_space_id);
+    }
+  }
+  return [...new Set(out)];
+}
+
 export function registerTools(
   server: McpServer,
   workspace: string,
@@ -94,9 +152,9 @@ export function registerTools(
   activity?: McpActivity,
 ): void {
   const register = (tool: Tool, handler: ToolHandler) => {
-    server.registerTool(tool, async (args) => {
+    server.registerTool(tool, async (args, callCtx) => {
       await activity?.logMcpTool(db, tool.name);
-      return handler(args);
+      return handler(args, callCtx);
     });
   };
 
@@ -104,20 +162,41 @@ export function registerTools(
     {
       name: "guide",
       description:
-        "Get started with LLM Wiki. Call this to understand how the knowledge vault works and see your available knowledge bases.",
-      inputSchema: { type: "object", properties: {}, required: [] },
+        "Get started with LLM Wiki. Call this to understand how the knowledge vault works and see your available knowledge spaces.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          space: { type: "string", description: "Optional target space ID" },
+        },
+        required: [],
+      },
     },
-    async () => guideText(db),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "r");
+      if (resolved.error) return resolved.error;
+      return guideText(db, resolved.db, resolved.spaceId, resolved.auth);
+    },
   );
 
   register(
     {
       name: "search",
       description:
-        "Browse or search the knowledge vault. Modes: list (browse files), search (hybrid/keyword/semantic + exact/regex + scope), references (citation graph), lint (wiki health checks).",
+        "Browse or search the knowledge vault. Modes: list (browse files), search (hybrid/keyword/semantic + exact/regex + scope), references (citation graph), lint (wiki health checks). Supports space, include_mounts, and spaces.",
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
+          include_mounts: {
+            type: "boolean",
+            default: true,
+            description: "Include mounted shared spaces in search mode",
+          },
+          spaces: {
+            type: "array",
+            items: { type: "string" },
+            description: "Optional explicit list of readable spaces for federated search",
+          },
           mode: { type: "string", enum: ["list", "search", "references", "lint"], default: "list" },
           query: { type: "string", default: "" },
           path: { type: "string", default: "*" },
@@ -139,7 +218,7 @@ export function registerTools(
         required: [],
       },
     },
-    async (args) => searchToolHandler(workspace, db, args),
+    async (args, callCtx) => searchToolHandler(workspace, db, args, callCtx),
   );
 
   register(
@@ -150,6 +229,12 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
+          include_mounts: {
+            type: "boolean",
+            default: true,
+            description: "Fall back read-only to mounted shared spaces if not found in primary space",
+          },
           path: { type: "string", description: "Path or document ID to read" },
           line_start: { type: "integer", description: "Optional 1-based start line (inclusive)" },
           line_end: { type: "integer", description: "Optional 1-based end line (inclusive)" },
@@ -158,13 +243,15 @@ export function registerTools(
         required: ["path"],
       },
     },
-    async (args) => {
+    async (args, callCtx) => {
       if (!db) return "Error: database not connected";
-      const requested = typeof args["path"] === "string" ? args["path"] : "";
-      if (!requested) return "Error: path is required";
-      const doc = await resolveDocumentByIdOrPath(db, requested);
-      if (!doc) return `Document not found: ${requested}`;
-      return formatDocumentRead(doc, parseReadFormatOptions(args));
+      const resolved = resolveMcpSpace(db, args, callCtx, "r");
+      if (resolved.error) return resolved.error;
+      const includeMounts = args["include_mounts"] !== false;
+      const mountedSpaceIds = includeMounts
+        ? await resolveReadableMountIds(db, resolved.spaceId, resolved.auth)
+        : [];
+      return executeLocalRead(resolved.db, args, { mountedSpaceIds, rootDb: db });
     },
   );
 
@@ -176,6 +263,7 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           id: { type: "string", description: "Existing document ID or relative_path (for replace/patch/append)" },
           mode: {
             type: "string",
@@ -198,7 +286,11 @@ export function registerTools(
         required: [],
       },
     },
-    async (args) => writeToolHandler(workspace, db, args, activity),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "rw");
+      if (resolved.error) return resolved.error;
+      return writeToolHandler(workspace, resolved.db, args, activity);
+    },
   );
 
   register(
@@ -209,12 +301,17 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           path: { type: "string", description: "Document ID, relative_path, or title to delete" },
         },
         required: ["path"],
       },
     },
-    async (args) => deleteToolHandler(db, args, activity),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "rw");
+      if (resolved.error) return resolved.error;
+      return deleteToolHandler(resolved.db, args, activity);
+    },
   );
 
   register(
@@ -225,6 +322,7 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           id: { type: "string", description: "Document ID or relative_path" },
           target_folder: { type: "string", description: "Target folder relative to wiki/ (e.g. AI工程/Agent)" },
           filename: { type: "string", description: "Optional new filename (e.g. new-name.md)" },
@@ -232,7 +330,11 @@ export function registerTools(
         required: ["id", "target_folder"],
       },
     },
-    async (args) => moveToolHandler(db, args, activity),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "rw");
+      if (resolved.error) return resolved.error;
+      return moveToolHandler(resolved.db, args, activity);
+    },
   );
 
   register(
@@ -243,6 +345,7 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           action: { type: "string", enum: ["list", "create", "update", "move", "delete"] },
           path: { type: "string", description: "Folder path relative to wiki/" },
           to_path: { type: "string", description: "Destination path for move action" },
@@ -261,7 +364,12 @@ export function registerTools(
         required: ["action"],
       },
     },
-    async (args) => folderToolHandler(db, args, activity),
+    async (args, callCtx) => {
+      const role: SpaceRole = args["action"] === "list" ? "r" : "rw";
+      const resolved = resolveMcpSpace(db, args, callCtx, role);
+      if (resolved.error) return resolved.error;
+      return folderToolHandler(resolved.db, args, activity);
+    },
   );
 
   register(
@@ -272,6 +380,7 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           id: { type: "string", description: "Document ID, relative_path, or title" },
           reason: { type: "string", description: "Reason for archiving" },
           superseded_by: { type: "string", description: "Optional replacement page wikilink" },
@@ -279,7 +388,11 @@ export function registerTools(
         required: ["id", "reason"],
       },
     },
-    async (args) => archiveToolHandler(db, args, activity),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "rw");
+      if (resolved.error) return resolved.error;
+      return archiveToolHandler(resolved.db, args, activity);
+    },
   );
 
   register(
@@ -290,6 +403,7 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           id: { type: "string", description: "Document ID, relative_path, or title" },
           reason: { type: "string" },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
@@ -299,7 +413,11 @@ export function registerTools(
         required: ["id"],
       },
     },
-    async (args) => reopenToolHandler(db, args, activity),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "rw");
+      if (resolved.error) return resolved.error;
+      return reopenToolHandler(resolved.db, args, activity);
+    },
   );
 
   register(
@@ -310,6 +428,7 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           ids: { type: "array", items: { type: "string" } },
           paths: { type: "array", items: { type: "string" } },
           fields: { type: "string", enum: ["meta", "content", "outline"], default: "content" },
@@ -317,7 +436,11 @@ export function registerTools(
         required: [],
       },
     },
-    async (args) => batchReadToolHandler(db, args),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "r");
+      if (resolved.error) return resolved.error;
+      return batchReadToolHandler(resolved.db, args);
+    },
   );
 
   register(
@@ -328,6 +451,7 @@ export function registerTools(
       inputSchema: {
         type: "object",
         properties: {
+          space: { type: "string", description: "Optional target space ID" },
           ops: { type: "array", items: { type: "object" } },
           summary: { type: "string" },
           dry_run: { type: "boolean", default: false },
@@ -335,7 +459,33 @@ export function registerTools(
         required: ["ops"],
       },
     },
-    async (args) => batchWriteToolHandler(db, args),
+    async (args, callCtx) => {
+      const resolved = resolveMcpSpace(db, args, callCtx, "rw");
+      if (resolved.error) return resolved.error;
+      return batchWriteToolHandler(resolved.db, args);
+    },
+  );
+
+  register(
+    {
+      name: "promote",
+      description:
+        "Sanitize and promote a wiki page from a source space into another space (preview redactions first, then apply with no reverse pointer).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          space: { type: "string", description: "Optional source space ID" },
+          id: { type: "string", description: "Source document ID or relative_path" },
+          target_space_id: { type: "string", description: "Target space ID (e.g. common)" },
+          target_path: { type: "string", description: "Optional target relative_path" },
+          mode: { type: "string", enum: ["preview", "apply"], default: "preview" },
+          title: { type: "string", description: "Optional sanitized title override" },
+          content_override: { type: "string", description: "Optional sanitized markdown override" },
+        },
+        required: ["id", "target_space_id"],
+      },
+    },
+    async (args, callCtx) => promoteToolHandler(db, args, callCtx, activity),
   );
 
   registerArchiveTools(register, workspace, db);
@@ -350,13 +500,39 @@ export function registerTools(
   );
 }
 
-async function guideText(db: Store): Promise<string> {
+async function guideText(
+  rootDb: Store,
+  db: Store,
+  activeSpaceId: string,
+  auth?: AuthContext,
+): Promise<string> {
   let output = "# LLM Wiki Guide\n\n";
   output += "## Architecture\n\n";
   output +=
     "LLM Wiki is a PostgreSQL-backed knowledge workspace with full-text & vector search,\nautomatic chunking, revision history (change_sets), and reference graph tracking.\n\n";
   output += workspaceLayoutSummary();
-  output += "\n## Knowledge Base Status (PostgreSQL SSOT)\n\n";
+
+  if (typeof rootDb?.listSpaces === "function") {
+    try {
+      const spaces = await rootDb.listSpaces(false);
+      const visible = spaces.filter((s) => !auth || hasSpaceRole(auth, s.id, "r"));
+      output += `\n## Available Spaces (active: \`${activeSpaceId}\`)\n\n`;
+      if (visible.length === 0) {
+        output += "(no authorized spaces)\n";
+      } else {
+        for (const s of visible) {
+          const mountedIds = await resolveReadableMountIds(rootDb, s.id, auth);
+          const mountNote = mountedIds.length > 0 ? `, mounts=[${mountedIds.join(", ")}]` : "";
+          const activeNote = s.id === activeSpaceId ? " **(active)**" : "";
+          output += `- \`${s.id}\` (${s.name}, kind=${s.kind}${mountNote})${activeNote}\n`;
+        }
+      }
+    } catch {
+      // ignore optional spaces summary error
+    }
+  }
+
+  output += `\n## Knowledge Base Status (Space: \`${activeSpaceId}\`)\n\n`;
 
   try {
     const [folders, docs, archives] = await Promise.all([
@@ -382,10 +558,13 @@ async function guideText(db: Store): Promise<string> {
   }
 
   output += "## Available Tools\n\n";
-  output += "- **search** — Hybrid/keyword/exact/regex search, list, reference graph, or lint across Wiki & Archives\n";
+  output += "- **search** — Hybrid/keyword/exact/regex search, list, reference graph, or lint across Wiki & Archives (supports `space`, `include_mounts`, `spaces`)\n";
   output += "- **read / batch_read** — Read one or many documents by path or ID (with line range or outline_only)\n";
   output += "- **write / batch_write** — Create, replace, patch (atomic edits + optimistic lock), or batch-mutate wiki pages\n";
   output += "- **delete / move / folder / archive / reopen** — Lifecycle and folder hierarchy management\n";
+  if (!auth || auth.isGlobalAdmin || auth.allowPromote) {
+    output += "- **promote** — Sanitize and promote a page to another space (`preview` / `apply`, one-way without backpointers)\n";
+  }
   output += "- **archive_list / archive_read / archive_search / archive_patch / archive_batch** — Raw Archive search, read, patch & batch operations\n";
   output += "- **audit / structure / gaps / similar** — DB-native diagnostics\n";
   output += "- **ping** — Test connectivity\n";
@@ -394,11 +573,180 @@ async function guideText(db: Store): Promise<string> {
 
 async function searchToolHandler(
   workspace: string,
-  db: Store,
+  rootDb: Store,
   args: Record<string, unknown>,
+  callCtx?: McpCallContext,
 ): Promise<string> {
-  if (!db) return "Error: database not connected";
-  return executeLocalSearch(workspace, db, args);
+  if (!rootDb) return "Error: database not connected";
+  const auth = callCtx?.auth;
+  const rawSpaces = Array.isArray(args["spaces"])
+    ? (args["spaces"] as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+    : [];
+
+  if (rawSpaces.length > 0) {
+    for (const sid of rawSpaces) {
+      if (auth && !hasSpaceRole(auth, sid, "r")) {
+        return `Error: forbidden: insufficient r permission for space "${sid}"`;
+      }
+    }
+    const primary = rawSpaces[0]!;
+    const mounted = rawSpaces.slice(1);
+    return executeLocalSearch(workspace, scopedStore(rootDb, primary), args, {
+      mountedSpaceIds: mounted,
+      rootDb,
+    });
+  }
+
+  const resolved = resolveMcpSpace(rootDb, args, callCtx, "r");
+  if (resolved.error) return resolved.error;
+  const includeMounts = args["include_mounts"] !== false;
+  const mountedSpaceIds = includeMounts
+    ? await resolveReadableMountIds(rootDb, resolved.spaceId, resolved.auth)
+    : [];
+  return executeLocalSearch(workspace, resolved.db, args, { mountedSpaceIds, rootDb });
+}
+
+async function promoteToolHandler(
+  rootDb: Store,
+  args: Record<string, unknown>,
+  callCtx?: McpCallContext,
+  activity?: McpActivity,
+): Promise<string> {
+  if (!rootDb) return "Error: database not connected";
+  const auth = callCtx?.auth;
+  if (auth && !auth.isGlobalAdmin && !auth.allowPromote) {
+    return "Error: forbidden: credential is not allowed to promote documents";
+  }
+  const sourceResolved = resolveMcpSpace(rootDb, args, callCtx, "r");
+  if (sourceResolved.error) return sourceResolved.error;
+
+  const idOrPath = typeof args["id"] === "string" ? args["id"].trim() : "";
+  const targetSpaceId =
+    typeof args["target_space_id"] === "string" ? args["target_space_id"].trim() : "";
+  if (!idOrPath || !targetSpaceId) {
+    return "Error: id and target_space_id are required";
+  }
+  if (targetSpaceId === sourceResolved.spaceId) {
+    return "Error: target_space_id must differ from source space";
+  }
+  if (auth && !hasSpaceRole(auth, targetSpaceId, "rw")) {
+    return `Error: forbidden: insufficient rw permission for target space "${targetSpaceId}"`;
+  }
+  if (typeof rootDb.getSpace === "function") {
+    const targetSpace = await rootDb.getSpace(targetSpaceId);
+    if (!targetSpace) return `Error: target space not found: ${targetSpaceId}`;
+  }
+
+  const doc = await resolveDocumentByIdOrPath(sourceResolved.db, idOrPath);
+  if (!doc || doc.deleted_at) return `Document not found: ${idOrPath}`;
+
+  const sourceSpace =
+    typeof rootDb.getSpace === "function"
+      ? await rootDb.getSpace(sourceResolved.spaceId).catch(() => null)
+      : null;
+  const redactionTerms = sourceSpace?.redaction_terms ?? [];
+
+  const rawTitle = doc.title || doc.filename || doc.id;
+  const rawContent = doc.content ?? "";
+  const rawTargetPath = typeof args["target_path"] === "string" ? args["target_path"].trim() : "";
+  const fallbackPath = doc.relative_path || `wiki/${doc.filename || `${doc.id}.md`}`;
+  const cleanTargetPath = (rawTargetPath || fallbackPath).replace(/^\/+/, "");
+  const suggestedPath = cleanTargetPath.endsWith(".md") ? cleanTargetPath : `${cleanTargetPath}.md`;
+
+  const preview = sanitizeForPromote(rawTitle, rawContent, redactionTerms);
+  const mode = args["mode"] === "apply" ? "apply" : "preview";
+  if (mode === "preview") {
+    const findingsText =
+      preview.findings.length === 0
+        ? "none"
+        : preview.findings.map((f) => `${f.type} (${f.severity}, L${f.line}: ${f.match_masked})`).join("; ");
+    return [
+      `# Promote Preview -> \`${targetSpaceId}\``,
+      `- suggested_path: \`${suggestedPath}\``,
+      `- sanitized_title: ${preview.sanitized_title}`,
+      `- findings: ${findingsText}`,
+      `- blocked_reasons: ${preview.blocked_reasons.join("; ") || "none"}`,
+      "",
+      "---",
+      "",
+      preview.sanitized_content,
+    ].join("\n");
+  }
+
+  const finalTitle =
+    typeof args["title"] === "string" && args["title"].trim()
+      ? args["title"].trim()
+      : preview.sanitized_title;
+  const finalContentRaw =
+    typeof args["content_override"] === "string"
+      ? args["content_override"]
+      : preview.sanitized_content;
+
+  const check = scanUnredactedForApply(finalTitle, finalContentRaw, redactionTerms);
+  if (check.blocked_reasons.length > 0) {
+    return `Error: promote blocked: ${check.blocked_reasons.join("; ")}`;
+  }
+
+  const cleanContent = stripPrivateSourceReferences(finalContentRaw);
+  const targetDb = scopedStore(rootDb, targetSpaceId);
+  const existing = await targetDb.getDocumentByRelativePath(suggestedPath);
+  const lastSlash = suggestedPath.lastIndexOf("/");
+  const filename = lastSlash >= 0 ? suggestedPath.slice(lastSlash + 1) : suggestedPath;
+  const dirPath = lastSlash >= 0 ? `/${suggestedPath.slice(0, lastSlash)}/` : "/";
+
+  const norm = normalizeWikiContent(cleanContent, "wiki", "md");
+  const targetDoc: Document = {
+    id: existing?.id ?? randomUUID(),
+    space_id: targetSpaceId,
+    user_id: existing?.user_id ?? "",
+    filename,
+    title: finalTitle,
+    path: dirPath,
+    relative_path: suggestedPath,
+    source_kind: "wiki",
+    file_type: "md",
+    file_size: Buffer.byteLength(norm.content, "utf8"),
+    document_number: existing?.document_number ?? 0,
+    status: "indexed",
+    page_count: 1,
+    content: norm.content,
+    tags: [...(doc.tags ?? [])],
+    date: doc.date ?? "",
+    metadata: "{}",
+    error_message: "",
+    version: (existing?.version ?? 0) + 1,
+    parser: "md",
+    content_hash: "",
+    stale_since: "",
+    highlights: "",
+    created_at: existing?.created_at ?? "",
+    updated_at: "",
+  };
+
+  await targetDb.applyChangeSet(
+    {
+      id: randomUUID(),
+      kind: "promote",
+      summary: "promoted sanitized knowledge page",
+      page_count: 1,
+      created_at: "",
+    },
+    [
+      {
+        relative_path: suggestedPath,
+        document: targetDoc,
+        operation: existing ? "update" : "create",
+        chunks: buildPageChunks(targetDoc.id, norm.content),
+        refs: [],
+      },
+    ],
+  );
+  const extracted = new Map<string, ExtractedReferenceEntry[]>([[suggestedPath, norm.entries]]);
+  await storeReferenceEntries(targetDb, extracted, new Set(existing ? [suggestedPath] : [])).catch(() => {});
+  await rebuildReferences(targetDb, [suggestedPath]).catch(() => {});
+  await activity?.logDocument(targetDb, existing ? "updated" : "created", targetDoc.id, suggestedPath, "mcp");
+
+  return `Promoted to ${targetSpaceId}: ${targetDoc.title} (ID: ${targetDoc.id}, path: ${suggestedPath}, operation=${existing ? "update" : "create"})`;
 }
 
 function formatDocument(doc: Document): string {

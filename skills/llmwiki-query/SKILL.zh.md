@@ -75,3 +75,10 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/graph/stale"            # 需要刷�
 ## 只读边界
 
 查询不写任何东西。如果回答需要新建或合并页面，交给 `llmwiki-organize`，当前问题仍用已有内容先答完。
+
+## 多空间与挂载联合检索
+
+- 通过 `?space=<id>`（或 `X-LLMWiki-Space: <id>`）指定当前检索空间。
+- `include_mounts=true`（默认）会自动叠加当前空间挂载的只读 `shared` 空间；传 `include_mounts=false` 仅检索当前空间。
+- 传 `spaces=work,common` 可显式指定多空间联合检索（所有空间均需有读权限，越权返回 `403`）。
+- 每条命中都会返回 `space_id` 与 `space_name`，引用挂载空间内容时注明来源空间。

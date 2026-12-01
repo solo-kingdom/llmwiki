@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { Hono, type Context } from "hono";
@@ -5,16 +6,16 @@ import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { HarnessManager, hasEnabledAcpAgent, loadHarnixSettings } from "../harness/index.js";
 import { record } from "../activity/index.js";
-import { createApi, createApiContext } from "../api/index.js";
+import { authApi, createApi, createApiContext } from "../api/index.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
 import { writeError } from "../api/context.js";
 import { rebuildDerived } from "../ingest/rebuild.js";
 import type { PageLockManager } from "../ingest/lock.js";
 import type { McpServer } from "../mcp/server.js";
-import type { Store } from "../store/interfaces.js";
+import { scopedStore, type Store } from "../store/interfaces.js";
 import { CONFIG_API_TOKEN } from "../store/types.js";
 import { ApiStatsCollector, apiStatsMiddleware } from "../stats/collector.js";
-import { bearerAuth } from "./auth.js";
+import { bearerAuth, getAuthContext, resolveTargetSpace } from "./auth.js";
 import { healthHandler } from "./health.js";
 
 export interface AppDeps {
@@ -35,16 +36,16 @@ export interface AppDeps {
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono({ strict: false });
   const harnessMgr = deps.harnessManager === undefined ? new HarnessManager() : deps.harnessManager;
-  const api = createApi(
-    createApiContext({
-      db: deps.db,
-      workspace: deps.workspace,
-      lockMgr: deps.lockMgr ?? null,
-      publicWikiEnabled: deps.publicWiki,
-      harnessMgr,
-      flagToken: deps.token,
-    }),
-  );
+  const apiCtx = createApiContext({
+    db: deps.db,
+    workspace: deps.workspace,
+    lockMgr: deps.lockMgr ?? null,
+    publicWikiEnabled: deps.publicWiki,
+    harnessMgr,
+    flagToken: deps.token,
+  });
+  const api = createApi(apiCtx);
+  const cookieSecretFallback = randomBytes(32).toString("hex");
 
   async function effectiveToken(): Promise<string> {
     if (deps.token) return deps.token;
@@ -54,6 +55,11 @@ export function createApp(deps: AppDeps): Hono {
       return "";
     }
   }
+
+  const authRoutes = authApi(apiCtx, {
+    resolveToken: effectiveToken,
+    cookieSecretFallback,
+  });
 
   async function acpEnabled(): Promise<boolean> {
     try {
@@ -68,7 +74,7 @@ export function createApp(deps: AppDeps): Hono {
     cors({
       origin: "*",
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowHeaders: ["Accept", "Authorization", "Content-Type", "Range"],
+      allowHeaders: ["Accept", "Authorization", "Content-Type", "Range", "X-LLMWiki-Space"],
       exposeHeaders: ["Link", "Content-Range", "Accept-Ranges", "Content-Disposition"],
       credentials: true,
       maxAge: 300,
@@ -85,7 +91,9 @@ export function createApp(deps: AppDeps): Hono {
     bearerAuth(effectiveToken, {
       publicWiki: deps.publicWiki,
       findApiKeyByHash: (keyHash) => deps.db.findApiKeyByHash(keyHash),
+      getApiKeyById: deps.db.getApiKeyById ? (id) => deps.db.getApiKeyById!(id) : undefined,
       touchApiKey: (id) => deps.db.touchApiKey(id),
+      cookieSecretFallback,
     }),
   );
 
@@ -124,14 +132,31 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/public/wiki/documents/:id", api.getPublicWikiDocument);
   app.get("/api/public/wiki/search", api.searchPublicWiki);
 
+  // Auth session
+  app.get("/api/v1/auth/me", authRoutes.authMe);
+  app.post("/api/v1/auth/login", authRoutes.authLogin);
+  app.post("/api/v1/auth/logout", authRoutes.authLogout);
+
+  // Spaces & mounts
+  app.get("/api/v1/spaces", api.listSpaces);
+  app.post("/api/v1/spaces", api.createSpace);
+  app.get("/api/v1/spaces/:id", api.getSpace);
+  app.patch("/api/v1/spaces/:id", api.updateSpace);
+  app.delete("/api/v1/spaces/:id", api.deleteSpace);
+  app.get("/api/v1/spaces/:id/mounts", api.listSpaceMounts);
+  app.put("/api/v1/spaces/:id/mounts", api.setSpaceMounts);
+
   // Workspace and system
   app.get("/api/v1/workspace", api.getWorkspace);
   app.get("/api/v1/dashboard", api.getDashboard);
   app.get("/api/v1/skills", (c) => skillIndex(c, deps.skillsRoot));
   app.post("/api/v1/reindex", async (c) => {
     if (c.req.method !== "POST") return c.json({ error: "method not allowed" }, 405);
-    const before = await deps.db.countActivityLogs("", "");
-    record(deps.db, {
+    const auth = getAuthContext(c);
+    const spaceId = auth.resolvedSpaceId || resolveTargetSpace(c, auth);
+    const spaceDb = scopedStore(deps.db, spaceId);
+    const before = await spaceDb.countActivityLogs("", "");
+    record(spaceDb, {
       level: "info",
       category: "system",
       action: "reindex_started",
@@ -139,9 +164,9 @@ export function createApp(deps: AppDeps): Hono {
       source: "api",
     });
     try {
-      const indexed = await rebuildDerived(deps.db);
-      const after = await deps.db.countActivityLogs("", "");
-      record(deps.db, {
+      const indexed = await rebuildDerived(spaceDb);
+      const after = await spaceDb.countActivityLogs("", "");
+      record(spaceDb, {
         level: "info",
         category: "system",
         action: "reindex_completed",
@@ -150,10 +175,10 @@ export function createApp(deps: AppDeps): Hono {
         source: "api",
         details: { indexed_count: indexed, activity_logs_kept: after === before },
       });
-      return c.json({ indexed, status: "ok" });
+      return c.json({ indexed, space_id: spaceId, status: "ok" });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      record(deps.db, {
+      record(spaceDb, {
         level: "error",
         category: "system",
         action: "reindex_completed",
@@ -162,11 +187,12 @@ export function createApp(deps: AppDeps): Hono {
         source: "api",
         details: { error: message },
       });
-      notifyHelaEventAsync(deps.db, {
+      notifyHelaEventAsync(spaceDb, {
         type: "server_error",
+        spaceId,
         title: "[llmwiki] 索引重建失败",
         content: `POST /api/v1/reindex 失败：\n\n- 错误：${message}`,
-        dedupeKey: `server_error:reindex:${message.slice(0, 80)}`,
+        dedupeKey: `server_error:reindex:${spaceId}:${message.slice(0, 80)}`,
       });
       return c.json({ error: message }, 500);
     }
@@ -193,6 +219,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/documents/:id/move", api.moveDocument);
   app.post("/api/v1/documents/:id/archive", api.archiveDocument);
   app.post("/api/v1/documents/:id/reopen", api.reopenDocument);
+  app.post("/api/v1/documents/:id/promote", api.promoteDocument);
   app.post("/api/v1/documents/:id/archive-sources", api.linkDocumentArchiveSource);
   app.delete("/api/v1/documents/:id/archive-sources/:archiveId", api.unlinkDocumentArchiveSource);
   app.delete("/api/v1/documents/:id", api.deleteDocument);
@@ -316,7 +343,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // MCP RPC
   if (!deps.noMcp && deps.mcpServer) {
-    app.post("/mcp", (c) => deps.mcpServer!.handleHttp(c.req.raw));
+    app.post("/mcp", (c) => deps.mcpServer!.handleHttp(c.req.raw, getAuthContext(c)));
   }
 
   // Agent skills

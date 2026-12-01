@@ -1,27 +1,63 @@
 import type { Pool } from "pg";
 import type { ApiKeyStore } from "../interfaces.js";
-import type { ApiKeyRecord } from "../types.js";
+import { DEFAULT_SPACE_ID, type ApiKeyRecord, type ApiKeyScopes } from "../types.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows } from "./sql.js";
 
+function parseScopes(raw: string): ApiKeyScopes {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && parsed.spaces && typeof parsed.spaces === "object") {
+      return {
+        spaces: parsed.spaces as Record<string, "r" | "rw" | "admin">,
+        ...(parsed.allow_promote !== undefined ? { allow_promote: Boolean(parsed.allow_promote) } : {}),
+      };
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return { spaces: {} };
+}
+
 function mapRow(row: unknown[]): ApiKeyRecord {
+  const defaultSpaceId = asString(row[5]) || DEFAULT_SPACE_ID;
+  const scopesRaw = asString(row[6]);
+  const legacyWildcard = Boolean(row[7]);
   return {
     id: asString(row[0]),
     name: asString(row[1]),
     prefix: asString(row[2]),
     created_at: asUtcTimestamp(row[3]),
     last_used_at: row[4] == null || asString(row[4]).trim() === "" ? null : asUtcTimestamp(row[4]),
+    default_space_id: defaultSpaceId,
+    scopes: scopesRaw ? parseScopes(scopesRaw) : { spaces: legacyWildcard ? { "*": "admin" } : { [defaultSpaceId]: "rw" } },
+    legacy_wildcard: legacyWildcard,
   };
 }
+
+const API_KEY_SELECT = `id, name, prefix, created_at, last_used_at, default_space_id, scopes_json, legacy_wildcard`;
 
 export function apiKeysRepo(pool: Pool): ApiKeyStore {
   return {
     async createApiKey(input): Promise<ApiKeyRecord> {
+      const defaultSpaceId = input.default_space_id?.trim() || DEFAULT_SPACE_ID;
+      const legacyWildcard = Boolean(input.legacy_wildcard);
+      const scopes: ApiKeyScopes = input.scopes ?? {
+        spaces: legacyWildcard ? { "*": "admin" } : { [defaultSpaceId]: "rw" },
+      };
       const row = await queryOne<unknown[]>(
         pool,
-        `INSERT INTO api_keys (id, name, key_hash, prefix, created_at)
-         VALUES ($1, $2, $3, $4, ${NOW_TEXT})
-         RETURNING id, name, prefix, created_at, last_used_at`,
-        [input.id, input.name, input.key_hash, input.prefix],
+        `INSERT INTO api_keys (id, name, key_hash, prefix, default_space_id, scopes_json, legacy_wildcard, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, ${NOW_TEXT})
+         RETURNING ${API_KEY_SELECT}`,
+        [
+          input.id,
+          input.name,
+          input.key_hash,
+          input.prefix,
+          defaultSpaceId,
+          JSON.stringify(scopes),
+          legacyWildcard,
+        ],
       );
       if (!row) throw new Error("failed to create api key");
       return mapRow(row);
@@ -30,7 +66,7 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
     async listApiKeys(): Promise<ApiKeyRecord[]> {
       const rows = await queryRows<unknown[]>(
         pool,
-        `SELECT id, name, prefix, created_at, last_used_at
+        `SELECT ${API_KEY_SELECT}
          FROM api_keys
          ORDER BY created_at DESC, id DESC`,
       );
@@ -45,10 +81,21 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
     async findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
       const row = await queryOne<unknown[]>(
         pool,
-        `SELECT id, name, prefix, created_at, last_used_at
+        `SELECT ${API_KEY_SELECT}
          FROM api_keys
          WHERE key_hash = $1`,
         [keyHash],
+      );
+      return row ? mapRow(row) : null;
+    },
+
+    async getApiKeyById(id: string): Promise<ApiKeyRecord | null> {
+      const row = await queryOne<unknown[]>(
+        pool,
+        `SELECT ${API_KEY_SELECT}
+         FROM api_keys
+         WHERE id = $1`,
+        [id],
       );
       return row ? mapRow(row) : null;
     },

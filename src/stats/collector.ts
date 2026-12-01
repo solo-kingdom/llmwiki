@@ -287,6 +287,7 @@ export function apiStatsMiddleware(collector: ApiStatsCollector): MiddlewareHand
 
     const entry: ApiAccessLogInput = {
       occurred_at: new Date().toISOString(),
+      space_id: auth.resolvedSpaceId ?? null,
       method: c.req.method.toUpperCase(),
       route_template: resolveRouteTemplate(c),
       status_code: statusCode,

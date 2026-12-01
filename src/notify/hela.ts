@@ -43,6 +43,8 @@ export interface HelaNotifyEvent {
   title: string;
   content: string;
   dedupeKey?: string;
+  spaceId?: string;
+  redactedContent?: string;
 }
 
 export interface HelaNotifyTestResult {
@@ -295,6 +297,17 @@ async function postHelaMessage(
   return { ok: false, error: "unexpected retry exhaustion" };
 }
 
+function applyRedactionTerms(text: string, terms: string[]): string {
+  let out = text;
+  for (const term of terms) {
+    const clean = term.trim();
+    if (!clean) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(escaped, "gi"), "<REDACTED>");
+  }
+  return out;
+}
+
 export async function notifyHelaEvent(
   db: Store | null | undefined,
   event: HelaNotifyEvent,
@@ -305,10 +318,36 @@ export async function notifyHelaEvent(
     if (!cfg.enabled || !cfg.baseUrl || !cfg.apiKey) return false;
     if (!cfg.events.includes(event.type)) return false;
 
+    let title = event.title;
+    let content = event.content;
+    const effectiveSpaceId = event.spaceId?.trim() || db?.spaceId || "";
+    if (effectiveSpaceId && typeof db?.getSpace === "function") {
+      const space = await db.getSpace(effectiveSpaceId).catch(() => null);
+      if (space) {
+        if (space.notify_policy === "mute") {
+          return false;
+        }
+        if (space.notify_policy === "redacted") {
+          title = `[space:${space.id}] [llmwiki] ${event.type}`;
+          content =
+            event.redactedContent ||
+            `空间 ${space.id} 触发事件：${event.type}（详情已按空间通知策略脱敏，请在系统内查看）`;
+        } else {
+          if (!title.startsWith(`[space:${space.id}]`)) {
+            title = `[space:${space.id}] ${title}`;
+          }
+          if (space.redaction_terms.length > 0) {
+            title = applyRedactionTerms(title, space.redaction_terms);
+            content = applyRedactionTerms(content, space.redaction_terms);
+          }
+        }
+      }
+    }
+
     const nowMs = (options.now ?? Date.now)();
     if (isDeduplicated(event.dedupeKey, nowMs)) return false;
 
-    const result = await postHelaMessage(cfg.baseUrl, cfg.apiKey, event.title, event.content, options);
+    const result = await postHelaMessage(cfg.baseUrl, cfg.apiKey, title, content, options);
     if (!result.ok) {
       logger.warn(
         { eventType: event.type, status: result.status, error: result.error },

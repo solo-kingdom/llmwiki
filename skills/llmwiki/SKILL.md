@@ -16,9 +16,10 @@ An LLM Wiki is a markdown vault (`wiki/` + `raw/`) backed by a PostgreSQL store 
 ## Access & Authentication
 
 - **API Base**: Use the server URL from the handoff prompt (e.g. `http://127.0.0.1:8080` or `https://wiki.lan`).
-- **Authentication**: Send `Authorization: Bearer <API Key>` on every `/api/v1/*` business request. Keys use the `llmwiki_sk_…` prefix and are created in **Settings › Access Control** (the legacy `--token` / `api_token` is also accepted).
-- **Public endpoints** (no auth required): `GET /api/v1/health`, `GET /api/public/wiki/status` (and `/api/public/wiki/*` when public wiki is enabled), `GET /skill.md`, `GET /skills/*`, `GET /api/v1/skills`.
-- **Boundary**: An API Key can call all business endpoints, but **cannot manage credentials** (`GET/POST/DELETE /api/v1/api-keys*` and modifying `api_token` via `PUT /api/v1/settings` return `403`). Manage keys in the web UI.
+- **Authentication**: Send `Authorization: Bearer <API Key>` on every `/api/v1/*` business request. Keys use the `llmwiki_sk_…` prefix and are created in **Settings › Access Control** (with `default_space_id` and per-space `r` / `rw` / `admin` scopes; the legacy `--token` / `api_token` is also accepted).
+- **Multi-Space Addressing**: Pass `?space=<id>` or header `X-LLMWiki-Space: <id>` to target a specific space (e.g. `personal`, `work`, `common`). If omitted, requests default to the credential's `default_space_id` (`default` for admin). Configure `APP_API_KEY` per device (e.g. work key vs personal key) to reuse the exact same skills across isolated spaces.
+- **Public endpoints** (no auth required): `GET /api/v1/health`, `GET /api/public/wiki/status` (and `/api/public/wiki/*?space=<id>` when `--public-wiki` is enabled and the target space has `visibility=public_readonly` + `allow_public=true`), `GET /skill.md`, `GET /skills/*`, `GET /api/v1/skills`.
+- **Boundary**: Scoped API Keys cannot access unauthorized spaces (`403`), write with read-only (`r`) scopes (`403`), manage credentials (`GET/POST/DELETE /api/v1/api-keys*`), or mutate global infrastructure settings/providers (`403`). Inspect visible spaces and roles via `GET /api/v1/auth/me` or `GET /api/v1/spaces`.
 - **401 handling**: `401` means the key is invalid or revoked — stop retrying and ask the user to recreate a key in **Settings › Access Control** and update `~/.agent-state/app-keys/llmwiki.env`. Never print full keys in output or logs; only show the prefix (`llmwiki_sk_xxxx…`).
 
 ```bash
@@ -54,7 +55,9 @@ If a file-based `llm-wiki` skill is also installed, the two cover different targ
 | Documents | `GET/POST /api/v1/documents`, `GET /api/v1/documents/by-path`, `GET/PATCH/DELETE /api/v1/documents/:id` | List (with `folder`/`tags`/`updated_*`/`paginated`), path addressing, CRUD |
 | Content | `GET/PUT/PATCH /api/v1/documents/:id/content` | Read, full replace, or atomic `edits[]` patch (`dry_run` + optimistic lock) |
 | Lifecycle & Batch | `POST /api/v1/documents/:id/{move,archive,reopen}`, `POST /api/v1/documents/{batch,batch-get,bulk-delete}` | Atomic multi-op `batch` (single `change_set`, `dry_run`) & `batch-get` |
-| Search | `GET /api/v1/search?q=&scope=&mode=&match=&limit=` | Unified Wiki/Archive/All search (`fuzzy\|all_terms\|phrase\|regex`, pagination, `effective_mode`) |
+| Spaces & Auth | `GET /api/v1/auth/me`, `GET/POST/PATCH/DELETE /api/v1/spaces*`, `GET/PUT /api/v1/spaces/:id/mounts` | Session permissions, space CRUD, shared readonly mounts |
+| Search | `GET /api/v1/search?q=&scope=&mode=&match=&include_mounts=&spaces=` | Unified Wiki/Archive/All & permission-scoped federated search (`space_id`/`space_name` tagged) |
+| Promote | `POST /api/v1/documents/:id/promote` | Cross-space sanitized `preview` & one-way `apply` (no private backpointers) |
 | Graph & Lint | `GET /api/v1/graph`, `GET /api/v1/graph/{backlinks/:id,forward/:id,uncited,stale}`, `GET /api/v1/lint` | Knowledge graph and vault health checks |
 | Ingest | `GET/POST /api/v1/ingest/jobs*`, `GET/POST /api/v1/ingest/sessions*`, `GET/POST /api/v1/ingest/reviews*` | Ingest jobs, interactive sessions, review plans |
 | History | `GET /api/v1/history?kind=&from=&to=&q=&limit=&offset=`, `GET /api/v1/history/:id{,/diff}`, `POST /api/v1/history/:id/rollback`, `GET /api/v1/pages/history`, `POST /api/v1/revisions/:id/restore` | Change sets, diffs, rollback, revision restore |

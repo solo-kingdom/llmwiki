@@ -393,4 +393,45 @@ describe("ArchiveStorageService", () => {
     expect(files.size).toBe(1);
     expect(first.title).toBe("重复文档");
   });
+
+  it("isolates storage_key prefixes and sha256 dedup across spaces while keeping legacy reads intact", async () => {
+    const ws = await makeWorkspace();
+    const { store: workStore, files: workFiles } = createMemoryArchiveStore({ archive_inline_max_bytes: "4" });
+    const { store: personalStore, files: personalFiles } = createMemoryArchiveStore({ archive_inline_max_bytes: "4" });
+
+    (workStore as unknown as { findArchiveFileBySha256: (sha: string) => Promise<ArchiveFile | null> }).findArchiveFileBySha256 =
+      async (sha: string) => [...workFiles.values()].find((f) => f.sha256 === sha) ?? null;
+    (personalStore as unknown as { findArchiveFileBySha256: (sha: string) => Promise<ArchiveFile | null> }).findArchiveFileBySha256 =
+      async (sha: string) => [...personalFiles.values()].find((f) => f.sha256 === sha) ?? null;
+
+    const workSvc = new ArchiveStorageService(workStore, ws, undefined, "work");
+    const personalSvc = new ArchiveStorageService(personalStore, ws, undefined, "personal");
+
+    const payload = Buffer.from("identical-binary-content");
+    const workFile = await workSvc.storeNewFile({
+      folderPath: "specs",
+      filename: "arch.txt",
+      bytes: payload,
+      dedup: "reuse",
+    });
+    const personalFile = await personalSvc.storeNewFile({
+      folderPath: "specs",
+      filename: "arch.txt",
+      bytes: payload,
+      dedup: "reuse",
+    });
+
+    expect(workFile.space_id).toBe("work");
+    expect(personalFile.space_id).toBe("personal");
+    expect(workFile.storage_key.startsWith("work/")).toBe(true);
+    expect(personalFile.storage_key.startsWith("personal/")).toBe(true);
+    expect(workFile.id).not.toBe(personalFile.id);
+    expect(workFiles.size).toBe(1);
+    expect(personalFiles.size).toBe(1);
+
+    // Legacy file stored without space prefix remains readable
+    const legacyKey = workFile.storage_key;
+    const legacyMeta = { ...workFile, storage_key: legacyKey };
+    expect(new TextDecoder().decode(await workSvc.readFullBytes(legacyMeta))).toBe("identical-binary-content");
+  });
 });

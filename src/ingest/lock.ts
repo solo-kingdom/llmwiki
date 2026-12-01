@@ -19,8 +19,23 @@ export class PageLockManager {
   private readonly locks = new Map<string, PageLock>();
   private readonly stats: LockStats[] = [];
 
-  async lock(path: string): Promise<() => void> {
-    const normalized = normalizePath(path);
+  forSpace(spaceId: string): PageLockManager {
+    const cleanSpace = spaceId.trim().toLowerCase();
+    const parent = this;
+    if (!cleanSpace) return parent;
+    return {
+      forSpace: (nextSpace: string) => parent.forSpace(nextSpace),
+      lock: (path: string) => parent.lock(qualifySpaceLockPath(cleanSpace, path)),
+      lockAll: (paths: string[]) =>
+        parent.lockAll(paths.map((item) => qualifySpaceLockPath(cleanSpace, item))),
+      activeLocks: () => parent.activeLocks(),
+      statsSnapshot: () => parent.statsSnapshot(),
+    } as PageLockManager;
+  }
+
+  async lock(path: string, spaceId?: string): Promise<() => void> {
+    const qualified = spaceId ? qualifySpaceLockPath(spaceId, path) : path;
+    const normalized = normalizePath(qualified);
     const waitStart = Date.now();
     let entry = this.locks.get(normalized);
     if (!entry) {
@@ -64,9 +79,10 @@ export class PageLockManager {
    * Takes every lock in a stable order, so two jobs that overlap on several pages wait for each
    * other instead of deadlocking. The returned function releases all of them exactly once.
    */
-  async lockAll(paths: string[]): Promise<() => void> {
+  async lockAll(paths: string[], spaceId?: string): Promise<() => void> {
     const releases: Array<() => void> = [];
-    const unique = [...new Set(paths.map(normalizePath))].sort();
+    const qualified = spaceId ? paths.map((p) => qualifySpaceLockPath(spaceId, p)) : paths;
+    const unique = [...new Set(qualified.map(normalizePath))].sort();
     try {
       for (const normalized of unique) releases.push(await this.lock(normalized));
     } catch (error) {
@@ -93,6 +109,12 @@ export class PageLockManager {
     this.stats.push(item);
     if (this.stats.length > 256) this.stats.shift();
   }
+}
+
+function qualifySpaceLockPath(spaceId: string, value: string): string {
+  const cleanSpace = spaceId.trim().toLowerCase();
+  const cleanPath = normalizePath(value);
+  return cleanSpace ? `${cleanSpace}:${cleanPath}` : cleanPath;
 }
 
 function normalizePath(value: string): string {

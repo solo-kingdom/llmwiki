@@ -70,9 +70,30 @@ import type {
   ApiStatsApiKeysResponse,
   ApiStatsApiKeyDetailResponse,
   DashboardResponse,
+  AuthMeResponse,
+  SpaceRecord,
+  SpaceSummary,
+  ApiKeyScopes,
+  PromotePreviewResponse,
+  PromoteApplyResponse,
 } from "@/types"
 
 const BASE = ""
+
+let activeSpaceId = ""
+let unauthorizedHandler: (() => void) | null = null
+
+export function getActiveSpaceId(): string {
+  return activeSpaceId
+}
+
+export function setActiveSpaceId(spaceId: string): void {
+  activeSpaceId = spaceId
+}
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
@@ -80,12 +101,19 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   if (!isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json")
   }
+  if (activeSpaceId && url.startsWith("/api/v1/") && !headers.has("X-LLMWiki-Space")) {
+    headers.set("X-LLMWiki-Space", activeSpaceId)
+  }
 
   const res = await fetch(BASE + url, {
+    credentials: "include",
     headers,
     ...init,
   })
   if (!res.ok) {
+    if (res.status === 401 && !url.startsWith("/api/v1/auth/")) {
+      unauthorizedHandler?.()
+    }
     const body = await res.json().catch(() => ({ error: res.statusText }))
     throw new Error(body.error || res.statusText)
   }
@@ -265,6 +293,8 @@ export function searchDocuments(
     statuses?: string[]
     confidences?: string[]
     review_overdue?: boolean
+    include_mounts?: boolean
+    spaces?: string[]
   },
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({
@@ -278,6 +308,8 @@ export function searchDocuments(
   for (const s of opts?.statuses ?? []) params.append("statuses", s)
   for (const c of opts?.confidences ?? []) params.append("confidences", c)
   if (opts?.review_overdue) params.set("review_overdue", "true")
+  if (opts?.include_mounts === false) params.set("include_mounts", "false")
+  if (opts?.spaces?.length) params.set("spaces", opts.spaces.join(","))
   return request<SearchResponse>(`/api/v1/search?${params.toString()}`)
 }
 
@@ -1019,10 +1051,20 @@ export async function listApiKeys(): Promise<ApiKey[]> {
   return res.api_keys
 }
 
-export function createApiKey(name: string): Promise<CreatedApiKey> {
+export function createApiKey(
+  input:
+    | string
+    | {
+        name: string
+        default_space_id?: string
+        scopes?: ApiKeyScopes
+        legacy_wildcard?: boolean
+      },
+): Promise<CreatedApiKey> {
+  const body = typeof input === "string" ? { name: input } : input
   return request<CreatedApiKey>("/api/v1/api-keys", {
     method: "POST",
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(body),
   })
 }
 
@@ -1117,7 +1159,11 @@ export function getArchiveFile(id: string): Promise<ArchiveFileDetail> {
 
 export function archiveFileRawUrl(id: string, download = false): string {
   const base = `${BASE}/api/v1/archives/files/${encodeURIComponent(id)}/raw`
-  return download ? `${base}?download=1` : base
+  const params = new URLSearchParams()
+  if (download) params.set("download", "1")
+  if (activeSpaceId) params.set("space", activeSpaceId)
+  const qs = params.toString()
+  return qs ? `${base}?${qs}` : base
 }
 
 export async function getArchiveFileText(id: string): Promise<string> {
@@ -1234,4 +1280,105 @@ export function getDashboard(params?: { limit?: number; days?: number }): Promis
   if (params?.days !== undefined) q.set("days", String(params.days))
   const qs = q.toString()
   return request<DashboardResponse>(`/api/v1/dashboard${qs ? `?${qs}` : ""}`)
+}
+
+export function getAuthMe(): Promise<AuthMeResponse> {
+  return request<AuthMeResponse>("/api/v1/auth/me")
+}
+
+export function loginWithCredential(credential: string): Promise<AuthMeResponse> {
+  return request<AuthMeResponse>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ credential }),
+  })
+}
+
+export function logoutSession(): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/api/v1/auth/logout", {
+    method: "POST",
+  })
+}
+
+export async function listSpaces(includeArchived = false): Promise<SpaceRecord[]> {
+  const qs = includeArchived ? "?include_archived=true" : ""
+  const res = await request<{ spaces: SpaceRecord[] }>(`/api/v1/spaces${qs}`)
+  return res.spaces
+}
+
+export function createSpace(payload: {
+  id: string
+  name: string
+  description?: string
+  kind?: "private" | "shared"
+  visibility?: "private" | "public_readonly"
+  allow_public?: boolean
+  notify_policy?: "full" | "redacted" | "mute"
+}): Promise<SpaceSummary> {
+  return request<SpaceSummary>("/api/v1/spaces", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateSpace(
+  id: string,
+  patch: Partial<{
+    name: string
+    description: string
+    visibility: "private" | "public_readonly"
+    allow_public: boolean
+    notify_policy: "full" | "redacted" | "mute"
+    redaction_terms: string[]
+    storage_config: { local_dir?: string; s3_prefix?: string }
+  }>,
+): Promise<SpaceRecord> {
+  return request<SpaceRecord>(`/api/v1/spaces/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  })
+}
+
+export function deleteSpace(id: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/v1/spaces/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  })
+}
+
+export function setSpaceMounts(
+  spaceId: string,
+  targetSpaceIds: string[],
+): Promise<{ space_id: string; mounts: Array<{ space_id: string; target_space_id: string; mode: string }> }> {
+  return request(`/api/v1/spaces/${encodeURIComponent(spaceId)}/mounts`, {
+    method: "PUT",
+    body: JSON.stringify({ target_space_ids: targetSpaceIds }),
+  })
+}
+
+export function promoteDocument(
+  docId: string,
+  payload: {
+    target_space_id: string
+    target_path?: string | undefined
+    mode: "preview"
+    use_llm_sanitize?: boolean | undefined
+  },
+): Promise<PromotePreviewResponse>
+export function promoteDocument(
+  docId: string,
+  payload: {
+    target_space_id: string
+    target_path?: string | undefined
+    mode: "apply"
+    title?: string | undefined
+    content_override?: string | undefined
+  },
+): Promise<PromoteApplyResponse>
+export function promoteDocument(
+  docId: string,
+  payload: Record<string, unknown>,
+): Promise<PromotePreviewResponse | PromoteApplyResponse> {
+  return request(`/api/v1/documents/${encodeURIComponent(docId)}/promote`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
 }

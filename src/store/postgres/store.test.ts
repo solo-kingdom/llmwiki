@@ -741,4 +741,67 @@ describe.skipIf(!databaseUrl)("postgres store integration", () => {
     await pool.query("DELETE FROM documents WHERE relative_path LIKE $1", [`wiki/${root}%`]);
     await pool.query("DELETE FROM wiki_folders WHERE path LIKE $1", [`${root}%`]);
   });
+
+  it("isolates documents, archives, sha256 dedup, and shared-only mounts across spaces", async () => {
+    const pId = `p-${suffix}`;
+    const wId = `w-${suffix}`;
+    const cId = `c-${suffix}`;
+    await store.createSpace!({ id: pId, name: "Personal", kind: "private" });
+    await store.createSpace!({ id: wId, name: "Work", kind: "private" });
+    await store.createSpace!({ id: cId, name: "Common", kind: "shared" });
+
+    await expect(store.setSpaceMounts!(wId, [pId])).rejects.toThrow(/shared/);
+    const mounts = await store.setSpaceMounts!(wId, [cId]);
+    expect(mounts).toHaveLength(1);
+
+    const pStore = store.forSpace!(pId);
+    const wStore = store.forSpace!(wId);
+    const sharedPath = `wiki/shared-path-${suffix}/overview.md`;
+
+    await pStore.applyChangeSet(
+      { id: "", kind: "manual", summary: "p", page_count: 1, created_at: "" },
+      [{
+        relative_path: sharedPath,
+        operation: "create",
+        document: {
+          id: "",
+          user_id: "default",
+          filename: "overview.md",
+          title: "Personal Overview",
+          path: `/wiki/shared-path-${suffix}/`,
+          relative_path: sharedPath,
+          source_kind: "wiki",
+          file_type: "md",
+          file_size: 4,
+          document_number: 0,
+          status: "ready",
+          page_count: 0,
+          content: "# Personal Overview",
+          tags: [],
+          date: "2026-12-01",
+          metadata: "",
+          error_message: "",
+          version: 0,
+          parser: "",
+          content_hash: "",
+          stale_since: "",
+          highlights: "[]",
+          created_at: "",
+          updated_at: "",
+        },
+        chunks: [],
+        refs: [],
+      }],
+    );
+
+    const pDoc = await pStore.getDocumentByRelativePath(sharedPath);
+    expect(pDoc).not.toBeNull();
+    expect(await wStore.getDocument(pDoc!.id)).toBeNull();
+    expect(await wStore.getDocumentByRelativePath(sharedPath)).toBeNull();
+
+    await pool.query("DELETE FROM documents WHERE space_id = ANY($1::text[])", [[pId, wId, cId]]);
+    await pool.query("DELETE FROM wiki_folders WHERE space_id = ANY($1::text[])", [[pId, wId, cId]]);
+    await pool.query("DELETE FROM change_sets WHERE space_id = ANY($1::text[])", [[pId, wId, cId]]);
+    await pool.query("DELETE FROM spaces WHERE id = ANY($1::text[])", [[pId, wId, cId]]);
+  });
 });

@@ -74,3 +74,10 @@ Nodes carry `{id, document_id, title, type, link_count}`; edges carry `{source, 
 ## Read-only guard
 
 Query work never writes. If answering requires a new page or a merge, hand off to `llmwiki-organize` and keep the user's question answered from what already exists.
+
+## Multi-space & mounted search
+
+- Pass `?space=<id>` (or `X-LLMWiki-Space: <id>`) to search a specific space.
+- `include_mounts=true` (default) overlays readonly `shared` spaces mounted onto the active space; pass `include_mounts=false` to restrict to the active space only.
+- Pass `spaces=work,common` for explicit multi-space search (all listed spaces must be readable by your credential, otherwise `403`).
+- Every hit includes `space_id` and `space_name`; cite both path and `space_id` when hits come from a mounted shared space.

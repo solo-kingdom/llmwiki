@@ -9,7 +9,7 @@ import {
   type HarnessKind,
 } from "harnix";
 import { recordSync } from "../activity/index.js";
-import { isApiKeyRequest } from "../server/auth.js";
+import { getAuthContext, isApiKeyRequest } from "../server/auth.js";
 import {
   acpSettingsToLegacyAcpJson,
   CONFIG_HARNIX_SETTINGS,
@@ -80,6 +80,7 @@ import {
   maskKey,
   parseQueryInt,
   readJsonBody,
+  withRequestSpace,
   writeError,
   writeJson,
   type ApiContext,
@@ -334,6 +335,37 @@ export function settingsApi(ctx: ApiContext) {
         return writeError(c, 403, "api key cannot manage credentials");
       }
 
+      if (!getAuthContext(c).canAccessGlobalSettings) {
+        const globalInfraKeys = [
+          CONFIG_ARCHIVE_STORAGE_BACKEND,
+          CONFIG_ARCHIVE_LOCAL_DIR,
+          CONFIG_ARCHIVE_S3_ENDPOINT,
+          CONFIG_ARCHIVE_S3_REGION,
+          CONFIG_ARCHIVE_S3_BUCKET,
+          CONFIG_ARCHIVE_S3_PREFIX,
+          CONFIG_ARCHIVE_INLINE_MAX_BYTES,
+          CONFIG_HELA_NOTIFY_ENABLED,
+          CONFIG_HELA_NOTIFY_BASE_URL,
+          CONFIG_HELA_NOTIFY_EVENTS,
+          CONFIG_HARNIX_SETTINGS,
+          "harnix_settings",
+          "acp_agents_json",
+          "default_agent_kind",
+          "default_acp_agent_id",
+          "acp_max_concurrent_agents",
+          "max_concurrent_jobs",
+          "mcp_servers_json",
+          CONFIG_EMBEDDING_INSTANCE_ID,
+          CONFIG_EMBEDDING_MODEL,
+          CONFIG_EMBEDDING_DIM,
+          "job_events_max_count",
+          "session_msg_events_max_count",
+        ];
+        if (globalInfraKeys.some((key) => key in req)) {
+          return writeError(c, 403, "forbidden: global admin required to modify global settings");
+        }
+      }
+
       const hasHarnessUpdates =
         "harnix_settings" in req ||
         CONFIG_HARNIX_SETTINGS in req ||
@@ -570,8 +602,9 @@ export function settingsApi(ctx: ApiContext) {
       const category = c.req.query("category") ?? "";
       const level = c.req.query("level") ?? "";
       try {
-        const logs = await ctx.db.listActivityLogs({ limit, offset, category, level });
-        const total = await ctx.db.countActivityLogs(category, level);
+        const db = withRequestSpace(ctx, c).db;
+        const logs = await db.listActivityLogs({ limit, offset, category, level });
+        const total = await db.countActivityLogs(category, level);
         return writeJson(c, 200, {
           logs,
           total,
@@ -586,8 +619,9 @@ export function settingsApi(ctx: ApiContext) {
 
     async deleteAllActivityLogs(c: Context): Promise<Response> {
       try {
-        const deleted = await ctx.db.deleteAllActivityLogs();
-        await recordSync(ctx.db, {
+        const db = withRequestSpace(ctx, c).db;
+        const deleted = await db.deleteAllActivityLogs();
+        await recordSync(db, {
           level: "info",
           category: "system",
           action: "logs_cleared",

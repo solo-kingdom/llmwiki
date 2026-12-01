@@ -1,0 +1,118 @@
+import { expect, test } from "@playwright/test"
+
+const ADMIN_TOKEN = process.env.E2E_ADMIN_TOKEN || "e2e-admin-secret-123"
+const WORK_KEY = process.env.E2E_WORK_KEY || "llmwiki_sk_e2e_work_key_9876543210"
+
+test.describe("Multi-space isolation & controlled sharing E2E", () => {
+  test("Admin perspective: sees all spaces and full settings, then logs out", async ({ page }) => {
+    await page.goto("/")
+
+    const credentialInput = page.getByLabel("管理员令牌或 API Key")
+    await expect(credentialInput).toBeVisible()
+    await credentialInput.fill(ADMIN_TOKEN)
+    await page.getByRole("button", { name: "登录" }).click()
+
+    const switcher = page.getByLabel("切换知识空间")
+    await expect(switcher).toBeVisible()
+    await expect(page.getByText("管理员 · 全空间")).toBeVisible()
+
+    // Open space switcher and verify all 3 spaces exist
+    await switcher.click()
+    await expect(page.getByRole("option", { name: /个人空间/ })).toBeVisible()
+    await expect(page.getByRole("option", { name: /工作空间/ })).toBeVisible()
+    await expect(page.getByRole("option", { name: /通用开发/ })).toBeVisible()
+    await page.keyboard.press("Escape")
+
+    // Visit admin-only settings pages
+    await page.goto("/settings/spaces")
+    await expect(page.getByRole("heading", { name: /空间管理|Spaces/i }).first()).toBeVisible()
+
+    await page.goto("/settings/access")
+    await expect(page.getByText("Work Agent Key")).toBeVisible()
+
+    // Logout returns to AuthGate
+    await page.getByLabel("退出登录").click()
+    await expect(page.getByLabel("管理员令牌或 API Key")).toBeVisible()
+  })
+
+  test("Work Scoped Key perspective: isolated spaces, pruned settings, cookie media, federated search, and sanitized promote", async ({
+    page,
+  }) => {
+    await page.goto("/")
+
+    const credentialInput = page.getByLabel("管理员令牌或 API Key")
+    await expect(credentialInput).toBeVisible()
+    await credentialInput.fill(WORK_KEY)
+    await page.getByRole("button", { name: "登录" }).click()
+
+    await expect(page.getByText(/受限会话/)).toBeVisible()
+
+    // Space switcher only contains work and common, never personal
+    const switcher = page.getByLabel("切换知识空间")
+    await switcher.click()
+    await expect(page.getByRole("option", { name: /工作空间/ })).toBeVisible()
+    await expect(page.getByRole("option", { name: /通用开发/ })).toBeVisible()
+    await expect(page.getByRole("option", { name: /个人空间/ })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+
+    // /settings redirects to /settings/rules and hides admin tabs
+    await page.goto("/settings")
+    await expect(page).toHaveURL(/\/settings\/rules/)
+    await expect(page.getByRole("link", { name: "空间管理" })).toHaveCount(0)
+    await expect(page.getByRole("link", { name: "访问控制" })).toHaveCount(0)
+    await expect(page.getByRole("link", { name: "模型与 Harness" })).toHaveCount(0)
+
+    // /archives loads work PNG preview via HttpOnly cookie
+    await page.goto("/archives")
+    await page.getByRole("button", { name: "全部展开" }).click()
+    await page.getByRole("link", { name: /Work Architecture Diagram/ }).click()
+    const img = page.locator("img").first()
+    await expect(img).toBeVisible()
+    await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+
+    // Federated search hits work + common, never personal
+    await page.goto("/wiki")
+    await page.getByRole("button", { name: "搜索 Wiki" }).click()
+    const searchDialog = page.getByRole("dialog")
+    const searchInput = searchDialog.locator("input").first()
+    await expect(searchInput).toBeVisible()
+
+    // Verify mounted search toggle is enabled ("已含挂载空间")
+    await expect(searchDialog.getByRole("button", { name: /已含挂载空间/ })).toBeVisible()
+
+    await searchInput.fill("COMMON_SHARED_MARKER_773")
+    await expect(searchDialog.getByText("Common Engineering Guide").first()).toBeVisible()
+
+    await searchInput.fill("PERSONAL_ONLY_MARKER_991")
+    await expect(searchDialog.getByText("Personal Diary Note")).toHaveCount(0)
+
+    await searchInput.fill("WORK_ONLY_MARKER_442")
+    await expect(searchDialog.getByText("Work Architecture Notes").first()).toBeVisible()
+    await searchDialog.getByText("Work Architecture Notes").first().click()
+
+    // Open PromoteDialog and verify redaction of secret + InternalCodename
+    await expect(page.getByRole("heading", { name: "Work Architecture Notes" })).toBeVisible()
+    await page.getByRole("button", { name: "提炼到共享空间" }).click()
+    await page.getByRole("button", { name: "生成脱敏预览" }).click()
+
+    const previewBody = page.getByLabel("脱敏后正文")
+    await expect(previewBody).toBeVisible()
+    const previewText = await previewBody.inputValue()
+    expect(previewText).not.toContain("sk-live-1234567890abcdef1234567890abcdef")
+    expect(previewText).not.toContain("InternalCodename")
+
+    await page.getByRole("button", { name: "确认提炼到目标空间" }).click()
+    await expect(page.getByRole("button", { name: "确认提炼到目标空间" })).toHaveCount(0)
+
+    // Switch to common space and verify promoted doc exists there
+    await switcher.click()
+    await page.getByRole("option", { name: /通用开发/ }).click()
+    await page.getByRole("link", { name: "Wiki" }).click()
+    await page.getByRole("button", { name: /architecture 1/ }).click()
+    await expect(page.getByText("Work Architecture Notes").first()).toBeVisible()
+    await page.getByRole("link", { name: /Work Architecture Notes/ }).first().click()
+    await expect(page.getByText(/WORK_ONLY_MARKER_442/)).toBeVisible()
+    await expect(page.getByText(/InternalCodename/)).toHaveCount(0)
+    await expect(page.getByText(/sk-live-1234567890abcdef1234567890abcdef/)).toHaveCount(0)
+  })
+})

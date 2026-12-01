@@ -7,9 +7,14 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
 import { getWorkspaceRuleFiles, updateWorkspaceRuleFiles } from "@/lib/api"
+import { useAuth } from "@/context/auth-context"
 
 function RuleFiles() {
-  const ruleFiles = useQuery({ queryKey: ["rule-files"], queryFn: getWorkspaceRuleFiles })
+  const { activeSpaceId } = useAuth()
+  const ruleFiles = useQuery({
+    queryKey: ["rule-files", activeSpaceId],
+    queryFn: getWorkspaceRuleFiles,
+  })
   const [draft, setDraft] = React.useState<{ purpose: string; rules: string } | null>(null)
   const [open, setOpen] = React.useState(false)
   const purpose = draft?.purpose ?? ruleFiles.data?.purpose ?? ruleFiles.data?.purpose_preview ?? ""

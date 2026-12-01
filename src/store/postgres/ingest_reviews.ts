@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { ReviewStore } from "../interfaces.js";
-import type {
-  IngestReview,
-  IngestReviewMessage,
-  IngestReviewPlan,
+import {
+  DEFAULT_SPACE_ID,
+  type IngestReview,
+  type IngestReviewMessage,
+  type IngestReviewPlan,
 } from "../types.js";
 import { NOW_TEXT, asBoolean, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows } from "./sql.js";
 
@@ -14,7 +15,7 @@ const REVIEW_COLUMNS = `
   COALESCE(approved_plan_version, 0), COALESCE(final_job_id, ''),
   COALESCE(change_set_id, ''),
   COALESCE(created_at, ''), COALESCE(updated_at, ''),
-  COALESCE(deep_organize, FALSE), COALESCE(archive_file_id, '')`;
+  COALESCE(deep_organize, FALSE), COALESCE(archive_file_id, ''), COALESCE(space_id, 'default')`;
 
 const REVIEW_MESSAGE_COLUMNS = `
   COALESCE(id, ''), COALESCE(review_id, ''), COALESCE(role, ''),
@@ -68,6 +69,7 @@ function scanReview(row: unknown[]): IngestReview {
     updated_at: asUtcTimestamp(row[9]),
     deep_organize: asBoolean(row[10]),
     archive_file_id: asString(row[11]),
+    space_id: asString(row[12]) || DEFAULT_SPACE_ID,
   };
 }
 
@@ -93,23 +95,26 @@ function scanReviewPlan(row: unknown[]): IngestReviewPlan {
   };
 }
 
-export function ingestReviewsRepo(pool: Pool): ReviewStore {
+export function ingestReviewsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): ReviewStore {
   return {
     async createIngestReview(review: IngestReview): Promise<void> {
       if (!review) throw new Error("nil ingest review");
       if (!review.archive_source_path) throw new Error("archive_source_path is required");
       if (!review.status) review.status = "planning";
       validateReviewStatus(review.status);
+      const targetSpace = review.space_id || spaceId;
+      review.space_id = targetSpace;
       const row = await queryOne(
         pool,
         `INSERT INTO ingest_reviews (
-          id, session_id, archive_source_path, archive_file_id, status,
+          id, space_id, session_id, archive_source_path, archive_file_id, status,
           current_plan_version, approved_plan_version, final_job_id,
           deep_organize, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${NOW_TEXT}, ${NOW_TEXT})
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ${NOW_TEXT}, ${NOW_TEXT})
         RETURNING ${REVIEW_COLUMNS}`,
         [
           randomUUID(),
+          targetSpace,
           review.session_id,
           review.archive_source_path,
           (review.archive_file_id ?? "").trim(),
@@ -127,8 +132,8 @@ export function ingestReviewsRepo(pool: Pool): ReviewStore {
     async getIngestReview(id: string): Promise<IngestReview | null> {
       const row = await queryOne(
         pool,
-        `SELECT ${REVIEW_COLUMNS} FROM ingest_reviews WHERE id = $1`,
-        [id],
+        `SELECT ${REVIEW_COLUMNS} FROM ingest_reviews WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
       );
       return row ? scanReview(row) : null;
     },
@@ -140,10 +145,10 @@ export function ingestReviewsRepo(pool: Pool): ReviewStore {
         pool,
         `SELECT ${REVIEW_COLUMNS}
          FROM ingest_reviews
-         WHERE session_id = $1
+         WHERE session_id = $1 AND space_id = $2
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
-        [session],
+        [session, spaceId],
       );
       return row ? scanReview(row) : null;
     },
@@ -151,15 +156,15 @@ export function ingestReviewsRepo(pool: Pool): ReviewStore {
     async countIngestReviewsBySessionID(sessionID: string): Promise<number> {
       const row = await queryOne<[number]>(
         pool,
-        "SELECT COUNT(*) FROM ingest_reviews WHERE session_id = $1",
-        [sessionID],
+        "SELECT COUNT(*) FROM ingest_reviews WHERE session_id = $1 AND space_id = $2",
+        [sessionID, spaceId],
       );
       return row ? asNumber(row[0]) : 0;
     },
 
     async deleteIngestReview(id: string): Promise<void> {
       if (!id.trim()) throw new Error("review id is required");
-      await exec(pool, "DELETE FROM ingest_reviews WHERE id = $1", [id]);
+      await exec(pool, "DELETE FROM ingest_reviews WHERE id = $1 AND space_id = $2", [id, spaceId]);
     },
 
     async listIngestReviews(limit: number): Promise<IngestReview[]> {
@@ -168,9 +173,10 @@ export function ingestReviewsRepo(pool: Pool): ReviewStore {
         pool,
         `SELECT ${REVIEW_COLUMNS}
          FROM ingest_reviews
+         WHERE space_id = $1
          ORDER BY updated_at DESC, id DESC
-         LIMIT $1`,
-        [effectiveLimit],
+         LIMIT $2`,
+        [spaceId, effectiveLimit],
       );
       return rows.map(scanReview);
     },

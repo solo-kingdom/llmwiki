@@ -13,14 +13,15 @@ import {
   WIKI_HIDDEN_SUBDIRS,
 } from "../../engine/wiki_org.js";
 import type { FolderStore } from "../interfaces.js";
-import type {
-  DeleteFolderResult,
-  Document,
-  FolderDeleteMode,
-  MoveDocumentResult,
-  MoveFolderResult,
-  WikiFolder,
-  WikiFolderWithCounts,
+import {
+  DEFAULT_SPACE_ID,
+  type DeleteFolderResult,
+  type Document,
+  type FolderDeleteMode,
+  type MoveDocumentResult,
+  type MoveFolderResult,
+  type WikiFolder,
+  type WikiFolderWithCounts,
 } from "../types.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, toDbUtcTimestamp, withTransaction } from "./sql.js";
 import { parseStringArrayJson } from "./doc_meta.js";
@@ -99,11 +100,12 @@ function sha256(content: string): string {
 export async function releaseSoftDeletedPath(
   client: PoolClient,
   targetRelPath: string,
+  spaceId = DEFAULT_SPACE_ID,
 ): Promise<void> {
   const existing = await queryOne<[string, string]>(
     client,
-    `SELECT id, COALESCE(deleted_at, '') FROM documents WHERE relative_path = $1 FOR UPDATE`,
-    [targetRelPath],
+    `SELECT id, COALESCE(deleted_at, '') FROM documents WHERE space_id = $1 AND relative_path = $2 FOR UPDATE`,
+    [spaceId, targetRelPath],
   );
   if (!existing) return;
   const id = asString(existing[0]);
@@ -113,27 +115,29 @@ export async function releaseSoftDeletedPath(
   }
   const archivedPath = `__deleted/${id}/${targetRelPath}`;
   await client.query(
-    `UPDATE documents SET relative_path = $2, path = $3 WHERE id = $1`,
-    [id, archivedPath, dirFromRelPath(archivedPath)],
+    `UPDATE documents SET relative_path = $2, path = $3 WHERE id = $1 AND space_id = $4`,
+    [id, archivedPath, dirFromRelPath(archivedPath), spaceId],
   );
 }
 
 export async function ensureFolderAncestorsTx(
   client: PoolClient,
   folderPath: string,
+  spaceId = DEFAULT_SPACE_ID,
 ): Promise<void> {
   const ancestors = ancestorFolderPaths(folderPath);
   for (const anc of ancestors) {
     if (isHiddenFolderPath(anc)) continue;
     await client.query(
-      `INSERT INTO wiki_folders (path) VALUES ($1) ON CONFLICT (path) DO NOTHING`,
-      [anc],
+      `INSERT INTO wiki_folders (space_id, path) VALUES ($1, $2) ON CONFLICT (space_id, path) DO NOTHING`,
+      [spaceId, anc],
     );
   }
 }
 
 async function insertRevisionInTx(
   client: PoolClient,
+  spaceId: string,
   changeSetId: string,
   documentId: string,
   relPath: string,
@@ -160,12 +164,13 @@ async function insertRevisionInTx(
   }
   await client.query(
     `INSERT INTO page_revisions (
-      id, document_id, relative_path, revision_no, parent_revision_id,
+      id, space_id, document_id, relative_path, revision_no, parent_revision_id,
       change_set_id, operation, title, content, metadata, content_hash,
       source_kind, file_type, actor
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
     [
       randomUUID(),
+      spaceId,
       documentId,
       relPath,
       revisionNo,
@@ -185,6 +190,7 @@ async function insertRevisionInTx(
 
 async function rewriteLinksForMovedDocs(
   client: PoolClient,
+  spaceId: string,
   changeSetId: string,
   rewrites: PathRewrite[],
   actor: string,
@@ -195,8 +201,9 @@ async function rewriteLinksForMovedDocs(
     `SELECT id, relative_path, COALESCE(title, ''), COALESCE(content, ''), COALESCE(metadata, ''),
       COALESCE(source_kind, ''), COALESCE(file_type, ''), COALESCE(version, 0)
      FROM documents
-     WHERE source_kind = 'wiki' AND status != 'failed' AND COALESCE(deleted_at, '') = ''
+     WHERE space_id = $1 AND source_kind = 'wiki' AND status != 'failed' AND COALESCE(deleted_at, '') = ''
        AND relative_path NOT LIKE 'wiki/templates/%'`,
+    [spaceId],
   );
   const updatedPaths: string[] = [];
   for (const row of rows) {
@@ -213,11 +220,12 @@ async function rewriteLinksForMovedDocs(
     if (!changed) continue;
     const hash = sha256(nextContent);
     await client.query(
-      `UPDATE documents SET content = $2, content_hash = $3, version = $4, updated_at = ${NOW_TEXT} WHERE id = $1`,
-      [id, nextContent, hash, version + 1],
+      `UPDATE documents SET content = $2, content_hash = $3, version = $4, updated_at = ${NOW_TEXT} WHERE id = $1 AND space_id = $5`,
+      [id, nextContent, hash, version + 1, spaceId],
     );
     await insertRevisionInTx(
       client,
+      spaceId,
       changeSetId,
       id,
       relPath,
@@ -301,14 +309,16 @@ const FULL_DOC_COLS = `
   COALESCE(archive_reason, ''), COALESCE(superseded_by, ''),
   COALESCE(aliases, '[]'), COALESCE(symptoms, '[]')`;
 
-export function foldersRepo(pool: Pool): FolderStore {
+export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore {
   return {
     async listFolders(excludeHidden = true, includeArchived = false): Promise<WikiFolderWithCounts[]> {
       const folderRows = await queryRows(
         pool,
         `SELECT path, display_name, description, sort_order, created_at, updated_at
          FROM wiki_folders
+         WHERE space_id = $1
          ORDER BY sort_order ASC, path ASC`,
+        [spaceId],
       );
       const folders = folderRows
         .map(scanFolder)
@@ -319,7 +329,8 @@ export function foldersRepo(pool: Pool): FolderStore {
         pool,
         `SELECT relative_path
          FROM documents
-         WHERE source_kind = 'wiki' AND status != 'failed' AND COALESCE(deleted_at, '') = ''${archiveCond}`,
+         WHERE space_id = $1 AND source_kind = 'wiki' AND status != 'failed' AND COALESCE(deleted_at, '') = ''${archiveCond}`,
+        [spaceId],
       );
 
       const directCounts = new Map<string, number>();
@@ -348,8 +359,8 @@ export function foldersRepo(pool: Pool): FolderStore {
       const row = await queryOne(
         pool,
         `SELECT path, display_name, description, sort_order, created_at, updated_at
-         FROM wiki_folders WHERE path = $1`,
-        [normalized],
+         FROM wiki_folders WHERE space_id = $1 AND path = $2`,
+        [spaceId, normalized],
       );
       return row ? scanFolder(row) : null;
     },
@@ -365,8 +376,8 @@ export function foldersRepo(pool: Pool): FolderStore {
       await withTransaction(pool, async (client) => {
         for (const folder of all) {
           await client.query(
-            `INSERT INTO wiki_folders (path) VALUES ($1) ON CONFLICT (path) DO NOTHING`,
-            [folder],
+            `INSERT INTO wiki_folders (space_id, path) VALUES ($1, $2) ON CONFLICT (space_id, path) DO NOTHING`,
+            [spaceId, folder],
           );
         }
       });
@@ -379,8 +390,12 @@ export function foldersRepo(pool: Pool): FolderStore {
       const sortOrder = Number.isFinite(input.sort_order) ? Number(input.sort_order) : 0;
 
       return withTransaction(pool, async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('llmwiki:workspace'))");
-        const existing = await queryOne(client, `SELECT path FROM wiki_folders WHERE path = $1`, [folderPath]);
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`llmwiki:workspace:${spaceId}`]);
+        const existing = await queryOne(
+          client,
+          `SELECT path FROM wiki_folders WHERE space_id = $1 AND path = $2`,
+          [spaceId, folderPath],
+        );
         if (existing) {
           throw new FolderConflictError(`folder already exists: ${folderPath}`);
         }
@@ -388,20 +403,20 @@ export function foldersRepo(pool: Pool): FolderStore {
         for (const anc of ancestors) {
           if (anc === folderPath) continue;
           await client.query(
-            `INSERT INTO wiki_folders (path) VALUES ($1) ON CONFLICT (path) DO NOTHING`,
-            [anc],
+            `INSERT INTO wiki_folders (space_id, path) VALUES ($1, $2) ON CONFLICT (space_id, path) DO NOTHING`,
+            [spaceId, anc],
           );
         }
         await client.query(
-          `INSERT INTO wiki_folders (path, display_name, description, sort_order)
-           VALUES ($1, $2, $3, $4)`,
-          [folderPath, displayName, description, sortOrder],
+          `INSERT INTO wiki_folders (space_id, path, display_name, description, sort_order)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [spaceId, folderPath, displayName, description, sortOrder],
         );
         const created = await queryOne(
           client,
           `SELECT path, display_name, description, sort_order, created_at, updated_at
-           FROM wiki_folders WHERE path = $1`,
-          [folderPath],
+           FROM wiki_folders WHERE space_id = $1 AND path = $2`,
+          [spaceId, folderPath],
         );
         return scanFolder(created!);
       });
@@ -412,8 +427,8 @@ export function foldersRepo(pool: Pool): FolderStore {
       const row = await queryOne(
         pool,
         `SELECT path, display_name, description, sort_order, created_at, updated_at
-         FROM wiki_folders WHERE path = $1`,
-        [normalized],
+         FROM wiki_folders WHERE space_id = $1 AND path = $2`,
+        [spaceId, normalized],
       );
       if (!row) return null;
       const current = scanFolder(row);
@@ -427,15 +442,15 @@ export function foldersRepo(pool: Pool): FolderStore {
       await exec(
         pool,
         `UPDATE wiki_folders
-         SET display_name = $2, description = $3, sort_order = $4, updated_at = ${NOW_TEXT}
-         WHERE path = $1`,
-        [normalized, displayName, description, sortOrder],
+         SET display_name = $3, description = $4, sort_order = $5, updated_at = ${NOW_TEXT}
+         WHERE space_id = $1 AND path = $2`,
+        [spaceId, normalized, displayName, description, sortOrder],
       );
       const updated = await queryOne(
         pool,
         `SELECT path, display_name, description, sort_order, created_at, updated_at
-         FROM wiki_folders WHERE path = $1`,
-        [normalized],
+         FROM wiki_folders WHERE space_id = $1 AND path = $2`,
+        [spaceId, normalized],
       );
       return updated ? scanFolder(updated) : null;
     },
@@ -443,11 +458,11 @@ export function foldersRepo(pool: Pool): FolderStore {
     async moveDocument(docId, targetFolder, newFilename, actor = "api"): Promise<MoveDocumentResult> {
       const folder = validateOptionalFolderOrThrow(targetFolder);
       return withTransaction(pool, async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('llmwiki:workspace'))");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`llmwiki:workspace:${spaceId}`]);
         const row = await queryOne(
           client,
-          `SELECT ${FULL_DOC_COLS} FROM documents WHERE id = $1 AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
-          [docId],
+          `SELECT ${FULL_DOC_COLS} FROM documents WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
+          [docId, spaceId],
         );
         if (!row) throw new FolderNotFoundError(`document not found: ${docId}`);
         const doc = scanFullDocument(row);
@@ -478,25 +493,26 @@ export function foldersRepo(pool: Pool): FolderStore {
           };
         }
 
-        await releaseSoftDeletedPath(client, newRelPath);
-        await ensureFolderAncestorsTx(client, folder);
+        await releaseSoftDeletedPath(client, newRelPath, spaceId);
+        await ensureFolderAncestorsTx(client, folder, spaceId);
 
         const newDir = `/${path.posix.dirname(newRelPath)}/`;
         const nextVersion = doc.version + 1;
         await client.query(
           `UPDATE documents
            SET path = $2, relative_path = $3, filename = $4, version = $5, updated_at = ${NOW_TEXT}
-           WHERE id = $1`,
-          [doc.id, newDir, newRelPath, filename, nextVersion],
+           WHERE id = $1 AND space_id = $6`,
+          [doc.id, newDir, newRelPath, filename, nextVersion, spaceId],
         );
 
         const changeSetId = randomUUID();
         await client.query(
-          `INSERT INTO change_sets (id, kind, summary) VALUES ($1, 'manual', $2)`,
-          [changeSetId, `move ${oldRelPath} -> ${newRelPath}`],
+          `INSERT INTO change_sets (id, space_id, kind, summary) VALUES ($1, $2, 'manual', $3)`,
+          [changeSetId, spaceId, `move ${oldRelPath} -> ${newRelPath}`],
         );
         await insertRevisionInTx(
           client,
+          spaceId,
           changeSetId,
           doc.id,
           newRelPath,
@@ -512,6 +528,7 @@ export function foldersRepo(pool: Pool): FolderStore {
 
         const updatedLinkPaths = await rewriteLinksForMovedDocs(
           client,
+          spaceId,
           changeSetId,
           [{ oldRelPath, newRelPath }],
           actor,
@@ -548,15 +565,15 @@ export function foldersRepo(pool: Pool): FolderStore {
       }
 
       return withTransaction(pool, async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('llmwiki:workspace'))");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`llmwiki:workspace:${spaceId}`]);
 
         const folderRows = await queryRows(
           client,
           `SELECT path, display_name, description, sort_order, created_at, updated_at
            FROM wiki_folders
-           WHERE path = $1 OR path LIKE $2
+           WHERE space_id = $1 AND (path = $2 OR path LIKE $3)
            ORDER BY length(path) ASC`,
-          [from, `${from}/%`],
+          [spaceId, from, `${from}/%`],
         );
         if (folderRows.length === 0) {
           throw new FolderNotFoundError(`folder not found: ${from}`);
@@ -566,8 +583,8 @@ export function foldersRepo(pool: Pool): FolderStore {
         if (onConflict === "fail") {
           const targetConflict = await queryOne(
             client,
-            `SELECT path FROM wiki_folders WHERE path = $1 OR path LIKE $2 LIMIT 1`,
-            [to, `${to}/%`],
+            `SELECT path FROM wiki_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3) LIMIT 1`,
+            [spaceId, to, `${to}/%`],
           );
           if (targetConflict) {
             throw new FolderConflictError(`target folder already exists: ${asString(targetConflict[0])}`);
@@ -577,11 +594,11 @@ export function foldersRepo(pool: Pool): FolderStore {
         const docRows = await queryRows(
           client,
           `SELECT ${FULL_DOC_COLS} FROM documents
-           WHERE source_kind = 'wiki' AND COALESCE(deleted_at, '') = ''
-             AND (relative_path LIKE $1)
+           WHERE space_id = $1 AND source_kind = 'wiki' AND COALESCE(deleted_at, '') = ''
+             AND (relative_path LIKE $2)
            ORDER BY relative_path ASC
            FOR UPDATE`,
-          [`wiki/${from}/%`],
+          [spaceId, `wiki/${from}/%`],
         );
         const movingDocs = docRows.map(scanFullDocument);
 
@@ -593,8 +610,8 @@ export function foldersRepo(pool: Pool): FolderStore {
           const conflictRows = await queryRows<[string]>(
             client,
             `SELECT relative_path FROM documents
-             WHERE relative_path = ANY($1::text[]) AND COALESCE(deleted_at, '') = ''`,
-            [targetRelPaths],
+             WHERE space_id = $1 AND relative_path = ANY($2::text[]) AND COALESCE(deleted_at, '') = ''`,
+            [spaceId, targetRelPaths],
           );
           if (conflictRows.length > 0) {
             const conflicts = conflictRows.map((r) => asString(r[0]));
@@ -606,25 +623,28 @@ export function foldersRepo(pool: Pool): FolderStore {
         }
 
         const parentOfTo = to.includes("/") ? to.slice(0, to.lastIndexOf("/")) : "";
-        if (parentOfTo) await ensureFolderAncestorsTx(client, parentOfTo);
+        if (parentOfTo) await ensureFolderAncestorsTx(client, parentOfTo, spaceId);
 
         for (const folder of movingFolders) {
           const suffix = folder.path.slice(from.length);
           const nextPath = `${to}${suffix}`;
           validateFolderOrThrow(nextPath);
           await client.query(
-            `INSERT INTO wiki_folders (path, display_name, description, sort_order, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, ${NOW_TEXT})
-             ON CONFLICT (path) DO NOTHING`,
-            [nextPath, folder.display_name, folder.description, folder.sort_order, toDbUtcTimestamp(folder.created_at)],
+            `INSERT INTO wiki_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, ${NOW_TEXT})
+             ON CONFLICT (space_id, path) DO NOTHING`,
+            [spaceId, nextPath, folder.display_name, folder.description, folder.sort_order, toDbUtcTimestamp(folder.created_at)],
           );
         }
-        await client.query(`DELETE FROM wiki_folders WHERE path = $1 OR path LIKE $2`, [from, `${from}/%`]);
+        await client.query(
+          `DELETE FROM wiki_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
+          [spaceId, from, `${from}/%`],
+        );
 
         const changeSetId = randomUUID();
         await client.query(
-          `INSERT INTO change_sets (id, kind, summary) VALUES ($1, 'manual', $2)`,
-          [changeSetId, `move folder ${from} -> ${to}`],
+          `INSERT INTO change_sets (id, space_id, kind, summary) VALUES ($1, $2, 'manual', $3)`,
+          [changeSetId, spaceId, `move folder ${from} -> ${to}`],
         );
 
         const rewrites: PathRewrite[] = [];
@@ -633,16 +653,17 @@ export function foldersRepo(pool: Pool): FolderStore {
           const oldRel = doc.relative_path;
           const tail = oldRel.slice(`wiki/${from}/`.length);
           const newRel = `wiki/${to}/${tail}`;
-          await releaseSoftDeletedPath(client, newRel);
+          await releaseSoftDeletedPath(client, newRel, spaceId);
           const newDir = dirFromRelPath(newRel);
           await client.query(
             `UPDATE documents
              SET path = $2, relative_path = $3, version = $4, updated_at = ${NOW_TEXT}
-             WHERE id = $1`,
-            [doc.id, newDir, newRel, doc.version + 1],
+             WHERE id = $1 AND space_id = $5`,
+            [doc.id, newDir, newRel, doc.version + 1, spaceId],
           );
           await insertRevisionInTx(
             client,
+            spaceId,
             changeSetId,
             doc.id,
             newRel,
@@ -659,7 +680,7 @@ export function foldersRepo(pool: Pool): FolderStore {
           movedDocPaths.push(newRel);
         }
 
-        const updatedLinkPaths = await rewriteLinksForMovedDocs(client, changeSetId, rewrites, actor);
+        const updatedLinkPaths = await rewriteLinksForMovedDocs(client, spaceId, changeSetId, rewrites, actor);
 
         return {
           from_path: from,
@@ -679,12 +700,12 @@ export function foldersRepo(pool: Pool): FolderStore {
       const parentFolder = folder.includes("/") ? folder.slice(0, folder.lastIndexOf("/")) : "";
 
       return withTransaction(pool, async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('llmwiki:workspace'))");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`llmwiki:workspace:${spaceId}`]);
 
         const folderRows = await queryRows(
           client,
-          `SELECT path FROM wiki_folders WHERE path = $1 OR path LIKE $2 ORDER BY length(path) ASC`,
-          [folder, `${folder}/%`],
+          `SELECT path FROM wiki_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3) ORDER BY length(path) ASC`,
+          [spaceId, folder, `${folder}/%`],
         );
         if (folderRows.length === 0) {
           throw new FolderNotFoundError(`folder not found: ${folder}`);
@@ -693,11 +714,11 @@ export function foldersRepo(pool: Pool): FolderStore {
         const docRows = await queryRows(
           client,
           `SELECT ${FULL_DOC_COLS} FROM documents
-           WHERE source_kind = 'wiki' AND COALESCE(deleted_at, '') = ''
-             AND relative_path LIKE $1
+           WHERE space_id = $1 AND source_kind = 'wiki' AND COALESCE(deleted_at, '') = ''
+             AND relative_path LIKE $2
            ORDER BY relative_path ASC
            FOR UPDATE`,
-          [`wiki/${folder}/%`],
+          [spaceId, `wiki/${folder}/%`],
         );
         const docs = docRows.map(scanFullDocument);
 
@@ -707,7 +728,7 @@ export function foldersRepo(pool: Pool): FolderStore {
               `folder "${folder}" is not empty (${docs.length} document(s), ${folderRows.length - 1} subfolder(s))`,
             );
           }
-          await client.query(`DELETE FROM wiki_folders WHERE path = $1`, [folder]);
+          await client.query(`DELETE FROM wiki_folders WHERE space_id = $1 AND path = $2`, [spaceId, folder]);
           return {
             path: folder,
             mode,
@@ -728,12 +749,12 @@ export function foldersRepo(pool: Pool): FolderStore {
           if (fallbackTarget === folder || fallbackTarget.startsWith(`${folder}/`)) {
             throw new FolderValidationError("target_folder cannot be inside the deleted folder");
           }
-          await ensureFolderAncestorsTx(client, fallbackTarget);
+          await ensureFolderAncestorsTx(client, fallbackTarget, spaceId);
 
           const changeSetId = randomUUID();
           await client.query(
-            `INSERT INTO change_sets (id, kind, summary) VALUES ($1, 'manual', $2)`,
-            [changeSetId, `delete folder ${folder} (move contents to ${fallbackTarget})`],
+            `INSERT INTO change_sets (id, space_id, kind, summary) VALUES ($1, $2, 'manual', $3)`,
+            [changeSetId, spaceId, `delete folder ${folder} (move contents to ${fallbackTarget})`],
           );
 
           // Move child subfolders under fallbackTarget, keeping their relative sub-paths
@@ -746,14 +767,15 @@ export function foldersRepo(pool: Pool): FolderStore {
             validateFolderOrThrow(nextChild);
             const oldRow = await queryOne(
               client,
-              `SELECT display_name, description, sort_order, created_at FROM wiki_folders WHERE path = $1`,
-              [child],
+              `SELECT display_name, description, sort_order, created_at FROM wiki_folders WHERE space_id = $1 AND path = $2`,
+              [spaceId, child],
             );
             await client.query(
-              `INSERT INTO wiki_folders (path, display_name, description, sort_order, created_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, ${NOW_TEXT})
-               ON CONFLICT (path) DO NOTHING`,
+              `INSERT INTO wiki_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, ${NOW_TEXT})
+               ON CONFLICT (space_id, path) DO NOTHING`,
               [
+                spaceId,
                 nextChild,
                 asString(oldRow?.[0]),
                 asString(oldRow?.[1]),
@@ -768,16 +790,17 @@ export function foldersRepo(pool: Pool): FolderStore {
             const oldRel = doc.relative_path;
             const tail = oldRel.slice(`wiki/${folder}/`.length);
             const newRel = `wiki/${fallbackTarget}/${tail}`;
-            await releaseSoftDeletedPath(client, newRel);
+            await releaseSoftDeletedPath(client, newRel, spaceId);
             const newDir = dirFromRelPath(newRel);
             await client.query(
               `UPDATE documents
                SET path = $2, relative_path = $3, version = $4, updated_at = ${NOW_TEXT}
-               WHERE id = $1`,
-              [doc.id, newDir, newRel, doc.version + 1],
+               WHERE id = $1 AND space_id = $5`,
+              [doc.id, newDir, newRel, doc.version + 1, spaceId],
             );
             await insertRevisionInTx(
               client,
+              spaceId,
               changeSetId,
               doc.id,
               newRel,
@@ -793,8 +816,11 @@ export function foldersRepo(pool: Pool): FolderStore {
             rewrites.push({ oldRelPath: oldRel, newRelPath: newRel });
           }
 
-          await rewriteLinksForMovedDocs(client, changeSetId, rewrites, actor);
-          await client.query(`DELETE FROM wiki_folders WHERE path = $1 OR path LIKE $2`, [folder, `${folder}/%`]);
+          await rewriteLinksForMovedDocs(client, spaceId, changeSetId, rewrites, actor);
+          await client.query(
+            `DELETE FROM wiki_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
+            [spaceId, folder, `${folder}/%`],
+          );
 
           return {
             path: folder,
@@ -810,18 +836,19 @@ export function foldersRepo(pool: Pool): FolderStore {
         const changeSetId = randomUUID();
         if (docs.length > 0) {
           await client.query(
-            `INSERT INTO change_sets (id, kind, summary) VALUES ($1, 'delete', $2)`,
-            [changeSetId, `cascade delete folder ${folder} (${docs.length} page(s))`],
+            `INSERT INTO change_sets (id, space_id, kind, summary) VALUES ($1, $2, 'delete', $3)`,
+            [changeSetId, spaceId, `cascade delete folder ${folder} (${docs.length} page(s))`],
           );
           for (const doc of docs) {
             await client.query(
-              `UPDATE documents SET deleted_at = (${NOW_TEXT}), updated_at = (${NOW_TEXT}) WHERE id = $1`,
-              [doc.id],
+              `UPDATE documents SET deleted_at = (${NOW_TEXT}), updated_at = (${NOW_TEXT}) WHERE id = $1 AND space_id = $2`,
+              [doc.id, spaceId],
             );
             await client.query(`DELETE FROM document_chunks WHERE document_id = $1`, [doc.id]);
             await client.query(`DELETE FROM document_references WHERE source_document_id = $1`, [doc.id]);
             await insertRevisionInTx(
               client,
+              spaceId,
               changeSetId,
               doc.id,
               doc.relative_path,
@@ -836,7 +863,10 @@ export function foldersRepo(pool: Pool): FolderStore {
             );
           }
         }
-        await client.query(`DELETE FROM wiki_folders WHERE path = $1 OR path LIKE $2`, [folder, `${folder}/%`]);
+        await client.query(
+          `DELETE FROM wiki_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
+          [spaceId, folder, `${folder}/%`],
+        );
         return {
           path: folder,
           mode,

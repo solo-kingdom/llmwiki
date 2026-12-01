@@ -1,0 +1,231 @@
+import { randomUUID } from "node:crypto";
+import type { Context } from "hono";
+import { clientFromInstance } from "../llm/instance_client.js";
+import {
+  sanitizeForPromote,
+  scanUnredactedForApply,
+  stripPrivateSourceReferences,
+} from "../promote/sanitize.js";
+import { getAuthContext, hasSpaceRole } from "../server/auth.js";
+import { scopedStore } from "../store/interfaces.js";
+import { DEFAULT_SPACE_ID, type Document } from "../store/types.js";
+import {
+  applyPageWrite,
+  getID,
+  readJsonBody,
+  writeError,
+  writeJson,
+  type ApiContext,
+} from "./context.js";
+
+function normalizePromoteTargetPath(raw: unknown, fallbackPath: string): string {
+  const candidate = typeof raw === "string" && raw.trim() ? raw.trim() : fallbackPath;
+  const clean = candidate.replace(/^\/+/, "");
+  if (!clean) return "wiki/promoted-page.md";
+  return clean.endsWith(".md") ? clean : `${clean}.md`;
+}
+
+function splitDirAndFilename(relPath: string): { path: string; filename: string } {
+  const lastSlash = relPath.lastIndexOf("/");
+  if (lastSlash < 0) return { path: "/", filename: relPath };
+  return {
+    path: `/${relPath.slice(0, lastSlash)}/`,
+    filename: relPath.slice(lastSlash + 1),
+  };
+}
+
+export function promoteApi(ctx: ApiContext) {
+  return {
+    async promoteDocument(c: Context): Promise<Response> {
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !auth.allowPromote) {
+        return writeError(c, 403, "forbidden: credential is not allowed to promote documents");
+      }
+
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "document id is required");
+
+      const body = await readJsonBody<{
+        target_space_id?: unknown;
+        target_path?: unknown;
+        mode?: unknown;
+        use_llm_sanitize?: unknown;
+        title?: unknown;
+        content_override?: unknown;
+      }>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+
+      const sourceSpaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
+      const targetSpaceId =
+        typeof body.target_space_id === "string" ? body.target_space_id.trim() : "";
+      if (!targetSpaceId) return writeError(c, 400, "target_space_id is required");
+      if (targetSpaceId === sourceSpaceId) {
+        return writeError(c, 400, "target_space_id must differ from source space");
+      }
+
+      const mode = body.mode === "preview" || body.mode === "apply" ? body.mode : "";
+      if (!mode) return writeError(c, 400, "mode must be preview or apply");
+
+      if (!hasSpaceRole(auth, targetSpaceId, "rw")) {
+        return writeError(c, 403, "forbidden: insufficient write permission on target space");
+      }
+
+      const rootDb = ctx.globalDb ?? ctx.db;
+      try {
+        if (typeof rootDb.getSpace === "function") {
+          const targetSpace = await rootDb.getSpace(targetSpaceId);
+          if (!targetSpace) return writeError(c, 404, `target space not found: ${targetSpaceId}`);
+        }
+
+        const doc = await ctx.db.getDocument(id);
+        if (!doc || doc.deleted_at) {
+          return writeError(c, 404, "document not found");
+        }
+
+        const sourceSpace =
+          typeof rootDb.getSpace === "function"
+            ? await rootDb.getSpace(sourceSpaceId).catch(() => null)
+            : null;
+        const redactionTerms = sourceSpace?.redaction_terms ?? [];
+
+        const rawTitle = doc.title || doc.filename || id;
+        const rawContent = doc.content ?? "";
+        const fallbackPath = doc.relative_path || `wiki/${doc.filename || `${id}.md`}`;
+        const suggestedPath = normalizePromoteTargetPath(body.target_path, fallbackPath);
+
+        const preview = sanitizeForPromote(rawTitle, rawContent, redactionTerms);
+
+        if (mode === "preview") {
+          let sanitizedTitle = preview.sanitized_title;
+          let sanitizedContent = preview.sanitized_content;
+
+          if (body.use_llm_sanitize === true && typeof rootDb.getConfig === "function") {
+            try {
+              const instanceId = (await rootDb.getConfig("last_instance_id")).trim();
+              const model = (await rootDb.getConfig("last_model")).trim();
+              if (instanceId && model) {
+                const client = await clientFromInstance(rootDb, instanceId, model);
+                const resp = await client.chat(
+                  [
+                    {
+                      role: "system",
+                      content:
+                        "Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. Output only the Markdown body.",
+                    },
+                    { role: "user", content: sanitizedContent },
+                  ],
+                  null,
+                  0.2,
+                  2048,
+                );
+                if (resp.content?.trim()) {
+                  sanitizedContent = stripPrivateSourceReferences(resp.content.trim());
+                }
+              }
+            } catch {
+              // Fall back to deterministic sanitization when LLM is unavailable.
+            }
+          }
+
+          return writeJson(c, 200, {
+            mode: "preview",
+            target_space_id: targetSpaceId,
+            suggested_path: suggestedPath,
+            sanitized_title: sanitizedTitle,
+            sanitized_content: sanitizedContent,
+            findings: preview.findings,
+            blocked_reasons: preview.blocked_reasons,
+          });
+        }
+
+        const finalTitle =
+          typeof body.title === "string" && body.title.trim()
+            ? body.title.trim()
+            : preview.sanitized_title;
+        const finalContentRaw =
+          typeof body.content_override === "string"
+            ? body.content_override
+            : preview.sanitized_content;
+
+        const check = scanUnredactedForApply(finalTitle, finalContentRaw, redactionTerms);
+        if (check.blocked_reasons.length > 0) {
+          return writeJson(c, 422, {
+            error: "promote blocked: unredacted sensitive content detected",
+            blocked_reasons: check.blocked_reasons,
+            findings: check.findings,
+          });
+        }
+
+        const cleanContent = stripPrivateSourceReferences(finalContentRaw);
+        const targetDb = scopedStore(rootDb, targetSpaceId);
+        const existing = await targetDb.getDocumentByRelativePath(suggestedPath);
+        const { path: dirPath, filename } = splitDirAndFilename(suggestedPath);
+
+        const targetDoc: Document = {
+          id: existing?.id ?? randomUUID(),
+          space_id: targetSpaceId,
+          user_id: existing?.user_id ?? "",
+          filename,
+          title: finalTitle,
+          path: dirPath,
+          relative_path: suggestedPath,
+          source_kind: "wiki",
+          file_type: "md",
+          file_size: Buffer.byteLength(cleanContent, "utf8"),
+          document_number: existing?.document_number ?? 0,
+          status: "indexed",
+          page_count: 1,
+          content: cleanContent,
+          tags: [...(doc.tags ?? [])],
+          date: doc.date ?? "",
+          metadata: "{}",
+          error_message: "",
+          version: (existing?.version ?? 0) + 1,
+          parser: "md",
+          content_hash: "",
+          stale_since: "",
+          highlights: "",
+          created_at: existing?.created_at ?? "",
+          updated_at: "",
+          ...(doc.page_type ? { page_type: doc.page_type } : {}),
+          ...(doc.confidence ? { confidence: doc.confidence } : {}),
+          ...(doc.page_status ? { page_status: doc.page_status } : {}),
+          ...(doc.experience_kind ? { experience_kind: doc.experience_kind } : {}),
+          ...(doc.aliases ? { aliases: [...doc.aliases] } : {}),
+          ...(doc.symptoms ? { symptoms: [...doc.symptoms] } : {}),
+        };
+
+        await applyPageWrite(
+          {
+            ...ctx,
+            db: targetDb,
+            globalDb: rootDb,
+            spaceId: targetSpaceId,
+          },
+          "promote",
+          "promoted sanitized knowledge page",
+          targetDoc,
+          existing ? "update" : "create",
+        );
+
+        return writeJson(c, existing ? 200 : 201, {
+          mode: "apply",
+          target_space_id: targetSpaceId,
+          operation: existing ? "update" : "create",
+          document: {
+            id: targetDoc.id,
+            space_id: targetSpaceId,
+            title: targetDoc.title,
+            relative_path: targetDoc.relative_path,
+          },
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

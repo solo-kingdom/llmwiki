@@ -118,6 +118,8 @@ export class ChatWikiExecutor implements ToolExecutor {
     private readonly router: McpRouter | null,
     private readonly mode: string,
     private readonly onToolRead: ((documentId: string, relativePath: string, title: string) => void) | null,
+    private readonly mountedSpaceIds: string[] = [],
+    private readonly rootDb?: Store,
   ) {}
 
   async listTools(): Promise<ToolDefinition[]> {
@@ -167,7 +169,10 @@ export class ChatWikiExecutor implements ToolExecutor {
     }
 
     if (!this.db) return "Error: database not connected";
-    const out = await executeLocalReadonlyTool(this.workspace, this.db, toolName, args);
+    const out = await executeLocalReadonlyTool(this.workspace, this.db, toolName, args, {
+      mountedSpaceIds: this.mode === "qa" ? this.mountedSpaceIds : [],
+      rootDb: this.rootDb ?? this.db,
+    });
     await this.maybeRecordRead(toolName, args);
     return out;
   }

@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
-import type { Store } from "../interfaces.js";
+import type { MultiSpaceReadStore, Store } from "../interfaces.js";
+import { DEFAULT_SPACE_ID } from "../types.js";
 import { activityRepo } from "./activity_logs.js";
 import { apiAccessLogsRepo } from "./api_access_logs.js";
 import { apiKeysRepo } from "./api_keys.js";
@@ -18,33 +19,57 @@ import { providersRepo } from "./providers.js";
 import { referenceEntriesRepo } from "./reference_entries.js";
 import { revisionsRepo } from "./revisions.js";
 import { sourceBlobsRepo } from "./source_blobs.js";
+import { spacesRepo } from "./spaces.js";
 import { workspaceRepo } from "./workspace.js";
 
-export function createStore(pool: Pool): Store {
-  const store = {
-    ...documentsRepo(pool),
-    ...foldersRepo(pool),
-    ...archivesRepo(pool),
-    ...chunksRepo(pool),
-    ...graphRepo(pool),
-    ...referenceEntriesRepo(pool),
-    ...revisionsRepo(pool),
-    ...sourceBlobsRepo(pool),
+function buildScopedStore(pool: Pool, spaceId: string, isRoot: boolean): Store {
+  const normalizedSpace = spaceId.trim() || DEFAULT_SPACE_ID;
+  const store: Store = {
+    spaceId: normalizedSpace,
+    ...documentsRepo(pool, normalizedSpace),
+    ...foldersRepo(pool, normalizedSpace),
+    ...archivesRepo(pool, normalizedSpace),
+    ...chunksRepo(pool, normalizedSpace),
+    ...graphRepo(pool, normalizedSpace),
+    ...referenceEntriesRepo(pool, normalizedSpace),
+    ...revisionsRepo(pool, normalizedSpace),
+    ...sourceBlobsRepo(pool, normalizedSpace),
     ...workspaceRepo(pool),
     ...configRepo(pool),
-    ...activityRepo(pool),
-    ...ingestJobsRepo(pool),
-    ...ingestCacheRepo(pool),
-    ...ingestSessionsRepo(pool),
-    ...ingestReviewsRepo(pool),
+    ...activityRepo(pool, normalizedSpace),
+    ...ingestJobsRepo(pool, normalizedSpace),
+    ...ingestCacheRepo(pool, normalizedSpace),
+    ...ingestSessionsRepo(pool, normalizedSpace),
+    ...ingestReviewsRepo(pool, normalizedSpace),
     ...providersRepo(pool),
     ...apiKeysRepo(pool),
     ...apiAccessLogsRepo(pool),
-    close: async () => {
-      await pool.end();
-    },
+    ...spacesRepo(pool),
+    forSpace: (nextSpaceId: string) => buildScopedStore(pool, nextSpaceId, false),
+    forSpaces: (spaceIds: string[]) => createMultiSpaceReadStore(pool, spaceIds),
+    close: isRoot
+      ? async () => {
+          await pool.end();
+        }
+      : async () => undefined,
   };
-  return store as Store;
+  return store;
+}
+
+export function createMultiSpaceReadStore(pool: Pool, spaceIds: string[]): MultiSpaceReadStore {
+  const cleanIds = [...new Set(spaceIds.map((id) => id.trim()).filter(Boolean))];
+  const chunks = chunksRepo(pool, cleanIds);
+  const archives = archivesRepo(pool, cleanIds);
+  return {
+    spaceIds: cleanIds,
+    searchChunks: chunks.searchChunks,
+    searchVector: chunks.searchVector,
+    searchArchiveFiles: archives.searchArchiveFiles,
+  };
+}
+
+export function createStore(pool: Pool, spaceId = DEFAULT_SPACE_ID): Store {
+  return buildScopedStore(pool, spaceId, true);
 }
 
 export async function openStore(pool: Pool): Promise<Store> {

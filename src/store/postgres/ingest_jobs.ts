@@ -14,6 +14,7 @@ import type { IngestJob } from "../types.js";
 import {
   DEFAULT_JOB_EVENTS_MAX_COUNT,
   DEFAULT_MAX_CONCURRENT_JOBS,
+  DEFAULT_SPACE_ID,
   MAX_JOB_EVENTS_MAX_COUNT,
   MIN_JOB_EVENTS_MAX_COUNT,
   STALE_HEARTBEAT_SECONDS,
@@ -28,7 +29,7 @@ const JOB_COLUMNS = `
   COALESCE(missing_dependency, ''), COALESCE(remediation, ''),
   COALESCE(result_summary, ''), COALESCE(runner_id, ''), COALESCE(heartbeat_at, ''),
   COALESCE(archive_file_id, ''),
-  COALESCE(created_at, ''), COALESCE(updated_at, '')`;
+  COALESCE(created_at, ''), COALESCE(updated_at, ''), COALESCE(space_id, 'default')`;
 
 const STALE_CUTOFF = `to_char((now() AT TIME ZONE 'utc') - interval '${STALE_HEARTBEAT_SECONDS} seconds', 'YYYY-MM-DD HH24:MI:SS')`;
 
@@ -88,6 +89,7 @@ function scanJob(row: unknown[]): IngestJob {
     archive_file_id: asString(row[16]),
     created_at: asUtcTimestamp(row[17]),
     updated_at: asUtcTimestamp(row[18]),
+    space_id: asString(row[19]) || DEFAULT_SPACE_ID,
   };
 }
 
@@ -124,7 +126,7 @@ async function concurrencyLimit(db: Pool | PoolClient): Promise<number> {
   return parsed;
 }
 
-export function ingestJobsRepo(pool: Pool): JobStore {
+export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore {
   async function trimIngestJobEvents(jobID: string, maxCount: number): Promise<void> {
     if (maxCount <= 0) return;
     await exec(
@@ -153,16 +155,19 @@ export function ingestJobsRepo(pool: Pool): JobStore {
       validateJobStatus(job.status);
       if (job.max_retries <= 0) job.max_retries = 3;
 
+      const targetSpace = job.space_id || spaceId;
+      job.space_id = targetSpace;
       const row = await queryOne(
         pool,
         `INSERT INTO ingest_jobs (
-          id, parent_job_id, input_type, source_path, source_ref, status,
+          id, space_id, parent_job_id, input_type, source_path, source_ref, status,
           retries, max_retries, error, error_code, error_message,
           missing_dependency, remediation, result_summary, archive_file_id, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, ${NOW_TEXT}, ${NOW_TEXT})
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, ${NOW_TEXT}, ${NOW_TEXT})
         RETURNING ${JOB_COLUMNS}`,
         [
           randomUUID(),
+          targetSpace,
           nullableID(job.parent_job_id),
           job.input_type.trim(),
           job.source_path,
@@ -190,23 +195,27 @@ export function ingestJobsRepo(pool: Pool): JobStore {
       const row = await queryOne(
         pool,
         `SELECT ${JOB_COLUMNS} FROM ingest_jobs
-         WHERE source_ref = $1 AND input_type = $2
+         WHERE space_id = $3 AND source_ref = $1 AND input_type = $2
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
-        [ref, type],
+        [ref, type, spaceId],
       );
       return row ? scanJob(row) : null;
     },
 
     async getIngestJob(id: string): Promise<IngestJob | null> {
-      const row = await queryOne(pool, `SELECT ${JOB_COLUMNS} FROM ingest_jobs WHERE id = $1`, [id]);
+      const row = await queryOne(
+        pool,
+        `SELECT ${JOB_COLUMNS} FROM ingest_jobs WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
+      );
       return row ? scanJob(row) : null;
     },
 
     async listIngestJobs(filter: IngestJobListFilter): Promise<IngestJobListResult> {
       const limit = clampJobListLimit(filter.limit);
       const offset = clampJobListOffset(filter.offset);
-      const { clause, params } = buildIngestJobListWhere(filter);
+      const { clause, params } = buildIngestJobListWhere(filter, spaceId);
       const limitParam = params.length + 1;
       const offsetParam = params.length + 2;
       const [rows, totalRow, countRows] = await Promise.all([
@@ -218,7 +227,11 @@ export function ingestJobsRepo(pool: Pool): JobStore {
           [...params, limit, offset],
         ),
         queryOne<[number | string]>(pool, `SELECT COUNT(*)::int FROM ingest_jobs ${clause}`, params),
-        queryRows<[string, number | string]>(pool, "SELECT status, COUNT(*)::int FROM ingest_jobs GROUP BY status"),
+        queryRows<[string, number | string]>(
+          pool,
+          "SELECT status, COUNT(*)::int FROM ingest_jobs WHERE space_id = $1 GROUP BY status",
+          [spaceId],
+        ),
       ]);
       const counts = emptyIngestJobStatusCounts();
       for (const row of countRows) {
@@ -284,23 +297,23 @@ export function ingestJobsRepo(pool: Pool): JobStore {
     },
 
     async deleteIngestJob(id: string): Promise<void> {
-      await exec(pool, "DELETE FROM ingest_jobs WHERE id=$1", [id]);
+      await exec(pool, "DELETE FROM ingest_jobs WHERE id=$1 AND space_id=$2", [id, spaceId]);
     },
 
     async getJobLineage(id: string): Promise<IngestJob[]> {
       const rows = await queryRows(
         pool,
         `WITH RECURSIVE lineage AS (
-          SELECT j.*, 0 AS depth FROM ingest_jobs j WHERE j.id = $1
+          SELECT j.*, 0 AS depth FROM ingest_jobs j WHERE j.id = $1 AND j.space_id = $2
           UNION ALL
           SELECT j.*, l.depth + 1 FROM ingest_jobs j
           JOIN lineage l ON j.id = l.parent_job_id
-          WHERE l.depth < 63
+          WHERE j.space_id = $2 AND l.depth < 63
         )
         SELECT ${JOB_COLUMNS}
         FROM lineage
         ORDER BY depth DESC`,
-        [id],
+        [id, spaceId],
       );
       return rows.map(scanJob);
     },
@@ -309,8 +322,8 @@ export function ingestJobsRepo(pool: Pool): JobStore {
       const affected = await exec(
         pool,
         `UPDATE ingest_jobs SET status = 'cancelled', updated_at = ${NOW_TEXT}
-         WHERE id = $1 AND status IN ('queued', 'pending')`,
-        [id],
+         WHERE id = $1 AND space_id = $2 AND status IN ('queued', 'pending')`,
+        [id, spaceId],
       );
       return affected > 0;
     },
@@ -331,8 +344,8 @@ export function ingestJobsRepo(pool: Pool): JobStore {
           runner_id = '', heartbeat_at = '',
           retries = retries + 1,
           updated_at = ${NOW_TEXT}
-        WHERE id = $1 AND status IN ('failed', 'cancelled')`,
-        [id],
+        WHERE id = $1 AND space_id = $2 AND status IN ('failed', 'cancelled')`,
+        [id, spaceId],
       );
       if (affected === 0) throw new Error("only failed and cancelled jobs can be retried");
       return this.getIngestJob(id);

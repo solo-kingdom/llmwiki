@@ -188,7 +188,7 @@ export function dashboardApi(ctx: ApiContext) {
           limit,
           offset: 0,
           has_more: false,
-          counts: { ingest: 0, review_apply: 0, rollback: 0, manual: 0, delete: 0, import: 0 },
+          counts: { ingest: 0, review_apply: 0, rollback: 0, manual: 0, delete: 0, import: 0, promote: 0 },
         };
         const emptyJobResult: IngestJobListResult = {
           jobs: [],

@@ -8,6 +8,7 @@ import { ThemeProvider } from "@/components/blocks/theme"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AppProvider } from "@/context/app-context"
+import { AuthProvider } from "@/context/auth-context"
 import { ArchivesPage } from "./pages/archives"
 import { ChatPage } from "./pages/chat"
 import { DashboardPage } from "./pages/dashboard"
@@ -15,7 +16,7 @@ import { GraphPage } from "./pages/graph"
 import { HelpLayout, HelpSection } from "./pages/help"
 import { JobsPage } from "./pages/jobs"
 import { LogsPage } from "./pages/logs"
-import { SettingsLayout, ModelsSection, IngestSection, StorageSection, AccessSection, ApiStatsSection, IntegrationsSection, RulesSection } from "./pages/settings"
+import { SettingsLayout, ModelsSection, IngestSection, StorageSection, AccessSection, ApiStatsSection, IntegrationsSection, RulesSection, SpacesSection } from "./pages/settings"
 import { TimelinePage } from "./pages/timeline"
 import { WikiReaderPage } from "./pages/wiki"
 import { Root } from "./root"
@@ -37,6 +38,7 @@ const router = createBrowserRouter([{
       { path: "harness", element: <Navigate to="/settings/models" replace /> },
       { path: "ingest", element: <IngestSection /> },
       { path: "storage", element: <StorageSection /> },
+      { path: "spaces", element: <SpacesSection /> },
       { path: "access", element: <AccessSection /> },
       { path: "api-stats", element: <ApiStatsSection /> },
       { path: "integrations", element: <IntegrationsSection /> },
@@ -58,10 +60,10 @@ const router = createBrowserRouter([{
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <ThemeProvider><ConfirmProvider><TooltipProvider><AppProvider>
+      <ThemeProvider><ConfirmProvider><TooltipProvider><AuthProvider><AppProvider>
         <RouterProvider router={router} />
         <Toaster position="bottom-right" />
-      </AppProvider></TooltipProvider></ConfirmProvider></ThemeProvider>
+      </AppProvider></AuthProvider></TooltipProvider></ConfirmProvider></ThemeProvider>
     </QueryClientProvider>
   </StrictMode>,
 )

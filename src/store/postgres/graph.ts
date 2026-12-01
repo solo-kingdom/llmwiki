@@ -1,12 +1,13 @@
 import type { Pool } from "pg";
 import { wikiPageType } from "../../engine/wiki_org.js";
 import type { IndexStore } from "../interfaces.js";
-import type { GraphData, GraphEdge, GraphNode } from "../types.js";
+import { DEFAULT_SPACE_ID, type GraphData, type GraphEdge, type GraphNode } from "../types.js";
 import { hiddenSubdirsWhere } from "./documents.js";
 import { asNumber, asString, queryOne, queryRows } from "./sql.js";
 
 export function graphRepo(
   pool: Pool,
+  spaceId = DEFAULT_SPACE_ID,
 ): Pick<IndexStore, "listWikiGraphEdges" | "buildKnowledgeGraph"> {
   return {
     async listWikiGraphEdges(): Promise<GraphEdge[]> {
@@ -17,11 +18,13 @@ export function graphRepo(
          JOIN documents src ON dr.source_document_id = src.id
          JOIN documents tgt ON dr.target_document_id = tgt.id
          WHERE dr.reference_type = 'links_to'
+           AND src.space_id = $1 AND tgt.space_id = $1
            AND src.status != 'failed' AND tgt.status != 'failed'
            AND COALESCE(src.deleted_at, '') = '' AND COALESCE(tgt.deleted_at, '') = ''
            AND COALESCE(src.archived_at, '') = '' AND COALESCE(tgt.archived_at, '') = ''
            AND src.source_kind = 'wiki' AND tgt.source_kind = 'wiki'
            AND src.relative_path != '' AND tgt.relative_path != ''`,
+        [spaceId],
       );
       return rows.map((row) => ({
         source: asString(row[0]),
@@ -33,11 +36,11 @@ export function graphRepo(
     async buildKnowledgeGraph(limit: number, folderPrefix = ""): Promise<GraphData> {
       const hiddenExclude = `AND NOT (${hiddenSubdirsWhere("d.relative_path")}) `;
       const cleanFolder = folderPrefix.trim().replace(/^\/+|\/+$/g, "").replace(/^wiki\//, "");
-      const args: unknown[] = [];
+      const args: unknown[] = [spaceId];
       let folderFilter = "";
       if (cleanFolder) {
         args.push(`wiki/${cleanFolder}/%`);
-        folderFilter = `AND d.relative_path LIKE $1 `;
+        folderFilter = `AND d.relative_path LIKE $2 `;
       }
       const countRows = await queryRows<[string, number]>(
         pool,
@@ -47,7 +50,8 @@ export function graphRepo(
            (dr.source_document_id = d.id OR dr.target_document_id = d.id)
            AND dr.reference_type = 'links_to'
          )
-         WHERE d.source_kind = 'wiki' AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+         WHERE d.space_id = $1
+           AND d.source_kind = 'wiki' AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
            AND COALESCE(d.archived_at, '') = ''
            AND d.relative_path != ''
            ${hiddenExclude}
@@ -72,8 +76,8 @@ export function graphRepo(
         const doc = await queryOne<[string, string, string]>(
           pool,
           `SELECT id, COALESCE(title, ''), COALESCE(page_type, '') FROM documents d
-           WHERE d.relative_path = $1 AND COALESCE(d.deleted_at, '') = ''`,
-          [row.relPath],
+           WHERE d.space_id = $1 AND d.relative_path = $2 AND COALESCE(d.deleted_at, '') = ''`,
+          [spaceId, row.relPath],
         );
         if (!doc) continue;
         const storedType = asString(doc[2]);
@@ -93,6 +97,7 @@ export function graphRepo(
          JOIN documents src ON dr.source_document_id = src.id
          JOIN documents tgt ON dr.target_document_id = tgt.id
          WHERE dr.reference_type = 'links_to'
+           AND src.space_id = $1 AND tgt.space_id = $1
            AND src.status != 'failed' AND tgt.status != 'failed'
            AND COALESCE(src.deleted_at, '') = '' AND COALESCE(tgt.deleted_at, '') = ''
            AND COALESCE(src.archived_at, '') = '' AND COALESCE(tgt.archived_at, '') = ''
@@ -101,6 +106,7 @@ export function graphRepo(
            AND NOT (${hiddenSubdirsWhere("src.relative_path")})
            AND NOT (${hiddenSubdirsWhere("tgt.relative_path")})
          ORDER BY src.relative_path, tgt.relative_path`,
+        [spaceId],
       );
       const edges: GraphEdge[] = edgeRows
         .map((row) => ({

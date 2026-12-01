@@ -1,3 +1,4 @@
+import type { AuthContext } from "../server/auth.js";
 import { isWriteToolName, DEFAULT_TOOL_READ, DEFAULT_TOOL_SEARCH, type McpConfig, type ServerConfig } from "./config.js";
 import type { Tool } from "./types.js";
 
@@ -71,8 +72,25 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "archive_link",
       "archive_ingest",
       "archive_batch",
+      "promote",
     ]),
   };
+}
+
+export function effectivePolicyForAuth(basePolicy: ToolPolicy, auth?: AuthContext): ToolPolicy {
+  if (!auth) return basePolicy;
+  if (!auth.authenticated) {
+    return { ...basePolicy, allowWriteTools: false };
+  }
+  if (auth.isGlobalAdmin) return basePolicy;
+  const hasAnyWrite = Object.values(auth.spaceRoles).some((r) => r === "rw" || r === "admin");
+  const allowWriteTools = basePolicy.allowWriteTools && hasAnyWrite;
+  if (auth.allowPromote) {
+    return { ...basePolicy, allowWriteTools };
+  }
+  const writeTools = new Set(basePolicy.writeTools);
+  writeTools.delete("promote");
+  return { ...basePolicy, allowWriteTools, writeTools };
 }
 
 export function toolPolicyAllows(policy: ToolPolicy, name: string): boolean {

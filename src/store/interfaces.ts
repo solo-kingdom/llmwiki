@@ -6,6 +6,7 @@ import type {
   ActivityLogListFilter,
   ApiAccessLogInput,
   ApiKeyRecord,
+  ApiKeyScopes,
   ApiStatsApiKeyDetailResponse,
   ApiStatsApiKeysResponse,
   ApiStatsErrorsResponse,
@@ -57,6 +58,11 @@ import type {
   SearchOptions,
   SessionMessageEvent,
   SourceBlob,
+  Space,
+  SpaceMount,
+  SpaceNotifyPolicy,
+  SpaceStorageConfig,
+  SpaceVisibility,
   StalePage,
   UncitedSource,
   WikiFolder,
@@ -317,10 +323,19 @@ export interface FolderStore {
 }
 
 export interface ApiKeyStore {
-  createApiKey(input: { id: string; name: string; key_hash: string; prefix: string }): Promise<ApiKeyRecord>;
+  createApiKey(input: {
+    id: string;
+    name: string;
+    key_hash: string;
+    prefix: string;
+    default_space_id?: string;
+    scopes?: ApiKeyScopes;
+    legacy_wildcard?: boolean;
+  }): Promise<ApiKeyRecord>;
   listApiKeys(): Promise<ApiKeyRecord[]>;
   countApiKeys(): Promise<number>;
   findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
+  getApiKeyById?(id: string): Promise<ApiKeyRecord | null>;
   touchApiKey(id: string): Promise<void>;
   deleteApiKey(id: string): Promise<boolean>;
 }
@@ -423,6 +438,71 @@ export interface ApiAccessStatsStore {
   getApiStatsApiKeyDetail(keyId: string, filter: ApiStatsFilter): Promise<ApiStatsApiKeyDetailResponse | null>;
 }
 
+export interface SpaceUpdatePatch {
+  name?: string;
+  description?: string;
+  visibility?: SpaceVisibility;
+  allow_public?: boolean;
+  purpose?: string;
+  rules?: string;
+  prompts_step_appends?: string;
+  rules_supplement?: string;
+  structure_policy_mode?: string;
+  storage_config?: SpaceStorageConfig;
+  redaction_terms?: string[];
+  notify_policy?: SpaceNotifyPolicy;
+  sort_order?: number;
+  archived_at?: string;
+}
+
+export interface SpaceManagementStore {
+  listSpaces?(includeArchived?: boolean): Promise<Space[]>;
+  getSpace?(id: string): Promise<Space | null>;
+  createSpace?(input: {
+    id: string;
+    name: string;
+    description?: string;
+    kind?: "private" | "shared";
+    visibility?: SpaceVisibility;
+    allow_public?: boolean;
+    purpose?: string;
+    rules?: string;
+    prompts_step_appends?: string;
+    rules_supplement?: string;
+    structure_policy_mode?: string;
+    storage_config?: SpaceStorageConfig;
+    redaction_terms?: string[];
+    notify_policy?: SpaceNotifyPolicy;
+    sort_order?: number;
+  }): Promise<Space>;
+  updateSpace?(id: string, patch: SpaceUpdatePatch): Promise<Space | null>;
+  deleteSpace?(id: string): Promise<boolean>;
+  listSpaceMounts?(spaceId: string): Promise<SpaceMount[]>;
+  setSpaceMounts?(spaceId: string, targetSpaceIds: string[]): Promise<SpaceMount[]>;
+  listMountedSpaces?(spaceId: string): Promise<Space[]>;
+}
+
+export interface MultiSpaceReadStore {
+  readonly spaceIds: readonly string[];
+  searchChunks(
+    query: string,
+    limit: number,
+    pathFilter: string,
+    options?: string[] | SearchOptions,
+  ): Promise<SearchChunk[]>;
+  searchVector(
+    vector: number[],
+    model: string,
+    limit: number,
+    pathFilter: string,
+    options?: string[] | SearchOptions,
+  ): Promise<SearchChunk[]>;
+  searchArchiveFiles(
+    query: string,
+    options?: ArchiveSearchOptions,
+  ): Promise<ArchiveSearchHit[]>;
+}
+
 export interface Store
   extends DocumentStore,
     FolderStore,
@@ -439,6 +519,14 @@ export interface Store
     WorkspaceStore,
     ApiKeyStore,
     IngestCacheStore,
-    ApiAccessStatsStore {
+    ApiAccessStatsStore,
+    SpaceManagementStore {
+  readonly spaceId?: string;
+  forSpace?(spaceId: string): Store;
+  forSpaces?(spaceIds: string[]): MultiSpaceReadStore;
   close(): Promise<void>;
+}
+
+export function scopedStore(db: Store, spaceId: string): Store {
+  return typeof db.forSpace === "function" ? db.forSpace(spaceId) : db;
 }

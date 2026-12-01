@@ -70,9 +70,14 @@ export function escapeLikePattern(value: string): string {
 
 export function buildIngestJobListWhere(
   filter: Pick<IngestJobListFilter, "statuses" | "inputType" | "query">,
+  spaceId?: string,
 ): { clause: string; params: unknown[] } {
   const parts: string[] = [];
   const params: unknown[] = [];
+  if (spaceId) {
+    params.push(spaceId);
+    parts.push(`space_id = $${params.length}`);
+  }
   if (filter.statuses.length > 0) {
     params.push(filter.statuses);
     parts.push(`status = ANY($${params.length}::text[])`);

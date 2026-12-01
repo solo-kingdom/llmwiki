@@ -152,3 +152,10 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/history?limit=1"  # 取本次写入�
 - 在 `wiki/` 顶层、单数目录（`entity/`、`concept/`）或 `wiki/raw/` 里建页面。
 - 写出前后矛盾的页面（正文与 `type`、`date` 对不上）。
 - 一批改动不做 lint、不 reindex 就结束。
+
+## 跨空间脱敏提炼（Promote）
+
+将私有空间（如 `work`、`personal`）中的通用技术经验提炼到共享空间（如 `common`）且不泄露密钥与私有溯源：
+
+1. **先预览**：`POST /api/v1/documents/{id}/promote?space=work`，传 `{"target_space_id":"common","target_path":"wiki/topic/page.md","mode":"preview"}`，核对 `findings`、`blocked_reasons` 与 `sanitized_content`。
+2. **确认落库**：传入 `"mode":"apply"` 与审核后的 `title` / `content_override`；若仍命中密钥或源空间 `redaction_terms` 将被硬拦截（`422`）。目标文档不写入任何指向私有源空间的反向引用。

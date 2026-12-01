@@ -136,21 +136,27 @@ export function toolChoiceForMode(mode: string, round: number): string {
   return mode === "organize" && round === 0 ? "required" : "";
 }
 
+export interface LocalReadonlyToolOptions {
+  mountedSpaceIds?: string[];
+  rootDb?: Store;
+}
+
 export async function executeLocalReadonlyTool(
   workspace: string,
   db: Store,
   name: string,
   args: Record<string, unknown>,
+  options?: LocalReadonlyToolOptions,
 ): Promise<string> {
   switch (name.trim().toLowerCase()) {
     case "web_fetch":
       return executeWebFetch(workspace, args);
     case "search":
       if (!db) return "Error: database not connected";
-      return executeLocalSearch(workspace, db, args);
+      return executeLocalSearch(workspace, db, args, options);
     case "read":
       if (!db) return "Error: database not connected";
-      return executeLocalRead(db, args);
+      return executeLocalRead(db, args, options);
     case "references":
       if (!db) return "Error: database not connected";
       return executeLocalReferences(db, args);
@@ -218,6 +224,7 @@ export async function executeLocalSearch(
   workspace: string,
   db: Store,
   args: Record<string, unknown>,
+  options?: LocalReadonlyToolOptions,
 ): Promise<string> {
   const mode = typeof args["mode"] === "string" && args["mode"] ? args["mode"] : "list";
   const hasExplicitLimit = typeof args["limit"] === "number" && Number.isFinite(args["limit"]) && args["limit"] > 0;
@@ -321,33 +328,43 @@ export async function executeLocalSearch(
       let effectiveMode = "keyword";
       let degradedReason: string | undefined;
 
+      const currentSpaceId = db.spaceId ?? "default";
+      const mountedIds = options?.mountedSpaceIds?.filter((id) => id && id !== currentSpaceId) ?? [];
+      const rootDb = options?.rootDb ?? db;
+      const multiReader =
+        mountedIds.length > 0 && typeof rootDb.forSpaces === "function"
+          ? rootDb.forSpaces([currentSpaceId, ...mountedIds])
+          : undefined;
+
       if (scope === "wiki" || scope === "all") {
         const canHybrid =
           searchMode !== "keyword" &&
           matchMode !== "phrase" &&
           matchMode !== "regex" &&
-          typeof db.searchVector === "function" &&
+          typeof (multiReader ?? db).searchVector === "function" &&
           typeof db.getConfig === "function";
         if (canHybrid) {
           const detailed = await hybridSearchDetailed(
-            { db, workspace } as ApiContext,
+            { db, globalDb: rootDb, workspace } as ApiContext,
             query,
             limit,
             pathFilter,
             searchOptions,
             searchMode,
+            multiReader,
           );
           results = detailed.results;
           effectiveMode = detailed.effectiveMode;
           degradedReason = detailed.degradedReason;
         } else {
-          results = await db.searchChunks(query, limit, pathFilter, searchOptions);
+          results = await (multiReader ?? db).searchChunks(query, limit, pathFilter, searchOptions);
         }
       }
 
       let archiveHits: ArchiveSearchHit[] = [];
-      if ((scope === "archives" || scope === "all") && typeof db.searchArchiveFiles === "function") {
-        archiveHits = await db.searchArchiveFiles(query.trim(), {
+      const archiveReader = multiReader ?? db;
+      if ((scope === "archives" || scope === "all") && typeof archiveReader.searchArchiveFiles === "function") {
+        archiveHits = await archiveReader.searchArchiveFiles(query.trim(), {
           folder_path: folder || undefined,
           match: matchMode,
           case_sensitive: caseSensitive,
@@ -367,7 +384,9 @@ export async function executeLocalSearch(
           .join("/");
         const fullPath = result.relative_path || formatSearchResultPath(result.path, result.filename);
         const idPart = result.document_id ? `, id: \`${result.document_id}\`` : "";
-        output += `### ${result.title || result.filename} (\`${fullPath}\`${idPart}) [${meta ? `${meta} · ` : ""}score: ${result.score.toFixed(2)}]\n`;
+        const spaceTag =
+          result.space_id && result.space_id !== currentSpaceId ? ` [space:${result.space_id}]` : "";
+        output += `### ${result.title || result.filename} (\`${fullPath}\`${idPart})${spaceTag} [${meta ? `${meta} · ` : ""}score: ${result.score.toFixed(2)}]\n`;
         if (result.header_breadcrumb) output += `Section: ${result.header_breadcrumb}\n`;
         if (result.symptoms && result.symptoms.length > 0) {
           output += `Symptoms: ${result.symptoms.join(", ")}\n`;
@@ -496,10 +515,23 @@ export function parseReadFormatOptions(args: Record<string, unknown>): ReadForma
   return { lineStart, lineEnd, outlineOnly };
 }
 
-export async function executeLocalRead(db: Store, args: Record<string, unknown>): Promise<string> {
+export async function executeLocalRead(
+  db: Store,
+  args: Record<string, unknown>,
+  options?: LocalReadonlyToolOptions,
+): Promise<string> {
   const requested = typeof args["path"] === "string" ? args["path"] : "";
   if (!requested.trim()) return "Error: path is required";
-  const doc = await resolveDocumentByIdOrPath(db, requested);
+  let doc = await resolveDocumentByIdOrPath(db, requested);
+  if (!doc && options?.mountedSpaceIds?.length) {
+    const rootDb = options.rootDb ?? db;
+    if (typeof rootDb.forSpace === "function") {
+      for (const sid of options.mountedSpaceIds) {
+        doc = await resolveDocumentByIdOrPath(rootDb.forSpace(sid), requested);
+        if (doc) break;
+      }
+    }
+  }
   if (!doc) return `Document not found: ${requested}`;
   return formatDocumentRead(doc, parseReadFormatOptions(args));
 }

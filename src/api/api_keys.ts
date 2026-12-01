@@ -1,10 +1,22 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
-import { API_KEY_PREFIX, MAX_API_KEYS } from "../store/types.js";
+import {
+  API_KEY_PREFIX,
+  DEFAULT_SPACE_ID,
+  MAX_API_KEYS,
+  type ApiKeyScopes,
+  type SpaceRole,
+} from "../store/types.js";
 import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 
 const MAX_NAME_LENGTH = 64;
+
+export const VALID_SPACE_ROLES = new Set<SpaceRole>(["r", "rw", "admin"]);
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val && typeof val === "object" && !Array.isArray(val));
+}
 
 export function hashApiKey(raw: string): string {
   return createHash("sha256").update(raw, "utf8").digest("hex");
@@ -34,13 +46,76 @@ export function apiKeysApi(ctx: ApiContext) {
     },
 
     async createApiKey(c: Context): Promise<Response> {
-      const body = await readJsonBody<{ name?: unknown }>(c);
+      const body = await readJsonBody<{
+        name?: unknown;
+        default_space_id?: unknown;
+        scopes?: unknown;
+        legacy_wildcard?: unknown;
+      }>(c);
       if (!body) return writeError(c, 400, "invalid request body");
       const name = typeof body.name === "string" ? body.name.trim() : "";
       if (!name) return writeError(c, 400, "name is required");
       if (name.length > MAX_NAME_LENGTH) {
         return writeError(c, 400, `name must be at most ${MAX_NAME_LENGTH} characters`);
       }
+
+      const legacyWildcard = Boolean(body.legacy_wildcard);
+      let parsedScopes: ApiKeyScopes | undefined;
+
+      if (body.scopes !== undefined) {
+        if (!isPlainObject(body.scopes) || !isPlainObject(body.scopes.spaces)) {
+          return writeError(c, 400, "scopes.spaces must be an object");
+        }
+        const entries = Object.entries(body.scopes.spaces);
+        if (entries.length === 0 && !legacyWildcard) {
+          return writeError(c, 400, "scopes.spaces must include at least one space");
+        }
+        const spaces: Record<string, SpaceRole> = {};
+        for (const [rawSpaceId, rawRole] of entries) {
+          const spaceId = rawSpaceId.trim();
+          if (!spaceId) {
+            return writeError(c, 400, "scopes.spaces contains an empty space id");
+          }
+          if (typeof rawRole !== "string" || !VALID_SPACE_ROLES.has(rawRole as SpaceRole)) {
+            return writeError(c, 400, `invalid role for space "${spaceId}": must be r, rw, or admin`);
+          }
+          if (spaceId !== "*" && typeof ctx.db.getSpace === "function") {
+            const exists = await ctx.db.getSpace(spaceId);
+            if (!exists) {
+              return writeError(c, 400, `space does not exist: ${spaceId}`);
+            }
+          }
+          spaces[spaceId] = rawRole as SpaceRole;
+        }
+        const allowPromote =
+          body.scopes.allow_promote !== undefined ? Boolean(body.scopes.allow_promote) : legacyWildcard;
+        parsedScopes = { spaces, allow_promote: allowPromote };
+      }
+
+      let defaultSpaceId = DEFAULT_SPACE_ID;
+      if (typeof body.default_space_id === "string" && body.default_space_id.trim()) {
+        defaultSpaceId = body.default_space_id.trim();
+      } else if (parsedScopes) {
+        const firstExplicit = Object.keys(parsedScopes.spaces).find((id) => id !== "*");
+        if (firstExplicit) defaultSpaceId = firstExplicit;
+      }
+
+      if (typeof ctx.db.getSpace === "function") {
+        const defaultSpace = await ctx.db.getSpace(defaultSpaceId);
+        if (!defaultSpace) {
+          return writeError(c, 400, `default_space_id does not exist: ${defaultSpaceId}`);
+        }
+      }
+
+      if (parsedScopes && !("*" in parsedScopes.spaces) && !(defaultSpaceId in parsedScopes.spaces)) {
+        return writeError(c, 400, "default_space_id must be included in scopes.spaces");
+      }
+
+      const resolvedScopes: ApiKeyScopes =
+        parsedScopes ??
+        (legacyWildcard
+          ? { spaces: { "*": "admin" }, allow_promote: true }
+          : { spaces: { [defaultSpaceId]: "rw" }, allow_promote: false });
 
       try {
         const count = await ctx.db.countApiKeys();
@@ -54,6 +129,9 @@ export function apiKeysApi(ctx: ApiContext) {
           name,
           key_hash: hashApiKey(raw),
           prefix,
+          default_space_id: defaultSpaceId,
+          scopes: resolvedScopes,
+          legacy_wildcard: legacyWildcard,
         });
         record(ctx.db, {
           level: "info",

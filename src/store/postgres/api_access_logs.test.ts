@@ -47,7 +47,7 @@ describe("Postgres api_access_logs migration & repo", () => {
     expect(query).toHaveBeenCalledTimes(1);
     const [insertSql, insertParams] = query.mock.calls[0] as unknown as [string, unknown[]];
     expect(insertSql).toContain("INSERT INTO api_access_logs");
-    expect(insertParams).toHaveLength(28);
+    expect(insertParams).toHaveLength(30);
 
     const purged = await repo.purgeExpiredApiAccessLogs("2026-10-29T00:00:00.000Z", 5000);
     expect(purged).toBe(2);

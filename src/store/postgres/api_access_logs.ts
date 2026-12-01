@@ -165,6 +165,7 @@ export function apiAccessLogsRepo(pool: Pool): ApiAccessStatsStore {
         const base = values.length;
         values.push(
           entry.occurred_at,
+          entry.space_id ?? null,
           entry.method,
           entry.route_template,
           entry.status_code,
@@ -180,13 +181,13 @@ export function apiAccessLogsRepo(pool: Pool): ApiAccessStatsStore {
           entry.error_code ?? null,
         );
         tuples.push(
-          `($${base + 1}::timestamptz, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}, $${base + 14})`,
+          `($${base + 1}::timestamptz, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}, $${base + 14}, $${base + 15})`,
         );
       }
       await exec(
         pool,
         `INSERT INTO api_access_logs (
-          occurred_at, method, route_template, status_code, duration_ms,
+          occurred_at, space_id, method, route_template, status_code, duration_ms,
           auth_type, user_id, api_key_id, api_key_prefix, api_key_name,
           auth_outcome, client_ip, user_agent, error_code
         ) VALUES ${tuples.join(", ")}`,

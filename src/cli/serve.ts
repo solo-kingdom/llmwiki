@@ -1,6 +1,7 @@
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import { HarnessManager } from "../harness/index.js";
+import { bootstrapEnvAdmin } from "../auth/provision.js";
 import { createApiContext, mcpActivity } from "../api/context.js";
 import { trimActivityLogs } from "../api/settings.js";
 import { ArchiveStorageService } from "../archive/storage.js";
@@ -36,11 +37,14 @@ export async function runServe(options: ServeOptions): Promise<void> {
       logger.error(`load provider snapshot failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
+    await bootstrapEnvAdmin(store);
+
     const harnessManager = new HarnessManager();
 
-    if (!options.noMcp && !isLoopback(options.bindAddr) && !options.token) {
+    const userCount = typeof store.countUsers === "function" ? await store.countUsers() : 0;
+    if (!options.noMcp && !isLoopback(options.bindAddr) && !options.token && userCount === 0) {
       throw new Error(
-        `remote MCP security: --token is required when binding to non-loopback address "${options.bindAddr}".\n` +
+        `remote MCP security: --token (or at least one user) is required when binding to non-loopback address "${options.bindAddr}".\n` +
           "Use --no-mcp to disable MCP or set --token <secret>",
       );
     }

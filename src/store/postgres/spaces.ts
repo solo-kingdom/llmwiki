@@ -68,7 +68,7 @@ function parseJsonStringArray(raw: string): string[] {
 }
 
 const SPACE_SELECT = `
-  id, name, description, kind, visibility, allow_public,
+  id, name, description, kind, visibility, allow_public, owner_user_id,
   purpose, rules, prompts_step_appends, rules_supplement, structure_policy_mode,
   storage_config_json, redaction_terms_json, notify_policy, sort_order,
   archived_at, created_at, updated_at`;
@@ -76,7 +76,8 @@ const SPACE_SELECT = `
 function scanSpace(row: unknown[]): Space {
   const kindRaw = asString(row[3]);
   const visibilityRaw = asString(row[4]);
-  const notifyRaw = asString(row[13]);
+  const ownerUserId = row[6] == null || asString(row[6]).trim() === "" ? null : asString(row[6]);
+  const notifyRaw = asString(row[14]);
   return {
     id: asString(row[0]),
     name: asString(row[1]),
@@ -84,18 +85,19 @@ function scanSpace(row: unknown[]): Space {
     kind: kindRaw === "shared" ? "shared" : "private",
     visibility: visibilityRaw === "public_readonly" ? "public_readonly" : "private",
     allow_public: Boolean(row[5]),
-    purpose: asString(row[6]),
-    rules: asString(row[7]),
-    prompts_step_appends: asString(row[8]),
-    rules_supplement: asString(row[9]),
-    structure_policy_mode: asString(row[10]),
-    storage_config: parseJsonObject<SpaceStorageConfig>(asString(row[11]), {}),
-    redaction_terms: parseJsonStringArray(asString(row[12])),
+    owner_user_id: ownerUserId,
+    purpose: asString(row[7]),
+    rules: asString(row[8]),
+    prompts_step_appends: asString(row[9]),
+    rules_supplement: asString(row[10]),
+    structure_policy_mode: asString(row[11]),
+    storage_config: parseJsonObject<SpaceStorageConfig>(asString(row[12]), {}),
+    redaction_terms: parseJsonStringArray(asString(row[13])),
     notify_policy: notifyRaw === "redacted" || notifyRaw === "mute" ? notifyRaw : "full",
-    sort_order: asNumber(row[14]),
-    archived_at: asUtcTimestamp(row[15]),
-    created_at: asUtcTimestamp(row[16]),
-    updated_at: asUtcTimestamp(row[17]),
+    sort_order: asNumber(row[15]),
+    archived_at: asUtcTimestamp(row[16]),
+    created_at: asUtcTimestamp(row[17]),
+    updated_at: asUtcTimestamp(row[18]),
   };
 }
 
@@ -142,14 +144,14 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
       const row = await queryOne<unknown[]>(
         pool,
         `INSERT INTO spaces (
-          id, name, description, kind, visibility, allow_public,
+          id, name, description, kind, visibility, allow_public, owner_user_id,
           purpose, rules, prompts_step_appends, rules_supplement, structure_policy_mode,
           storage_config_json, redaction_terms_json, notify_policy, sort_order,
           created_at, updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6,
-          $7, $8, $9, $10, $11,
-          $12, $13, $14, $15,
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12,
+          $13, $14, $15, $16,
           ${NOW_TEXT}, ${NOW_TEXT}
         )
         RETURNING ${SPACE_SELECT}`,
@@ -160,6 +162,7 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
           kind,
           visibility,
           Boolean(input.allow_public),
+          input.owner_user_id ?? null,
           input.purpose ?? "",
           input.rules ?? "",
           input.prompts_step_appends ?? "",

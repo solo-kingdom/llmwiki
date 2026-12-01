@@ -33,6 +33,7 @@ export interface Space {
   kind: SpaceKind;
   visibility: SpaceVisibility;
   allow_public: boolean;
+  owner_user_id?: string | null;
   purpose: string;
   rules: string;
   prompts_step_appends: string;
@@ -585,6 +586,9 @@ export interface PageWrite {
 }
 
 export const CONFIG_API_TOKEN = "api_token";
+export const CONFIG_AUTH_SELF_REGISTRATION_ENABLED = "auth_self_registration_enabled";
+export const CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE = "auth_auto_create_personal_space";
+export const CONFIG_AUTH_COOKIE_SECRET = "auth_cookie_secret";
 
 export const CONFIG_HELA_NOTIFY_ENABLED = "hela_notify_enabled";
 export const CONFIG_HELA_NOTIFY_BASE_URL = "hela_notify_base_url";
@@ -716,11 +720,103 @@ export interface ApiKeyRecord {
   id: string;
   name: string;
   prefix: string;
+  user_id?: string | null;
   default_space_id?: string;
   scopes?: ApiKeyScopes;
   legacy_wildcard?: boolean;
   created_at: string;
   last_used_at: string | null;
+}
+
+export type UserRole = "admin" | "member";
+export type UserStatus = "active" | "disabled";
+
+export interface UserRecord {
+  id: string;
+  username: string;
+  display_name: string;
+  email: string;
+  role: UserRole;
+  status: UserStatus;
+  default_space_id: string;
+  allow_promote: boolean;
+  session_version: number;
+  has_password: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserWithSecret extends UserRecord {
+  password_hash: string;
+}
+
+export interface UserIdentityRecord {
+  id: string;
+  user_id: string;
+  provider_id: string;
+  subject: string;
+  username: string;
+  email: string;
+  avatar_url: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SpaceMemberRecord {
+  space_id: string;
+  user_id: string;
+  role: SpaceRole;
+  username?: string;
+  display_name?: string;
+  email?: string;
+  user_role?: UserRole;
+  user_status?: UserStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export type OAuthProviderPreset = "casdoor" | "github" | "oidc" | "custom";
+
+export interface OAuthProviderRecord {
+  id: string;
+  name: string;
+  preset: OAuthProviderPreset;
+  enabled: boolean;
+  client_id: string;
+  client_secret: string;
+  issuer_url: string;
+  authorize_url: string;
+  token_url: string;
+  userinfo_url: string;
+  jwks_url: string;
+  scopes: string;
+  allowed_origins: string[];
+  auto_create_user: boolean;
+  admin_subjects: string[];
+  admin_usernames: string[];
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OAuthProviderPublicSummary {
+  id: string;
+  name: string;
+  preset: OAuthProviderPreset;
+}
+
+export interface OAuthStateRecord {
+  state: string;
+  provider_id: string;
+  code_verifier: string;
+  nonce_hash: string;
+  redirect_uri: string;
+  return_to: string;
+  mode: "login" | "bind";
+  bind_user_id: string | null;
+  expires_at: string;
+  created_at: string;
 }
 
 export type ApiAuthType = "session" | "api_key" | "anonymous" | "invalid_key";

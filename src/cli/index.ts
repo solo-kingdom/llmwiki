@@ -15,6 +15,7 @@ import { runMigrateReferences } from "./migrate_references.js";
 import { runMigrateStructure } from "./migrate_structure.js";
 import { runReindex } from "./reindex.js";
 import { runServe } from "./serve.js";
+import { runUserCreate, runUserList, runUserResetPassword } from "./user.js";
 import { runVersion } from "./version.js";
 
 const program = new Command();
@@ -174,6 +175,36 @@ program
   .option("--apply", "Delete matching legacy pages via change_sets", false)
   .action(async (opts: { dryRun?: boolean; apply?: boolean }) => {
     await runCleanupLegacy(opts, databaseUrl());
+  });
+
+const userCmd = program.command("user").description("Manage local user accounts in PostgreSQL");
+
+userCmd
+  .command("create")
+  .description("Create a local user account")
+  .requiredOption("--username <username>", "Username")
+  .requiredOption("--password <password>", "Password (min 8 chars)")
+  .option("--role <role>", "User role (admin|member)", "member")
+  .option("--display-name <name>", "Display name")
+  .option("--email <email>", "Email address")
+  .action(async (opts: { username: string; password: string; role?: string; displayName?: string; email?: string }) => {
+    await runUserCreate(opts, databaseUrl());
+  });
+
+userCmd
+  .command("reset-password")
+  .description("Reset password for an existing user")
+  .requiredOption("--username <username>", "Username")
+  .requiredOption("--password <password>", "New password (min 8 chars)")
+  .action(async (opts: { username: string; password: string }) => {
+    await runUserResetPassword(opts, databaseUrl());
+  });
+
+userCmd
+  .command("list")
+  .description("List all user accounts")
+  .action(async () => {
+    await runUserList(databaseUrl());
   });
 
 program

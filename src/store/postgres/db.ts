@@ -15,11 +15,13 @@ import { ingestCacheRepo } from "./ingest_cache.js";
 import { ingestReviewsRepo } from "./ingest_reviews.js";
 import { ingestSessionsRepo } from "./ingest_sessions.js";
 import { migrate } from "./migrations.js";
+import { oauthRepo } from "./oauth.js";
 import { providersRepo } from "./providers.js";
 import { referenceEntriesRepo } from "./reference_entries.js";
 import { revisionsRepo } from "./revisions.js";
 import { sourceBlobsRepo } from "./source_blobs.js";
 import { spacesRepo } from "./spaces.js";
+import { usersRepo } from "./users.js";
 import { workspaceRepo } from "./workspace.js";
 
 function buildScopedStore(pool: Pool, spaceId: string, isRoot: boolean): Store {
@@ -45,6 +47,8 @@ function buildScopedStore(pool: Pool, spaceId: string, isRoot: boolean): Store {
     ...apiKeysRepo(pool),
     ...apiAccessLogsRepo(pool),
     ...spacesRepo(pool),
+    ...usersRepo(pool),
+    ...oauthRepo(pool),
     forSpace: (nextSpaceId: string) => buildScopedStore(pool, nextSpaceId, false),
     forSpaces: (spaceIds: string[]) => createMultiSpaceReadStore(pool, spaceIds),
     close: isRoot

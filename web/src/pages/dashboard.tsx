@@ -203,44 +203,45 @@ export function DashboardPage() {
           onSelect: () => navigate("/wiki"),
         },
       ]}
-    >
-      <Toolbar
-        end={
-          <Inline gap="xs" wrap>
-            {data?.summary.last_updated ? (
-              <span className="text-xs text-muted-foreground">
-                最近动态 <Time value={data.summary.last_updated} />
-              </span>
-            ) : null}
-            <Button variant="ghost" size="sm" asChild>
-              <AppLink to="/archives">
-                <FolderArchiveIcon />
-                档案
-              </AppLink>
-            </Button>
-            <Button variant="ghost" size="sm" asChild>
-              <AppLink to="/wiki/graph">
-                <NetworkIcon />
-                图谱
-              </AppLink>
-            </Button>
+      toolbar={
+        <Toolbar
+          end={
+            <Inline gap="xs" wrap>
+              {data?.summary.last_updated ? (
+                <span className="text-xs text-muted-foreground">
+                  最近动态 <Time value={data.summary.last_updated} />
+                </span>
+              ) : null}
+              <Button variant="ghost" size="sm" asChild>
+                <AppLink to="/archives">
+                  <FolderArchiveIcon />
+                  档案
+                </AppLink>
+              </Button>
+              <Button variant="ghost" size="sm" asChild>
+                <AppLink to="/wiki/graph">
+                  <NetworkIcon />
+                  图谱
+                </AppLink>
+              </Button>
+            </Inline>
+          }
+        >
+          <Inline gap="xs">
+            {WINDOW_OPTIONS.map((opt) => (
+              <Button
+                key={opt.value}
+                size="sm"
+                variant={days === opt.value ? "default" : "outline"}
+                onClick={() => setDays(opt.value)}
+              >
+                {opt.label}
+              </Button>
+            ))}
           </Inline>
-        }
-      >
-        <Inline gap="xs">
-          {WINDOW_OPTIONS.map((opt) => (
-            <Button
-              key={opt.value}
-              size="sm"
-              variant={days === opt.value ? "default" : "outline"}
-              onClick={() => setDays(opt.value)}
-            >
-              {opt.label}
-            </Button>
-          ))}
-        </Inline>
-      </Toolbar>
-
+        </Toolbar>
+      }
+    >
       {dashboardQuery.isLoading ? (
         <RowsSkeleton rows={8} />
       ) : dashboardQuery.error ? (

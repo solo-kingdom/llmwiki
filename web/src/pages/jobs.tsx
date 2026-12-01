@@ -275,8 +275,7 @@ export function JobsPage() {
       title="摄入任务"
       layout="fill"
       actions={[{ label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => { void jobsQuery.refetch() } }]}
-    >
-      <div className="llmwiki-jobs-shell">
+      toolbar={
         <Toolbar
           end={
             jobsQuery.data !== undefined ? (
@@ -300,7 +299,7 @@ export function JobsPage() {
             ) : undefined
           }
         >
-          <InputGroup className="max-w-sm">
+          <InputGroup className="h-7 w-48 max-w-full sm:w-52">
             <InputGroupAddon><SearchIcon /></InputGroupAddon>
             <InputGroupInput
               aria-label="搜索任务"
@@ -316,6 +315,9 @@ export function JobsPage() {
             </SelectContent>
           </Select>
         </Toolbar>
+      }
+    >
+      <div className="llmwiki-jobs-shell">
         {jobsQuery.error !== null ? <p className="text-sm text-destructive">{jobsQuery.error.message}</p> : null}
         {jobsQuery.isLoading ? <p className="text-sm text-muted-foreground">加载中…</p> : null}
         {jobsQuery.error === null && !jobsQuery.isLoading && jobs.length === 0 ? (

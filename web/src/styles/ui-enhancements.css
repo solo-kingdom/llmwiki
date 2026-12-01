@@ -1119,10 +1119,6 @@ button.llmwiki-stat-pill:focus-visible {
   }
 }
 
-.llmwiki-jobs-shell > [data-surface="toolbar"] {
-  flex-shrink: 0;
-}
-
 .llmwiki-jobs-table-frame {
   display: flex;
   flex: 0 1 auto;

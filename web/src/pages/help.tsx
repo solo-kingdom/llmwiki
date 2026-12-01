@@ -4,7 +4,7 @@ import { BookOpenIcon, CircleHelpIcon, FolderTreeIcon, HeartPulseIcon, Lightbulb
 import { Markdown } from "@/components/blocks/markdown"
 import { useUrlState } from "@/components/blocks/router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
-import { Page, Panel, Stack } from "@/components/blocks/surfaces"
+import { Page, Panel } from "@/components/blocks/surfaces"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { helpChapterTitle, helpChapters } from "@/content/help/chapters"
 
@@ -57,17 +57,20 @@ export function HelpLayout() {
   })
 
   return (
-    <Page title="帮助" layout="fill">
+    <Page
+      title="帮助"
+      layout="fill"
+      primary={
+        <Tabs value={activeLang} onValueChange={setLang}>
+          <TabsList>
+            <TabsTrigger value="zh">简体中文</TabsTrigger>
+            <TabsTrigger value="en">English</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      }
+    >
       <SectionLayout items={items} label="帮助章节" width="reading" keepSearch>
-        <Stack gap="md">
-          <Tabs value={activeLang} onValueChange={setLang}>
-            <TabsList variant="line">
-              <TabsTrigger value="zh" style={{ color: "color-mix(in oklab, var(--foreground) 70%, transparent)" }}>简体中文</TabsTrigger>
-              <TabsTrigger value="en" style={{ color: "color-mix(in oklab, var(--foreground) 70%, transparent)" }}>English</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <Outlet />
-        </Stack>
+        <Outlet />
       </SectionLayout>
     </Page>
   )

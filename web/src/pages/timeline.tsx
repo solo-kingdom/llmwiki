@@ -435,77 +435,78 @@ export function TimelinePage() {
     <Page
       title="时间线"
       actions={[{ label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => void history.refetch() }]}
-    >
-      <Toolbar
-        end={
-          history.data !== undefined ? (
-            <span className="llmwiki-stat-pills" role="group" aria-label="按变更类型筛选">
-              <KindFilterButton label="全部" count={knownTotal} tone="muted" pressed={kind === ""} onClick={() => setKind("")}>
-                <ListIcon aria-hidden="true" />
-              </KindFilterButton>
-              <KindFilterButton label="摄入" count={counts.ingest} tone="sky" pressed={kind === "ingest"} onClick={() => chooseKind("ingest")}>
-                <SparklesIcon aria-hidden="true" />
-              </KindFilterButton>
-              <KindFilterButton label="评审应用" count={counts.review_apply} tone="emerald" pressed={kind === "review_apply"} onClick={() => chooseKind("review_apply")}>
-                <FilePlus2Icon aria-hidden="true" />
-              </KindFilterButton>
-              <KindFilterButton label="手动" count={counts.manual} tone="indigo" pressed={kind === "manual"} onClick={() => chooseKind("manual")}>
-                <FilePenLineIcon aria-hidden="true" />
-              </KindFilterButton>
-              <KindFilterButton label="删除" count={counts.delete} tone="rose" pressed={kind === "delete"} onClick={() => chooseKind("delete")}>
-                <Trash2Icon aria-hidden="true" />
-              </KindFilterButton>
-              <KindFilterButton label="回滚" count={counts.rollback} tone="amber" pressed={kind === "rollback"} onClick={() => chooseKind("rollback")}>
-                <RotateCcwIcon aria-hidden="true" />
-              </KindFilterButton>
-              {(counts.import > 0 || kind === "import") ? (
-                <KindFilterButton label="导入" count={counts.import} tone="muted" pressed={kind === "import"} onClick={() => chooseKind("import")}>
-                  <FileInputIcon aria-hidden="true" />
+      toolbar={
+        <Toolbar
+          end={
+            history.data !== undefined ? (
+              <span className="llmwiki-stat-pills" role="group" aria-label="按变更类型筛选">
+                <KindFilterButton label="全部" count={knownTotal} tone="muted" pressed={kind === ""} onClick={() => setKind("")}>
+                  <ListIcon aria-hidden="true" />
                 </KindFilterButton>
-              ) : null}
-            </span>
-          ) : undefined
-        }
-      >
-        <InputGroup className="max-w-sm">
-          <InputGroupAddon><SearchIcon /></InputGroupAddon>
-          <InputGroupInput
-            aria-label="搜索变更"
-            placeholder="搜索摘要、页面路径或 ID"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </InputGroup>
-        <Select value={timePreset} onValueChange={(value) => setTimePreset(value as TimeRangePreset)}>
-          <SelectTrigger size="sm" aria-label="按时间周期筛选"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {TIME_PRESETS.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        {timePreset === "custom" ? (
-          <Inline gap="xs">
-            <Input
-              type="date"
-              aria-label="开始日期"
-              className="h-8 w-36"
-              value={customFrom}
-              onChange={(event) => setCustomFrom(event.target.value)}
+                <KindFilterButton label="摄入" count={counts.ingest} tone="sky" pressed={kind === "ingest"} onClick={() => chooseKind("ingest")}>
+                  <SparklesIcon aria-hidden="true" />
+                </KindFilterButton>
+                <KindFilterButton label="评审应用" count={counts.review_apply} tone="emerald" pressed={kind === "review_apply"} onClick={() => chooseKind("review_apply")}>
+                  <FilePlus2Icon aria-hidden="true" />
+                </KindFilterButton>
+                <KindFilterButton label="手动" count={counts.manual} tone="indigo" pressed={kind === "manual"} onClick={() => chooseKind("manual")}>
+                  <FilePenLineIcon aria-hidden="true" />
+                </KindFilterButton>
+                <KindFilterButton label="删除" count={counts.delete} tone="rose" pressed={kind === "delete"} onClick={() => chooseKind("delete")}>
+                  <Trash2Icon aria-hidden="true" />
+                </KindFilterButton>
+                <KindFilterButton label="回滚" count={counts.rollback} tone="amber" pressed={kind === "rollback"} onClick={() => chooseKind("rollback")}>
+                  <RotateCcwIcon aria-hidden="true" />
+                </KindFilterButton>
+                {(counts.import > 0 || kind === "import") ? (
+                  <KindFilterButton label="导入" count={counts.import} tone="muted" pressed={kind === "import"} onClick={() => chooseKind("import")}>
+                    <FileInputIcon aria-hidden="true" />
+                  </KindFilterButton>
+                ) : null}
+              </span>
+            ) : undefined
+          }
+        >
+          <InputGroup className="h-7 w-44 max-w-full sm:w-48">
+            <InputGroupAddon><SearchIcon /></InputGroupAddon>
+            <InputGroupInput
+              aria-label="搜索变更"
+              placeholder="搜索摘要、页面路径或 ID"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
             />
-            <span className="text-xs text-muted-foreground">至</span>
-            <Input
-              type="date"
-              aria-label="结束日期"
-              className="h-8 w-36"
-              value={customTo}
-              onChange={(event) => setCustomTo(event.target.value)}
-            />
-          </Inline>
-        ) : null}
-        {hasActiveFilters ? (
-          <Button size="sm" variant="ghost" onClick={clearFilters}>清除筛选</Button>
-        ) : null}
-      </Toolbar>
-
+          </InputGroup>
+          <Select value={timePreset} onValueChange={(value) => setTimePreset(value as TimeRangePreset)}>
+            <SelectTrigger size="sm" aria-label="按时间周期筛选"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {TIME_PRESETS.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          {timePreset === "custom" ? (
+            <Inline gap="xs">
+              <Input
+                type="date"
+                aria-label="开始日期"
+                className="h-7 w-34"
+                value={customFrom}
+                onChange={(event) => setCustomFrom(event.target.value)}
+              />
+              <span className="text-xs text-muted-foreground">至</span>
+              <Input
+                type="date"
+                aria-label="结束日期"
+                className="h-7 w-34"
+                value={customTo}
+                onChange={(event) => setCustomTo(event.target.value)}
+              />
+            </Inline>
+          ) : null}
+          {hasActiveFilters ? (
+            <Button size="sm" variant="ghost" onClick={clearFilters}>清除筛选</Button>
+          ) : null}
+        </Toolbar>
+      }
+    >
       {timeRange.invalid ? <p className="text-sm text-destructive">开始日期不能晚于结束日期</p> : null}
       {history.isError ? <ErrorState error={history.error} onRetry={() => void history.refetch()} /> : null}
       {!history.isError && !timeRange.invalid && history.isLoading ? <RowsSkeleton rows={5} /> : null}

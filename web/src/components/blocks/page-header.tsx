@@ -25,7 +25,7 @@ export type HeaderAction = {
 }
 
 export function PageHeader({
-  title, breadcrumbs = [], primary, actions = [], inlineMax = 2, sidebarTrigger = true, leading, className,
+  title, breadcrumbs = [], primary, actions = [], inlineMax = 2, sidebarTrigger = true, leading, toolbar, className,
 }: {
   title: string
   breadcrumbs?: { label: string; to: string }[] | undefined
@@ -40,6 +40,8 @@ export function PageHeader({
   sidebarTrigger?: boolean | undefined
   /** Rendered after the sidebar toggle, e.g. `<ListPaneTrigger />` of a ListDetailLayout. */
   leading?: React.ReactNode | undefined
+  /** Optional filter/control toolbar embedded in the header; wraps onto a second row on narrow containers. */
+  toolbar?: React.ReactNode | undefined
   className?: string | undefined
 }) {
   const [ref, width] = useContainerWidth<HTMLElement>()
@@ -48,23 +50,11 @@ export function PageHeader({
   const safe = actions.filter((action) => !action.destructive)
   const inline = wide ? safe.slice(0, inlineMax) : []
   const overflow = [...safe.slice(inline.length), ...actions.filter((action) => action.destructive)]
-  return (
-    <header ref={ref} className={cn("@container/header flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3", className)}>
-      {sidebarTrigger ? <SidebarTrigger className="-ml-1" /> : null}
-      {leading}
-      <Breadcrumb className="min-w-0 flex-1">
-        <BreadcrumbList className="flex-nowrap">
-          {breadcrumbs.map((crumb) => (
-            <React.Fragment key={crumb.to}>
-              <BreadcrumbItem className="hidden @lg/header:inline-flex">
-                <BreadcrumbLink asChild><AppLink to={crumb.to} className="max-w-40 truncate">{crumb.label}</AppLink></BreadcrumbLink>
-              </BreadcrumbItem>
-              <BreadcrumbSeparator className="hidden @lg/header:inline-flex" />
-            </React.Fragment>
-          ))}
-          <BreadcrumbItem className="min-w-0"><BreadcrumbPage><h1 className="truncate text-sm font-medium">{title}</h1></BreadcrumbPage></BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
+  const hasToolbar = toolbar !== undefined
+  const hasTrailing = inline.length > 0 || overflow.length > 0 || primary !== undefined
+
+  const trailingControls = (
+    <>
       {inline.map((action) => (
         action.iconOnly === true && action.icon !== undefined ? (
           <Button key={action.label} variant="ghost" size="icon-sm" onClick={action.onSelect} disabled={action.disabled}
@@ -94,6 +84,54 @@ export function PageHeader({
         </DropdownMenu>
       ) : null}
       {primary}
+    </>
+  )
+
+  const breadcrumbBlock = (
+    <Breadcrumb className={cn("min-w-0", !hasToolbar && "flex-1")}>
+      <BreadcrumbList className="flex-nowrap">
+        {breadcrumbs.map((crumb) => (
+          <React.Fragment key={crumb.to}>
+            <BreadcrumbItem className="hidden @lg/header:inline-flex">
+              <BreadcrumbLink asChild><AppLink to={crumb.to} className="max-w-40 truncate">{crumb.label}</AppLink></BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator className="hidden @lg/header:inline-flex" />
+          </React.Fragment>
+        ))}
+        <BreadcrumbItem className="min-w-0"><BreadcrumbPage><h1 className="truncate text-sm font-medium">{title}</h1></BreadcrumbPage></BreadcrumbItem>
+      </BreadcrumbList>
+    </Breadcrumb>
+  )
+
+  if (!hasToolbar) {
+    return (
+      <header ref={ref} className={cn("@container/header flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3", className)}>
+        {sidebarTrigger ? <SidebarTrigger className="-ml-1" /> : null}
+        {leading}
+        {breadcrumbBlock}
+        {trailingControls}
+      </header>
+    )
+  }
+
+  return (
+    <header ref={ref} className={cn("@container/header flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b bg-background px-3 py-1.5", className)}>
+      <div className="order-1 flex min-w-0 flex-1 items-center gap-2 @4xl/header:flex-initial">
+        {sidebarTrigger ? <SidebarTrigger className="-ml-1 shrink-0" /> : null}
+        {leading}
+        {breadcrumbBlock}
+      </div>
+      <div
+        data-slot="page-header-toolbar"
+        className="order-3 flex min-w-0 basis-full flex-wrap items-center gap-2 @4xl/header:order-2 @4xl/header:flex-1 @4xl/header:basis-auto @4xl/header:border-l @4xl/header:pl-3 [&>[data-surface=toolbar]]:flex-1"
+      >
+        {toolbar}
+      </div>
+      {hasTrailing ? (
+        <div className="order-2 flex shrink-0 items-center gap-1 @4xl/header:order-3">
+          {trailingControls}
+        </div>
+      ) : null}
     </header>
   )
 }

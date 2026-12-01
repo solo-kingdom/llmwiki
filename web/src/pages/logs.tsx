@@ -75,6 +75,25 @@ export function LogsPage() {
   return (
     <Page
       title="活动日志"
+      toolbar={
+        <Toolbar>
+          <Select value={category} onValueChange={setCategory}>
+            <SelectTrigger size="sm" aria-label="按分类筛选"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {CATEGORIES.map((item) => <SelectItem key={item} value={item}>{item === "all" ? "全部分类" : item}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={level} onValueChange={setLevel}>
+            <SelectTrigger size="sm" aria-label="按级别筛选"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {LEVELS.map((item) => <SelectItem key={item} value={item}>{item === "all" ? "全部级别" : item}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Button size="sm" variant="outline" onClick={() => setLimit((value) => Math.min(value + 200, 500))} disabled={limit >= 500}>
+            <ChevronsDownIcon />加载更多
+          </Button>
+        </Toolbar>
+      }
       actions={[
         { label: "刷新", icon: <RefreshCwIcon />, iconOnly: true, onSelect: () => void logs.refetch() },
         { label: "导出", icon: <DownloadIcon />, iconOnly: true, onSelect: exportLogs },
@@ -94,24 +113,6 @@ export function LogsPage() {
         },
       ]}
     >
-      <Toolbar>
-        <Select value={category} onValueChange={setCategory}>
-          <SelectTrigger size="sm" aria-label="按分类筛选"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {CATEGORIES.map((item) => <SelectItem key={item} value={item}>{item === "all" ? "全部分类" : item}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select value={level} onValueChange={setLevel}>
-          <SelectTrigger size="sm" aria-label="按级别筛选"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {LEVELS.map((item) => <SelectItem key={item} value={item}>{item === "all" ? "全部级别" : item}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Button size="sm" variant="outline" onClick={() => setLimit((value) => Math.min(value + 200, 500))} disabled={limit >= 500}>
-          <ChevronsDownIcon />加载更多
-        </Button>
-      </Toolbar>
-
       {logs.isError ? (
         <ErrorState error={logs.error} onRetry={() => void logs.refetch()} />
       ) : logs.isLoading ? (
@@ -121,7 +122,7 @@ export function LogsPage() {
       ) : (
         <LogView
           lines={lines}
-          height="calc(100vh - 13rem)"
+          height="calc(100vh - 10rem)"
           follow={false}
           filterPlaceholder="过滤日志"
           className="bg-card llmwiki-logs [&_input]:max-sm:max-w-40"

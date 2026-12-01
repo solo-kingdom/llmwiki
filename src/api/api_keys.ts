@@ -1,10 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
+import { getAuthContext, hasSpaceRole } from "../server/auth.js";
 import {
   API_KEY_PREFIX,
   DEFAULT_SPACE_ID,
   MAX_API_KEYS,
+  type ApiKeyRecord,
   type ApiKeyScopes,
   type SpaceRole,
 } from "../store/types.js";
@@ -34,18 +36,50 @@ export function apiKeyDisplayPrefix(raw: string): string {
   return raw.slice(0, API_KEY_PREFIX.length + 4);
 }
 
+async function listKeysForUser(ctx: ApiContext, userId: string): Promise<ApiKeyRecord[]> {
+  if (typeof ctx.db.listApiKeysByUser === "function") {
+    return ctx.db.listApiKeysByUser(userId);
+  }
+  const all = await ctx.db.listApiKeys();
+  return all.filter((k) => k.user_id === userId);
+}
+
 export function apiKeysApi(ctx: ApiContext) {
   return {
     async listApiKeys(c: Context): Promise<Response> {
       try {
-        const api_keys = await ctx.db.listApiKeys();
-        return writeJson(c, 200, { api_keys });
+        const auth = getAuthContext(c);
+        const mineOnly = c.req.query("mine") === "1" || c.req.query("mine") === "true";
+
+        if (!auth.isGlobalAdmin || (mineOnly && auth.userId)) {
+          if (!auth.userId) {
+            return writeJson(c, 200, { api_keys: [] });
+          }
+          const mine = await listKeysForUser(ctx, auth.userId);
+          return writeJson(c, 200, {
+            api_keys: mine.map((k) => ({ ...k, owner_username: auth.username ?? null })),
+          });
+        }
+
+        const apiKeys = await ctx.db.listApiKeys();
+        let usernameById = new Map<string, string>();
+        if (typeof ctx.db.listUsers === "function") {
+          const users = await ctx.db.listUsers();
+          usernameById = new Map(users.map((u) => [u.id, u.username]));
+        }
+        return writeJson(c, 200, {
+          api_keys: apiKeys.map((k) => ({
+            ...k,
+            owner_username: k.user_id ? (usernameById.get(k.user_id) ?? null) : null,
+          })),
+        });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
     },
 
     async createApiKey(c: Context): Promise<Response> {
+      const auth = getAuthContext(c);
       const body = await readJsonBody<{
         name?: unknown;
         default_space_id?: unknown;
@@ -60,6 +94,10 @@ export function apiKeysApi(ctx: ApiContext) {
       }
 
       const legacyWildcard = Boolean(body.legacy_wildcard);
+      if (!auth.isGlobalAdmin && legacyWildcard) {
+        return writeError(c, 403, "forbidden: only global admin can create wildcard API keys");
+      }
+
       let parsedScopes: ApiKeyScopes | undefined;
 
       if (body.scopes !== undefined) {
@@ -76,6 +114,9 @@ export function apiKeysApi(ctx: ApiContext) {
           if (!spaceId) {
             return writeError(c, 400, "scopes.spaces contains an empty space id");
           }
+          if (!auth.isGlobalAdmin && spaceId === "*") {
+            return writeError(c, 403, "forbidden: only global admin can grant wildcard space access");
+          }
           if (typeof rawRole !== "string" || !VALID_SPACE_ROLES.has(rawRole as SpaceRole)) {
             return writeError(c, 400, `invalid role for space "${spaceId}": must be r, rw, or admin`);
           }
@@ -85,14 +126,24 @@ export function apiKeysApi(ctx: ApiContext) {
               return writeError(c, 400, `space does not exist: ${spaceId}`);
             }
           }
+          if (!auth.isGlobalAdmin && !hasSpaceRole(auth, spaceId, rawRole as SpaceRole)) {
+            return writeError(
+              c,
+              403,
+              `forbidden: cannot grant "${rawRole}" on space "${spaceId}" beyond your own permission`,
+            );
+          }
           spaces[spaceId] = rawRole as SpaceRole;
         }
         const allowPromote =
           body.scopes.allow_promote !== undefined ? Boolean(body.scopes.allow_promote) : legacyWildcard;
+        if (!auth.isGlobalAdmin && allowPromote && !auth.allowPromote) {
+          return writeError(c, 403, "forbidden: cannot grant allow_promote beyond your own permission");
+        }
         parsedScopes = { spaces, allow_promote: allowPromote };
       }
 
-      let defaultSpaceId = DEFAULT_SPACE_ID;
+      let defaultSpaceId = auth.isGlobalAdmin ? DEFAULT_SPACE_ID : (auth.defaultSpaceId || DEFAULT_SPACE_ID);
       if (typeof body.default_space_id === "string" && body.default_space_id.trim()) {
         defaultSpaceId = body.default_space_id.trim();
       } else if (parsedScopes) {
@@ -111,14 +162,36 @@ export function apiKeysApi(ctx: ApiContext) {
         return writeError(c, 400, "default_space_id must be included in scopes.spaces");
       }
 
-      const resolvedScopes: ApiKeyScopes =
-        parsedScopes ??
-        (legacyWildcard
-          ? { spaces: { "*": "admin" }, allow_promote: true }
-          : { spaces: { [defaultSpaceId]: "rw" }, allow_promote: false });
+      let resolvedScopes: ApiKeyScopes;
+      if (parsedScopes) {
+        resolvedScopes = parsedScopes;
+      } else if (legacyWildcard) {
+        resolvedScopes = { spaces: { "*": "admin" }, allow_promote: true };
+      } else {
+        const fallbackRole: SpaceRole = auth.isGlobalAdmin
+          ? "rw"
+          : hasSpaceRole(auth, defaultSpaceId, "rw")
+            ? "rw"
+            : hasSpaceRole(auth, defaultSpaceId, "r")
+              ? "r"
+              : "rw";
+        if (!auth.isGlobalAdmin && !hasSpaceRole(auth, defaultSpaceId, fallbackRole)) {
+          return writeError(
+            c,
+            403,
+            `forbidden: insufficient permission on default_space_id "${defaultSpaceId}"`,
+          );
+        }
+        resolvedScopes = { spaces: { [defaultSpaceId]: fallbackRole }, allow_promote: false };
+      }
 
       try {
-        const count = await ctx.db.countApiKeys();
+        const ownerUserId = auth.userId ?? null;
+        const count = ownerUserId
+          ? typeof ctx.db.countApiKeysByUser === "function"
+            ? await ctx.db.countApiKeysByUser(ownerUserId)
+            : (await listKeysForUser(ctx, ownerUserId)).length
+          : await ctx.db.countApiKeys();
         if (count >= MAX_API_KEYS) {
           return writeError(c, 400, `API Key 最多 ${MAX_API_KEYS} 个`);
         }
@@ -129,6 +202,7 @@ export function apiKeysApi(ctx: ApiContext) {
           name,
           key_hash: hashApiKey(raw),
           prefix,
+          user_id: ownerUserId,
           default_space_id: defaultSpaceId,
           scopes: resolvedScopes,
           legacy_wildcard: legacyWildcard,
@@ -149,9 +223,22 @@ export function apiKeysApi(ctx: ApiContext) {
     },
 
     async deleteApiKey(c: Context): Promise<Response> {
+      const auth = getAuthContext(c);
       const id = getID(c);
       if (!id) return writeError(c, 400, "id is required");
       try {
+        if (!auth.isGlobalAdmin) {
+          if (!auth.userId) {
+            return writeError(c, 404, "api key not found");
+          }
+          const existing =
+            typeof ctx.db.getApiKeyById === "function"
+              ? await ctx.db.getApiKeyById(id)
+              : (await listKeysForUser(ctx, auth.userId)).find((k) => k.id === id) ?? null;
+          if (!existing || existing.user_id !== auth.userId) {
+            return writeError(c, 404, "api key not found");
+          }
+        }
         const deleted = await ctx.db.deleteApiKey(id);
         if (!deleted) return writeError(c, 404, "api key not found");
         record(ctx.db, {

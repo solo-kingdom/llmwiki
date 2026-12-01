@@ -139,6 +139,55 @@ export function authContextFromApiKey(
   };
 }
 
+export function minSpaceRole(a: SpaceRole, b: SpaceRole): SpaceRole {
+  return ROLE_LEVEL[a] <= ROLE_LEVEL[b] ? a : b;
+}
+
+export function authContextFromUserApiKey(
+  record: ApiKeyRecord,
+  owner: UserRecord,
+  ownerSpaceRoles: Record<string, SpaceRole>,
+  kind: "api_key" | "web_cookie",
+): AuthContext | null {
+  if (owner.status !== "active") return null;
+  const base = authContextFromApiKey(record, kind);
+  if (owner.role === "admin") {
+    return {
+      ...base,
+      userId: owner.id,
+      username: owner.username,
+      displayName: owner.display_name,
+      userRole: owner.role,
+    };
+  }
+
+  const effectiveSpaces: Record<string, SpaceRole> = {};
+  const wildcardKeyRole = base.spaceRoles["*"];
+  for (const [spaceId, ownerRole] of Object.entries(ownerSpaceRoles)) {
+    const keyRole = base.spaceRoles[spaceId] ?? wildcardKeyRole;
+    if (keyRole) {
+      effectiveSpaces[spaceId] = minSpaceRole(keyRole, ownerRole);
+    }
+  }
+
+  const defaultSpaceId =
+    base.defaultSpaceId in effectiveSpaces
+      ? base.defaultSpaceId
+      : (Object.keys(effectiveSpaces)[0] ?? owner.default_space_id ?? DEFAULT_SPACE_ID);
+
+  return {
+    ...base,
+    defaultSpaceId,
+    spaceRoles: effectiveSpaces,
+    allowPromote: Boolean(base.allowPromote && owner.allow_promote),
+    legacyWildcard: false,
+    userId: owner.id,
+    username: owner.username,
+    displayName: owner.display_name,
+    userRole: owner.role,
+  };
+}
+
 export function authContextFromUser(
   user: UserRecord,
   spaceRoles: Record<string, SpaceRole>,
@@ -327,6 +376,8 @@ const SPACE_CHECK_EXEMPT_PREFIXES = [
   "/api/v1/api-keys",
   "/api/v1/api-stats",
   "/api/v1/auth",
+  "/api/v1/users",
+  "/api/v1/oauth",
   "/api/v1/health",
   "/api/v1/skills",
 ];
@@ -385,6 +436,27 @@ async function resolveRequestAuth(
       if (!record) {
         return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
       }
+      if (record.user_id) {
+        if (!options.getUserById) {
+          return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
+        }
+        const owner = await options.getUserById(record.user_id);
+        if (!owner) {
+          return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
+        }
+        const ownerRoles =
+          owner.role === "admin"
+            ? { "*": "admin" as const }
+            : options.listUserSpaceRoles
+              ? await options.listUserSpaceRoles(owner.id)
+              : {};
+        const effectiveAuth = authContextFromUserApiKey(record, owner, ownerRoles, "api_key");
+        if (!effectiveAuth) {
+          return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
+        }
+        touchBestEffort(options, record.id);
+        return { auth: effectiveAuth, rejected401: false };
+      }
       touchBestEffort(options, record.id);
       return { auth: authContextFromApiKey(record, "api_key"), rejected401: false };
     }
@@ -434,6 +506,27 @@ async function resolveRequestAuth(
     const record = await options.getApiKeyById(payload.kid);
     if (!record) {
       return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    if (record.user_id) {
+      if (!options.getUserById) {
+        return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+      }
+      const owner = await options.getUserById(record.user_id);
+      if (!owner) {
+        return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+      }
+      const ownerRoles =
+        owner.role === "admin"
+          ? { "*": "admin" as const }
+          : options.listUserSpaceRoles
+            ? await options.listUserSpaceRoles(owner.id)
+            : {};
+      const effectiveAuth = authContextFromUserApiKey(record, owner, ownerRoles, "web_cookie");
+      if (!effectiveAuth) {
+        return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+      }
+      touchBestEffort(options, record.id);
+      return { auth: effectiveAuth, rejected401: false };
     }
     touchBestEffort(options, record.id);
     return { auth: authContextFromApiKey(record, "web_cookie"), rejected401: false };

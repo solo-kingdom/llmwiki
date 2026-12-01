@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -295,49 +296,79 @@ export function SpacesSection() {
       </Section>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>创建空间</DialogTitle>
-            <DialogDescription>空间 ID 仅支持小写字母、数字和连字符（如 personal、work、common）。</DialogDescription>
+            <DialogDescription>新建独立的知识空间，隔离页面、档案与任务；创建后可再配置只读挂载与脱敏词表。</DialogDescription>
           </DialogHeader>
           <Stack gap="md">
-            <Input
-              aria-label="空间 ID"
-              placeholder="例如：work 或 common"
-              value={newId}
-              onChange={(e) => setNewId(e.target.value)}
-            />
-            <Input
-              aria-label="空间名称"
-              placeholder="例如：工作知识库"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-            />
-            <Select value={newKind} onValueChange={(v) => setNewKind(v as "private" | "shared")}>
-              <SelectTrigger aria-label="空间类型">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="private">私有空间（private，禁止被其他空间挂载）</SelectItem>
-                <SelectItem value="shared">共享空间（shared，允许只读挂载）</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select value={newNotify} onValueChange={(v) => setNewNotify(v as SpaceNotifyPolicy)}>
-              <SelectTrigger aria-label="通知策略">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="full">完整通知（full）</SelectItem>
-                <SelectItem value="redacted">脱敏摘要（redacted）</SelectItem>
-                <SelectItem value="mute">静默（mute）</SelectItem>
-              </SelectContent>
-            </Select>
-            <Input
-              aria-label="空间说明"
-              placeholder="可选说明"
-              value={newDesc}
-              onChange={(e) => setNewDesc(e.target.value)}
-            />
+            <Stack gap="xs">
+              <Label htmlFor="create-space-id">空间 ID（必填）</Label>
+              <Input
+                id="create-space-id"
+                aria-label="空间 ID"
+                placeholder="例如：work 或 common"
+                value={newId}
+                onChange={(e) => setNewId(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                唯一标识，创建后不可修改；仅支持小写字母、数字和连字符（如 personal、work、common）。
+              </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="create-space-name">空间名称（必填）</Label>
+              <Input
+                id="create-space-name"
+                aria-label="空间名称"
+                placeholder="例如：工作知识库"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                显示在侧栏空间切换器与管理列表中的名称。
+              </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="create-space-kind">空间类型</Label>
+              <Select value={newKind} onValueChange={(v) => setNewKind(v as "private" | "shared")}>
+                <SelectTrigger id="create-space-kind" aria-label="空间类型" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="private">私有空间（private，禁止被其他空间挂载）</SelectItem>
+                  <SelectItem value="shared">共享空间（shared，允许只读挂载）</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                私有空间隔离存放敏感内容；共享空间可被其他空间只读挂载，便于跨空间复用。
+              </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="create-space-notify">通知策略</Label>
+              <Select value={newNotify} onValueChange={(v) => setNewNotify(v as SpaceNotifyPolicy)}>
+                <SelectTrigger id="create-space-notify" aria-label="通知策略" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="full">完整通知（full）</SelectItem>
+                  <SelectItem value="redacted">脱敏摘要（redacted）</SelectItem>
+                  <SelectItem value="mute">静默（mute）</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                控制该空间推送到 Hela 告警通知时的内容级别（完整 / 脱敏摘要 / 静默）。
+              </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="create-space-desc">空间说明（可选）</Label>
+              <Input
+                id="create-space-desc"
+                aria-label="空间说明"
+                placeholder="例如：存放公司业务规则与排障沉淀"
+                value={newDesc}
+                onChange={(e) => setNewDesc(e.target.value)}
+              />
+            </Stack>
           </Stack>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>取消</Button>
@@ -352,63 +383,117 @@ export function SpacesSection() {
       </Dialog>
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) setEditing(null) }}>
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>编辑空间：{editing?.id}</DialogTitle>
             <DialogDescription>配置空间元信息、脱敏词表、通知策略与可选存储隔离目录。</DialogDescription>
           </DialogHeader>
           <Stack gap="md">
-            <Input aria-label="编辑空间名称" value={editName} onChange={(e) => setEditName(e.target.value)} />
-            <Input aria-label="编辑空间说明" placeholder="说明" value={editDesc} onChange={(e) => setEditDesc(e.target.value)} />
-            <Select value={editVisibility} onValueChange={(v) => setEditVisibility(v as SpaceVisibility)}>
-              <SelectTrigger aria-label="可见性">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="private">私有（private）</SelectItem>
-                <SelectItem value="public_readonly">公开只读意图（public_readonly）</SelectItem>
-              </SelectContent>
-            </Select>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-name">空间名称（必填）</Label>
+              <Input
+                id="edit-space-name"
+                aria-label="编辑空间名称"
+                placeholder="例如：工作知识库"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+              />
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-desc">空间说明（可选）</Label>
+              <Input
+                id="edit-space-desc"
+                aria-label="编辑空间说明"
+                placeholder="简述该空间的用途与收录范围"
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+              />
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-visibility">可见性</Label>
+              <Select value={editVisibility} onValueChange={(v) => setEditVisibility(v as SpaceVisibility)}>
+                <SelectTrigger id="edit-space-visibility" aria-label="可见性" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="private">私有（private）</SelectItem>
+                  <SelectItem value="public_readonly">公开只读意图（public_readonly）</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                设为「公开只读意图」并开启下方 Public Wiki 开关后，外部才可免登录只读访问。
+              </p>
+            </Stack>
             <Actions align="between">
-              <span className="text-sm">允许 Public Wiki（work 空间硬锁禁用）</span>
+              <Stack gap="xs">
+                <Label htmlFor="edit-space-allow-public">允许 Public Wiki</Label>
+                <p className="text-xs text-muted-foreground">
+                  空间级双门禁开关；work 空间由服务端硬锁禁用。
+                </p>
+              </Stack>
               <Switch
+                id="edit-space-allow-public"
                 checked={editing?.id === "work" ? false : editAllowPublic}
                 disabled={editing?.id === "work"}
                 onCheckedChange={setEditAllowPublic}
                 aria-label="允许 Public Wiki"
               />
             </Actions>
-            <Select value={editNotify} onValueChange={(v) => setEditNotify(v as SpaceNotifyPolicy)}>
-              <SelectTrigger aria-label="编辑通知策略">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="full">完整通知（full）</SelectItem>
-                <SelectItem value="redacted">脱敏摘要（redacted）</SelectItem>
-                <SelectItem value="mute">静默（mute）</SelectItem>
-              </SelectContent>
-            </Select>
             <Stack gap="xs">
-              <span className="text-xs font-medium text-muted-foreground">自定义脱敏词表（每行一项，用于 promote 与通知）</span>
+              <Label htmlFor="edit-space-notify">通知策略</Label>
+              <Select value={editNotify} onValueChange={(v) => setEditNotify(v as SpaceNotifyPolicy)}>
+                <SelectTrigger id="edit-space-notify" aria-label="编辑通知策略" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="full">完整通知（full）</SelectItem>
+                  <SelectItem value="redacted">脱敏摘要（redacted）</SelectItem>
+                  <SelectItem value="mute">静默（mute）</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                控制该空间推送到 Hela 通知时的内容脱敏级别。
+              </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-redaction">自定义脱敏词表（可选）</Label>
               <Textarea
+                id="edit-space-redaction"
                 aria-label="自定义脱敏词表"
-                placeholder="例如：InternalCodename"
+                placeholder="每行一项，例如：InternalCodename"
                 value={editTerms}
                 onChange={(e) => setEditTerms(e.target.value)}
               />
+              <p className="text-xs text-muted-foreground">
+                每行一个敏感词，在跨空间提炼（promote）与脱敏通知时自动替换。
+              </p>
             </Stack>
-            <Input
-              aria-label="空间独立本地存储目录"
-              placeholder="可选覆盖 local_dir"
-              value={editLocalDir}
-              onChange={(e) => setEditLocalDir(e.target.value)}
-            />
-            <Input
-              aria-label="空间独立 S3 前缀"
-              placeholder="可选覆盖 s3_prefix"
-              value={editS3Prefix}
-              onChange={(e) => setEditS3Prefix(e.target.value)}
-            />
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-local-dir">独立本地存储目录（可选）</Label>
+              <Input
+                id="edit-space-local-dir"
+                aria-label="空间独立本地存储目录"
+                placeholder="留空沿用全局档案存储目录"
+                value={editLocalDir}
+                onChange={(e) => setEditLocalDir(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                覆盖全局 local_dir，用于将本空间大文件档案隔离到独立目录。
+              </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-s3-prefix">独立 S3 对象前缀（可选）</Label>
+              <Input
+                id="edit-space-s3-prefix"
+                aria-label="空间独立 S3 前缀"
+                placeholder="留空沿用全局 S3 前缀，例如 spaces/work"
+                value={editS3Prefix}
+                onChange={(e) => setEditS3Prefix(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                覆盖全局 s3_prefix，仅在使用对象存储后端时生效。
+              </p>
+            </Stack>
           </Stack>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)}>取消</Button>
@@ -423,11 +508,11 @@ export function SpacesSection() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>配置只读挂载：{mountOwner?.name}</DialogTitle>
-            <DialogDescription>仅可挂载 kind = shared 的共享空间；写入始终留在当前空间。</DialogDescription>
+            <DialogDescription>选择要只读挂载的共享空间（shared）；挂载后检索与问答可合并读取其中内容，写入仍留在当前空间。</DialogDescription>
           </DialogHeader>
           <Stack gap="sm">
             {sharedSpaces.filter((s) => s.id !== mountOwner?.id).length === 0 ? (
-              <p className="text-sm text-muted-foreground">暂无可挂载的共享空间，请先创建一个 shared 空间。</p>
+              <p className="text-sm text-muted-foreground">暂无可挂载的共享空间，请先创建一个类型为「共享」的空间。</p>
             ) : (
               sharedSpaces
                 .filter((s) => s.id !== mountOwner?.id)

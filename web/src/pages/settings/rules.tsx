@@ -5,6 +5,7 @@ import { ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Section, Stack } from "@/components/blocks/surfaces"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { getWorkspaceRuleFiles, updateWorkspaceRuleFiles } from "@/lib/api"
 import { useAuth } from "@/context/auth-context"
@@ -45,10 +46,20 @@ function RuleFiles() {
         {ruleFiles.isError ? <ErrorState error={ruleFiles.error} onRetry={() => void ruleFiles.refetch()} /> : null}
         {ruleFiles.isLoading ? <RowsSkeleton rows={3} /> : null}
         <Stack gap="md">
-          <div className="text-sm font-medium">研究目标（Purpose）</div>
-          <Textarea className="min-h-32 font-mono text-xs break-words field-sizing-fixed" value={purpose} onChange={(event) => setDraft({ purpose: event.target.value, rules })} />
-          <div className="text-sm font-medium">全局规则（Rules）</div>
-          <Textarea className="min-h-32 font-mono text-xs break-words field-sizing-fixed" value={rules} onChange={(event) => setDraft({ purpose, rules: event.target.value })} />
+          <Stack gap="xs">
+            <Label htmlFor="rule-purpose">研究目标（Purpose）</Label>
+            <Textarea id="rule-purpose" className="min-h-32 font-mono text-xs break-words field-sizing-fixed" value={purpose} onChange={(event) => setDraft({ purpose: event.target.value, rules })} />
+            <p className="text-xs text-muted-foreground">
+              说明该空间的核心主题与收录范围，帮助 Agent 把握归类方向。
+            </p>
+          </Stack>
+          <Stack gap="xs">
+            <Label htmlFor="rule-global">全局规则（Rules）</Label>
+            <Textarea id="rule-global" className="min-h-32 font-mono text-xs break-words field-sizing-fixed" value={rules} onChange={(event) => setDraft({ purpose, rules: event.target.value })} />
+            <p className="text-xs text-muted-foreground">
+              约定写作风格、目录组织与校验要求，参与摄入、对话与整理提示词。
+            </p>
+          </Stack>
         </Stack>
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>取消</Button>

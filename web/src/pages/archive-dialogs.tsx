@@ -5,6 +5,7 @@ import { Actions, Stack } from "@/components/blocks/surfaces"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   createArchiveFolder,
@@ -158,8 +159,10 @@ function ArchiveTreeDialogInner({
                 {state.parentPath ? `父目录：${state.parentPath}/` : "创建在根目录"}
               </DialogDescription>
             </DialogHeader>
-            <Stack gap="sm">
+            <Stack gap="xs">
+              <Label htmlFor="archive-new-folder-name">目录名称（必填）</Label>
               <Input
+                id="archive-new-folder-name"
                 autoFocus
                 placeholder="输入目录名称（支持多级如 a/b）"
                 value={name}
@@ -168,6 +171,9 @@ function ArchiveTreeDialogInner({
                   if (e.key === "Enter" && name.trim()) createFolderMut.mutate()
                 }}
               />
+              <p className="text-xs text-muted-foreground">
+                支持用 / 一次创建多级子目录，例如 docs/2026。
+              </p>
             </Stack>
             <DialogFooter>
               <Actions align="end">
@@ -186,14 +192,22 @@ function ArchiveTreeDialogInner({
               <DialogTitle>重命名目录显示名</DialogTitle>
               <DialogDescription>{state.folder.path}</DialogDescription>
             </DialogHeader>
-            <Input
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && name.trim()) renameFolderMut.mutate()
-              }}
-            />
+            <Stack gap="xs">
+              <Label htmlFor="archive-rename-folder-name">目录显示名</Label>
+              <Input
+                id="archive-rename-folder-name"
+                autoFocus
+                placeholder="输入显示名称"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && name.trim()) renameFolderMut.mutate()
+                }}
+              />
+              <p className="text-xs text-muted-foreground">
+                仅修改侧栏展示名，不改变实际路径。
+              </p>
+            </Stack>
             <DialogFooter>
               <Actions align="end">
                 <Button variant="ghost" onClick={onClose}>取消</Button>
@@ -211,12 +225,19 @@ function ArchiveTreeDialogInner({
               <DialogTitle>移动 / 重命名目录路径</DialogTitle>
               <DialogDescription>原路径：{state.folder.path}</DialogDescription>
             </DialogHeader>
-            <Input
-              autoFocus
-              value={targetFolder}
-              onChange={(e) => setTargetFolder(e.target.value)}
-              placeholder="输入新路径，如 docs/archive"
-            />
+            <Stack gap="xs">
+              <Label htmlFor="archive-move-folder-path">目标路径</Label>
+              <Input
+                id="archive-move-folder-path"
+                autoFocus
+                value={targetFolder}
+                onChange={(e) => setTargetFolder(e.target.value)}
+                placeholder="输入新路径，如 docs/archive"
+              />
+              <p className="text-xs text-muted-foreground">
+                输入移动或重命名后的完整相对路径，目录下文件将一并迁移。
+              </p>
+            </Stack>
             <DialogFooter>
               <Actions align="end">
                 <Button variant="ghost" onClick={onClose}>取消</Button>
@@ -234,14 +255,17 @@ function ArchiveTreeDialogInner({
               <DialogTitle>删除目录「{state.folder.path}」</DialogTitle>
               <DialogDescription>选择目录下已有文件的处理方式：</DialogDescription>
             </DialogHeader>
-            <Select value={deleteMode} onValueChange={(v) => setDeleteMode(v as FolderDeleteMode)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="empty">仅当目录为空时删除</SelectItem>
-                <SelectItem value="move_to_parent">将文件移到上级目录后删除</SelectItem>
-                <SelectItem value="cascade">级联删除目录及所有文件</SelectItem>
-              </SelectContent>
-            </Select>
+            <Stack gap="xs">
+              <Label htmlFor="archive-delete-folder-mode">文件处理方式</Label>
+              <Select value={deleteMode} onValueChange={(v) => setDeleteMode(v as FolderDeleteMode)}>
+                <SelectTrigger id="archive-delete-folder-mode" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="empty">仅当目录为空时删除</SelectItem>
+                  <SelectItem value="move_to_parent">将文件移到上级目录后删除</SelectItem>
+                  <SelectItem value="cascade">级联删除目录及所有文件</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
             <DialogFooter>
               <Actions align="end">
                 <Button variant="ghost" onClick={onClose}>取消</Button>
@@ -259,27 +283,34 @@ function ArchiveTreeDialogInner({
               <DialogTitle>重命名 / 移动文件</DialogTitle>
               <DialogDescription>{state.file.relative_path}</DialogDescription>
             </DialogHeader>
-            <Stack gap="sm">
-              <Input
-                autoFocus
-                placeholder="文件名"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <Select value={targetFolder} onValueChange={setTargetFolder}>
-                <SelectTrigger><SelectValue placeholder="选择目标目录" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__root__">（根目录）</SelectItem>
-                  {folders.map((f) => {
-                    const display = formatFolderPathLabel(f.path, lang, folderMap)
-                    return (
-                      <SelectItem key={f.path} value={f.path}>
-                        {display && display !== f.path ? `${display} (${f.path})` : f.path}
-                      </SelectItem>
-                    )
-                  })}
-                </SelectContent>
-              </Select>
+            <Stack gap="md">
+              <Stack gap="xs">
+                <Label htmlFor="archive-move-file-name">文件名</Label>
+                <Input
+                  id="archive-move-file-name"
+                  autoFocus
+                  placeholder="文件名"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </Stack>
+              <Stack gap="xs">
+                <Label htmlFor="archive-move-file-folder">目标目录</Label>
+                <Select value={targetFolder} onValueChange={setTargetFolder}>
+                  <SelectTrigger id="archive-move-file-folder" className="w-full"><SelectValue placeholder="选择目标目录" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__root__">（根目录）</SelectItem>
+                    {folders.map((f) => {
+                      const display = formatFolderPathLabel(f.path, lang, folderMap)
+                      return (
+                        <SelectItem key={f.path} value={f.path}>
+                          {display && display !== f.path ? `${display} (${f.path})` : f.path}
+                        </SelectItem>
+                      )
+                    })}
+                  </SelectContent>
+                </Select>
+              </Stack>
             </Stack>
             <DialogFooter>
               <Actions align="end">

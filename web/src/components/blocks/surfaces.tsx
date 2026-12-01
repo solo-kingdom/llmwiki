@@ -18,7 +18,9 @@ import { ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 import { PageHeader, type HeaderAction } from "@/components/blocks/page-header"
 import { AppLink } from "@/components/blocks/router"
+import { SplitResizeHandle, useResizableSideWidth } from "@/components/blocks/split-resize"
 import { useContainerWidth } from "@/components/blocks/use-container-width"
+import { SPLIT_SIDE_PRESETS } from "@/lib/split-width"
 
 type Width = "narrow" | "reading" | "form" | "full"
 const maxWidth: Record<Width, string> = { narrow: "max-w-2xl", reading: "max-w-3xl", form: "max-w-4xl", full: "" }
@@ -205,21 +207,36 @@ export function ScrollRegion({ name = "main", label, follow = false, children }:
  * must own its padding (a `Body`, or a full-bleed surface such as a canvas) — a bordered `Panel` dropped
  * straight into `main` puts its border against the divider and the header rule, reading as a double line.
  */
-export function Split({ side, sideHeader, sideLabel, sideWidth = "md", sidePosition = "start", collapseBelow = 720, children }: {
+export function Split({ side, sideHeader, sideLabel, sideWidth = "md", sidePosition = "start", collapseBelow = 720, resizable, storageKey, children }: {
   side: React.ReactNode; sideHeader?: React.ReactNode | undefined; sideLabel: string; sideWidth?: "sm" | "md" | "lg" | undefined
   /** "end" puts the side column after the main column (e.g. a document outline rail); stacked mode keeps side first. */
   sidePosition?: "start" | "end" | undefined
-  collapseBelow?: number | undefined; children: React.ReactNode
+  collapseBelow?: number | undefined
+  resizable?: boolean | undefined
+  storageKey?: string | undefined
+  children: React.ReactNode
 }) {
   const [ref, width] = useContainerWidth<HTMLDivElement>()
   const stacked = width > 0 && width < collapseBelow
   const end = sidePosition === "end" && !stacked
-  const colsStart = { sm: "grid-cols-[12rem_minmax(0,1fr)]", md: "grid-cols-[14rem_minmax(0,1fr)]", lg: "grid-cols-[18rem_minmax(0,1fr)]" }[sideWidth]
+  const canResize = !stacked && !end && (resizable ?? true)
+  const preset = SPLIT_SIDE_PRESETS[sideWidth]
+  const resize = useResizableSideWidth({
+    ...preset,
+    containerWidth: width,
+    storageKey: storageKey ?? sideLabel,
+    enabled: canResize,
+  })
   const colsEnd = { sm: "grid-cols-[minmax(0,1fr)_12rem]", md: "grid-cols-[minmax(0,1fr)_14rem]", lg: "grid-cols-[minmax(0,1fr)_18rem]" }[sideWidth]
   return (
-    <div ref={ref} data-surface="split" className={cn("min-h-0 min-w-0 flex-1", stacked ? "flex flex-col divide-y" : cn("grid grid-rows-[minmax(0,1fr)]", end ? colsEnd : cn(colsStart, "divide-x")))}>
+    <div
+      ref={ref}
+      data-surface="split"
+      style={!stacked && !end ? { gridTemplateColumns: `${resize.width}px minmax(0, 1fr)` } : undefined}
+      className={cn("relative min-h-0 min-w-0 flex-1", stacked ? "flex flex-col divide-y" : cn("grid grid-rows-[minmax(0,1fr)]", end && colsEnd))}
+    >
       <div data-surface="split-side" aria-label={sideLabel} role="region"
-        className={cn("flex min-w-0 flex-col overflow-hidden", stacked ? "max-h-[40%] shrink-0" : "h-full min-h-0", end && "order-2 border-l")}>
+        className={cn("flex min-w-0 flex-col overflow-hidden", stacked ? "max-h-[40%] shrink-0" : "h-full min-h-0", end ? "order-2 border-l" : (!stacked && "border-r"))}>
         {sideHeader !== undefined ? (
           <div data-surface="split-side-header" className="shrink-0 border-b p-3">{sideHeader}</div>
         ) : null}
@@ -227,9 +244,24 @@ export function Split({ side, sideHeader, sideLabel, sideWidth = "md", sidePosit
           <div className="p-3">{side}</div>
         </ScrollRegion>
       </div>
-      <div data-surface="split-main" className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", !stacked && "h-full", end && "order-1")}>
+      <div data-surface="split-main" className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", !stacked && "h-full", end && "order-1", resize.dragging && "pointer-events-none select-none")}>
         <ScrollRegion name="main">{children}</ScrollRegion>
       </div>
+      {canResize ? (
+        <SplitResizeHandle
+          label={sideLabel}
+          width={resize.width}
+          minWidth={resize.minWidth}
+          maxWidth={resize.maxWidth}
+          dragging={resize.dragging}
+          onPointerDown={resize.onPointerDown}
+          onPointerMove={resize.onPointerMove}
+          onPointerUp={resize.onPointerUp}
+          onPointerCancel={resize.onPointerCancel}
+          onDoubleClick={resize.onDoubleClick}
+          onKeyDown={resize.onKeyDown}
+        />
+      ) : null}
     </div>
   )
 }

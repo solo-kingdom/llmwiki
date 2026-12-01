@@ -11,13 +11,15 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { AppLink, useIsActive } from "@/components/blocks/router"
+import { SplitResizeHandle, useResizableSideWidth } from "@/components/blocks/split-resize"
 import { ScrollRegion } from "@/components/blocks/surfaces"
 import { useContainerWidth } from "@/components/blocks/use-container-width"
+import { LIST_DETAIL_SIDE_PRESET } from "@/lib/split-width"
 
 type PaneState = { collapsed: boolean; label: string; open: () => void }
 const PaneContext = React.createContext<PaneState | null>(null)
 
-export function ListDetailLayout({ pane, label, children, breakpoint = 900 }: {
+export function ListDetailLayout({ pane, label, children, breakpoint = 900, resizable, storageKey }: {
   /** Pane content: header (title + create action), search, RecencyList / empty state. */
   pane: React.ReactNode
   /** Accessible name of the pane, e.g. "对话列表". */
@@ -25,16 +27,30 @@ export function ListDetailLayout({ pane, label, children, breakpoint = 900 }: {
   children: React.ReactNode
   /** Container width (px) under which the pane becomes a sheet. */
   breakpoint?: number | undefined
+  resizable?: boolean | undefined
+  storageKey?: string | undefined
 }) {
   const [ref, width] = useContainerWidth<HTMLDivElement>()
   const collapsed = width > 0 && width < breakpoint
+  const canResize = !collapsed && (resizable ?? true)
+  const resize = useResizableSideWidth({
+    ...LIST_DETAIL_SIDE_PRESET,
+    containerWidth: width,
+    storageKey: storageKey ?? label,
+    enabled: canResize,
+  })
   const [sheet, setSheet] = React.useState(false)
   const { pathname } = useLocation()
   React.useEffect(() => setSheet(false), [pathname])
   const state = React.useMemo(() => ({ collapsed, label, open: () => setSheet(true) }), [collapsed, label])
   return (
     <PaneContext.Provider value={state}>
-      <div ref={ref} data-surface="split" className={cn("flex min-h-0 min-w-0 flex-1 flex-col", !collapsed && "grid grid-cols-[16rem_minmax(0,1fr)]")}>
+      <div
+        ref={ref}
+        data-surface="split"
+        style={!collapsed ? { gridTemplateColumns: `${resize.width}px minmax(0, 1fr)` } : undefined}
+        className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", !collapsed && "grid grid-rows-[minmax(0,1fr)]")}
+      >
         {collapsed ? (
           <Sheet open={sheet} onOpenChange={setSheet}>
             <SheetContent side="left" className="w-72 gap-0 p-0">
@@ -47,9 +63,24 @@ export function ListDetailLayout({ pane, label, children, breakpoint = 900 }: {
             {pane}
           </aside>
         )}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", resize.dragging && "pointer-events-none select-none")}>
           <ScrollRegion name="detail">{children}</ScrollRegion>
         </div>
+        {canResize ? (
+          <SplitResizeHandle
+            label={label}
+            width={resize.width}
+            minWidth={resize.minWidth}
+            maxWidth={resize.maxWidth}
+            dragging={resize.dragging}
+            onPointerDown={resize.onPointerDown}
+            onPointerMove={resize.onPointerMove}
+            onPointerUp={resize.onPointerUp}
+            onPointerCancel={resize.onPointerCancel}
+            onDoubleClick={resize.onDoubleClick}
+            onKeyDown={resize.onKeyDown}
+          />
+        ) : null}
       </div>
     </PaneContext.Provider>
   )

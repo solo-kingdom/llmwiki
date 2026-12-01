@@ -24,9 +24,9 @@ function Entry({ item, vertical, keepSearch }: { item: SectionNavItem; vertical:
   return (
     <AppLink to={to} aria-current={active ? "page" : undefined}
       className={cn("flex h-[var(--sidebar-row-height,30px)] shrink-0 items-center gap-2 rounded-md px-2 text-sm whitespace-nowrap transition-colors hover:bg-menu-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none [&_svg]:size-4 [&_svg]:shrink-0",
-        active ? "bg-menu-active font-semibold text-menu-active-foreground shadow-[inset_0_0_0_1px_var(--menu-active-border)] hover:bg-menu-active hover:text-menu-active-foreground [&_svg]:text-primary" : "text-muted-foreground", vertical && "w-full")}>
+        active ? "bg-menu-active font-semibold text-menu-active-foreground shadow-[inset_0_0_0_1px_var(--menu-active-border)] hover:bg-menu-active hover:text-menu-active-foreground [&_svg]:text-primary" : "text-muted-foreground", vertical && "w-full min-w-0")}>
       {item.icon}
-      {item.label}
+      <span className={cn(vertical && "truncate")}>{item.label}</span>
     </AppLink>
   )
 }

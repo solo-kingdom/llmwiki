@@ -15,6 +15,7 @@ import {
   revealApiKey,
   searchArchiveFiles,
   searchDocuments,
+  updateApiKey,
 } from "./api";
 
 function mockFetch(body: unknown, ok = true, status = 200) {
@@ -156,5 +157,24 @@ describe("api client", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/api/v1/api-keys/k%2F1/reveal");
     expect(init.method).toBe("POST");
+  });
+
+  it("patches an API key's space scopes by encoded id", async () => {
+    const fetchMock = mockFetch({ id: "k/1", name: "updated", prefix: "llmwiki_sk_123" });
+    await updateApiKey("k/1", {
+      name: "updated",
+      default_space_id: "work",
+      scopes: { spaces: { work: "rw", common: "r" }, allow_promote: true },
+      legacy_wildcard: false,
+    });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/api-keys/k%2F1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(String(init.body))).toEqual({
+      name: "updated",
+      default_space_id: "work",
+      scopes: { spaces: { work: "rw", common: "r" }, allow_promote: true },
+      legacy_wildcard: false,
+    });
   });
 });

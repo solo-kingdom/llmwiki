@@ -57,6 +57,69 @@ async function listKeysForUser(ctx: ApiContext, userId: string): Promise<ApiKeyR
   return all.filter((k) => k.user_id === userId);
 }
 
+async function findApiKeyById(ctx: ApiContext, id: string): Promise<ApiKeyRecord | null> {
+  if (typeof ctx.db.getApiKeyById === "function") {
+    return ctx.db.getApiKeyById(id);
+  }
+  const all = await ctx.db.listApiKeys();
+  return all.find((k) => k.id === id) ?? null;
+}
+
+type ParseScopesResult =
+  | { ok: true; scopes: ApiKeyScopes }
+  | { ok: false; status: 400 | 403; error: string };
+
+async function parseAndValidateScopes(
+  ctx: ApiContext,
+  auth: AuthContext,
+  rawScopes: unknown,
+  opts: { legacyWildcard: boolean; defaultAllowPromote: boolean },
+): Promise<ParseScopesResult> {
+  if (!isPlainObject(rawScopes) || !isPlainObject(rawScopes.spaces)) {
+    return { ok: false, status: 400, error: "scopes.spaces must be an object" };
+  }
+  const entries = Object.entries(rawScopes.spaces);
+  if (entries.length === 0 && !opts.legacyWildcard) {
+    return { ok: false, status: 400, error: "scopes.spaces must include at least one space" };
+  }
+  const spaces: Record<string, SpaceRole> = {};
+  for (const [rawSpaceId, rawRole] of entries) {
+    const spaceId = rawSpaceId.trim();
+    if (!spaceId) {
+      return { ok: false, status: 400, error: "scopes.spaces contains an empty space id" };
+    }
+    if (!auth.isGlobalAdmin && spaceId === "*") {
+      return { ok: false, status: 403, error: "forbidden: only global admin can grant wildcard space access" };
+    }
+    if (typeof rawRole !== "string" || !VALID_SPACE_ROLES.has(rawRole as SpaceRole)) {
+      return { ok: false, status: 400, error: `invalid role for space "${spaceId}": must be r, rw, or admin` };
+    }
+    if (spaceId !== "*" && typeof ctx.db.getSpace === "function") {
+      const exists = await ctx.db.getSpace(spaceId);
+      if (!exists) {
+        return { ok: false, status: 400, error: `space does not exist: ${spaceId}` };
+      }
+    }
+    if (!auth.isGlobalAdmin && !hasSpaceRole(auth, spaceId, rawRole as SpaceRole)) {
+      return {
+        ok: false,
+        status: 403,
+        error: `forbidden: cannot grant "${rawRole}" on space "${spaceId}" beyond your own permission`,
+      };
+    }
+    spaces[spaceId] = rawRole as SpaceRole;
+  }
+  if (entries.length === 0 && opts.legacyWildcard) {
+    spaces["*"] = "admin";
+  }
+  const allowPromote =
+    rawScopes.allow_promote !== undefined ? Boolean(rawScopes.allow_promote) : opts.defaultAllowPromote;
+  if (!auth.isGlobalAdmin && allowPromote && !auth.allowPromote) {
+    return { ok: false, status: 403, error: "forbidden: cannot grant allow_promote beyond your own permission" };
+  }
+  return { ok: true, scopes: { spaces, allow_promote: allowPromote } };
+}
+
 export function apiKeysApi(ctx: ApiContext) {
   return {
     async listApiKeys(c: Context): Promise<Response> {
@@ -121,46 +184,14 @@ export function apiKeysApi(ctx: ApiContext) {
       let parsedScopes: ApiKeyScopes | undefined;
 
       if (body.scopes !== undefined) {
-        if (!isPlainObject(body.scopes) || !isPlainObject(body.scopes.spaces)) {
-          return writeError(c, 400, "scopes.spaces must be an object");
+        const parsed = await parseAndValidateScopes(ctx, auth, body.scopes, {
+          legacyWildcard,
+          defaultAllowPromote: legacyWildcard,
+        });
+        if (!parsed.ok) {
+          return writeError(c, parsed.status, parsed.error);
         }
-        const entries = Object.entries(body.scopes.spaces);
-        if (entries.length === 0 && !legacyWildcard) {
-          return writeError(c, 400, "scopes.spaces must include at least one space");
-        }
-        const spaces: Record<string, SpaceRole> = {};
-        for (const [rawSpaceId, rawRole] of entries) {
-          const spaceId = rawSpaceId.trim();
-          if (!spaceId) {
-            return writeError(c, 400, "scopes.spaces contains an empty space id");
-          }
-          if (!auth.isGlobalAdmin && spaceId === "*") {
-            return writeError(c, 403, "forbidden: only global admin can grant wildcard space access");
-          }
-          if (typeof rawRole !== "string" || !VALID_SPACE_ROLES.has(rawRole as SpaceRole)) {
-            return writeError(c, 400, `invalid role for space "${spaceId}": must be r, rw, or admin`);
-          }
-          if (spaceId !== "*" && typeof ctx.db.getSpace === "function") {
-            const exists = await ctx.db.getSpace(spaceId);
-            if (!exists) {
-              return writeError(c, 400, `space does not exist: ${spaceId}`);
-            }
-          }
-          if (!auth.isGlobalAdmin && !hasSpaceRole(auth, spaceId, rawRole as SpaceRole)) {
-            return writeError(
-              c,
-              403,
-              `forbidden: cannot grant "${rawRole}" on space "${spaceId}" beyond your own permission`,
-            );
-          }
-          spaces[spaceId] = rawRole as SpaceRole;
-        }
-        const allowPromote =
-          body.scopes.allow_promote !== undefined ? Boolean(body.scopes.allow_promote) : legacyWildcard;
-        if (!auth.isGlobalAdmin && allowPromote && !auth.allowPromote) {
-          return writeError(c, 403, "forbidden: cannot grant allow_promote beyond your own permission");
-        }
-        parsedScopes = { spaces, allow_promote: allowPromote };
+        parsedScopes = parsed.scopes;
       }
 
       let defaultSpaceId = auth.isGlobalAdmin ? DEFAULT_SPACE_ID : (auth.defaultSpaceId || DEFAULT_SPACE_ID);
@@ -245,6 +276,166 @@ export function apiKeysApi(ctx: ApiContext) {
           recoverable: created.recoverable ?? true,
           can_reveal: canRevealApiKey(auth, created),
           key: raw,
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async updateApiKey(c: Context): Promise<Response> {
+      const auth = getAuthContext(c);
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      if (typeof ctx.db.updateApiKey !== "function") {
+        return writeError(c, 501, "api key update is not supported by this store");
+      }
+      const body = await readJsonBody<{
+        name?: unknown;
+        default_space_id?: unknown;
+        scopes?: unknown;
+        legacy_wildcard?: unknown;
+      }>(c);
+      if (!body || !isPlainObject(body)) {
+        return writeError(c, 400, "invalid request body");
+      }
+      if (
+        body.name === undefined &&
+        body.default_space_id === undefined &&
+        body.scopes === undefined &&
+        body.legacy_wildcard === undefined
+      ) {
+        return writeError(c, 400, "no fields to update");
+      }
+
+      try {
+        const existing = await findApiKeyById(ctx, id);
+        if (!existing) {
+          return writeError(c, 404, "api key not found");
+        }
+        if (!auth.isGlobalAdmin && (!auth.userId || existing.user_id !== auth.userId)) {
+          return writeError(c, 404, "api key not found");
+        }
+
+        let nextName: string | undefined;
+        if (body.name !== undefined) {
+          if (typeof body.name !== "string") {
+            return writeError(c, 400, "name must be a string");
+          }
+          const trimmed = body.name.trim();
+          if (!trimmed) return writeError(c, 400, "name is required");
+          if (trimmed.length > MAX_NAME_LENGTH) {
+            return writeError(c, 400, `name must be at most ${MAX_NAME_LENGTH} characters`);
+          }
+          nextName = trimmed;
+        }
+
+        if (body.legacy_wildcard !== undefined && typeof body.legacy_wildcard !== "boolean") {
+          return writeError(c, 400, "legacy_wildcard must be a boolean");
+        }
+        if (!auth.isGlobalAdmin && body.legacy_wildcard === true) {
+          return writeError(c, 403, "forbidden: only global admin can enable wildcard API keys");
+        }
+
+        const existingDefaultSpace = existing.default_space_id?.trim() || DEFAULT_SPACE_ID;
+        const existingScopes: ApiKeyScopes = existing.scopes ?? {
+          spaces: existing.legacy_wildcard ? { "*": "admin" } : { [existingDefaultSpace]: "rw" },
+          allow_promote: Boolean(existing.legacy_wildcard),
+        };
+
+        let nextScopes: ApiKeyScopes;
+        let nextLegacyWildcard: boolean;
+
+        if (body.scopes !== undefined) {
+          const requestedWildcard = body.legacy_wildcard === true;
+          const defaultAllowPromote = requestedWildcard
+            ? true
+            : Boolean(existingScopes.allow_promote && (auth.isGlobalAdmin || auth.allowPromote));
+          const parsed = await parseAndValidateScopes(ctx, auth, body.scopes, {
+            legacyWildcard: requestedWildcard,
+            defaultAllowPromote,
+          });
+          if (!parsed.ok) {
+            return writeError(c, parsed.status, parsed.error);
+          }
+          nextScopes = parsed.scopes;
+          nextLegacyWildcard =
+            body.legacy_wildcard !== undefined
+              ? body.legacy_wildcard
+              : Boolean(existing.legacy_wildcard) && "*" in nextScopes.spaces;
+        } else if (body.legacy_wildcard === true) {
+          nextScopes = { spaces: { "*": "admin" }, allow_promote: true };
+          nextLegacyWildcard = true;
+        } else if (body.legacy_wildcard === false && "*" in existingScopes.spaces) {
+          return writeError(c, 400, "scopes.spaces is required when disabling legacy_wildcard");
+        } else {
+          nextScopes = existingScopes;
+          nextLegacyWildcard = Boolean(existing.legacy_wildcard);
+        }
+
+        let nextDefaultSpaceId: string;
+        if (body.default_space_id !== undefined) {
+          if (typeof body.default_space_id !== "string" || !body.default_space_id.trim()) {
+            return writeError(c, 400, "default_space_id must be a non-empty string");
+          }
+          nextDefaultSpaceId = body.default_space_id.trim();
+          if (typeof ctx.db.getSpace === "function") {
+            const defaultSpace = await ctx.db.getSpace(nextDefaultSpaceId);
+            if (!defaultSpace) {
+              return writeError(c, 400, `default_space_id does not exist: ${nextDefaultSpaceId}`);
+            }
+          }
+          if (!("*" in nextScopes.spaces) && !(nextDefaultSpaceId in nextScopes.spaces)) {
+            return writeError(c, 400, "default_space_id must be included in scopes.spaces");
+          }
+          if (!auth.isGlobalAdmin && !hasSpaceRole(auth, nextDefaultSpaceId, "r")) {
+            return writeError(
+              c,
+              403,
+              `forbidden: insufficient permission on default_space_id "${nextDefaultSpaceId}"`,
+            );
+          }
+        } else if ("*" in nextScopes.spaces || existingDefaultSpace in nextScopes.spaces) {
+          nextDefaultSpaceId = existingDefaultSpace;
+        } else {
+          const firstExplicit = Object.keys(nextScopes.spaces).find((spaceId) => spaceId !== "*");
+          nextDefaultSpaceId = firstExplicit ?? DEFAULT_SPACE_ID;
+        }
+
+        const updated = await ctx.db.updateApiKey(id, {
+          ...(nextName !== undefined ? { name: nextName } : {}),
+          default_space_id: nextDefaultSpaceId,
+          scopes: nextScopes,
+          legacy_wildcard: nextLegacyWildcard,
+        });
+        if (!updated) {
+          return writeError(c, 404, "api key not found");
+        }
+
+        record(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "api_key_updated",
+          message: `已更新 API Key「${updated.name}」（${updated.prefix}…）的空间权限`,
+          resourceType: "api_key",
+          resourceId: updated.id,
+          source: "api",
+        });
+
+        let ownerUsername: string | null = null;
+        if (updated.user_id) {
+          if (auth.userId && updated.user_id === auth.userId) {
+            ownerUsername = auth.username ?? null;
+          } else if (typeof ctx.db.getUserById === "function") {
+            const owner = await ctx.db.getUserById(updated.user_id);
+            ownerUsername = owner?.username ?? null;
+          }
+        }
+
+        return writeJson(c, 200, {
+          ...updated,
+          owner_username: ownerUsername,
+          recoverable: Boolean(updated.recoverable),
+          can_reveal: Boolean(updated.recoverable) && canRevealApiKey(auth, updated),
         });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));

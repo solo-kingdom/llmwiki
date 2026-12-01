@@ -1083,6 +1083,21 @@ export function revealApiKey(id: string): Promise<CreatedApiKey> {
   })
 }
 
+export function updateApiKey(
+  id: string,
+  input: {
+    name?: string
+    default_space_id?: string
+    scopes?: ApiKeyScopes
+    legacy_wildcard?: boolean
+  },
+): Promise<ApiKey> {
+  return request<ApiKey>(`/api/v1/api-keys/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  })
+}
+
 export function deleteApiKey(id: string): Promise<{ deleted: boolean }> {
   return request<{ deleted: boolean }>(`/api/v1/api-keys/${encodeURIComponent(id)}`, {
     method: "DELETE",

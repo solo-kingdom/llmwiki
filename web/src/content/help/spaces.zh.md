@@ -23,6 +23,8 @@
 | **工作设备** | `work` | `{ "work": "rw", "common": "rw" }`（或 `"common": "r"`） | `true` | 默认落入 `work`；`GET /api/v1/spaces` 与 MCP `guide` 自动裁剪 `personal`，强传 `?space=personal` 返回 `403` |
 | **个人设备** | `personal` | `{ "personal": "rw", "common": "rw" }` | `true` | 默认落入 `personal`；不包含 `work`，避免 Agent 误操作工作空间 |
 
+已创建的 API Key 可随时在设置页或通过 `PATCH /api/v1/api-keys/:id` 重新设置空间权限与默认空间，无需更换密钥且立即生效。
+
 ### 不同入口的使用方式
 
 - **HTTP API / Agent**：各设备复用同一套调用逻辑，仅本地环境变量中的 `LLMWIKI_API_KEY` 不同。

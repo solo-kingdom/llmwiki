@@ -23,6 +23,8 @@ Issue dedicated Scoped API Keys in **Settings › Access Control** or via `POST 
 | **Work device** | `work` | `{ "work": "rw", "common": "rw" }` (or `"common": "r"`) | `true` | Defaults to `work`; `personal` is pruned from `GET /api/v1/spaces` and MCP `guide`, and `?space=personal` returns `403` |
 | **Personal device** | `personal` | `{ "personal": "rw", "common": "rw" }` | `true` | Defaults to `personal`; excludes `work` so agents never touch work notes by mistake |
 
+Existing API Keys can have their space permissions and default space updated anytime in settings or via `PATCH /api/v1/api-keys/:id` without rotating the key; changes take effect immediately.
+
 ### Using Each Entry Point
 
 - **HTTP API / Agents**: Keep identical scripts and skills on every device; only `LLMWIKI_API_KEY` differs.

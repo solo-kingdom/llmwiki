@@ -313,6 +313,15 @@ function makeScoped(spaceIds) {
       const k = apiKeys.get(id);
       return k ? toPublicKey(k) : null;
     },
+    updateApiKey: async (id, patch) => {
+      const k = apiKeys.get(id);
+      if (!k) return null;
+      if (patch.name !== undefined) k.name = patch.name;
+      if (patch.default_space_id !== undefined) k.default_space_id = patch.default_space_id;
+      if (patch.scopes !== undefined) k.scopes = patch.scopes;
+      if (patch.legacy_wildcard !== undefined) k.legacy_wildcard = patch.legacy_wildcard;
+      return toPublicKey(k);
+    },
     touchApiKey: async () => {},
     deleteApiKey: async (id) => apiKeys.delete(id),
     // Documents

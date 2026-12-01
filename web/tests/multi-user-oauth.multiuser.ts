@@ -97,6 +97,17 @@ test.describe("Multi-user local auth, space members, user API keys & OAuth2 E2E"
     await expect(page.getByLabel("API Key 明文")).toHaveValue(createdPlainKey)
     await page.getByRole("button", { name: "关闭" }).click()
 
+    // Edit space permissions on the created API key and verify persistence across reload
+    await page.getByLabel("编辑权限 Alice Personal Agent").click()
+    await expect(page.getByRole("heading", { name: "编辑 API Key 空间权限" })).toBeVisible()
+    await page.getByLabel("编辑空间 team 权限").click()
+    await page.getByRole("option", { name: "r", exact: true }).click()
+    await page.getByRole("button", { name: "保存", exact: true }).click()
+    await expect(page.getByText("已更新 API Key 空间权限")).toBeVisible()
+    await expect(page.getByText(/team:r/)).toBeVisible()
+    await page.reload()
+    await expect(page.getByText(/team:r/)).toBeVisible()
+
     // Change password
     await page.getByLabel("当前密码").fill("alice-password-1")
     await page.getByLabel("新密码", { exact: true }).fill("alice-password-2")

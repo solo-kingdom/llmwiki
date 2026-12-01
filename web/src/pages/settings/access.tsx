@@ -24,6 +24,7 @@ import {
   listSpaces,
   revealApiKey,
   saveOAuthProvider,
+  updateApiKey,
 } from "@/lib/api"
 import { agentHandoffText, apiKeyCurlExample, copyToClipboard } from "@/lib/apikeys"
 import type { ApiKey, CreatedApiKey, OAuthProviderAdminItem, OAuthProviderPreset, SpaceRole } from "@/types"
@@ -50,6 +51,11 @@ function AgentApiKeysSection() {
   const [created, setCreated] = React.useState<CreatedApiKey | null>(null)
   const [viewed, setViewed] = React.useState<CreatedApiKey | null>(null)
   const [revealingId, setRevealingId] = React.useState<string | null>(null)
+  const [editingKey, setEditingKey] = React.useState<ApiKey | null>(null)
+  const [editName, setEditName] = React.useState("")
+  const [editDefaultSpaceId, setEditDefaultSpaceId] = React.useState("default")
+  const [editRoleMatrix, setEditRoleMatrix] = React.useState<Record<string, SpaceRole | "none">>({})
+  const [editAllowPromote, setEditAllowPromote] = React.useState(false)
 
   const apiBase = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8080"
 
@@ -103,6 +109,77 @@ function AgentApiKeysSection() {
       await queryClient.invalidateQueries({ queryKey: ["api-keys"] })
     },
     onError: (error: Error) => notify.error(error, "吊销 API Key 失败"),
+  })
+
+  const editSpaceOptions = React.useMemo(() => {
+    const known = new Set(spaces.map((s) => s.id))
+    const extraIds = Object.keys(editingKey?.scopes?.spaces ?? {}).filter((id) => id !== "*" && !known.has(id))
+    return [
+      ...spaces.map((s) => ({ id: s.id, name: s.name })),
+      ...extraIds.map((id) => ({ id, name: id })),
+    ]
+  }, [spaces, editingKey])
+
+  const editScopedSpaces = React.useMemo(() => {
+    const scoped: Record<string, SpaceRole> = {}
+    for (const s of editSpaceOptions) {
+      const role = editRoleMatrix[s.id]
+      if (role && role !== "none") {
+        scoped[s.id] = role
+      }
+    }
+    return scoped
+  }, [editSpaceOptions, editRoleMatrix])
+
+  function openEditKeyDialog(item: ApiKey) {
+    const itemSpaces = item.scopes?.spaces ?? {}
+    const wildcardRole = itemSpaces["*"] ?? (item.legacy_wildcard ? "admin" : undefined)
+    const known = new Set(spaces.map((s) => s.id))
+    const optionIds = [
+      ...spaces.map((s) => s.id),
+      ...Object.keys(itemSpaces).filter((id) => id !== "*" && !known.has(id)),
+    ]
+    const nextMatrix: Record<string, SpaceRole | "none"> = {}
+    for (const sid of optionIds) {
+      const explicit = itemSpaces[sid]
+      nextMatrix[sid] = explicit ?? wildcardRole ?? "none"
+    }
+    const candidateDefault = item.default_space_id || optionIds[0] || "default"
+    const firstAllowed = optionIds.find((sid) => nextMatrix[sid] && nextMatrix[sid] !== "none")
+    setEditName(item.name)
+    setEditRoleMatrix(nextMatrix)
+    setEditDefaultSpaceId(
+      nextMatrix[candidateDefault] && nextMatrix[candidateDefault] !== "none"
+        ? candidateDefault
+        : (firstAllowed ?? candidateDefault),
+    )
+    setEditAllowPromote(Boolean(item.scopes?.allow_promote ?? item.legacy_wildcard))
+    setEditingKey(item)
+  }
+
+  const update = useMutation({
+    mutationFn: () => {
+      if (!editingKey) throw new Error("missing api key")
+      const chosenDefault = editScopedSpaces[editDefaultSpaceId]
+        ? editDefaultSpaceId
+        : (Object.keys(editScopedSpaces)[0] ?? "default")
+      return updateApiKey(editingKey.id, {
+        name: editName.trim(),
+        default_space_id: chosenDefault,
+        scopes: {
+          spaces: editScopedSpaces,
+          allow_promote: editAllowPromote,
+        },
+        legacy_wildcard: false,
+      })
+    },
+    onSuccess: async () => {
+      notify.success("已更新 API Key 空间权限")
+      setEditingKey(null)
+      await queryClient.invalidateQueries({ queryKey: ["api-keys"] })
+      await queryClient.invalidateQueries({ queryKey: ["my-api-keys"] })
+    },
+    onError: (error: Error) => notify.error(error, "更新 API Key 权限失败"),
   })
 
   async function handleCopy(item: ApiKey) {
@@ -225,6 +302,15 @@ function AgentApiKeysSection() {
                         <CopyIcon />
                       </Button>
                     ) : null}
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      title="编辑空间权限"
+                      aria-label={`编辑权限 ${item.name}`}
+                      onClick={() => openEditKeyDialog(item)}
+                    >
+                      <PencilIcon />
+                    </Button>
                     <Button
                       size="icon-sm"
                       variant="ghost"
@@ -478,6 +564,140 @@ function AgentApiKeysSection() {
                   <CopyIcon />一键复制接入话术
                 </Button>
                 <Button onClick={() => setViewed(null)}>关闭</Button>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(editingKey)}
+        onOpenChange={(open) => {
+          if (!open) setEditingKey(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          {editingKey ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>编辑 API Key 空间权限</DialogTitle>
+                <DialogDescription>
+                  修改「{editingKey.name}」的默认空间与各空间访问级别；保存后立即生效，原有密钥不变。
+                </DialogDescription>
+              </DialogHeader>
+              <Stack gap="md">
+                {editingKey.legacy_wildcard || editingKey.scopes?.spaces?.["*"] ? (
+                  <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+                    该 Key 当前为通配权限（*），保存后将切换为下方显式空间权限。
+                  </p>
+                ) : null}
+                {editingKey.user_id && editingKey.user_id !== user?.id ? (
+                  <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+                    个人 Key 实际生效权限仍受归属用户当前空间权限上限约束。
+                  </p>
+                ) : null}
+                <Stack gap="xs">
+                  <Label htmlFor="edit-apikey-name">名称（必填）</Label>
+                  <Input
+                    id="edit-apikey-name"
+                    aria-label="编辑 API Key 名称"
+                    maxLength={64}
+                    value={editName}
+                    onChange={(event) => setEditName(event.target.value)}
+                  />
+                </Stack>
+                {editSpaceOptions.length > 0 ? (
+                  <>
+                    <Stack gap="xs">
+                      <Label htmlFor="edit-apikey-default-space">默认空间</Label>
+                      <Select
+                        value={editDefaultSpaceId}
+                        onValueChange={(nextDefault) => {
+                          setEditDefaultSpaceId(nextDefault)
+                          setEditRoleMatrix((prev) => {
+                            if (!prev[nextDefault] || prev[nextDefault] === "none") {
+                              return { ...prev, [nextDefault]: "rw" }
+                            }
+                            return prev
+                          })
+                        }}
+                      >
+                        <SelectTrigger id="edit-apikey-default-space" aria-label="编辑默认空间" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {editSpaceOptions.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.name} ({s.id})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Stack>
+                    <Stack gap="xs">
+                      <Label>各空间读写权限</Label>
+                      {editSpaceOptions.map((s) => (
+                        <Actions key={s.id} align="between">
+                          <span className="text-sm">{s.name} ({s.id})</span>
+                          <Select
+                            value={editRoleMatrix[s.id] ?? "none"}
+                            onValueChange={(val) => {
+                              const role = val as SpaceRole | "none"
+                              const nextMatrix = { ...editRoleMatrix, [s.id]: role }
+                              setEditRoleMatrix(nextMatrix)
+                              if (role === "none" && s.id === editDefaultSpaceId) {
+                                const fallback = editSpaceOptions.find(
+                                  (opt) => opt.id !== s.id && nextMatrix[opt.id] && nextMatrix[opt.id] !== "none",
+                                )
+                                if (fallback) setEditDefaultSpaceId(fallback.id)
+                              }
+                            }}
+                          >
+                            <SelectTrigger aria-label={`编辑空间权限 ${s.id}`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none">无访问</SelectItem>
+                              <SelectItem value="r">只读 (r)</SelectItem>
+                              <SelectItem value="rw">读写 (rw)</SelectItem>
+                              <SelectItem value="admin">空间管理 (admin)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </Actions>
+                      ))}
+                      {Object.keys(editScopedSpaces).length === 0 ? (
+                        <p className="text-xs text-destructive">请至少为一个空间分配访问权限</p>
+                      ) : null}
+                    </Stack>
+                    <Actions align="between">
+                      <Stack gap="xs">
+                        <Label htmlFor="edit-apikey-promote">允许跨空间脱敏提炼（promote）</Label>
+                        <p className="text-xs text-muted-foreground">
+                          开启后该 Key 可将文档脱敏后单向写入其他有写权限的空间。
+                        </p>
+                      </Stack>
+                      <Switch
+                        id="edit-apikey-promote"
+                        checked={editAllowPromote}
+                        onCheckedChange={setEditAllowPromote}
+                        aria-label="编辑允许跨空间脱敏提炼"
+                      />
+                    </Actions>
+                  </>
+                ) : null}
+              </Stack>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setEditingKey(null)}>取消</Button>
+                <Button
+                  onClick={() => update.mutate()}
+                  disabled={
+                    editName.trim() === "" ||
+                    Object.keys(editScopedSpaces).length === 0 ||
+                    update.isPending
+                  }
+                >
+                  {update.isPending ? "保存中…" : "保存"}
+                </Button>
               </DialogFooter>
             </>
           ) : null}

@@ -462,6 +462,15 @@ function makeScopedView(spaceId) {
       const found = keys.get(id);
       return found ? { record: toPublicKey(found), key_ciphertext: found.key_ciphertext ?? "" } : null;
     },
+    updateApiKey: async (id, patch) => {
+      const found = keys.get(id);
+      if (!found) return null;
+      if (patch.name !== undefined) found.name = patch.name;
+      if (patch.default_space_id !== undefined) found.default_space_id = patch.default_space_id;
+      if (patch.scopes !== undefined) found.scopes = patch.scopes;
+      if (patch.legacy_wildcard !== undefined) found.legacy_wildcard = patch.legacy_wildcard;
+      return toPublicKey(found);
+    },
     touchApiKey: async () => undefined,
     deleteApiKey: async (id) => keys.delete(id),
   };

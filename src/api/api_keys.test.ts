@@ -1,8 +1,15 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.js";
-import type { Store } from "../store/interfaces.js";
-import { API_KEY_PREFIX, MAX_API_KEYS, type ApiKeyRecord } from "../store/types.js";
+import type { ApiKeyUpdatePatch, Store } from "../store/interfaces.js";
+import {
+  API_KEY_PREFIX,
+  DEFAULT_SPACE_ID,
+  MAX_API_KEYS,
+  type ApiKeyRecord,
+  type ApiKeyScopes,
+  type Space,
+} from "../store/types.js";
 import { hashApiKey } from "./api_keys.js";
 
 interface StoredKey extends ApiKeyRecord {
@@ -10,13 +17,41 @@ interface StoredKey extends ApiKeyRecord {
   key_ciphertext?: string;
 }
 
-function makeInMemoryStore(initialKeys: StoredKey[] = []) {
+function makeInMemoryStore(initialKeys: StoredKey[] = [], spaceIds: string[] = [DEFAULT_SPACE_ID]) {
   const keys = new Map<string, StoredKey>();
   for (const item of initialKeys) keys.set(item.id, { ...item });
+  const spaces = new Map<string, Space>(
+    spaceIds.map((id) => [
+      id,
+      {
+        id,
+        name: id,
+        description: "",
+        kind: id === DEFAULT_SPACE_ID ? "shared" : "private",
+        visibility: "private",
+        allow_public: false,
+        owner_user_id: null,
+        purpose: "",
+        rules: "",
+        prompts_step_appends: "",
+        rules_supplement: "",
+        structure_policy_mode: "free",
+        storage_config: {},
+        redaction_terms: [],
+        notify_policy: "inherit",
+        sort_order: 0,
+        archived_at: null,
+        created_at: "2026-11-25 14:40:00",
+        updated_at: "2026-11-25 14:40:00",
+      },
+    ]),
+  );
   const config = new Map<string, string>();
   const touched: string[] = [];
 
   const store = {
+    getSpace: vi.fn(async (id: string) => spaces.get(id) ?? null),
+    listSpaces: vi.fn(async () => [...spaces.values()]),
     getConfig: vi.fn(async (key: string) => config.get(key) ?? ""),
     setConfig: vi.fn(async (key: string, value: string) => {
       config.set(key, value);
@@ -31,16 +66,39 @@ function makeInMemoryStore(initialKeys: StoredKey[] = []) {
     listDocumentsFiltered: vi.fn().mockResolvedValue([]),
     listDocuments: vi.fn().mockResolvedValue([]),
     listFolders: vi.fn().mockResolvedValue([]),
+    createFolder: vi.fn(async (input: { path: string }) => ({
+      path: input.path,
+      display_name: input.path,
+      description: "",
+      sort_order: 0,
+      created_at: "2026-11-25 14:40:00",
+      updated_at: "2026-11-25 14:40:00",
+    })),
     getWorkspace: vi.fn().mockResolvedValue(null),
+    forSpace: vi.fn(() => store),
 
     createApiKey: vi.fn(
-      async (input: { id: string; name: string; key_hash: string; prefix: string; key_ciphertext?: string }) => {
+      async (input: {
+        id: string;
+        name: string;
+        key_hash: string;
+        prefix: string;
+        key_ciphertext?: string;
+        default_space_id?: string;
+        scopes?: ApiKeyScopes;
+        legacy_wildcard?: boolean;
+      }) => {
+        const defaultSpaceId = input.default_space_id ?? DEFAULT_SPACE_ID;
+        const legacyWildcard = Boolean(input.legacy_wildcard);
         const record: StoredKey = {
           id: input.id,
           name: input.name,
           prefix: input.prefix,
           key_hash: input.key_hash,
           key_ciphertext: input.key_ciphertext ?? "",
+          default_space_id: defaultSpaceId,
+          scopes: input.scopes ?? { spaces: legacyWildcard ? { "*": "admin" } : { [defaultSpaceId]: "rw" } },
+          legacy_wildcard: legacyWildcard,
           created_at: "2026-11-25 14:40:00",
           last_used_at: null,
         };
@@ -64,6 +122,15 @@ function makeInMemoryStore(initialKeys: StoredKey[] = []) {
       const item = keys.get(id);
       return item ? { record: toPublic(item), key_ciphertext: item.key_ciphertext ?? "" } : null;
     }),
+    updateApiKey: vi.fn(async (id: string, patch: ApiKeyUpdatePatch) => {
+      const item = keys.get(id);
+      if (!item) return null;
+      if (patch.name !== undefined) item.name = patch.name;
+      if (patch.default_space_id !== undefined) item.default_space_id = patch.default_space_id;
+      if (patch.scopes !== undefined) item.scopes = patch.scopes;
+      if (patch.legacy_wildcard !== undefined) item.legacy_wildcard = patch.legacy_wildcard;
+      return toPublic(item);
+    }),
     touchApiKey: vi.fn(async (id: string) => {
       touched.push(id);
       const item = keys.get(id);
@@ -80,6 +147,9 @@ function toPublic(item: StoredKey): ApiKeyRecord {
     id: item.id,
     name: item.name,
     prefix: item.prefix,
+    default_space_id: item.default_space_id,
+    scopes: item.scopes,
+    legacy_wildcard: item.legacy_wildcard,
     recoverable: Boolean(item.key_ciphertext),
     created_at: item.created_at,
     last_used_at: item.last_used_at,
@@ -303,5 +373,183 @@ describe("API Keys management & auth boundaries", () => {
 
     const revealMissing = await app.request("/api/v1/api-keys/does-not-exist/reveal", { method: "POST" });
     expect(revealMissing.status).toBe(404);
+  });
+
+  it("updates scopes, default_space_id, allow_promote, and name without rotating key", async () => {
+    const { store } = makeInMemoryStore([], ["default", "work", "personal"]);
+    const app = makeApp(store);
+
+    const createRes = await app.request("/api/v1/api-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "work-agent",
+        default_space_id: "work",
+        scopes: { spaces: { work: "r" }, allow_promote: false },
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as ApiKeyRecord & { key: string };
+
+    // Initially read-only on work, forbidden on personal
+    expect(
+      (
+        await app.request("/api/v1/folders?space=work", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${created.key}` },
+          body: JSON.stringify({ path: "/denied" }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request("/api/v1/documents?space=personal", {
+          headers: { Authorization: `Bearer ${created.key}` },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Update scopes: grant rw on work & personal, switch default_space_id to personal, enable allow_promote
+    const updateRes = await app.request(`/api/v1/api-keys/${created.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "work-personal-agent",
+        default_space_id: "personal",
+        scopes: { spaces: { work: "rw", personal: "r" }, allow_promote: true },
+      }),
+    });
+    expect(updateRes.status).toBe(200);
+    const updated = (await updateRes.json()) as Record<string, unknown>;
+    expect(updated.name).toBe("work-personal-agent");
+    expect(updated.default_space_id).toBe("personal");
+    expect(updated.scopes).toEqual({ spaces: { work: "rw", personal: "r" }, allow_promote: true });
+    expect(updated.key).toBeUndefined();
+    expect(updated.key_hash).toBeUndefined();
+    expect(updated.key_ciphertext).toBeUndefined();
+
+    // Same raw key immediately reflects updated scopes
+    expect(
+      (
+        await app.request("/api/v1/folders?space=work", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${created.key}` },
+          body: JSON.stringify({ path: "/allowed" }),
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await app.request("/api/v1/documents?space=personal", {
+          headers: { Authorization: `Bearer ${created.key}` },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await app.request("/api/v1/documents?space=default", {
+          headers: { Authorization: `Bearer ${created.key}` },
+        })
+      ).status,
+    ).toBe(403);
+
+    // API key itself cannot PATCH /api/v1/api-keys/:id
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${created.key}` },
+          body: JSON.stringify({ name: "self-edit" }),
+        })
+      ).status,
+    ).toBe(403);
+  });
+
+  it("clears legacy_wildcard when updating to explicit spaces and validates bad payloads", async () => {
+    const { store } = makeInMemoryStore([], ["default", "work"]);
+    const app = makeApp(store);
+
+    const createRes = await app.request("/api/v1/api-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "legacy-wildcard", legacy_wildcard: true }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as ApiKeyRecord & { key: string };
+    expect(created.legacy_wildcard).toBe(true);
+
+    // Narrow to explicit default:r -> legacy_wildcard clears and work becomes 403
+    const narrowRes = await app.request(`/api/v1/api-keys/${created.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scopes: { spaces: { default: "r" } } }),
+    });
+    expect(narrowRes.status).toBe(200);
+    const narrowed = (await narrowRes.json()) as ApiKeyRecord;
+    expect(narrowed.legacy_wildcard).toBe(false);
+    expect(narrowed.default_space_id).toBe("default");
+    expect(
+      (
+        await app.request("/api/v1/documents?space=work", {
+          headers: { Authorization: `Bearer ${created.key}` },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Validation errors
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scopes: { spaces: {} } }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scopes: { spaces: { default: "bad" } } }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scopes: { spaces: { nonexistent: "r" } } }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ default_space_id: "work", scopes: { spaces: { default: "rw" } } }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await app.request("/api/v1/api-keys/missing-id", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "nope" }),
+        })
+      ).status,
+    ).toBe(404);
   });
 });

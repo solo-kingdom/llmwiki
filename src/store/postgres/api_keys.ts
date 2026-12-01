@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { ApiKeyStore } from "../interfaces.js";
+import type { ApiKeyStore, ApiKeyUpdatePatch } from "../interfaces.js";
 import { DEFAULT_SPACE_ID, type ApiKeyRecord, type ApiKeyScopes } from "../types.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows } from "./sql.js";
 
@@ -40,6 +40,17 @@ function mapRow(row: unknown[]): ApiKeyRecord {
 const API_KEY_SELECT = `id, name, prefix, created_at, last_used_at, default_space_id, scopes_json, legacy_wildcard, user_id, (key_ciphertext <> '') AS recoverable`;
 
 export function apiKeysRepo(pool: Pool): ApiKeyStore {
+  async function findById(id: string): Promise<ApiKeyRecord | null> {
+    const row = await queryOne<unknown[]>(
+      pool,
+      `SELECT ${API_KEY_SELECT}
+       FROM api_keys
+       WHERE id = $1`,
+      [id],
+    );
+    return row ? mapRow(row) : null;
+  }
+
   return {
     async createApiKey(input): Promise<ApiKeyRecord> {
       const defaultSpaceId = input.default_space_id?.trim() || DEFAULT_SPACE_ID;
@@ -116,14 +127,7 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
     },
 
     async getApiKeyById(id: string): Promise<ApiKeyRecord | null> {
-      const row = await queryOne<unknown[]>(
-        pool,
-        `SELECT ${API_KEY_SELECT}
-         FROM api_keys
-         WHERE id = $1`,
-        [id],
-      );
-      return row ? mapRow(row) : null;
+      return findById(id);
     },
 
     async getApiKeySecretById(id: string): Promise<{ record: ApiKeyRecord; key_ciphertext: string } | null> {
@@ -139,6 +143,37 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
         record: mapRow(row),
         key_ciphertext: asString(row[10]),
       };
+    },
+
+    async updateApiKey(id: string, patch: ApiKeyUpdatePatch): Promise<ApiKeyRecord | null> {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (patch.name !== undefined) {
+        params.push(patch.name);
+        sets.push(`name = $${params.length}`);
+      }
+      if (patch.default_space_id !== undefined) {
+        params.push(patch.default_space_id);
+        sets.push(`default_space_id = $${params.length}`);
+      }
+      if (patch.scopes !== undefined) {
+        params.push(JSON.stringify(patch.scopes));
+        sets.push(`scopes_json = $${params.length}`);
+      }
+      if (patch.legacy_wildcard !== undefined) {
+        params.push(patch.legacy_wildcard);
+        sets.push(`legacy_wildcard = $${params.length}`);
+      }
+      if (sets.length === 0) {
+        return findById(id);
+      }
+      params.push(id);
+      const row = await queryOne<unknown[]>(
+        pool,
+        `UPDATE api_keys SET ${sets.join(", ")} WHERE id = $${params.length} RETURNING ${API_KEY_SELECT}`,
+        params,
+      );
+      return row ? mapRow(row) : null;
     },
 
     async touchApiKey(id: string): Promise<void> {

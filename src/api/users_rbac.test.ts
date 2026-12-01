@@ -320,6 +320,20 @@ function makeRbacTestStore() {
         const found = keys.get(id);
         return found ? { record: toPublicKey(found), key_ciphertext: found.key_ciphertext ?? "" } : null;
       }),
+      updateApiKey: vi.fn(async (id: string, patch: {
+        name?: string;
+        default_space_id?: string;
+        scopes?: { spaces: Record<string, SpaceRole>; allow_promote?: boolean };
+        legacy_wildcard?: boolean;
+      }) => {
+        const found = keys.get(id);
+        if (!found) return null;
+        if (patch.name !== undefined) found.name = patch.name;
+        if (patch.default_space_id !== undefined) found.default_space_id = patch.default_space_id;
+        if (patch.scopes !== undefined) found.scopes = patch.scopes;
+        if (patch.legacy_wildcard !== undefined) found.legacy_wildcard = patch.legacy_wildcard;
+        return toPublicKey(found);
+      }),
       touchApiKey: vi.fn(async () => undefined),
       deleteApiKey: vi.fn(async (id: string) => keys.delete(id)),
       listOAuthProviders: vi.fn(async () => []),
@@ -707,5 +721,179 @@ describe("user management, space members, and user-scoped API keys (s2)", () => 
     expect(
       (await app.request("/api/v1/documents?space=u-alice", { headers: { Cookie: aliceCookie } })).status,
     ).toBe(401);
+  });
+
+  it("allows owners and admins to update API key space scopes while enforcing RBAC ceilings", async () => {
+    const { store } = makeRbacTestStore();
+    const app = createApp({
+      db: store,
+      token: "",
+      publicWiki: false,
+      noMcp: true,
+      mcpAllowWrite: false,
+      workspace: "",
+      webRoot: "/tmp/nonexistent-web",
+      skillsRoot: process.cwd(),
+    });
+
+    const setupRes = await app.request("/api/v1/auth/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "root", password: "root-password-1" }),
+    });
+    const rootCookie = cookiePair(setupRes.headers.get("set-cookie"));
+
+    const aliceRes = await app.request("/api/v1/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: rootCookie },
+      body: JSON.stringify({
+        username: "alice",
+        password: "alice-password-1",
+        allow_promote: false,
+        space_roles: { team: "rw" },
+      }),
+    });
+    expect(aliceRes.status).toBe(201);
+    await app.request("/api/v1/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: rootCookie },
+      body: JSON.stringify({ username: "bob", password: "bob-password-1" }),
+    });
+
+    const aliceCookie = cookiePair(
+      (
+        await app.request("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: "alice", password: "alice-password-1" }),
+        })
+      ).headers.get("set-cookie"),
+    );
+    const bobCookie = cookiePair(
+      (
+        await app.request("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: "bob", password: "bob-password-1" }),
+        })
+      ).headers.get("set-cookie"),
+    );
+
+    const createRes = await app.request("/api/v1/api-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+      body: JSON.stringify({
+        name: "alice-key",
+        default_space_id: "u-alice",
+        scopes: { spaces: { "u-alice": "rw", team: "rw" } },
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const createdKey = (await createRes.json()) as { id: string; key: string };
+
+    // Alice downgrades team permission on her own key to read-only ("r")
+    const downgradeRes = await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+      body: JSON.stringify({
+        default_space_id: "u-alice",
+        scopes: { spaces: { "u-alice": "rw", team: "r" }, allow_promote: false },
+      }),
+    });
+    expect(downgradeRes.status).toBe(200);
+    expect(
+      (
+        await app.request("/api/v1/folders?space=team", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${createdKey.key}` },
+          body: JSON.stringify({ path: "/blocked" }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Alice cannot escalate beyond her own permissions, access default space, enable wildcard, or allow_promote
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+          body: JSON.stringify({ scopes: { spaces: { team: "admin" } } }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+          body: JSON.stringify({ scopes: { spaces: { default: "r" } } }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+          body: JSON.stringify({ scopes: { spaces: { "*": "r" } } }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+          body: JSON.stringify({ legacy_wildcard: true }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+          body: JSON.stringify({ scopes: { spaces: { "u-alice": "rw" }, allow_promote: true } }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Bob cannot update Alice's key
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Cookie: bobCookie },
+          body: JSON.stringify({ name: "hijack" }),
+        })
+      ).status,
+    ).toBe(404);
+
+    // Global admin can update Alice's key, and runtime still intersects with Alice's space roles
+    const adminUpdate = await app.request(`/api/v1/api-keys/${createdKey.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Cookie: rootCookie },
+      body: JSON.stringify({
+        default_space_id: "team",
+        scopes: { spaces: { "u-alice": "rw", team: "rw", default: "rw" } },
+      }),
+    });
+    expect(adminUpdate.status).toBe(200);
+    expect(
+      (
+        await app.request("/api/v1/folders?space=team", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${createdKey.key}` },
+          body: JSON.stringify({ path: "/restored" }),
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await app.request("/api/v1/documents?space=default", {
+          headers: { Authorization: `Bearer ${createdKey.key}` },
+        })
+      ).status,
+    ).toBe(403);
   });
 });

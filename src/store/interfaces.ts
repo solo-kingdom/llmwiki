@@ -333,6 +333,13 @@ export interface FolderStore {
   ): Promise<MoveDocumentResult>;
 }
 
+export interface ApiKeyUpdatePatch {
+  name?: string;
+  default_space_id?: string;
+  scopes?: ApiKeyScopes;
+  legacy_wildcard?: boolean;
+}
+
 export interface ApiKeyStore {
   createApiKey(input: {
     id: string;
@@ -352,6 +359,7 @@ export interface ApiKeyStore {
   findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
   getApiKeyById?(id: string): Promise<ApiKeyRecord | null>;
   getApiKeySecretById?(id: string): Promise<{ record: ApiKeyRecord; key_ciphertext: string } | null>;
+  updateApiKey?(id: string, patch: ApiKeyUpdatePatch): Promise<ApiKeyRecord | null>;
   touchApiKey(id: string): Promise<void>;
   deleteApiKey(id: string): Promise<boolean>;
 }

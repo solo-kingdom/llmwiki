@@ -1,44 +1,240 @@
+import { createHash, createHmac } from "node:crypto";
 import type { Context, MiddlewareHandler } from "hono";
 import { apiKeyDisplayPrefix, hashApiKey, isApiKey } from "../api/api_keys.js";
-import { API_KEY_PREFIX, type ApiAuthType, type ApiKeyRecord } from "../store/types.js";
+import {
+  API_KEY_PREFIX,
+  DEFAULT_SPACE_ID,
+  type ApiAuthType,
+  type ApiKeyRecord,
+  type SpaceRole,
+} from "../store/types.js";
 
-export type AuthKind = "none" | "legacy_token" | "api_key";
+export const SESSION_COOKIE_NAME = "llmwiki_session";
+export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+
+export type AuthKind = "none" | "legacy_token" | "api_key" | "web_cookie";
 
 export interface AuthContext {
   kind: AuthKind;
   authType?: ApiAuthType;
+  authenticated: boolean;
+  isGlobalAdmin: boolean;
+  defaultSpaceId: string;
+  spaceRoles: Record<string, SpaceRole>;
+  allowPromote: boolean;
+  canManageCredentials: boolean;
+  canAccessGlobalSettings: boolean;
+  legacyWildcard?: boolean;
   keyId?: string;
   keyName?: string;
   keyPrefix?: string;
+  resolvedSpaceId?: string;
 }
 
 export interface AuthOptions {
   publicWiki: boolean;
   findApiKeyByHash?: (keyHash: string) => Promise<ApiKeyRecord | null>;
+  getApiKeyById?: (id: string) => Promise<ApiKeyRecord | null>;
   touchApiKey?: (id: string) => Promise<void>;
+  cookieSecretFallback?: string;
 }
+
+export interface SessionCookiePayload {
+  v: 1;
+  k: "admin" | "api_key";
+  kid?: string;
+  iat: number;
+  exp: number;
+}
+
+const ROLE_LEVEL: Record<SpaceRole, number> = {
+  r: 1,
+  rw: 2,
+  admin: 3,
+};
 
 const requestAuthMap = new WeakMap<Request, AuthContext>();
 
+export function makeAdminAuthContext(kind: "none" | "legacy_token" | "web_cookie"): AuthContext {
+  return {
+    kind,
+    authType: "session",
+    authenticated: true,
+    isGlobalAdmin: true,
+    defaultSpaceId: DEFAULT_SPACE_ID,
+    spaceRoles: { "*": "admin" },
+    allowPromote: true,
+    canManageCredentials: true,
+    canAccessGlobalSettings: true,
+  };
+}
+
+export function makeUnauthenticatedContext(
+  authType: ApiAuthType = "anonymous",
+  keyPrefix?: string,
+): AuthContext {
+  return {
+    kind: "none",
+    authType,
+    authenticated: false,
+    isGlobalAdmin: false,
+    defaultSpaceId: DEFAULT_SPACE_ID,
+    spaceRoles: {},
+    allowPromote: false,
+    canManageCredentials: false,
+    canAccessGlobalSettings: false,
+    ...(keyPrefix ? { keyPrefix } : {}),
+  };
+}
+
+export function authContextFromApiKey(
+  record: ApiKeyRecord,
+  kind: "api_key" | "web_cookie",
+): AuthContext {
+  const defaultSpaceId = record.default_space_id?.trim() || DEFAULT_SPACE_ID;
+  const legacyWildcard = Boolean(record.legacy_wildcard);
+  let spaceRoles: Record<string, SpaceRole>;
+  if (record.scopes?.spaces !== undefined) {
+    spaceRoles = { ...record.scopes.spaces };
+  } else if (legacyWildcard) {
+    spaceRoles = { "*": "admin" };
+  } else {
+    spaceRoles = { [defaultSpaceId]: "rw" };
+  }
+  const allowPromote = Boolean(record.scopes?.allow_promote ?? legacyWildcard);
+  return {
+    kind,
+    authType: "api_key",
+    authenticated: true,
+    isGlobalAdmin: false,
+    defaultSpaceId,
+    spaceRoles,
+    allowPromote,
+    canManageCredentials: false,
+    canAccessGlobalSettings: false,
+    legacyWildcard,
+    keyId: record.id,
+    keyName: record.name,
+    keyPrefix: record.prefix,
+  };
+}
+
+export function getEffectiveSpaceRole(auth: AuthContext, spaceId: string): SpaceRole | null {
+  if (!auth.authenticated) return null;
+  if (auth.isGlobalAdmin) return "admin";
+  return auth.spaceRoles[spaceId] ?? auth.spaceRoles["*"] ?? null;
+}
+
+export function hasSpaceRole(auth: AuthContext, spaceId: string, required: SpaceRole): boolean {
+  const role = getEffectiveSpaceRole(auth, spaceId);
+  return role !== null && ROLE_LEVEL[role] >= ROLE_LEVEL[required];
+}
+
+export function resolveTargetSpace(c: Context, auth: AuthContext): string {
+  return (
+    c.req.query("space")?.trim() ||
+    c.req.header("x-llmwiki-space")?.trim() ||
+    auth.defaultSpaceId ||
+    DEFAULT_SPACE_ID
+  );
+}
+
 export function getAuthContext(c: Context): AuthContext {
-  return requestAuthMap.get(c.req.raw) ?? { kind: "none" };
+  return requestAuthMap.get(c.req.raw) ?? makeUnauthenticatedContext("anonymous");
 }
 
 export function isApiKeyRequest(c: Context): boolean {
-  return getAuthContext(c).kind === "api_key";
+  const auth = getAuthContext(c);
+  return auth.authenticated && !auth.canManageCredentials;
 }
 
-function isPublicPath(reqPath: string, options: AuthOptions): boolean {
-  if (
-    reqPath === "/api/v1/health" ||
-    reqPath === "/api/public/wiki/status" ||
-    reqPath === "/skill.md" ||
-    reqPath === "/api/v1/skills" ||
-    reqPath.startsWith("/skills/")
-  ) {
+export function deriveCookieSecret(token: string, fallbackSecret: string): Buffer {
+  if (token) {
+    return createHash("sha256").update(`llmwiki-session-v1:${token}`, "utf8").digest();
+  }
+  return createHash("sha256").update(`llmwiki-session-dev-v1:${fallbackSecret}`, "utf8").digest();
+}
+
+export function signSessionCookie(payload: SessionCookiePayload, secret: Buffer): string {
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  return `${payloadB64}.${sig}`;
+}
+
+export function verifySessionCookie(
+  raw: string,
+  secret: Buffer,
+  nowSec = Math.floor(Date.now() / 1000),
+): SessionCookiePayload | null {
+  const parts = raw.split(".");
+  if (parts.length !== 2) return null;
+  const [payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return null;
+  const expectedSig = createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  if (!timingSafeEqual(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Partial<SessionCookiePayload>;
+    if (!parsed || parsed.v !== 1) return null;
+    if (parsed.k !== "admin" && parsed.k !== "api_key") return null;
+    if (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp) || parsed.exp <= nowSec) return null;
+    if (typeof parsed.iat !== "number" || !Number.isFinite(parsed.iat)) return null;
+    if (parsed.k === "api_key" && (typeof parsed.kid !== "string" || !parsed.kid.trim())) return null;
+    return parsed as SessionCookiePayload;
+  } catch {
+    return null;
+  }
+}
+
+export function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      return part.slice(idx + 1).trim();
+    }
+  }
+  return null;
+}
+
+export function buildSessionSetCookie(
+  value: string,
+  c: Context,
+  maxAge = SESSION_MAX_AGE_SECONDS,
+): string {
+  const isHttps = c.req.header("x-forwarded-proto") === "https" || c.req.url.startsWith("https://");
+  return `${SESSION_COOKIE_NAME}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${isHttps ? "; Secure" : ""}`;
+}
+
+export function buildClearSessionSetCookie(c: Context): string {
+  const isHttps = c.req.header("x-forwarded-proto") === "https" || c.req.url.startsWith("https://");
+  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${isHttps ? "; Secure" : ""}`;
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i += 1) {
+    diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+function isAlwaysPublicPath(reqPath: string): boolean {
+  if (!reqPath.startsWith("/api/") && reqPath !== "/mcp") {
     return true;
   }
-  if (options.publicWiki && reqPath.startsWith("/api/public/wiki/")) {
+  if (
+    reqPath === "/api/v1/health" ||
+    reqPath === "/api/v1/skills" ||
+    reqPath === "/api/public/wiki/status" ||
+    reqPath.startsWith("/api/public/wiki/") ||
+    reqPath === "/api/v1/auth/login" ||
+    reqPath === "/api/v1/auth/logout"
+  ) {
     return true;
   }
   return false;
@@ -52,93 +248,177 @@ function isApiStatsPath(reqPath: string): boolean {
   return reqPath === "/api/v1/api-stats" || reqPath.startsWith("/api/v1/api-stats/");
 }
 
+function isGlobalAdminMutationPath(method: string, reqPath: string): boolean {
+  if (method === "POST" || method === "PUT" || method === "DELETE") {
+    if (reqPath === "/api/v1/provider-instances" || reqPath.startsWith("/api/v1/provider-instances/")) {
+      return true;
+    }
+    if (
+      reqPath === "/api/v1/providers/sync" ||
+      reqPath === "/api/v1/acp-agents/check" ||
+      reqPath === "/api/v1/harness/check"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const SPACE_CHECK_EXEMPT_PREFIXES = [
+  "/api/v1/spaces",
+  "/api/v1/settings",
+  "/api/v1/capabilities",
+  "/api/v1/providers",
+  "/api/v1/provider-instances",
+  "/api/v1/acp-agents",
+  "/api/v1/harness",
+  "/api/v1/api-keys",
+  "/api/v1/api-stats",
+  "/api/v1/auth",
+  "/api/v1/health",
+  "/api/v1/skills",
+];
+
+function isSpaceScopedBusinessRoute(reqPath: string): boolean {
+  if (!reqPath.startsWith("/api/v1/")) return false;
+  for (const prefix of SPACE_CHECK_EXEMPT_PREFIXES) {
+    if (reqPath === prefix || reqPath.startsWith(`${prefix}/`)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function requiredRoleForRequest(method: string, reqPath: string): SpaceRole {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return "r";
+  if (
+    method === "POST" &&
+    (reqPath === "/api/v1/documents/batch-get" || reqPath === "/api/v1/archives/files/batch-get")
+  ) {
+    return "r";
+  }
+  return "rw";
+}
+
+function touchBestEffort(options: AuthOptions, id: string): void {
+  if (!options.touchApiKey) return;
+  void options.touchApiKey(id).catch(() => {
+    // last_used_at is best-effort display metadata
+  });
+}
+
+async function resolveRequestAuth(
+  c: Context,
+  resolveToken: () => Promise<string> | string,
+  options: AuthOptions,
+): Promise<{ auth: AuthContext; rejected401: boolean }> {
+  const header = c.req.header("authorization") ?? "";
+  if (header) {
+    const prefix = "Bearer ";
+    if (!header.startsWith(prefix)) {
+      return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    const provided = header.slice(prefix.length).trim();
+    if (!provided) {
+      return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    if (isApiKey(provided)) {
+      const keyPrefix = apiKeyDisplayPrefix(provided);
+      if (provided.length < API_KEY_PREFIX.length + 20 || !options.findApiKeyByHash) {
+        return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
+      }
+      const record = await options.findApiKeyByHash(hashApiKey(provided));
+      if (!record) {
+        return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
+      }
+      touchBestEffort(options, record.id);
+      return { auth: authContextFromApiKey(record, "api_key"), rejected401: false };
+    }
+
+    const token = await resolveToken();
+    if (!token || !timingSafeEqual(provided, token)) {
+      return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    return { auth: makeAdminAuthContext("legacy_token"), rejected401: false };
+  }
+
+  const cookieRaw = parseCookieValue(c.req.header("cookie"), SESSION_COOKIE_NAME);
+  if (cookieRaw) {
+    const token = await resolveToken();
+    const secret = deriveCookieSecret(token, options.cookieSecretFallback ?? "");
+    const payload = verifySessionCookie(cookieRaw, secret);
+    if (!payload) {
+      return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    if (payload.k === "admin") {
+      if (!token) {
+        return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+      }
+      return { auth: makeAdminAuthContext("web_cookie"), rejected401: false };
+    }
+    if (!payload.kid || !options.getApiKeyById) {
+      return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    const record = await options.getApiKeyById(payload.kid);
+    if (!record) {
+      return { auth: makeUnauthenticatedContext("invalid_key"), rejected401: true };
+    }
+    touchBestEffort(options, record.id);
+    return { auth: authContextFromApiKey(record, "web_cookie"), rejected401: false };
+  }
+
+  const token = await resolveToken();
+  if (!token) {
+    return { auth: makeAdminAuthContext("none"), rejected401: false };
+  }
+  return { auth: makeUnauthenticatedContext("anonymous"), rejected401: true };
+}
+
 export function bearerAuth(
   resolveToken: () => Promise<string> | string,
   options: AuthOptions,
 ): MiddlewareHandler {
   return async (c, next) => {
     const reqPath = c.req.path;
-    if (isPublicPath(reqPath, options)) {
-      requestAuthMap.set(c.req.raw, { kind: "none", authType: "anonymous" });
+    if (isAlwaysPublicPath(reqPath)) {
+      requestAuthMap.set(c.req.raw, makeUnauthenticatedContext("anonymous"));
       await next();
       return;
     }
 
-    const header = c.req.header("authorization") ?? "";
-    if (header) {
-      const prefix = "Bearer ";
-      if (!header.startsWith(prefix)) {
-        requestAuthMap.set(c.req.raw, { kind: "none", authType: "invalid_key" });
-        return c.json({ error: "unauthorized" }, 401);
-      }
-      const provided = header.slice(prefix.length).trim();
-      if (!provided) {
-        requestAuthMap.set(c.req.raw, { kind: "none", authType: "invalid_key" });
-        return c.json({ error: "unauthorized" }, 401);
-      }
+    const { auth, rejected401 } = await resolveRequestAuth(c, resolveToken, options);
+    requestAuthMap.set(c.req.raw, auth);
 
-      if (isApiKey(provided)) {
-        const keyPrefix = apiKeyDisplayPrefix(provided);
-        if (provided.length < API_KEY_PREFIX.length + 20 || !options.findApiKeyByHash) {
-          requestAuthMap.set(c.req.raw, { kind: "none", authType: "invalid_key", keyPrefix });
-          return c.json({ error: "unauthorized" }, 401);
-        }
-        const record = await options.findApiKeyByHash(hashApiKey(provided));
-        if (!record) {
-          requestAuthMap.set(c.req.raw, { kind: "none", authType: "invalid_key", keyPrefix });
-          return c.json({ error: "unauthorized" }, 401);
-        }
-        requestAuthMap.set(c.req.raw, {
-          kind: "api_key",
-          authType: "api_key",
-          keyId: record.id,
-          keyName: record.name,
-          keyPrefix: record.prefix,
-        });
-        if (options.touchApiKey) {
-          void options.touchApiKey(record.id).catch(() => {
-            // last_used_at is best-effort display metadata
-          });
-        }
-        if (isCredentialManagementPath(reqPath)) {
-          return c.json({ error: "api key cannot manage credentials" }, 403);
-        }
-        if (isApiStatsPath(reqPath)) {
-          return c.json({ error: "api key cannot access api stats" }, 403);
-        }
-        await next();
-        return;
-      }
-
-      const token = await resolveToken();
-      if (!token || !timingSafeEqual(provided, token)) {
-        requestAuthMap.set(c.req.raw, { kind: "none", authType: "invalid_key" });
-        return c.json({ error: "unauthorized" }, 401);
-      }
-      requestAuthMap.set(c.req.raw, { kind: "legacy_token", authType: "session" });
+    if (reqPath === "/api/v1/auth/me") {
       await next();
       return;
     }
 
-    const token = await resolveToken();
-    if (!token) {
-      requestAuthMap.set(c.req.raw, { kind: "none", authType: "session" });
-      await next();
-      return;
+    if (rejected401 || !auth.authenticated) {
+      return c.json({ error: "unauthorized" }, 401);
     }
 
-    requestAuthMap.set(c.req.raw, { kind: "none", authType: "anonymous" });
-    return c.json({ error: "unauthorized" }, 401);
+    if (isCredentialManagementPath(reqPath) && !auth.canManageCredentials) {
+      return c.json({ error: "api key cannot manage credentials" }, 403);
+    }
+    if (isApiStatsPath(reqPath) && !auth.isGlobalAdmin) {
+      return c.json({ error: "api key cannot access api stats" }, 403);
+    }
+
+    const method = c.req.method.toUpperCase();
+    if (isGlobalAdminMutationPath(method, reqPath) && !auth.canAccessGlobalSettings) {
+      return c.json({ error: "forbidden: global admin required" }, 403);
+    }
+
+    if (isSpaceScopedBusinessRoute(reqPath)) {
+      const targetSpace = resolveTargetSpace(c, auth);
+      auth.resolvedSpaceId = targetSpace;
+      const required = requiredRoleForRequest(method, reqPath);
+      if (!hasSpaceRole(auth, targetSpace, required)) {
+        return c.json({ error: "forbidden: insufficient space permission" }, 403);
+      }
+    }
+
+    await next();
   };
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  if (left.length !== right.length) return false;
-  let diff = 0;
-  for (let i = 0; i < left.length; i += 1) {
-    diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
-  }
-  return diff === 0;
 }

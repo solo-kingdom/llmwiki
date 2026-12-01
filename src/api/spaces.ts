@@ -1,0 +1,371 @@
+import type { Context } from "hono";
+import { record } from "../activity/index.js";
+import { getAuthContext, getEffectiveSpaceRole, hasSpaceRole } from "../server/auth.js";
+import type { SpaceUpdatePatch } from "../store/interfaces.js";
+import {
+  SpaceConflictError,
+  SpaceNotFoundError,
+  SpaceValidationError,
+} from "../store/postgres/spaces.js";
+import type {
+  SpaceKind,
+  SpaceNotifyPolicy,
+  SpaceStorageConfig,
+  SpaceVisibility,
+} from "../store/types.js";
+import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
+
+const VALID_KINDS = new Set<SpaceKind>(["private", "shared"]);
+const VALID_VISIBILITIES = new Set<SpaceVisibility>(["private", "public_readonly"]);
+const VALID_NOTIFY_POLICIES = new Set<SpaceNotifyPolicy>(["full", "redacted", "mute"]);
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val && typeof val === "object" && !Array.isArray(val));
+}
+
+export function spacesApi(ctx: ApiContext) {
+  return {
+    async listSpaces(c: Context): Promise<Response> {
+      if (typeof ctx.db.listSpaces !== "function") {
+        return writeError(c, 501, "spaces management is not supported by this store");
+      }
+      const auth = getAuthContext(c);
+      const includeArchived =
+        (c.req.query("include_archived") === "true" || c.req.query("include_archived") === "1") &&
+        auth.isGlobalAdmin;
+      try {
+        const all = await ctx.db.listSpaces(includeArchived);
+        const spaces = [];
+        for (const s of all) {
+          if (!hasSpaceRole(auth, s.id, "r")) continue;
+          const role = getEffectiveSpaceRole(auth, s.id);
+          let mountedSpaceIds: string[] = [];
+          if (typeof ctx.db.listSpaceMounts === "function") {
+            const mounts = await ctx.db.listSpaceMounts(s.id);
+            mountedSpaceIds = mounts
+              .map((m) => m.target_space_id)
+              .filter((targetId) => hasSpaceRole(auth, targetId, "r"));
+          }
+          spaces.push({
+            ...s,
+            role,
+            mounted_space_ids: mountedSpaceIds,
+          });
+        }
+        return writeJson(c, 200, { spaces });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async getSpace(c: Context): Promise<Response> {
+      if (typeof ctx.db.getSpace !== "function") {
+        return writeError(c, 501, "spaces management is not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const auth = getAuthContext(c);
+      if (!hasSpaceRole(auth, id, "r")) {
+        return writeError(c, 403, "forbidden: insufficient space permission");
+      }
+      try {
+        const space = await ctx.db.getSpace(id);
+        if (!space) return writeError(c, 404, "space not found");
+        const role = getEffectiveSpaceRole(auth, id);
+        let mountedSpaceIds: string[] = [];
+        if (typeof ctx.db.listSpaceMounts === "function") {
+          const mounts = await ctx.db.listSpaceMounts(id);
+          mountedSpaceIds = mounts
+            .map((m) => m.target_space_id)
+            .filter((targetId) => hasSpaceRole(auth, targetId, "r"));
+        }
+        return writeJson(c, 200, {
+          ...space,
+          role,
+          mounted_space_ids: mountedSpaceIds,
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async createSpace(c: Context): Promise<Response> {
+      if (typeof ctx.db.createSpace !== "function") {
+        return writeError(c, 501, "spaces management is not supported by this store");
+      }
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin) {
+        return writeError(c, 403, "forbidden: global admin required");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+
+      const id = typeof body.id === "string" ? body.id.trim().toLowerCase() : "";
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (!id) return writeError(c, 400, "id is required");
+      if (!name) return writeError(c, 400, "name is required");
+
+      let kind: SpaceKind = "private";
+      if (body.kind !== undefined) {
+        if (typeof body.kind !== "string" || !VALID_KINDS.has(body.kind as SpaceKind)) {
+          return writeError(c, 400, "invalid kind: must be private or shared");
+        }
+        kind = body.kind as SpaceKind;
+      }
+
+      let visibility: SpaceVisibility = "private";
+      if (body.visibility !== undefined) {
+        if (
+          typeof body.visibility !== "string" ||
+          !VALID_VISIBILITIES.has(body.visibility as SpaceVisibility)
+        ) {
+          return writeError(c, 400, "invalid visibility: must be private or public_readonly");
+        }
+        visibility = body.visibility as SpaceVisibility;
+      }
+
+      let notifyPolicy: SpaceNotifyPolicy = "full";
+      if (body.notify_policy !== undefined) {
+        if (
+          typeof body.notify_policy !== "string" ||
+          !VALID_NOTIFY_POLICIES.has(body.notify_policy as SpaceNotifyPolicy)
+        ) {
+          return writeError(c, 400, "invalid notify_policy: must be full, redacted, or mute");
+        }
+        notifyPolicy = body.notify_policy as SpaceNotifyPolicy;
+      }
+
+      if (id === "work" && body.allow_public === true) {
+        return writeError(c, 400, "work space cannot enable allow_public");
+      }
+      if (body.storage_config !== undefined && !isPlainObject(body.storage_config)) {
+        return writeError(c, 400, "storage_config must be an object");
+      }
+      if (
+        body.redaction_terms !== undefined &&
+        (!Array.isArray(body.redaction_terms) ||
+          body.redaction_terms.some((item) => typeof item !== "string"))
+      ) {
+        return writeError(c, 400, "redaction_terms must be a string array");
+      }
+
+      try {
+        const created = await ctx.db.createSpace({
+          id,
+          name,
+          description: typeof body.description === "string" ? body.description : "",
+          kind,
+          visibility,
+          allow_public: id === "work" ? false : Boolean(body.allow_public),
+          purpose: typeof body.purpose === "string" ? body.purpose : "",
+          rules: typeof body.rules === "string" ? body.rules : "",
+          prompts_step_appends:
+            typeof body.prompts_step_appends === "string" ? body.prompts_step_appends : "",
+          rules_supplement: typeof body.rules_supplement === "string" ? body.rules_supplement : "",
+          structure_policy_mode:
+            typeof body.structure_policy_mode === "string" ? body.structure_policy_mode : "",
+          storage_config: (body.storage_config as SpaceStorageConfig | undefined) ?? {},
+          redaction_terms: (body.redaction_terms as string[] | undefined) ?? [],
+          notify_policy: notifyPolicy,
+          sort_order: typeof body.sort_order === "number" ? body.sort_order : 0,
+        });
+        record(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "space_created",
+          message: `已创建空间「${created.name}」（${created.id}）`,
+          resourceType: "space",
+          resourceId: created.id,
+          source: "api",
+        });
+        return writeJson(c, 201, created);
+      } catch (error) {
+        if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
+        if (error instanceof SpaceConflictError) return writeError(c, 409, error.message);
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async updateSpace(c: Context): Promise<Response> {
+      if (typeof ctx.db.updateSpace !== "function") {
+        return writeError(c, 501, "spaces management is not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !hasSpaceRole(auth, id, "admin")) {
+        return writeError(c, 403, "forbidden: space admin required");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+
+      if (
+        !auth.isGlobalAdmin &&
+        ("allow_public" in body || "storage_config" in body || "archived_at" in body)
+      ) {
+        return writeError(c, 403, "forbidden: global admin required for protected space fields");
+      }
+      if (id === "work" && body.allow_public === true) {
+        return writeError(c, 400, "work space cannot enable allow_public");
+      }
+
+      const patch: SpaceUpdatePatch = {};
+      if (body.name !== undefined) {
+        if (typeof body.name !== "string") return writeError(c, 400, "name must be a string");
+        patch.name = body.name;
+      }
+      if (body.description !== undefined) {
+        if (typeof body.description !== "string") {
+          return writeError(c, 400, "description must be a string");
+        }
+        patch.description = body.description;
+      }
+      if (body.visibility !== undefined) {
+        if (
+          typeof body.visibility !== "string" ||
+          !VALID_VISIBILITIES.has(body.visibility as SpaceVisibility)
+        ) {
+          return writeError(c, 400, "invalid visibility: must be private or public_readonly");
+        }
+        patch.visibility = body.visibility as SpaceVisibility;
+      }
+      if (body.allow_public !== undefined) {
+        patch.allow_public = Boolean(body.allow_public);
+      }
+      if (body.purpose !== undefined) patch.purpose = String(body.purpose);
+      if (body.rules !== undefined) patch.rules = String(body.rules);
+      if (body.prompts_step_appends !== undefined) {
+        patch.prompts_step_appends = String(body.prompts_step_appends);
+      }
+      if (body.rules_supplement !== undefined) {
+        patch.rules_supplement = String(body.rules_supplement);
+      }
+      if (body.structure_policy_mode !== undefined) {
+        patch.structure_policy_mode = String(body.structure_policy_mode);
+      }
+      if (body.storage_config !== undefined) {
+        if (!isPlainObject(body.storage_config)) {
+          return writeError(c, 400, "storage_config must be an object");
+        }
+        patch.storage_config = body.storage_config as SpaceStorageConfig;
+      }
+      if (body.redaction_terms !== undefined) {
+        if (
+          !Array.isArray(body.redaction_terms) ||
+          body.redaction_terms.some((item) => typeof item !== "string")
+        ) {
+          return writeError(c, 400, "redaction_terms must be a string array");
+        }
+        patch.redaction_terms = body.redaction_terms;
+      }
+      if (body.notify_policy !== undefined) {
+        if (
+          typeof body.notify_policy !== "string" ||
+          !VALID_NOTIFY_POLICIES.has(body.notify_policy as SpaceNotifyPolicy)
+        ) {
+          return writeError(c, 400, "invalid notify_policy: must be full, redacted, or mute");
+        }
+        patch.notify_policy = body.notify_policy as SpaceNotifyPolicy;
+      }
+      if (body.sort_order !== undefined) {
+        if (typeof body.sort_order !== "number" || !Number.isFinite(body.sort_order)) {
+          return writeError(c, 400, "sort_order must be a number");
+        }
+        patch.sort_order = body.sort_order;
+      }
+      if (body.archived_at !== undefined) {
+        patch.archived_at = String(body.archived_at);
+      }
+
+      try {
+        const updated = await ctx.db.updateSpace(id, patch);
+        if (!updated) return writeError(c, 404, "space not found");
+        return writeJson(c, 200, updated);
+      } catch (error) {
+        if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async deleteSpace(c: Context): Promise<Response> {
+      if (typeof ctx.db.deleteSpace !== "function") {
+        return writeError(c, 501, "spaces management is not supported by this store");
+      }
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin) {
+        return writeError(c, 403, "forbidden: global admin required");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      try {
+        const deleted = await ctx.db.deleteSpace(id);
+        if (!deleted) return writeError(c, 404, "space not found");
+        return writeJson(c, 200, { deleted: true });
+      } catch (error) {
+        if (error instanceof SpaceConflictError) return writeError(c, 409, error.message);
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async listSpaceMounts(c: Context): Promise<Response> {
+      if (typeof ctx.db.listSpaceMounts !== "function" || typeof ctx.db.getSpace !== "function") {
+        return writeError(c, 501, "space mounts are not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const auth = getAuthContext(c);
+      if (!hasSpaceRole(auth, id, "r")) {
+        return writeError(c, 403, "forbidden: insufficient space permission");
+      }
+      try {
+        const space = await ctx.db.getSpace(id);
+        if (!space) return writeError(c, 404, "space not found");
+        const mounts = await ctx.db.listSpaceMounts(id);
+        const visibleMounts = mounts.filter((m) => hasSpaceRole(auth, m.target_space_id, "r"));
+        return writeJson(c, 200, { space_id: id, mounts: visibleMounts });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async setSpaceMounts(c: Context): Promise<Response> {
+      if (typeof ctx.db.setSpaceMounts !== "function") {
+        return writeError(c, 501, "space mounts are not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !hasSpaceRole(auth, id, "admin")) {
+        return writeError(c, 403, "forbidden: space admin required");
+      }
+      const body = await readJsonBody<{ target_space_ids?: unknown }>(c);
+      if (!body || !Array.isArray(body.target_space_ids)) {
+        return writeError(c, 400, "target_space_ids must be an array");
+      }
+      if (body.target_space_ids.some((item) => typeof item !== "string")) {
+        return writeError(c, 400, "target_space_ids must be a string array");
+      }
+      const targetIds = body.target_space_ids as string[];
+      if (!auth.isGlobalAdmin) {
+        for (const target of targetIds) {
+          const clean = target.trim();
+          if (clean && !hasSpaceRole(auth, clean, "r")) {
+            return writeError(c, 403, "forbidden: insufficient permission for target space");
+          }
+        }
+      }
+      try {
+        const mounts = await ctx.db.setSpaceMounts(id, targetIds);
+        return writeJson(c, 200, { space_id: id, mounts });
+      } catch (error) {
+        if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
+        if (error instanceof SpaceNotFoundError) return writeError(c, 404, error.message);
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

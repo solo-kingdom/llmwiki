@@ -9,7 +9,7 @@ import {
   type HarnessKind,
 } from "harnix";
 import { recordSync } from "../activity/index.js";
-import { isApiKeyRequest } from "../server/auth.js";
+import { getAuthContext, isApiKeyRequest } from "../server/auth.js";
 import {
   acpSettingsToLegacyAcpJson,
   CONFIG_HARNIX_SETTINGS,
@@ -332,6 +332,37 @@ export function settingsApi(ctx: ApiContext) {
           CONFIG_HELA_NOTIFY_API_KEY in req)
       ) {
         return writeError(c, 403, "api key cannot manage credentials");
+      }
+
+      if (!getAuthContext(c).canAccessGlobalSettings) {
+        const globalInfraKeys = [
+          CONFIG_ARCHIVE_STORAGE_BACKEND,
+          CONFIG_ARCHIVE_LOCAL_DIR,
+          CONFIG_ARCHIVE_S3_ENDPOINT,
+          CONFIG_ARCHIVE_S3_REGION,
+          CONFIG_ARCHIVE_S3_BUCKET,
+          CONFIG_ARCHIVE_S3_PREFIX,
+          CONFIG_ARCHIVE_INLINE_MAX_BYTES,
+          CONFIG_HELA_NOTIFY_ENABLED,
+          CONFIG_HELA_NOTIFY_BASE_URL,
+          CONFIG_HELA_NOTIFY_EVENTS,
+          CONFIG_HARNIX_SETTINGS,
+          "harnix_settings",
+          "acp_agents_json",
+          "default_agent_kind",
+          "default_acp_agent_id",
+          "acp_max_concurrent_agents",
+          "max_concurrent_jobs",
+          "mcp_servers_json",
+          CONFIG_EMBEDDING_INSTANCE_ID,
+          CONFIG_EMBEDDING_MODEL,
+          CONFIG_EMBEDDING_DIM,
+          "job_events_max_count",
+          "session_msg_events_max_count",
+        ];
+        if (globalInfraKeys.some((key) => key in req)) {
+          return writeError(c, 403, "forbidden: global admin required to modify global settings");
+        }
       }
 
       const hasHarnessUpdates =

@@ -16,6 +16,7 @@ import { providersApi } from "./providers.js";
 import { publicWikiApi } from "./public_wiki.js";
 import { searchApi } from "./search.js";
 import { settingsApi } from "./settings.js";
+import { spacesApi } from "./spaces.js";
 import { workspaceApi } from "./workspace.js";
 
 export type Api = ReturnType<typeof createApi>;
@@ -41,8 +42,11 @@ export function createApi(ctx: ApiContext) {
     ...apiStatsApi(ctx),
     ...archivesApi(ctx),
     ...organizeApi(ctx),
+    ...spacesApi(ctx),
   };
 }
+
+export { authApi, type AuthApiDeps } from "./auth.js";
 
 export type { ApiContext } from "./context.js";
 export { createApiContext } from "./context.js";

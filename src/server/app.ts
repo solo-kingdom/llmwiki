@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { Hono, type Context } from "hono";
@@ -5,7 +6,7 @@ import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { HarnessManager, hasEnabledAcpAgent, loadHarnixSettings } from "../harness/index.js";
 import { record } from "../activity/index.js";
-import { createApi, createApiContext } from "../api/index.js";
+import { authApi, createApi, createApiContext } from "../api/index.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
 import { writeError } from "../api/context.js";
 import { rebuildDerived } from "../ingest/rebuild.js";
@@ -35,16 +36,16 @@ export interface AppDeps {
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono({ strict: false });
   const harnessMgr = deps.harnessManager === undefined ? new HarnessManager() : deps.harnessManager;
-  const api = createApi(
-    createApiContext({
-      db: deps.db,
-      workspace: deps.workspace,
-      lockMgr: deps.lockMgr ?? null,
-      publicWikiEnabled: deps.publicWiki,
-      harnessMgr,
-      flagToken: deps.token,
-    }),
-  );
+  const apiCtx = createApiContext({
+    db: deps.db,
+    workspace: deps.workspace,
+    lockMgr: deps.lockMgr ?? null,
+    publicWikiEnabled: deps.publicWiki,
+    harnessMgr,
+    flagToken: deps.token,
+  });
+  const api = createApi(apiCtx);
+  const cookieSecretFallback = randomBytes(32).toString("hex");
 
   async function effectiveToken(): Promise<string> {
     if (deps.token) return deps.token;
@@ -54,6 +55,11 @@ export function createApp(deps: AppDeps): Hono {
       return "";
     }
   }
+
+  const authRoutes = authApi(apiCtx, {
+    resolveToken: effectiveToken,
+    cookieSecretFallback,
+  });
 
   async function acpEnabled(): Promise<boolean> {
     try {
@@ -68,7 +74,7 @@ export function createApp(deps: AppDeps): Hono {
     cors({
       origin: "*",
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowHeaders: ["Accept", "Authorization", "Content-Type", "Range"],
+      allowHeaders: ["Accept", "Authorization", "Content-Type", "Range", "X-LLMWiki-Space"],
       exposeHeaders: ["Link", "Content-Range", "Accept-Ranges", "Content-Disposition"],
       credentials: true,
       maxAge: 300,
@@ -85,7 +91,9 @@ export function createApp(deps: AppDeps): Hono {
     bearerAuth(effectiveToken, {
       publicWiki: deps.publicWiki,
       findApiKeyByHash: (keyHash) => deps.db.findApiKeyByHash(keyHash),
+      getApiKeyById: deps.db.getApiKeyById ? (id) => deps.db.getApiKeyById!(id) : undefined,
       touchApiKey: (id) => deps.db.touchApiKey(id),
+      cookieSecretFallback,
     }),
   );
 
@@ -123,6 +131,20 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/public/wiki/documents", api.listPublicWikiDocuments);
   app.get("/api/public/wiki/documents/:id", api.getPublicWikiDocument);
   app.get("/api/public/wiki/search", api.searchPublicWiki);
+
+  // Auth session
+  app.get("/api/v1/auth/me", authRoutes.authMe);
+  app.post("/api/v1/auth/login", authRoutes.authLogin);
+  app.post("/api/v1/auth/logout", authRoutes.authLogout);
+
+  // Spaces & mounts
+  app.get("/api/v1/spaces", api.listSpaces);
+  app.post("/api/v1/spaces", api.createSpace);
+  app.get("/api/v1/spaces/:id", api.getSpace);
+  app.patch("/api/v1/spaces/:id", api.updateSpace);
+  app.delete("/api/v1/spaces/:id", api.deleteSpace);
+  app.get("/api/v1/spaces/:id/mounts", api.listSpaceMounts);
+  app.put("/api/v1/spaces/:id/mounts", api.setSpaceMounts);
 
   // Workspace and system
   app.get("/api/v1/workspace", api.getWorkspace);

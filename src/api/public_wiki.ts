@@ -1,14 +1,59 @@
 import type { Context } from "hono";
-import type { Document, SearchChunk } from "../store/types.js";
+import { scopedStore, type Store } from "../store/interfaces.js";
+import { DEFAULT_SPACE_ID, type Document, type SearchChunk, type Space } from "../store/types.js";
 import {
   buildReferencesPayload,
   getID,
   parseQueryInt,
-  requirePublicWiki,
   writeError,
   writeJson,
   type ApiContext,
 } from "./context.js";
+
+function isSpacePublic(space: Space | null | undefined): space is Space {
+  return Boolean(
+    space &&
+      !space.archived_at &&
+      space.visibility === "public_readonly" &&
+      space.allow_public === true,
+  );
+}
+
+async function resolvePublicSpace(
+  ctx: ApiContext,
+  c: Context,
+): Promise<{ denied: Response; space?: never; db?: never } | { denied: null; space: Space | null; db: Store }> {
+  if (!ctx.publicWikiEnabled) {
+    return { denied: writeError(c, 403, "public wiki access is disabled") };
+  }
+  if (typeof ctx.db.getSpace !== "function") {
+    // Backward-compatibility fallback for legacy unit test mocks without space management.
+    return { denied: null, space: null, db: ctx.db };
+  }
+
+  const requestedSpace = c.req.query("space")?.trim() || "";
+  let space: Space | null = null;
+  if (requestedSpace) {
+    const candidate = await ctx.db.getSpace(requestedSpace);
+    if (!isSpacePublic(candidate)) {
+      return { denied: writeError(c, 403, "public wiki access is disabled for this space") };
+    }
+    space = candidate;
+  } else {
+    const defaultSpace = await ctx.db.getSpace(DEFAULT_SPACE_ID);
+    if (isSpacePublic(defaultSpace)) {
+      space = defaultSpace;
+    } else if (typeof ctx.db.listSpaces === "function") {
+      const all = await ctx.db.listSpaces(false);
+      space = all.find((s) => isSpacePublic(s)) ?? null;
+    }
+    if (!space) {
+      return { denied: writeError(c, 403, "public wiki access is disabled for this space") };
+    }
+  }
+
+  return { denied: null, space, db: scopedStore(ctx.db, space.id) };
+}
 
 function toPublicListItem(doc: Document) {
   return {
@@ -60,14 +105,36 @@ function toPublicSearchResult(chunk: SearchChunk) {
 export function publicWikiApi(ctx: ApiContext) {
   return {
     async publicWikiStatus(c: Context): Promise<Response> {
-      return writeJson(c, 200, { enabled: ctx.publicWikiEnabled });
+      if (!ctx.publicWikiEnabled) {
+        return writeJson(c, 200, { enabled: false, spaces: [] });
+      }
+      if (typeof ctx.db.listSpaces !== "function") {
+        return writeJson(c, 200, { enabled: true });
+      }
+      try {
+        const publicSpaces = (await ctx.db.listSpaces(false)).filter(isSpacePublic);
+        const requestedSpace = c.req.query("space")?.trim() || "";
+        const enabled = requestedSpace
+          ? publicSpaces.some((s) => s.id === requestedSpace)
+          : publicSpaces.length > 0;
+        return writeJson(c, 200, {
+          enabled,
+          spaces: publicSpaces.map((s) => ({
+            id: s.id,
+            name: s.name,
+            description: s.description,
+          })),
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
     },
 
     async listPublicWikiDocuments(c: Context): Promise<Response> {
-      const denied = requirePublicWiki(ctx, c);
-      if (denied) return denied;
+      const resolved = await resolvePublicSpace(ctx, c);
+      if (resolved.denied) return resolved.denied;
       try {
-        const docs = await ctx.db.listDocumentsFiltered({
+        const docs = await resolved.db.listDocumentsFiltered({
           source_kind: "wiki",
           exclude_hidden: true,
         });
@@ -78,12 +145,12 @@ export function publicWikiApi(ctx: ApiContext) {
     },
 
     async getPublicWikiTree(c: Context): Promise<Response> {
-      const denied = requirePublicWiki(ctx, c);
-      if (denied) return denied;
+      const resolved = await resolvePublicSpace(ctx, c);
+      if (resolved.denied) return resolved.denied;
       try {
         const [folders, docs] = await Promise.all([
-          ctx.db.listFolders(true),
-          ctx.db.listDocumentsFiltered({
+          resolved.db.listFolders(true),
+          resolved.db.listDocumentsFiltered({
             source_kind: "wiki",
             exclude_hidden: true,
           }),
@@ -95,14 +162,16 @@ export function publicWikiApi(ctx: ApiContext) {
     },
 
     async getPublicWikiDocument(c: Context): Promise<Response> {
-      const denied = requirePublicWiki(ctx, c);
-      if (denied) return denied;
+      const resolved = await resolvePublicSpace(ctx, c);
+      if (resolved.denied) return resolved.denied;
       const id = getID(c);
       if (!id) return writeError(c, 400, "missing document id");
       try {
-        const doc = await ctx.db.getDocument(id);
-        if (!doc) return writeError(c, 404, "document not found");
-        const refs = await buildReferencesPayload(ctx.db, doc);
+        const doc = await resolved.db.getDocument(id);
+        if (!doc || doc.deleted_at || (doc.source_kind && doc.source_kind !== "wiki")) {
+          return writeError(c, 404, "document not found");
+        }
+        const refs = await buildReferencesPayload(resolved.db, doc);
         return writeJson(c, 200, { ...toPublicDocument(doc), ...refs });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
@@ -110,15 +179,15 @@ export function publicWikiApi(ctx: ApiContext) {
     },
 
     async searchPublicWiki(c: Context): Promise<Response> {
-      const denied = requirePublicWiki(ctx, c);
-      if (denied) return denied;
+      const resolved = await resolvePublicSpace(ctx, c);
+      if (resolved.denied) return resolved.denied;
       const query = c.req.query("q") ?? "";
       if (!query) return writeError(c, 400, "query parameter 'q' is required");
       const limit = parseQueryInt(c, "limit", 10);
       const filter = c.req.query("filter") || "wiki";
       const pageTypes = c.req.queries("types") ?? [];
       try {
-        const results = await ctx.db.searchChunks(query, limit, filter, pageTypes);
+        const results = await resolved.db.searchChunks(query, limit, filter, pageTypes);
         return writeJson(c, 200, { query, results: results.map(toPublicSearchResult) });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));

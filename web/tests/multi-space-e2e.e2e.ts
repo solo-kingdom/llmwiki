@@ -40,8 +40,34 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     await page.goto("/settings/spaces")
     await expect(page.getByRole("heading", { name: /空间管理|Spaces/i }).first()).toBeVisible()
 
+    // Verify "创建空间" dialog has visible field labels & descriptions
+    await page.getByRole("button", { name: "创建空间" }).click()
+    const createSpaceDialog = page.getByRole("dialog")
+    await expect(createSpaceDialog.getByText("空间 ID（必填）")).toBeVisible()
+    await expect(createSpaceDialog.getByText("空间名称（必填）")).toBeVisible()
+    await expect(createSpaceDialog.getByText("空间类型")).toBeVisible()
+    await expect(createSpaceDialog.getByText("通知策略")).toBeVisible()
+    await expect(createSpaceDialog.getByText("空间说明（可选）")).toBeVisible()
+    await createSpaceDialog.getByRole("button", { name: "取消" }).click()
+
+    // Verify "编辑空间" dialog has visible field labels
+    await page.locator('button[aria-label^="编辑空间 "]').first().click()
+    const editSpaceDialog = page.getByRole("dialog")
+    await expect(editSpaceDialog.getByText("空间名称（必填）")).toBeVisible()
+    await expect(editSpaceDialog.getByText("可见性")).toBeVisible()
+    await expect(editSpaceDialog.getByText("独立本地存储目录（可选）")).toBeVisible()
+    await editSpaceDialog.getByRole("button", { name: "取消" }).click()
+
     await page.goto("/settings/access")
     await expect(page.getByText("Work Agent Key")).toBeVisible()
+
+    // Verify "创建 API Key" dialog has visible field labels
+    await page.getByRole("button", { name: "创建 API Key" }).click()
+    const createKeyDialog = page.getByRole("dialog")
+    await expect(createKeyDialog.getByText("名称（必填）")).toBeVisible()
+    await expect(createKeyDialog.getByText("默认空间")).toBeVisible()
+    await expect(createKeyDialog.getByText("各空间读写权限")).toBeVisible()
+    await createKeyDialog.getByRole("button", { name: "取消" }).click()
 
     // Logout returns to AuthGate
     await page.getByLabel("退出登录").click()

@@ -28,6 +28,7 @@ import { Inline, Page, Panel, Properties, Row, Rows, ScrollRegion, Section, Stac
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
+import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
@@ -327,12 +328,16 @@ function ReviewsSection() {
               {plans.isLoading ? <RowsSkeleton rows={4} /> : null}
               {latestPlan?.plan_markdown ? <Markdown>{latestPlan.plan_markdown}</Markdown> : <EmptyState title="暂无计划" />}
             </Section>
-            <Textarea
-              aria-label="评审反馈"
-              placeholder="写下修改意见，例如：把行动项拆到独立的 query 页"
-              value={feedback}
-              onChange={(event) => setFeedback(event.target.value)}
-            />
+            <Stack gap="xs">
+              <Label htmlFor="review-feedback-input">评审反馈</Label>
+              <Textarea
+                id="review-feedback-input"
+                aria-label="评审反馈"
+                placeholder="写下修改意见，例如：把行动项拆到独立的 query 页"
+                value={feedback}
+                onChange={(event) => setFeedback(event.target.value)}
+              />
+            </Stack>
             <Inline>
               <Button size="sm" onClick={() => sendFeedback.mutate()} disabled={feedback.trim() === "" || sendFeedback.isPending}>
                 <SendIcon />提交反馈

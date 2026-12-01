@@ -4,6 +4,7 @@ import { Actions, Inline, Panel, Stack } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { useAuth } from "@/context/auth-context"
 
 export function AuthGate() {
@@ -50,14 +51,18 @@ export function AuthGate() {
               </Stack>
 
               <Stack gap="sm">
-                <Input
-                  type="password"
-                  autoFocus
-                  aria-label="管理员令牌或 API Key"
-                  placeholder="管理员令牌 或 llmwiki_sk_…"
-                  value={credential}
-                  onChange={(e) => setCredential(e.target.value)}
-                />
+                <Stack gap="xs">
+                  <Label htmlFor="auth-gate-credential">管理员令牌或 API Key</Label>
+                  <Input
+                    id="auth-gate-credential"
+                    type="password"
+                    autoFocus
+                    aria-label="管理员令牌或 API Key"
+                    placeholder="管理员令牌 或 llmwiki_sk_…"
+                    value={credential}
+                    onChange={(e) => setCredential(e.target.value)}
+                  />
+                </Stack>
                 {error ? (
                   <p role="alert" className="text-xs text-destructive">
                     {error}

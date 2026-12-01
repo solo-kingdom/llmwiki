@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -123,7 +124,7 @@ function PromoteDialogBody({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>提炼到共享空间</DialogTitle>
           <DialogDescription>
@@ -132,10 +133,10 @@ function PromoteDialogBody({
         </DialogHeader>
 
         <Stack gap="md">
-          <Inline gap="sm">
-            <span className="text-sm font-medium">目标空间</span>
+          <Stack gap="xs">
+            <Label htmlFor="promote-target-space">目标空间</Label>
             <Select value={targetSpaceId} onValueChange={setTargetSpaceId}>
-              <SelectTrigger aria-label="提炼目标空间">
+              <SelectTrigger id="promote-target-space" aria-label="提炼目标空间" className="w-full">
                 <SelectValue placeholder="选择可写目标空间" />
               </SelectTrigger>
               <SelectContent>
@@ -146,18 +147,33 @@ function PromoteDialogBody({
                 ))}
               </SelectContent>
             </Select>
-          </Inline>
+            <p className="text-xs text-muted-foreground">
+              仅列出当前账号拥有读写权限的其他空间。
+            </p>
+          </Stack>
 
-          <Input
-            aria-label="目标路径"
-            placeholder="wiki/topic/page.md"
-            value={targetPath}
-            onChange={(e) => setTargetPath(e.target.value)}
-          />
+          <Stack gap="xs">
+            <Label htmlFor="promote-target-path">目标路径（可选）</Label>
+            <Input
+              id="promote-target-path"
+              aria-label="目标路径"
+              placeholder="wiki/topic/page.md"
+              value={targetPath}
+              onChange={(e) => setTargetPath(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              写入目标空间后的相对路径，默认沿用原路径。
+            </p>
+          </Stack>
 
           <Actions align="between">
-            <span className="text-sm">使用默认模型做二次泛化清洗</span>
-            <Switch checked={useLlm} onCheckedChange={setUseLlm} aria-label="启用模型泛化" />
+            <Stack gap="xs">
+              <Label htmlFor="promote-use-llm">使用默认模型做二次泛化清洗</Label>
+              <p className="text-xs text-muted-foreground">
+                在规则脱敏基础上调用默认 LLM 去除业务细节与私有上下文。
+              </p>
+            </Stack>
+            <Switch id="promote-use-llm" checked={useLlm} onCheckedChange={setUseLlm} aria-label="启用模型泛化" />
           </Actions>
 
           <Inline>
@@ -193,17 +209,25 @@ function PromoteDialogBody({
                   </span>
                 </Inline>
               ) : null}
-              <Input
-                aria-label="脱敏后标题"
-                value={sanitizedTitle}
-                onChange={(e) => setSanitizedTitle(e.target.value)}
-              />
-              <Textarea
-                aria-label="脱敏后正文"
-                className="llmwiki-promote-textarea"
-                value={sanitizedContent}
-                onChange={(e) => setSanitizedContent(e.target.value)}
-              />
+              <Stack gap="xs">
+                <Label htmlFor="promote-sanitized-title">脱敏后标题</Label>
+                <Input
+                  id="promote-sanitized-title"
+                  aria-label="脱敏后标题"
+                  value={sanitizedTitle}
+                  onChange={(e) => setSanitizedTitle(e.target.value)}
+                />
+              </Stack>
+              <Stack gap="xs">
+                <Label htmlFor="promote-sanitized-content">脱敏后正文</Label>
+                <Textarea
+                  id="promote-sanitized-content"
+                  aria-label="脱敏后正文"
+                  className="llmwiki-promote-textarea"
+                  value={sanitizedContent}
+                  onChange={(e) => setSanitizedContent(e.target.value)}
+                />
+              </Stack>
             </Stack>
           ) : null}
 

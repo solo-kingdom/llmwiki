@@ -50,6 +50,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupTextarea } from "@/components/ui/input-group"
+import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useApp } from "@/context/app-context"
@@ -755,11 +756,16 @@ function Conversation({ session }: { session: IngestSession }) {
             <DialogTitle>重命名会话</DialogTitle>
             <DialogDescription>标题只影响列表展示。</DialogDescription>
           </DialogHeader>
-          <Input
-            aria-label="会话标题"
-            value={renaming?.title ?? ""}
-            onChange={(event) => setRenaming((current) => current === null ? current : { ...current, title: event.target.value })}
-          />
+          <Stack gap="xs">
+            <Label htmlFor="rename-session-title">会话标题</Label>
+            <Input
+              id="rename-session-title"
+              aria-label="会话标题"
+              placeholder="输入新的会话标题"
+              value={renaming?.title ?? ""}
+              onChange={(event) => setRenaming((current) => current === null ? current : { ...current, title: event.target.value })}
+            />
+          </Stack>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRenaming(null)}>取消</Button>
             <Button

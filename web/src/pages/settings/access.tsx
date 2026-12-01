@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -187,7 +188,7 @@ function AgentApiKeysSection() {
       </Stack>
 
       <Dialog open={createOpen} onOpenChange={handleDialogChange}>
-        <DialogContent className={created === null ? undefined : "sm:max-w-2xl"}>
+        <DialogContent className={created === null ? "sm:max-w-lg max-h-[90vh] overflow-y-auto" : "sm:max-w-2xl max-h-[90vh] overflow-y-auto"}>
           {created === null ? (
             <>
               <DialogHeader>
@@ -195,24 +196,31 @@ function AgentApiKeysSection() {
                 <DialogDescription>为外部 Agent 或自动化脚本分配独立凭证（最多 20 个）。</DialogDescription>
               </DialogHeader>
               <Stack gap="md">
-                <Input
-                  aria-label="API Key 名称"
-                  placeholder="例如：工作助手 / 个人助手"
-                  maxLength={64}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && name.trim() && !create.isPending) {
-                      create.mutate()
-                    }
-                  }}
-                />
+                <Stack gap="xs">
+                  <Label htmlFor="create-apikey-name">名称（必填）</Label>
+                  <Input
+                    id="create-apikey-name"
+                    aria-label="API Key 名称"
+                    placeholder="例如：工作助手 / 个人助手"
+                    maxLength={64}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && name.trim() && !create.isPending) {
+                        create.mutate()
+                      }
+                    }}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    用于标识该凭证的用途或所属 Agent，最多 64 字符。
+                  </p>
+                </Stack>
                 {spaces.length > 0 ? (
                   <>
                     <Stack gap="xs">
-                      <span className="text-xs font-medium text-muted-foreground">默认空间</span>
+                      <Label htmlFor="create-apikey-default-space">默认空间</Label>
                       <Select value={defaultSpaceId} onValueChange={setDefaultSpaceId}>
-                        <SelectTrigger aria-label="默认空间">
+                        <SelectTrigger id="create-apikey-default-space" aria-label="默认空间" className="w-full">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -223,9 +231,15 @@ function AgentApiKeysSection() {
                           ))}
                         </SelectContent>
                       </Select>
+                      <p className="text-xs text-muted-foreground">
+                        请求未显式指定空间时默认落入的知识空间。
+                      </p>
                     </Stack>
                     <Stack gap="xs">
-                      <span className="text-xs font-medium text-muted-foreground">各空间读写权限矩阵</span>
+                      <Label>各空间读写权限</Label>
+                      <p className="text-xs text-muted-foreground">
+                        按空间控制访问级别；未授权空间对调用方完全不可见。
+                      </p>
                       {spaces.map((s) => (
                         <Actions key={s.id} align="between">
                           <span className="text-sm">{s.name} ({s.id})</span>
@@ -249,8 +263,14 @@ function AgentApiKeysSection() {
                       ))}
                     </Stack>
                     <Actions align="between">
-                      <span className="text-sm">允许跨空间脱敏提炼（promote）</span>
+                      <Stack gap="xs">
+                        <Label htmlFor="create-apikey-promote">允许跨空间脱敏提炼（promote）</Label>
+                        <p className="text-xs text-muted-foreground">
+                          开启后该 Key 可将文档脱敏后单向写入其他有写权限的空间。
+                        </p>
+                      </Stack>
                       <Switch
+                        id="create-apikey-promote"
                         checked={allowPromote}
                         onCheckedChange={setAllowPromote}
                         aria-label="允许跨空间脱敏提炼"
@@ -279,9 +299,9 @@ function AgentApiKeysSection() {
               </DialogHeader>
               <Stack gap="md">
                 <Stack gap="xs">
-                  <div className="text-xs font-medium text-muted-foreground">API Key 明文</div>
+                  <Label htmlFor="created-apikey-plain">API Key 明文</Label>
                   <Stack direction="row" gap="sm" align="center">
-                    <Input readOnly className="min-w-0 flex-1 font-mono text-xs" value={created.key} />
+                    <Input id="created-apikey-plain" readOnly className="min-w-0 flex-1 font-mono text-xs" value={created.key} />
                     <Button size="sm" variant="outline" className="shrink-0" onClick={() => void copyText(created.key, " API Key")}>
                       <CopyIcon />复制
                     </Button>
@@ -289,8 +309,9 @@ function AgentApiKeysSection() {
                 </Stack>
 
                 <Stack gap="xs">
-                  <div className="text-xs font-medium text-muted-foreground">Agent 接入话术（含完整密钥，请妥善保管）</div>
+                  <Label htmlFor="created-apikey-handoff">Agent 接入话术（含完整密钥，请妥善保管）</Label>
                   <Textarea
+                    id="created-apikey-handoff"
                     readOnly
                     className="min-h-40 font-mono text-xs break-words field-sizing-fixed"
                     value={agentHandoffText(apiBase, created.key)}
@@ -298,8 +319,9 @@ function AgentApiKeysSection() {
                 </Stack>
 
                 <Stack gap="xs">
-                  <div className="text-xs font-medium text-muted-foreground">curl 验证示例</div>
+                  <Label htmlFor="created-apikey-curl">curl 验证示例</Label>
                   <Textarea
+                    id="created-apikey-curl"
                     readOnly
                     className="min-h-16 font-mono text-xs break-words field-sizing-fixed"
                     value={apiKeyCurlExample(apiBase, created.key)}

@@ -5,6 +5,7 @@ import {
   CircleHelpIcon,
   FolderArchiveIcon,
   HistoryIcon,
+  LayersIcon,
   LayoutDashboardIcon,
   ListChecksIcon,
   LogOutIcon,
@@ -21,7 +22,16 @@ import { RowsSkeleton } from "@/components/blocks/state-boundary"
 import { ThemeMenu } from "@/components/blocks/theme-menu"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar"
 import { useAuth } from "@/context/auth-context"
 
 function tinted(Icon: LucideIcon, tone: string): LucideIcon {
@@ -65,46 +75,63 @@ const nav: NavGroup[] = [
 ]
 
 function Brand() {
-  const { visibleSpaces, activeSpaceId, activeSpace, switchSpace } = useAuth()
-  const mountedIds = activeSpace?.mounted_space_ids ?? []
-
   // Brand is an identity asset, not a layout surface: the logo needs its own radius and the
   // collapsible-icon state needs raw group-data classes, so the layout-class rule is waived here.
   /* eslint-disable ui-template/no-layout-classes */
   return (
-    <div>
-      <div className="flex min-w-0 items-center gap-2 px-2 py-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-        <img src="/icon.png" alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] object-contain group-data-[collapsible=icon]:size-8" draggable={false} />
-        <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
-          <span className="truncate text-sm font-semibold">知林</span>
-          <span className="truncate text-xs text-muted-foreground">知识库工作台</span>
-        </div>
+    <div className="flex min-w-0 items-center gap-2 px-2 py-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+      <img src="/icon.png" alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] object-contain group-data-[collapsible=icon]:size-8" draggable={false} />
+      <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
+        <span className="truncate text-sm font-semibold">知林</span>
+        <span className="truncate text-xs text-muted-foreground">知识库工作台</span>
       </div>
-      {visibleSpaces.length > 0 ? (
-        <div className="llmwiki-space-switcher">
-          <Select value={activeSpaceId} onValueChange={switchSpace}>
-            <SelectTrigger size="sm" aria-label="切换知识空间">
-              <SelectValue placeholder="选择空间" />
-            </SelectTrigger>
-            <SelectContent>
+    </div>
+  )
+  /* eslint-enable ui-template/no-layout-classes */
+}
+
+function SpaceMenu() {
+  const { visibleSpaces, activeSpaceId, activeSpace, switchSpace } = useAuth()
+  if (visibleSpaces.length === 0) return null
+
+  const mountedIds = activeSpace?.mounted_space_ids ?? []
+  const activeLabel = activeSpace?.name ?? "选择空间"
+  const tooltipLabel = mountedIds.length > 0 ? `${activeLabel}（挂载: ${mountedIds.join(", ")}）` : activeLabel
+
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <SidebarMenuButton aria-label="切换知识空间" tooltip={tooltipLabel}>
+              <LayersIcon />
+              <span>{activeLabel}</span>
+            </SidebarMenuButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="start">
+            <DropdownMenuRadioGroup value={activeSpaceId} onValueChange={switchSpace}>
               {visibleSpaces.map((space) => (
-                <SelectItem key={space.id} value={space.id}>
+                <DropdownMenuRadioItem key={space.id} value={space.id}>
                   <span className="llmwiki-space-option">
                     <span>{space.name}</span>
                     {space.kind === "shared" ? <Badge variant="secondary">共享</Badge> : null}
                   </span>
-                </SelectItem>
+                </DropdownMenuRadioItem>
               ))}
-            </SelectContent>
-          </Select>
-          {mountedIds.length > 0 ? (
-            <span className="llmwiki-space-mounts-hint">挂载: {mountedIds.join(", ")}</span>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+            </DropdownMenuRadioGroup>
+            {mountedIds.length > 0 ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="llmwiki-space-mounts-hint">
+                  挂载: {mountedIds.join(", ")}
+                </DropdownMenuLabel>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
   )
-  /* eslint-enable ui-template/no-layout-classes */
 }
 
 function SidebarSessionFooter() {
@@ -132,7 +159,10 @@ function SidebarSessionFooter() {
           </Button>
         ) : null}
       </div>
-      <ThemeMenu />
+      <div className="llmwiki-sidebar-footer-menus">
+        <SpaceMenu />
+        <ThemeMenu />
+      </div>
     </>
   )
 }

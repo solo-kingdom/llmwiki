@@ -12,15 +12,28 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     await credentialInput.fill(ADMIN_TOKEN)
     await page.getByRole("button", { name: "登录" }).click()
 
-    const switcher = page.getByLabel("切换知识空间")
+    const footer = page.locator('[data-sidebar="footer"]')
+    const switcher = footer.getByLabel("切换知识空间")
     await expect(switcher).toBeVisible()
     await expect(page.getByText("管理员 · 全空间")).toBeVisible()
 
+    // Verify space switcher is placed above theme switcher and aligned in size/position
+    const themeBtn = footer.getByRole("button", { name: "主题" })
+    await expect(themeBtn).toBeVisible()
+    const switcherBox = await switcher.boundingBox()
+    const themeBox = await themeBtn.boundingBox()
+    expect(switcherBox).not.toBeNull()
+    expect(themeBox).not.toBeNull()
+    expect(switcherBox!.y).toBeLessThan(themeBox!.y)
+    expect(Math.abs(switcherBox!.x - themeBox!.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(switcherBox!.width - themeBox!.width)).toBeLessThanOrEqual(1)
+    expect(Math.abs(switcherBox!.height - themeBox!.height)).toBeLessThanOrEqual(1)
+
     // Open space switcher and verify all 3 spaces exist
     await switcher.click()
-    await expect(page.getByRole("option", { name: /个人空间/ })).toBeVisible()
-    await expect(page.getByRole("option", { name: /工作空间/ })).toBeVisible()
-    await expect(page.getByRole("option", { name: /通用开发/ })).toBeVisible()
+    await expect(page.getByRole("menuitemradio", { name: /个人空间/ })).toBeVisible()
+    await expect(page.getByRole("menuitemradio", { name: /工作空间/ })).toBeVisible()
+    await expect(page.getByRole("menuitemradio", { name: /通用开发/ })).toBeVisible()
     await page.keyboard.press("Escape")
 
     // Visit admin-only settings pages
@@ -50,9 +63,9 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     // Space switcher only contains work and common, never personal
     const switcher = page.getByLabel("切换知识空间")
     await switcher.click()
-    await expect(page.getByRole("option", { name: /工作空间/ })).toBeVisible()
-    await expect(page.getByRole("option", { name: /通用开发/ })).toBeVisible()
-    await expect(page.getByRole("option", { name: /个人空间/ })).toHaveCount(0)
+    await expect(page.getByRole("menuitemradio", { name: /工作空间/ })).toBeVisible()
+    await expect(page.getByRole("menuitemradio", { name: /通用开发/ })).toBeVisible()
+    await expect(page.getByRole("menuitemradio", { name: /个人空间/ })).toHaveCount(0)
     await page.keyboard.press("Escape")
 
     // /settings redirects to /settings/rules and hides admin tabs
@@ -106,7 +119,7 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
 
     // Switch to common space and verify promoted doc exists there
     await switcher.click()
-    await page.getByRole("option", { name: /通用开发/ }).click()
+    await page.getByRole("menuitemradio", { name: /通用开发/ }).click()
     await page.getByRole("link", { name: "Wiki" }).click()
     await page.getByRole("button", { name: /architecture 1/ }).click()
     await expect(page.getByText("Work Architecture Notes").first()).toBeVisible()

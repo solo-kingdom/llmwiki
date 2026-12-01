@@ -181,6 +181,15 @@ export function createApp(deps: AppDeps): Hono {
   app.delete("/api/v1/spaces/:id", api.deleteSpace);
   app.get("/api/v1/spaces/:id/mounts", api.listSpaceMounts);
   app.put("/api/v1/spaces/:id/mounts", api.setSpaceMounts);
+  app.get("/api/v1/spaces/:id/members", api.listSpaceMembers);
+  app.put("/api/v1/spaces/:id/members/:userId", api.upsertSpaceMember);
+  app.delete("/api/v1/spaces/:id/members/:userId", api.deleteSpaceMember);
+
+  // Users
+  app.get("/api/v1/users", api.listUsers);
+  app.post("/api/v1/users", api.createUser);
+  app.patch("/api/v1/users/:id", api.updateUser);
+  app.delete("/api/v1/users/:id", api.deleteUser);
 
   // Workspace and system
   app.get("/api/v1/workspace", api.getWorkspace);

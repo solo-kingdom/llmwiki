@@ -5,6 +5,7 @@ import { ensurePersonalSpaceForUser } from "../auth/provision.js";
 import {
   authContextFromApiKey,
   authContextFromUser,
+  authContextFromUserApiKey,
   buildClearSessionSetCookie,
   buildSessionSetCookie,
   deriveCookieSecret,
@@ -452,6 +453,29 @@ export function authApi(ctx: ApiContext, deps: AuthApiDeps) {
           if (!recordRow) {
             return writeError(c, 401, "invalid credential");
           }
+          let auth: AuthContext;
+          if (recordRow.user_id) {
+            if (typeof ctx.db.getUserById !== "function") {
+              return writeError(c, 401, "invalid credential");
+            }
+            const owner = await ctx.db.getUserById(recordRow.user_id);
+            if (!owner) {
+              return writeError(c, 401, "invalid credential");
+            }
+            const ownerRoles =
+              owner.role === "admin"
+                ? { "*": "admin" as const }
+                : typeof ctx.db.listUserSpaceRoles === "function"
+                  ? await ctx.db.listUserSpaceRoles(owner.id)
+                  : {};
+            const resolvedAuth = authContextFromUserApiKey(recordRow, owner, ownerRoles, "web_cookie");
+            if (!resolvedAuth) {
+              return writeError(c, 401, "invalid credential");
+            }
+            auth = resolvedAuth;
+          } else {
+            auth = authContextFromApiKey(recordRow, "web_cookie");
+          }
           const cookieVal = signSessionCookie(
             {
               v: 1,
@@ -466,7 +490,6 @@ export function authApi(ctx: ApiContext, deps: AuthApiDeps) {
             void ctx.db.touchApiKey(recordRow.id).catch(() => undefined);
           }
           c.header("Set-Cookie", buildSessionSetCookie(cookieVal, c));
-          const auth = authContextFromApiKey(recordRow, "web_cookie");
           return writeJson(c, 200, await buildAuthMePayload(ctx, deps, auth, token));
         }
 

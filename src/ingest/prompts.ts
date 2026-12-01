@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { templateGuidanceForGeneration } from "../engine/templates.js";
+import { DEFAULT_SPACE_ID, type Space } from "../store/types.js";
 import type { PromptContext, PromptStep } from "./types.js";
 
 const MAX_WORKSPACE_RULE_FILE_LEN = 5000;
@@ -375,15 +376,50 @@ export async function resolveRulesSupplement(db: { getConfig(key: string): Promi
 }
 
 export async function loadWorkspaceRules(
-  db: { getConfig(key: string): Promise<string> } | null,
+  db: {
+    spaceId?: string;
+    getConfig(key: string): Promise<string>;
+    getSpace?: (id: string) => Promise<Space | null>;
+  } | null,
 ): Promise<WorkspaceRulesBundle> {
   if (!db) return { purpose: "", rules: "", stepAppends: {}, supplement: "" };
+  const spaceId = db.spaceId?.trim();
+  if (spaceId && typeof db.getSpace === "function") {
+    const space = await db.getSpace(spaceId).catch(() => null);
+    if (space) {
+      const isDefault = spaceId === DEFAULT_SPACE_ID;
+      const purpose =
+        space.purpose || (isDefault ? await db.getConfig(CONFIG_WORKSPACE_PURPOSE).catch(() => "") : "");
+      const rules =
+        space.rules || (isDefault ? await db.getConfig(CONFIG_WORKSPACE_RULES).catch(() => "") : "");
+      const rawStepAppends =
+        space.prompts_step_appends ||
+        (isDefault ? await db.getConfig(CONFIG_PROMPTS_STEP_APPENDS).catch(() => "") : "");
+      const rawSupplement =
+        space.rules_supplement || (isDefault ? await resolveRulesSupplement(db) : "");
+      return {
+        purpose: purpose.trim(),
+        rules: rules.trim(),
+        stepAppends: parseStepAppendsJson(rawStepAppends),
+        supplement: truncateUtf8(rawSupplement.trim(), MAX_RULES_SUPPLEMENT_LEN),
+      };
+    }
+  }
   const [purpose, rules, rawStepAppends, supplement] = await Promise.all([
     db.getConfig(CONFIG_WORKSPACE_PURPOSE).catch(() => ""),
     db.getConfig(CONFIG_WORKSPACE_RULES).catch(() => ""),
     db.getConfig(CONFIG_PROMPTS_STEP_APPENDS).catch(() => ""),
     resolveRulesSupplement(db),
   ]);
+  return {
+    purpose: purpose.trim(),
+    rules: rules.trim(),
+    stepAppends: parseStepAppendsJson(rawStepAppends),
+    supplement,
+  };
+}
+
+function parseStepAppendsJson(rawStepAppends: string): Record<string, string> {
   let stepAppends: Record<string, string> = {};
   if (rawStepAppends.trim()) {
     try {
@@ -397,12 +433,7 @@ export async function loadWorkspaceRules(
       stepAppends = {};
     }
   }
-  return {
-    purpose: purpose.trim(),
-    rules: rules.trim(),
-    stepAppends,
-    supplement,
-  };
+  return stepAppends;
 }
 
 export function validateRulesSupplement(value: string): void {

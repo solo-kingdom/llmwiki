@@ -293,7 +293,9 @@ function requiredRoleForRequest(method: string, reqPath: string): SpaceRole {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return "r";
   if (
     method === "POST" &&
-    (reqPath === "/api/v1/documents/batch-get" || reqPath === "/api/v1/archives/files/batch-get")
+    (reqPath === "/api/v1/documents/batch-get" ||
+      reqPath === "/api/v1/archives/files/batch-get" ||
+      /^\/api\/v1\/documents\/[^/]+\/promote$/.test(reqPath))
   ) {
     return "r";
   }

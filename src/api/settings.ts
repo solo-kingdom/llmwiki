@@ -80,6 +80,7 @@ import {
   maskKey,
   parseQueryInt,
   readJsonBody,
+  withRequestSpace,
   writeError,
   writeJson,
   type ApiContext,
@@ -601,8 +602,9 @@ export function settingsApi(ctx: ApiContext) {
       const category = c.req.query("category") ?? "";
       const level = c.req.query("level") ?? "";
       try {
-        const logs = await ctx.db.listActivityLogs({ limit, offset, category, level });
-        const total = await ctx.db.countActivityLogs(category, level);
+        const db = withRequestSpace(ctx, c).db;
+        const logs = await db.listActivityLogs({ limit, offset, category, level });
+        const total = await db.countActivityLogs(category, level);
         return writeJson(c, 200, {
           logs,
           total,
@@ -617,8 +619,9 @@ export function settingsApi(ctx: ApiContext) {
 
     async deleteAllActivityLogs(c: Context): Promise<Response> {
       try {
-        const deleted = await ctx.db.deleteAllActivityLogs();
-        await recordSync(ctx.db, {
+        const db = withRequestSpace(ctx, c).db;
+        const deleted = await db.deleteAllActivityLogs();
+        await recordSync(db, {
           level: "info",
           category: "system",
           action: "logs_cleared",

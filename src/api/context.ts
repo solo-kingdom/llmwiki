@@ -20,17 +20,21 @@ import { engineStoreFromStore } from "../engine/adapter.js";
 import { logDocument, logMcpRemoteToolCall, logMcpTool } from "../activity/index.js";
 import { logger } from "../logger.js";
 import type { McpActivity } from "../mcp/tools.js";
-import type { Store } from "../store/interfaces.js";
-import type {
-  ChangeSet,
-  Document,
-  IngestSession,
-  PageWrite,
-  RevisionOperation,
+import { getAuthContext, resolveTargetSpace } from "../server/auth.js";
+import { scopedStore, type Store } from "../store/interfaces.js";
+import {
+  DEFAULT_SPACE_ID,
+  type ChangeSet,
+  type Document,
+  type IngestSession,
+  type PageWrite,
+  type RevisionOperation,
 } from "../store/types.js";
 
 export interface ApiContext {
   db: Store;
+  globalDb?: Store;
+  spaceId?: string;
   workspace: string;
   lockMgr: PageLockManager | null;
   publicWikiEnabled: boolean;
@@ -50,11 +54,28 @@ export interface ApiDeps {
 export function createApiContext(deps: ApiDeps): ApiContext {
   return {
     db: deps.db,
+    globalDb: deps.db,
+    spaceId: DEFAULT_SPACE_ID,
     workspace: deps.workspace ?? "",
     lockMgr: deps.lockMgr ?? null,
     publicWikiEnabled: deps.publicWikiEnabled ?? false,
     harnessMgr: deps.harnessMgr ?? null,
     flagToken: deps.flagToken ?? "",
+  };
+}
+
+export function withRequestSpace(ctx: ApiContext, c: Context): ApiContext {
+  const auth = getAuthContext(c);
+  const spaceId = auth.resolvedSpaceId || resolveTargetSpace(c, auth);
+  const rootDb = ctx.globalDb ?? ctx.db;
+  const db = scopedStore(rootDb, spaceId);
+  const lockMgr = ctx.lockMgr ? ctx.lockMgr.forSpace(spaceId) : null;
+  return {
+    ...ctx,
+    db,
+    globalDb: rootDb,
+    lockMgr,
+    spaceId,
   };
 }
 

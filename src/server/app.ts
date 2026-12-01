@@ -12,10 +12,10 @@ import { writeError } from "../api/context.js";
 import { rebuildDerived } from "../ingest/rebuild.js";
 import type { PageLockManager } from "../ingest/lock.js";
 import type { McpServer } from "../mcp/server.js";
-import type { Store } from "../store/interfaces.js";
+import { scopedStore, type Store } from "../store/interfaces.js";
 import { CONFIG_API_TOKEN } from "../store/types.js";
 import { ApiStatsCollector, apiStatsMiddleware } from "../stats/collector.js";
-import { bearerAuth } from "./auth.js";
+import { bearerAuth, getAuthContext, resolveTargetSpace } from "./auth.js";
 import { healthHandler } from "./health.js";
 
 export interface AppDeps {
@@ -152,8 +152,11 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/v1/skills", (c) => skillIndex(c, deps.skillsRoot));
   app.post("/api/v1/reindex", async (c) => {
     if (c.req.method !== "POST") return c.json({ error: "method not allowed" }, 405);
-    const before = await deps.db.countActivityLogs("", "");
-    record(deps.db, {
+    const auth = getAuthContext(c);
+    const spaceId = auth.resolvedSpaceId || resolveTargetSpace(c, auth);
+    const spaceDb = scopedStore(deps.db, spaceId);
+    const before = await spaceDb.countActivityLogs("", "");
+    record(spaceDb, {
       level: "info",
       category: "system",
       action: "reindex_started",
@@ -161,9 +164,9 @@ export function createApp(deps: AppDeps): Hono {
       source: "api",
     });
     try {
-      const indexed = await rebuildDerived(deps.db);
-      const after = await deps.db.countActivityLogs("", "");
-      record(deps.db, {
+      const indexed = await rebuildDerived(spaceDb);
+      const after = await spaceDb.countActivityLogs("", "");
+      record(spaceDb, {
         level: "info",
         category: "system",
         action: "reindex_completed",
@@ -172,10 +175,10 @@ export function createApp(deps: AppDeps): Hono {
         source: "api",
         details: { indexed_count: indexed, activity_logs_kept: after === before },
       });
-      return c.json({ indexed, status: "ok" });
+      return c.json({ indexed, space_id: spaceId, status: "ok" });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      record(deps.db, {
+      record(spaceDb, {
         level: "error",
         category: "system",
         action: "reindex_completed",
@@ -184,11 +187,12 @@ export function createApp(deps: AppDeps): Hono {
         source: "api",
         details: { error: message },
       });
-      notifyHelaEventAsync(deps.db, {
+      notifyHelaEventAsync(spaceDb, {
         type: "server_error",
+        spaceId,
         title: "[llmwiki] 索引重建失败",
         content: `POST /api/v1/reindex 失败：\n\n- 错误：${message}`,
-        dedupeKey: `server_error:reindex:${message.slice(0, 80)}`,
+        dedupeKey: `server_error:reindex:${spaceId}:${message.slice(0, 80)}`,
       });
       return c.json({ error: message }, 500);
     }
@@ -215,6 +219,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/documents/:id/move", api.moveDocument);
   app.post("/api/v1/documents/:id/archive", api.archiveDocument);
   app.post("/api/v1/documents/:id/reopen", api.reopenDocument);
+  app.post("/api/v1/documents/:id/promote", api.promoteDocument);
   app.post("/api/v1/documents/:id/archive-sources", api.linkDocumentArchiveSource);
   app.delete("/api/v1/documents/:id/archive-sources/:archiveId", api.unlinkDocumentArchiveSource);
   app.delete("/api/v1/documents/:id", api.deleteDocument);

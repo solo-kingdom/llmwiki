@@ -1,8 +1,8 @@
 import type { Context } from "hono";
 import { PAGE_TYPE_TO_WIKI_SUBDIR, WIKI_SYSTEM_SUBDIRS, isWikiSystemPath, wikiPageType } from "../engine/wiki_org.js";
-import { CONFIG_WORKSPACE_PURPOSE, CONFIG_WORKSPACE_RULES } from "../ingest/prompts.js";
+import { CONFIG_WORKSPACE_PURPOSE, CONFIG_WORKSPACE_RULES, loadWorkspaceRules } from "../ingest/prompts.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
-import type { Document } from "../store/types.js";
+import { DEFAULT_SPACE_ID, type Document } from "../store/types.js";
 import {
   readJsonBody,
   writeError,
@@ -39,6 +39,7 @@ interface WorkspaceLifecycle {
 }
 
 interface WorkspaceOverview {
+  space_id?: string;
   root: string;
   layout: WorkspaceLayout;
   counts: WorkspaceCounts;
@@ -83,7 +84,9 @@ function businessPageTypes(): Record<string, number> {
 export function workspaceApi(ctx: ApiContext) {
   return {
     async getWorkspace(c: Context): Promise<Response> {
+      const spaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
       const overview: WorkspaceOverview = {
+        space_id: spaceId,
         root: ctx.workspace || "postgresql",
         layout: {
           purpose: false,
@@ -98,16 +101,15 @@ export function workspaceApi(ctx: ApiContext) {
       };
 
       try {
-        const [docs, purposeCfg, rulesCfg, archiveFiles] = await Promise.all([
+        const [docs, rulesBundle, archiveFiles] = await Promise.all([
           ctx.db.listDocumentsFiltered({ archived: "include" }),
-          ctx.db.getConfig(CONFIG_WORKSPACE_PURPOSE).catch(() => ""),
-          ctx.db.getConfig(CONFIG_WORKSPACE_RULES).catch(() => ""),
+          loadWorkspaceRules(ctx.db),
           typeof ctx.db.listArchiveFiles === "function"
             ? ctx.db.listArchiveFiles().catch(() => [])
             : Promise.resolve([]),
         ]);
-        overview.layout.purpose = Boolean(purposeCfg.trim());
-        overview.layout.rules = Boolean(rulesCfg.trim());
+        overview.layout.purpose = Boolean(rulesBundle.purpose.trim());
+        overview.layout.rules = Boolean(rulesBundle.rules.trim());
 
         const today = todayIsoDate();
         const lifecycle: WorkspaceLifecycle = {
@@ -153,13 +155,11 @@ export function workspaceApi(ctx: ApiContext) {
 
     async getWorkspaceRuleFiles(c: Context): Promise<Response> {
       try {
-        const [purpose, rules] = await Promise.all([
-          ctx.db.getConfig(CONFIG_WORKSPACE_PURPOSE).catch(() => ""),
-          ctx.db.getConfig(CONFIG_WORKSPACE_RULES).catch(() => ""),
-        ]);
-        const purposeText = purpose.trim();
-        const rulesText = rules.trim();
+        const bundle = await loadWorkspaceRules(ctx.db);
+        const purposeText = bundle.purpose.trim();
+        const rulesText = bundle.rules.trim();
         return writeJson(c, 200, {
+          space_id: ctx.spaceId ?? DEFAULT_SPACE_ID,
           purpose: purposeText,
           rules: rulesText,
           purpose_preview: purposeText,
@@ -177,16 +177,24 @@ export function workspaceApi(ctx: ApiContext) {
         return writeError(c, 400, "purpose or rules is required");
       }
       const written: string[] = [];
-      for (const [key, label, content] of [
-        [CONFIG_WORKSPACE_PURPOSE, "purpose.md", req.purpose],
-        [CONFIG_WORKSPACE_RULES, "rules.md", req.rules],
+      const spaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
+      const patch: { purpose?: string; rules?: string } = {};
+      for (const [key, label, field, content] of [
+        [CONFIG_WORKSPACE_PURPOSE, "purpose.md", "purpose", req.purpose],
+        [CONFIG_WORKSPACE_RULES, "rules.md", "rules", req.rules],
       ] as const) {
         if (content === undefined) continue;
         if (!content.trim()) return writeError(c, 400, `${label}: content must not be empty`);
-        await ctx.db.setConfig(key, content);
+        patch[field] = content;
+        if (spaceId === DEFAULT_SPACE_ID || typeof ctx.db.updateSpace !== "function") {
+          await ctx.db.setConfig(key, content);
+        }
         written.push(label);
       }
-      return writeJson(c, 200, { status: "ok", written });
+      if (typeof ctx.db.updateSpace === "function") {
+        await ctx.db.updateSpace(spaceId, patch);
+      }
+      return writeJson(c, 200, { status: "ok", space_id: spaceId, written });
     },
   };
 }

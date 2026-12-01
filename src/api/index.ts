@@ -1,4 +1,5 @@
-import type { ApiContext } from "./context.js";
+import type { Context } from "hono";
+import { withRequestSpace, type ApiContext } from "./context.js";
 import { apiKeysApi } from "./api_keys.js";
 import { apiStatsApi } from "./api_stats.js";
 import { archivesApi } from "./archives.js";
@@ -12,6 +13,7 @@ import { ingestJobsApi } from "./ingest_jobs.js";
 import { ingestReviewsApi } from "./ingest_reviews.js";
 import { ingestSessionsApi } from "./ingest_sessions.js";
 import { organizeApi } from "./organize.js";
+import { promoteApi } from "./promote.js";
 import { providersApi } from "./providers.js";
 import { publicWikiApi } from "./public_wiki.js";
 import { searchApi } from "./search.js";
@@ -21,32 +23,44 @@ import { workspaceApi } from "./workspace.js";
 
 export type Api = ReturnType<typeof createApi>;
 
+function wrapSpaceScoped<T extends Record<string, (c: Context) => Promise<Response>>>(
+  ctx: ApiContext,
+  factory: (scopedCtx: ApiContext) => T,
+): T {
+  const keys = Object.keys(factory(ctx)) as Array<keyof T>;
+  const wrapped = {} as T;
+  for (const key of keys) {
+    wrapped[key] = ((c: Context) => factory(withRequestSpace(ctx, c))[key]!(c)) as T[keyof T];
+  }
+  return wrapped;
+}
+
 export function createApi(ctx: ApiContext) {
   return {
-    ...documentsApi(ctx),
-    ...foldersApi(ctx),
-    ...searchApi(ctx),
-    ...graphApi(ctx),
-    ...lintApi(ctx),
-    ...workspaceApi(ctx),
-    ...dashboardApi(ctx),
+    ...wrapSpaceScoped(ctx, documentsApi),
+    ...wrapSpaceScoped(ctx, foldersApi),
+    ...wrapSpaceScoped(ctx, searchApi),
+    ...wrapSpaceScoped(ctx, graphApi),
+    ...wrapSpaceScoped(ctx, lintApi),
+    ...wrapSpaceScoped(ctx, workspaceApi),
+    ...wrapSpaceScoped(ctx, dashboardApi),
     ...settingsApi(ctx),
-    ...historyApi(ctx),
+    ...wrapSpaceScoped(ctx, historyApi),
     ...providersApi(ctx),
     ...publicWikiApi(ctx),
-    ...ingestJobsApi(ctx),
-    ...ingestReviewsApi(ctx),
-    ...ingestSessionsApi(ctx),
+    ...wrapSpaceScoped(ctx, ingestJobsApi),
+    ...wrapSpaceScoped(ctx, ingestReviewsApi),
+    ...wrapSpaceScoped(ctx, ingestSessionsApi),
     ...capabilitiesApi(),
     ...apiKeysApi(ctx),
     ...apiStatsApi(ctx),
-    ...archivesApi(ctx),
-    ...organizeApi(ctx),
+    ...wrapSpaceScoped(ctx, archivesApi),
+    ...wrapSpaceScoped(ctx, organizeApi),
+    ...wrapSpaceScoped(ctx, promoteApi),
     ...spacesApi(ctx),
   };
 }
 
-export { authApi, type AuthApiDeps } from "./auth.js";
-
 export type { ApiContext } from "./context.js";
 export { createApiContext } from "./context.js";
+export { authApi, type AuthApiDeps } from "./auth.js";

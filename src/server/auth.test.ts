@@ -103,6 +103,16 @@ function makeInMemoryMultiSpaceStore() {
         [...docs.values()].filter((d) => (d.space_id ?? DEFAULT_SPACE_ID) === spaceId),
       ),
       listFolders: vi.fn(async () => []),
+      getFolder: vi.fn(async () => null),
+      createFolder: vi.fn(async (input: { path: string; display_name?: string }) => ({
+        path: input.path,
+        display_name: input.display_name ?? input.path,
+        description: "",
+        sort_order: 0,
+        created_at: "",
+        updated_at: "",
+      })),
+      createActivityLog: vi.fn().mockResolvedValue(undefined),
       listReferenceEntries: vi.fn(async () => []),
       searchChunks: vi.fn(async (): Promise<SearchChunk[]> =>
         [...docs.values()]

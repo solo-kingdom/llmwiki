@@ -1,15 +1,18 @@
 import type { Context } from "hono";
 import { embeddingClient } from "../llm/embeddings.js";
+import { getAuthContext, hasSpaceRole } from "../server/auth.js";
+import { scopedStore, type Store } from "../store/interfaces.js";
 import { ArchiveValidationError } from "../store/postgres/archives.js";
 import { SearchValidationError, validateSearchRegex } from "../store/postgres/chunks.js";
-import type {
-  ArchiveFilter,
-  ArchiveSearchHit,
-  ArchiveSearchOptions,
-  SearchChunk,
-  SearchMatchMode,
-  SearchOptions,
-  SearchSortMode,
+import {
+  DEFAULT_SPACE_ID,
+  type ArchiveFilter,
+  type ArchiveSearchHit,
+  type ArchiveSearchOptions,
+  type SearchChunk,
+  type SearchMatchMode,
+  type SearchOptions,
+  type SearchSortMode,
 } from "../store/types.js";
 import { writeError, writeJson, type ApiContext } from "./context.js";
 
@@ -65,6 +68,11 @@ export function fuseSearch(keyword: SearchChunk[], semantic: SearchChunk[], limi
   return entries.slice(0, limit).map((entry) => ({ ...entry.result, score: entry.score }));
 }
 
+export interface SearchReaderPort {
+  searchChunks: Store["searchChunks"];
+  searchVector: Store["searchVector"];
+}
+
 export async function hybridSearchDetailed(
   ctx: ApiContext,
   query: string,
@@ -72,8 +80,10 @@ export async function hybridSearchDetailed(
   pathFilter: string,
   options: string[] | SearchOptions,
   mode: string,
+  searchReader?: SearchReaderPort,
 ): Promise<HybridSearchResult> {
-  const keyword = await ctx.db.searchChunks(query, limit, pathFilter, options);
+  const reader = searchReader ?? ctx.db;
+  const keyword = await reader.searchChunks(query, limit, pathFilter, options);
   if (mode === "keyword") {
     return { results: keyword, effectiveMode: "keyword" };
   }
@@ -90,7 +100,7 @@ export async function hybridSearchDetailed(
   let vectors: number[][] = [];
   let model = "";
   try {
-    const { client, settings } = await embeddingClient(ctx.db);
+    const { client, settings } = await embeddingClient(ctx.globalDb ?? ctx.db);
     model = settings.model;
     vectors = await client.embeddings(settings.model, [query]);
   } catch (error) {
@@ -110,7 +120,7 @@ export async function hybridSearchDetailed(
 
   let semantic: SearchChunk[];
   try {
-    semantic = await ctx.db.searchVector(vectors[0] ?? [], model, limit, pathFilter, options);
+    semantic = await reader.searchVector(vectors[0] ?? [], model, limit, pathFilter, options);
   } catch (error) {
     return {
       results: keyword,
@@ -302,35 +312,113 @@ export function searchApi(ctx: ApiContext) {
 
       const fetchLimit = Math.min(500, Math.max(offset + limit + 1, 100));
 
+      const auth = getAuthContext(c);
+      const rootDb = ctx.globalDb ?? ctx.db;
+      const currentSpaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
+      const requestedSpaces = parseListParams(c, "spaces");
+      const rawIncludeMounts = (c.req.query("include_mounts") ?? "").trim().toLowerCase();
+      const includeMounts =
+        requestedSpaces.length === 0 && rawIncludeMounts !== "false" && rawIncludeMounts !== "0";
+
+      let effectiveSpaceIds: string[] = [currentSpaceId];
+      if (requestedSpaces.length > 0) {
+        for (const sid of requestedSpaces) {
+          if (!hasSpaceRole(auth, sid, "r")) {
+            return writeError(c, 403, "forbidden: insufficient space permission for requested spaces");
+          }
+        }
+        effectiveSpaceIds = [...new Set(requestedSpaces)];
+      } else if (includeMounts) {
+        const mountedIds: string[] = [];
+        if (typeof rootDb.listMountedSpaces === "function") {
+          const mounted = await rootDb.listMountedSpaces(currentSpaceId).catch(() => []);
+          for (const s of mounted) {
+            if (s.kind === "shared" && hasSpaceRole(auth, s.id, "r")) {
+              mountedIds.push(s.id);
+            }
+          }
+        } else if (typeof rootDb.listSpaceMounts === "function") {
+          const mounts = await rootDb.listSpaceMounts(currentSpaceId).catch(() => []);
+          for (const m of mounts) {
+            if (!hasSpaceRole(auth, m.target_space_id, "r")) continue;
+            if (typeof rootDb.getSpace === "function") {
+              const target = await rootDb.getSpace(m.target_space_id).catch(() => null);
+              if (!target || target.kind !== "shared") continue;
+            }
+            mountedIds.push(m.target_space_id);
+          }
+        }
+        effectiveSpaceIds = [...new Set([currentSpaceId, ...mountedIds])];
+      }
+
+      const spaceNames = new Map<string, string>();
+      if (typeof rootDb.listSpaces === "function") {
+        const allSpaces = await rootDb.listSpaces(false).catch(() => []);
+        for (const s of allSpaces) spaceNames.set(s.id, s.name);
+      }
+
+      let searchReader: SearchReaderPort = ctx.db;
+      let archiveSearchReader: { searchArchiveFiles?: Store["searchArchiveFiles"] } = ctx.db;
+      if (effectiveSpaceIds.length > 1 && typeof rootDb.forSpaces === "function") {
+        const multiDb = rootDb.forSpaces(effectiveSpaceIds);
+        searchReader = multiDb;
+        archiveSearchReader = multiDb;
+      } else if (effectiveSpaceIds.length === 1 && effectiveSpaceIds[0] !== currentSpaceId) {
+        const singleDb = scopedStore(rootDb, effectiveSpaceIds[0]!);
+        searchReader = singleDb;
+        archiveSearchReader = singleDb;
+      }
+
+      const fallbackSpaceId = effectiveSpaceIds[0] ?? currentSpaceId;
+      const annotateWiki = (item: SearchChunk): SearchChunk => {
+        const sid = item.space_id || fallbackSpaceId;
+        return {
+          ...item,
+          space_id: sid,
+          space_name: item.space_name || spaceNames.get(sid) || sid,
+        };
+      };
+      const annotateArchive = (hit: ArchiveSearchHit): ArchiveSearchHit => {
+        const sid = hit.space_id || hit.file.space_id || fallbackSpaceId;
+        return {
+          ...hit,
+          space_id: sid,
+          space_name: hit.space_name || spaceNames.get(sid) || sid,
+        };
+      };
+
       try {
         const wikiPromise =
           scope === "archives"
             ? Promise.resolve<HybridSearchResult>({ results: [], effectiveMode: mode })
-            : hybridSearchDetailed(ctx, query, fetchLimit, filter, searchOptions, mode);
+            : hybridSearchDetailed(ctx, query, fetchLimit, filter, searchOptions, mode, searchReader);
 
         const archivePromise =
-          scope === "wiki" || typeof ctx.db.searchArchiveFiles !== "function"
+          scope === "wiki" || typeof archiveSearchReader.searchArchiveFiles !== "function"
             ? Promise.resolve<ArchiveSearchHit[]>([])
-            : ctx.db.searchArchiveFiles(query.trim(), archiveOpts);
+            : archiveSearchReader.searchArchiveFiles(query.trim(), archiveOpts);
 
         const [wikiRes, allArchives] = await Promise.all([wikiPromise, archivePromise]);
 
-        let wikiItems = attachSearchSnippets(wikiRes.results, query);
+        let wikiItems = attachSearchSnippets(wikiRes.results, query).map(annotateWiki);
         if (rawSort === "updated_desc") {
           wikiItems = [...wikiItems].sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
         } else if (rawSort === "updated_asc") {
           wikiItems = [...wikiItems].sort((a, b) => (a.updated_at ?? "").localeCompare(b.updated_at ?? ""));
         }
 
+        const annotatedArchives = allArchives.map(annotateArchive);
         const wikiTotal = wikiItems.length;
         const wikiPage = wikiItems.slice(offset, offset + limit);
-        const archiveTotal = allArchives.length;
-        const archivePage = allArchives.slice(offset, offset + limit);
+        const archiveTotal = annotatedArchives.length;
+        const archivePage = annotatedArchives.slice(offset, offset + limit);
 
         if (scope === "archives") {
           return writeJson(c, 200, {
             query,
             scope,
+            space_id: currentSpaceId,
+            searched_spaces: effectiveSpaceIds,
             results: [],
             archive_results: archivePage,
             total: 0,
@@ -344,6 +432,8 @@ export function searchApi(ctx: ApiContext) {
         const payload: Record<string, unknown> = {
           query,
           scope,
+          space_id: currentSpaceId,
+          searched_spaces: effectiveSpaceIds,
           mode,
           effective_mode: wikiRes.effectiveMode,
           ...(wikiRes.degradedReason ? { degraded_reason: wikiRes.degradedReason } : {}),

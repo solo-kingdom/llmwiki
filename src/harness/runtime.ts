@@ -330,6 +330,11 @@ export class HarnixChatRuntime implements Runtime {
       .map((m) => ({ role: m.role, content: m.content }));
 
     const router = await sessionChatRouter(this.db);
+    let mountedSpaceIds: string[] = [];
+    if (request.mode === "qa" && this.db.spaceId && typeof this.db.listMountedSpaces === "function") {
+      const mounted = await this.db.listMountedSpaces(this.db.spaceId).catch(() => []);
+      mountedSpaceIds = mounted.filter((s) => s.kind === "shared").map((s) => s.id);
+    }
     const executor = new ChatWikiExecutor(
       this.workspace,
       this.db,
@@ -338,6 +343,8 @@ export class HarnixChatRuntime implements Runtime {
       request.mode,
       (documentId, relativePath, title) =>
         recordToolReadReference(this.db, request.sessionId, documentId, relativePath, title),
+      mountedSpaceIds,
+      this.db,
     );
     const toolDefs = await executor.listTools();
     const harnessTools: HarnessTool[] = toolDefs.map((tool) => ({

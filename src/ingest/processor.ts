@@ -16,6 +16,7 @@ import { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
 import {
   DEFAULT_JOB_EVENTS_MAX_COUNT,
+  DEFAULT_SPACE_ID,
   type IngestJob,
   type IngestReview,
 } from "../store/types.js";
@@ -36,12 +37,14 @@ export interface JobProcessorOptions {
   /** Share the HTTP API's page lock manager so edits and job writes exclude each other. */
   lockManager?: PageLockManager;
   /** Replaces the per-job pipeline; tests use it to run jobs without a model. */
-  createPipeline?: (lockManager: PageLockManager) => Pipeline;
+  createPipeline?: (lockManager: PageLockManager, db?: Store) => Pipeline;
+  /** Internal override so space-scoped sub-runners keep the parent lease runner ID. */
+  runnerId?: string;
 }
 
 export class JobProcessor {
   private readonly lockManager: PageLockManager;
-  private readonly createPipeline: (lockManager: PageLockManager) => Pipeline;
+  private readonly createPipeline: (lockManager: PageLockManager, db?: Store) => Pipeline;
   private readonly runnerId: string;
   private running = false;
   private timer: NodeJS.Timeout | null = null;
@@ -55,8 +58,8 @@ export class JobProcessor {
   ) {
     this.lockManager = options.lockManager ?? new PageLockManager();
     this.createPipeline =
-      options.createPipeline ?? ((lockManager) => new Pipeline(workspace, db, null, lockManager));
-    this.runnerId = `${hostname() || "local"}-${process.pid}-${randomUUID().slice(0, 8)}`;
+      options.createPipeline ?? ((lockManager, jobDb) => new Pipeline(workspace, jobDb ?? db, null, lockManager));
+    this.runnerId = options.runnerId ?? `${hostname() || "local"}-${process.pid}-${randomUUID().slice(0, 8)}`;
   }
 
   start(pollIntervalMs = 3000): void {
@@ -148,8 +151,24 @@ export class JobProcessor {
   }
 
   private async processJob(job: IngestJob): Promise<void> {
+    const jobSpaceId = job.space_id?.trim() || this.db.spaceId || DEFAULT_SPACE_ID;
+    if (typeof this.db.forSpace === "function" && this.db.spaceId !== jobSpaceId) {
+      const spaceDb = this.db.forSpace(jobSpaceId);
+      const spaceLockMgr = this.lockManager.forSpace(jobSpaceId);
+      const scopedRunner = new JobProcessor(spaceDb, this.workspace, {
+        lockManager: spaceLockMgr,
+        createPipeline: (lm) => this.createPipeline(lm, spaceDb),
+        runnerId: this.runnerId,
+      });
+      await scopedRunner.runClaimedJob(job);
+      return;
+    }
+    await this.runClaimedJob(job);
+  }
+
+  private async runClaimedJob(job: IngestJob): Promise<void> {
     // One pipeline per job: it holds per-job state (recorder, model, change set) and cannot be shared.
-    const pipeline = this.createPipeline(this.lockManager);
+    const pipeline = this.createPipeline(this.lockManager, this.db);
     logIngestJob(this.db, job, "running", "processor");
 
     const recorder = await createJobRecorder(this.db, job.id);
@@ -369,6 +388,7 @@ export class JobProcessor {
     ].filter(Boolean);
     notifyHelaEventAsync(this.db, {
       type: isReviewRequired ? "review_required" : "ingest_failed",
+      spaceId: failed.space_id || this.db.spaceId || undefined,
       title: isReviewRequired
         ? `[llmwiki] 摄入转入人工审阅：${failed.source_path || failed.id}`
         : `[llmwiki] 摄入任务失败：${failed.source_path || failed.id}`,

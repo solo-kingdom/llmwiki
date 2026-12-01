@@ -17,6 +17,7 @@ import { createApp } from "../server/app.js";
 
 interface StoredKey extends ApiKeyRecord {
   key_hash: string;
+  key_ciphertext?: string;
 }
 
 function makeSpace(overrides: Partial<Space> & { id: string; name: string }): Space {
@@ -97,6 +98,7 @@ function makeRbacTestStore() {
     default_space_id: k.default_space_id,
     scopes: k.scopes,
     legacy_wildcard: k.legacy_wildcard,
+    recoverable: Boolean(k.key_ciphertext),
     created_at: k.created_at,
     last_used_at: k.last_used_at,
   });
@@ -108,6 +110,10 @@ function makeRbacTestStore() {
       getConfig: vi.fn(async (key: string) => config.get(key) ?? ""),
       setConfig: vi.fn(async (key: string, val: string) => {
         config.set(key, val);
+      }),
+      setConfigIfAbsent: vi.fn(async (key: string, val: string) => {
+        if (!config.has(key)) config.set(key, val);
+        return config.get(key) ?? "";
       }),
       getAllConfig: vi.fn(async () => Object.fromEntries(config.entries())),
       createActivityLog: vi.fn().mockResolvedValue(undefined),
@@ -272,6 +278,7 @@ function makeRbacTestStore() {
         name: string;
         key_hash: string;
         prefix: string;
+        key_ciphertext?: string;
         user_id?: string | null;
         default_space_id?: string;
         scopes?: { spaces: Record<string, SpaceRole>; allow_promote?: boolean };
@@ -283,6 +290,7 @@ function makeRbacTestStore() {
           prefix: input.prefix,
           user_id: input.user_id ?? null,
           key_hash: input.key_hash,
+          key_ciphertext: input.key_ciphertext ?? "",
           default_space_id: input.default_space_id ?? DEFAULT_SPACE_ID,
           scopes: input.scopes ?? { spaces: { default: "rw" } },
           legacy_wildcard: Boolean(input.legacy_wildcard),
@@ -307,6 +315,10 @@ function makeRbacTestStore() {
       getApiKeyById: vi.fn(async (id: string) => {
         const found = keys.get(id);
         return found ? toPublicKey(found) : null;
+      }),
+      getApiKeySecretById: vi.fn(async (id: string) => {
+        const found = keys.get(id);
+        return found ? { record: toPublicKey(found), key_ciphertext: found.key_ciphertext ?? "" } : null;
       }),
       touchApiKey: vi.fn(async () => undefined),
       deleteApiKey: vi.fn(async (id: string) => keys.delete(id)),
@@ -552,11 +564,63 @@ describe("user management, space members, and user-scoped API keys (s2)", () => 
     const createdKey = (await createKeyRes.json()) as { id: string; key: string; user_id: string };
     expect(createdKey.user_id).toBe(aliceId);
 
-    // Bob cannot see or delete alice's key
+    // Alice can list and repeatedly reveal her own personal key
+    const aliceKeys = (await (
+      await app.request("/api/v1/api-keys?mine=1", { headers: { Cookie: aliceCookie } })
+    ).json()) as { api_keys: Array<{ id: string; recoverable: boolean; can_reveal: boolean }> };
+    expect(aliceKeys.api_keys).toHaveLength(1);
+    expect(aliceKeys.api_keys[0]?.recoverable).toBe(true);
+    expect(aliceKeys.api_keys[0]?.can_reveal).toBe(true);
+
+    const aliceReveal = await app.request(`/api/v1/api-keys/${createdKey.id}/reveal`, {
+      method: "POST",
+      headers: { Cookie: aliceCookie },
+    });
+    expect(aliceReveal.status).toBe(200);
+    expect(((await aliceReveal.json()) as { key: string }).key).toBe(createdKey.key);
+
+    // Global admin sees Alice's key as non-revealable and cannot reveal another user's personal key
+    const rootKeys = (await (
+      await app.request("/api/v1/api-keys", { headers: { Cookie: rootCookie } })
+    ).json()) as { api_keys: Array<{ id: string; can_reveal: boolean }> };
+    expect(rootKeys.api_keys.find((k) => k.id === createdKey.id)?.can_reveal).toBe(false);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}/reveal`, {
+          method: "POST",
+          headers: { Cookie: rootCookie },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Root CAN reveal root's own key
+    const rootKeyRes = await app.request("/api/v1/api-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: rootCookie },
+      body: JSON.stringify({ name: "root-agent" }),
+    });
+    expect(rootKeyRes.status).toBe(201);
+    const rootKey = (await rootKeyRes.json()) as { id: string; key: string };
+    const rootReveal = await app.request(`/api/v1/api-keys/${rootKey.id}/reveal`, {
+      method: "POST",
+      headers: { Cookie: rootCookie },
+    });
+    expect(rootReveal.status).toBe(200);
+    expect(((await rootReveal.json()) as { key: string }).key).toBe(rootKey.key);
+
+    // Bob cannot see, reveal, or delete alice's key
     const bobKeys = (await (await app.request("/api/v1/api-keys", { headers: { Cookie: bobCookie } })).json()) as {
       api_keys: Array<{ id: string }>;
     };
     expect(bobKeys.api_keys).toHaveLength(0);
+    expect(
+      (
+        await app.request(`/api/v1/api-keys/${createdKey.id}/reveal`, {
+          method: "POST",
+          headers: { Cookie: bobCookie },
+        })
+      ).status,
+    ).toBe(404);
     expect(
       (
         await app.request(`/api/v1/api-keys/${createdKey.id}`, {

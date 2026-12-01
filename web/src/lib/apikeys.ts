@@ -18,6 +18,37 @@ export function apiKeyCurlExample(apiBase: string, key = "llmwiki_sk_xxx"): stri
   ].join("\n")
 }
 
+/** 复制文本到剪贴板，兼容非 HTTPS 局域网与异步回调场景。 */
+export async function copyToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // Fallback to execCommand below
+    }
+  }
+  if (typeof document === "undefined") {
+    throw new Error("clipboard is unavailable")
+  }
+  const textarea = document.createElement("textarea")
+  textarea.value = text
+  textarea.setAttribute("readonly", "")
+  textarea.style.position = "fixed"
+  textarea.style.opacity = "0"
+  textarea.style.pointerEvents = "none"
+  document.body.appendChild(textarea)
+  textarea.select()
+  try {
+    const ok = document.execCommand("copy")
+    if (!ok) {
+      throw new Error("clipboard copy failed")
+    }
+  } finally {
+    document.body.removeChild(textarea)
+  }
+}
+
 /**
  * 一键复制给 agent 的接入话术：安装通用 skill + 保存 base/key + 应用 skill 接口地址。
  * API 详情不内嵌：project-design-patterns 内的 agent-api-ops 规范会优先 fetch {base}/skill.md（随部署版本发布，权威且不漂移）。

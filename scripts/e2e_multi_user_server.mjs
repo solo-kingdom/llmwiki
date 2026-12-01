@@ -225,8 +225,8 @@ const toPublicUser = (u) => {
   return rest;
 };
 const toPublicKey = (k) => {
-  const { key_hash: _ignored, ...rest } = k;
-  return rest;
+  const { key_hash: _ignoredHash, key_ciphertext: _ignoredCipher, ...rest } = k;
+  return { ...rest, recoverable: Boolean(k.key_ciphertext) };
 };
 
 function makeScopedView(spaceId) {
@@ -457,6 +457,10 @@ function makeScopedView(spaceId) {
     getApiKeyById: async (id) => {
       const found = keys.get(id);
       return found ? toPublicKey(found) : null;
+    },
+    getApiKeySecretById: async (id) => {
+      const found = keys.get(id);
+      return found ? { record: toPublicKey(found), key_ciphertext: found.key_ciphertext ?? "" } : null;
     },
     touchApiKey: async () => undefined,
     deleteApiKey: async (id) => keys.delete(id),

@@ -23,6 +23,21 @@ export function configRepo(pool: Pool): ConfigStore {
       );
     },
 
+    async setConfigIfAbsent(key: string, value: string): Promise<string> {
+      await exec(
+        pool,
+        `INSERT INTO app_config (key, value, updated_at) VALUES ($1, $2, ${NOW_TEXT})
+         ON CONFLICT (key) DO NOTHING`,
+        [key, value],
+      );
+      const row = await queryOne<unknown[]>(
+        pool,
+        `SELECT COALESCE(value, '') FROM app_config WHERE key = $1`,
+        [key],
+      );
+      return row ? asString(row[0]) : "";
+    },
+
     async getAllConfig(): Promise<Record<string, string>> {
       const rows = await queryRows(pool, "SELECT key, value FROM app_config");
       const config: Record<string, string> = {};

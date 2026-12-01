@@ -581,6 +581,8 @@ export interface ApiKey {
   default_space_id?: string
   scopes?: ApiKeyScopes
   legacy_wildcard?: boolean
+  recoverable?: boolean
+  can_reveal?: boolean
   created_at: string
   last_used_at: string | null
 }

@@ -80,13 +80,22 @@ test.describe("Multi-user local auth, space members, user API keys & OAuth2 E2E"
     await expect(page.getByRole("link", { name: "用户管理" })).toHaveCount(0)
     await expect(page.getByRole("link", { name: "访问控制" })).toHaveCount(0)
 
-    // Create personal API key
+    // Create personal API key and verify it can be viewed/copied again after closing
     await page.getByRole("button", { name: "创建 API Key" }).click()
     await page.getByLabel("API Key 名称").fill("Alice Personal Agent")
     await page.getByRole("button", { name: "创建", exact: true }).click()
-    await expect(page.getByText("API Key 已创建（明文仅展示一次）")).toBeVisible()
+    await expect(page.getByText("API Key 已创建", { exact: true })).toBeVisible()
+    const createdPlainKey = await page.getByLabel("新创建的 API Key 明文").inputValue()
+    expect(createdPlainKey.startsWith("llmwiki_sk_")).toBe(true)
     await page.getByRole("button", { name: "完成" }).click()
     await expect(page.getByText("Alice Personal Agent")).toBeVisible()
+    await expect(page.getByLabel("复制 Alice Personal Agent")).toBeVisible()
+
+    // Re-open the key via "查看" and verify the exact same plaintext key is displayed
+    await page.getByLabel("查看 Alice Personal Agent").click()
+    await expect(page.getByText("API Key「Alice Personal Agent」")).toBeVisible()
+    await expect(page.getByLabel("API Key 明文")).toHaveValue(createdPlainKey)
+    await page.getByRole("button", { name: "关闭" }).click()
 
     // Change password
     await page.getByLabel("当前密码").fill("alice-password-1")

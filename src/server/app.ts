@@ -297,6 +297,7 @@ export function createApp(deps: AppDeps): Hono {
   app.put("/api/v1/settings/last-model", api.updateLastModel);
   app.get("/api/v1/api-keys", api.listApiKeys);
   app.post("/api/v1/api-keys", api.createApiKey);
+  app.post("/api/v1/api-keys/:id/reveal", api.revealApiKey);
   app.delete("/api/v1/api-keys/:id", api.deleteApiKey);
   app.get("/api/v1/api-stats/overview", api.getApiStatsOverview);
   app.get("/api/v1/api-stats/routes", api.getApiStatsRoutes);

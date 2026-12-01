@@ -1,7 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
-import { getAuthContext, hasSpaceRole } from "../server/auth.js";
+import {
+  decryptApiKeySecret,
+  encryptApiKeySecret,
+  resolveApiKeyEncryptionKey,
+} from "../auth/api_key_crypto.js";
+import { getAuthContext, hasSpaceRole, type AuthContext } from "../server/auth.js";
 import {
   API_KEY_PREFIX,
   DEFAULT_SPACE_ID,
@@ -36,6 +41,14 @@ export function apiKeyDisplayPrefix(raw: string): string {
   return raw.slice(0, API_KEY_PREFIX.length + 4);
 }
 
+function canRevealApiKey(auth: AuthContext, record: ApiKeyRecord): boolean {
+  if (!auth.authenticated || !auth.canManageCredentials) return false;
+  if (record.user_id) {
+    return Boolean(auth.userId && auth.userId === record.user_id);
+  }
+  return auth.isGlobalAdmin;
+}
+
 async function listKeysForUser(ctx: ApiContext, userId: string): Promise<ApiKeyRecord[]> {
   if (typeof ctx.db.listApiKeysByUser === "function") {
     return ctx.db.listApiKeysByUser(userId);
@@ -57,7 +70,12 @@ export function apiKeysApi(ctx: ApiContext) {
           }
           const mine = await listKeysForUser(ctx, auth.userId);
           return writeJson(c, 200, {
-            api_keys: mine.map((k) => ({ ...k, owner_username: auth.username ?? null })),
+            api_keys: mine.map((k) => ({
+              ...k,
+              owner_username: auth.username ?? null,
+              recoverable: Boolean(k.recoverable),
+              can_reveal: Boolean(k.recoverable) && canRevealApiKey(auth, k),
+            })),
           });
         }
 
@@ -71,6 +89,8 @@ export function apiKeysApi(ctx: ApiContext) {
           api_keys: apiKeys.map((k) => ({
             ...k,
             owner_username: k.user_id ? (usernameById.get(k.user_id) ?? null) : null,
+            recoverable: Boolean(k.recoverable),
+            can_reveal: Boolean(k.recoverable) && canRevealApiKey(auth, k),
           })),
         });
       } catch (error) {
@@ -195,13 +215,17 @@ export function apiKeysApi(ctx: ApiContext) {
         if (count >= MAX_API_KEYS) {
           return writeError(c, 400, `API Key 最多 ${MAX_API_KEYS} 个`);
         }
+        const id = randomUUID();
         const raw = generateApiKey();
         const prefix = apiKeyDisplayPrefix(raw);
+        const encKey = await resolveApiKeyEncryptionKey(ctx.db);
+        const keyCiphertext = encryptApiKeySecret(raw, encKey, id);
         const created = await ctx.db.createApiKey({
-          id: randomUUID(),
+          id,
           name,
           key_hash: hashApiKey(raw),
           prefix,
+          key_ciphertext: keyCiphertext,
           user_id: ownerUserId,
           default_space_id: defaultSpaceId,
           scopes: resolvedScopes,
@@ -216,7 +240,64 @@ export function apiKeysApi(ctx: ApiContext) {
           resourceId: created.id,
           source: "api",
         });
-        return writeJson(c, 201, { ...created, key: raw });
+        return writeJson(c, 201, {
+          ...created,
+          recoverable: created.recoverable ?? true,
+          can_reveal: canRevealApiKey(auth, created),
+          key: raw,
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async revealApiKey(c: Context): Promise<Response> {
+      const auth = getAuthContext(c);
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      if (typeof ctx.db.getApiKeySecretById !== "function") {
+        return writeError(c, 501, "api key secret reveal is not supported by this store");
+      }
+      try {
+        const found = await ctx.db.getApiKeySecretById(id);
+        if (!found) return writeError(c, 404, "api key not found");
+
+        if (!auth.isGlobalAdmin) {
+          if (!auth.userId || found.record.user_id !== auth.userId) {
+            return writeError(c, 404, "api key not found");
+          }
+        } else if (found.record.user_id && found.record.user_id !== auth.userId) {
+          return writeError(c, 403, "forbidden: only the key owner can reveal a personal api key");
+        }
+
+        if (!found.key_ciphertext) {
+          return writeError(c, 409, "该 API Key 创建于支持再次复制之前，未保存可恢复密文，请重新创建");
+        }
+
+        let raw: string;
+        try {
+          const encKey = await resolveApiKeyEncryptionKey(ctx.db);
+          raw = decryptApiKeySecret(found.key_ciphertext, encKey, found.record.id);
+        } catch {
+          return writeError(c, 409, "无法解密该 API Key（加密密钥可能已变更），请重新创建");
+        }
+
+        record(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "api_key_revealed",
+          message: `已查看/复制 API Key「${found.record.name}」（${found.record.prefix}…）`,
+          resourceType: "api_key",
+          resourceId: found.record.id,
+          source: "api",
+        });
+        c.header("Cache-Control", "no-store");
+        return writeJson(c, 200, {
+          ...found.record,
+          recoverable: true,
+          can_reveal: true,
+          key: raw,
+        });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }

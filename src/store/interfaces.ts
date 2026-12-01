@@ -263,6 +263,7 @@ export interface ReviewStore {
 export interface ConfigStore {
   getConfig(key: string): Promise<string>;
   setConfig(key: string, value: string): Promise<void>;
+  setConfigIfAbsent?(key: string, value: string): Promise<string>;
   getAllConfig(): Promise<Record<string, string>>;
   maxConcurrentJobs(): Promise<number>;
   parallelEnabled(): Promise<boolean>;
@@ -338,6 +339,7 @@ export interface ApiKeyStore {
     name: string;
     key_hash: string;
     prefix: string;
+    key_ciphertext?: string;
     user_id?: string | null;
     default_space_id?: string;
     scopes?: ApiKeyScopes;
@@ -349,6 +351,7 @@ export interface ApiKeyStore {
   countApiKeysByUser?(userId: string): Promise<number>;
   findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
   getApiKeyById?(id: string): Promise<ApiKeyRecord | null>;
+  getApiKeySecretById?(id: string): Promise<{ record: ApiKeyRecord; key_ciphertext: string } | null>;
   touchApiKey(id: string): Promise<void>;
   deleteApiKey(id: string): Promise<boolean>;
 }

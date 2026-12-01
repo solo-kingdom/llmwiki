@@ -33,10 +33,11 @@ function mapRow(row: unknown[]): ApiKeyRecord {
     default_space_id: defaultSpaceId,
     scopes: scopesRaw ? parseScopes(scopesRaw) : { spaces: legacyWildcard ? { "*": "admin" } : { [defaultSpaceId]: "rw" } },
     legacy_wildcard: legacyWildcard,
+    recoverable: Boolean(row[9]),
   };
 }
 
-const API_KEY_SELECT = `id, name, prefix, created_at, last_used_at, default_space_id, scopes_json, legacy_wildcard, user_id`;
+const API_KEY_SELECT = `id, name, prefix, created_at, last_used_at, default_space_id, scopes_json, legacy_wildcard, user_id, (key_ciphertext <> '') AS recoverable`;
 
 export function apiKeysRepo(pool: Pool): ApiKeyStore {
   return {
@@ -48,8 +49,8 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
       };
       const row = await queryOne<unknown[]>(
         pool,
-        `INSERT INTO api_keys (id, name, key_hash, prefix, user_id, default_space_id, scopes_json, legacy_wildcard, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${NOW_TEXT})
+        `INSERT INTO api_keys (id, name, key_hash, prefix, user_id, default_space_id, scopes_json, legacy_wildcard, key_ciphertext, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${NOW_TEXT})
          RETURNING ${API_KEY_SELECT}`,
         [
           input.id,
@@ -60,6 +61,7 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
           defaultSpaceId,
           JSON.stringify(scopes),
           legacyWildcard,
+          input.key_ciphertext ?? "",
         ],
       );
       if (!row) throw new Error("failed to create api key");
@@ -122,6 +124,21 @@ export function apiKeysRepo(pool: Pool): ApiKeyStore {
         [id],
       );
       return row ? mapRow(row) : null;
+    },
+
+    async getApiKeySecretById(id: string): Promise<{ record: ApiKeyRecord; key_ciphertext: string } | null> {
+      const row = await queryOne<unknown[]>(
+        pool,
+        `SELECT ${API_KEY_SELECT}, key_ciphertext
+         FROM api_keys
+         WHERE id = $1`,
+        [id],
+      );
+      if (!row) return null;
+      return {
+        record: mapRow(row),
+        key_ciphertext: asString(row[10]),
+      };
     },
 
     async touchApiKey(id: string): Promise<void> {

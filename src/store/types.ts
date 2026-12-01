@@ -589,6 +589,7 @@ export const CONFIG_API_TOKEN = "api_token";
 export const CONFIG_AUTH_SELF_REGISTRATION_ENABLED = "auth_self_registration_enabled";
 export const CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE = "auth_auto_create_personal_space";
 export const CONFIG_AUTH_COOKIE_SECRET = "auth_cookie_secret";
+export const CONFIG_API_KEY_ENCRYPTION_SECRET = "api_key_encryption_secret";
 
 export const CONFIG_HELA_NOTIFY_ENABLED = "hela_notify_enabled";
 export const CONFIG_HELA_NOTIFY_BASE_URL = "hela_notify_base_url";
@@ -724,6 +725,7 @@ export interface ApiKeyRecord {
   default_space_id?: string;
   scopes?: ApiKeyScopes;
   legacy_wildcard?: boolean;
+  recoverable?: boolean;
   created_at: string;
   last_used_at: string | null;
 }

@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CopyIcon, ExternalLinkIcon, KeyRoundIcon, PlusIcon, Trash2Icon, UnlinkIcon } from "lucide-react"
+import { CopyIcon, ExternalLinkIcon, EyeIcon, KeyRoundIcon, PlusIcon, Trash2Icon, UnlinkIcon } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -20,16 +20,17 @@ import {
   deleteMyIdentity,
   listApiKeys,
   listMyIdentities,
+  revealApiKey,
 } from "@/lib/api"
-import { agentHandoffText, apiKeyCurlExample } from "@/lib/apikeys"
-import type { CreatedApiKey, SpaceRole } from "@/types"
+import { agentHandoffText, apiKeyCurlExample, copyToClipboard } from "@/lib/apikeys"
+import type { ApiKey, CreatedApiKey, SpaceRole } from "@/types"
 import { SettingRow } from "./shared"
 
 const ROLE_ORDER: SpaceRole[] = ["r", "rw", "admin"]
 
 async function copyText(text: string, label: string) {
   try {
-    await navigator.clipboard.writeText(text)
+    await copyToClipboard(text)
     notify.success(`已复制${label}`)
   } catch (error) {
     notify.error(error, `复制${label}失败`)
@@ -90,13 +91,15 @@ export function AccountSection() {
     onError: (err: Error) => notify.error(err, "解绑失败"),
   })
 
-  // Personal API key creation
+  // Personal API key creation & reveal
   const [createKeyOpen, setCreateKeyOpen] = React.useState(false)
   const [keyName, setKeyName] = React.useState("")
   const [defaultSpaceId, setDefaultSpaceId] = React.useState(visibleSpaces[0]?.id ?? "default")
   const [roleMatrix, setRoleMatrix] = React.useState<Record<string, SpaceRole | "none">>({})
   const [grantPromote, setGrantPromote] = React.useState(false)
   const [createdKey, setCreatedKey] = React.useState<CreatedApiKey | null>(null)
+  const [viewedKey, setViewedKey] = React.useState<CreatedApiKey | null>(null)
+  const [revealingId, setRevealingId] = React.useState<string | null>(null)
 
   const apiBase = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8080"
 
@@ -142,6 +145,36 @@ export function AccountSection() {
     },
     onError: (err: Error) => notify.error(err, "吊销失败"),
   })
+
+  async function handleCopyKey(item: ApiKey) {
+    setRevealingId(item.id)
+    try {
+      const res = await revealApiKey(item.id)
+      try {
+        await copyToClipboard(res.key)
+        notify.success("已复制 API Key")
+      } catch (err) {
+        setViewedKey(res)
+        notify.error(err, "自动复制失败，已打开密钥详情供手动复制")
+      }
+    } catch (err) {
+      notify.error(err, "获取 API Key 失败")
+    } finally {
+      setRevealingId((cur) => (cur === item.id ? null : cur))
+    }
+  }
+
+  async function handleViewKey(item: ApiKey) {
+    setRevealingId(item.id)
+    try {
+      const res = await revealApiKey(item.id)
+      setViewedKey(res)
+    } catch (err) {
+      notify.error(err, "获取 API Key 失败")
+    } finally {
+      setRevealingId((cur) => (cur === item.id ? null : cur))
+    }
+  }
 
   if (!user) {
     return (
@@ -322,21 +355,57 @@ export function AccountSection() {
                         默认空间：{item.default_space_id ?? "default"}
                       </span>
                     </Stack>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={`吊销 ${item.name}`}
-                      onClick={async () => {
-                        const ok = await confirm({
-                          title: `吊销 API Key「${item.name}」？`,
-                          description: "吊销后使用该 Key 的 Agent 请求将立即被拒绝。",
-                          confirmLabel: "确认吊销",
-                        })
-                        if (ok) deleteKeyMut.mutate(item.id)
-                      }}
-                    >
-                      <Trash2Icon />
-                    </Button>
+                    <Inline gap="xs">
+                      {item.can_reveal ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`复制 ${item.name}`}
+                            title="复制 API Key"
+                            disabled={revealingId === item.id}
+                            onClick={() => void handleCopyKey(item)}
+                          >
+                            <CopyIcon />复制
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`查看 ${item.name}`}
+                            title="查看完整密钥与 Agent 接入话术"
+                            disabled={revealingId === item.id}
+                            onClick={() => void handleViewKey(item)}
+                          >
+                            <EyeIcon />查看
+                          </Button>
+                        </>
+                      ) : item.recoverable === false ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled
+                          title="早期创建的密钥未保存密文，请重新创建"
+                          aria-label={`早期密钥不可复制 ${item.name}`}
+                        >
+                          <CopyIcon />不可恢复
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`吊销 ${item.name}`}
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: `吊销 API Key「${item.name}」？`,
+                            description: "吊销后使用该 Key 的 Agent 请求将立即被拒绝。",
+                            confirmLabel: "确认吊销",
+                          })
+                          if (ok) deleteKeyMut.mutate(item.id)
+                        }}
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    </Inline>
                   </Actions>
                 </Row>
               ))}
@@ -362,7 +431,7 @@ export function AccountSection() {
           }
         }}
       >
-        <DialogContent>
+        <DialogContent className={createdKey === null ? "sm:max-w-lg max-h-[90vh] overflow-y-auto" : "sm:max-w-2xl max-h-[90vh] overflow-y-auto"}>
           {!createdKey ? (
             <>
               <DialogHeader>
@@ -441,32 +510,83 @@ export function AccountSection() {
           ) : (
             <>
               <DialogHeader>
-                <DialogTitle>API Key 已创建（明文仅展示一次）</DialogTitle>
-                <DialogDescription>关闭弹窗后将无法再次查看完整密钥。</DialogDescription>
+                <DialogTitle>API Key 已创建</DialogTitle>
+                <DialogDescription>请妥善保管密钥；后续可随时在列表中再次查看或复制。</DialogDescription>
               </DialogHeader>
               <Stack gap="md">
                 <Inline gap="sm">
-                  <Input readOnly className="font-mono text-xs" value={createdKey.key} />
+                  <Input readOnly aria-label="新创建的 API Key 明文" className="font-mono text-xs" value={createdKey.key} />
                   <Button size="sm" variant="outline" onClick={() => void copyText(createdKey.key, "API Key")}>
                     <CopyIcon />复制
                   </Button>
                 </Inline>
                 <Textarea
                   readOnly
-                  className="font-mono text-xs"
+                  className="min-h-40 font-mono text-xs break-words field-sizing-fixed"
                   value={agentHandoffText(apiBase, createdKey.key)}
                 />
                 <Textarea
                   readOnly
-                  className="font-mono text-xs"
+                  className="min-h-16 font-mono text-xs break-words field-sizing-fixed"
                   value={apiKeyCurlExample(apiBase, createdKey.key)}
                 />
               </Stack>
               <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => void copyText(agentHandoffText(apiBase, createdKey.key), "Agent 接入话术")}
+                >
+                  <CopyIcon />一键复制接入话术
+                </Button>
                 <Button onClick={() => setCreateKeyOpen(false)}>完成</Button>
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(viewedKey)}
+        onOpenChange={(open) => {
+          if (!open) setViewedKey(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+          {viewedKey ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>API Key「{viewedKey.name}」</DialogTitle>
+                <DialogDescription>请妥善保管完整密钥，勿写入公开仓库或对外泄露。</DialogDescription>
+              </DialogHeader>
+              <Stack gap="md">
+                <Inline gap="sm">
+                  <Input readOnly aria-label="API Key 明文" className="font-mono text-xs" value={viewedKey.key} />
+                  <Button size="sm" variant="outline" onClick={() => void copyText(viewedKey.key, "API Key")}>
+                    <CopyIcon />复制
+                  </Button>
+                </Inline>
+                <Textarea
+                  readOnly
+                  className="min-h-40 font-mono text-xs break-words field-sizing-fixed"
+                  value={agentHandoffText(apiBase, viewedKey.key)}
+                />
+                <Textarea
+                  readOnly
+                  className="min-h-16 font-mono text-xs break-words field-sizing-fixed"
+                  value={apiKeyCurlExample(apiBase, viewedKey.key)}
+                />
+              </Stack>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => void copyText(agentHandoffText(apiBase, viewedKey.key), "Agent 接入话术")}
+                >
+                  <CopyIcon />一键复制接入话术
+                </Button>
+                <Button onClick={() => setViewedKey(null)}>关闭</Button>
+              </DialogFooter>
+            </>
+          ) : null}
         </DialogContent>
       </Dialog>
     </>

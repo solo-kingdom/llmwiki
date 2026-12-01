@@ -12,6 +12,7 @@ import {
   moveDocument,
   moveFolder,
   reopenDocument,
+  revealApiKey,
   searchArchiveFiles,
   searchDocuments,
 } from "./api";
@@ -147,5 +148,13 @@ describe("api client", () => {
     expect(url).toBe(
       "/api/v1/history?limit=20&offset=20&kind=ingest&from=2026-11-27T16%3A00%3A00.000Z&to=2026-11-28T15%3A59%3A59.000Z&q=wiki%2Fai",
     );
+  });
+
+  it("posts to reveal an API key by encoded id", async () => {
+    const fetchMock = mockFetch({ id: "k/1", key: "llmwiki_sk_123" });
+    await revealApiKey("k/1");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/api-keys/k%2F1/reveal");
+    expect(init.method).toBe("POST");
   });
 });

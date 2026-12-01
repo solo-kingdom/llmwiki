@@ -7,6 +7,7 @@ import { hashApiKey } from "./api_keys.js";
 
 interface StoredKey extends ApiKeyRecord {
   key_hash: string;
+  key_ciphertext?: string;
 }
 
 function makeInMemoryStore(initialKeys: StoredKey[] = []) {
@@ -20,6 +21,10 @@ function makeInMemoryStore(initialKeys: StoredKey[] = []) {
     setConfig: vi.fn(async (key: string, value: string) => {
       config.set(key, value);
     }),
+    setConfigIfAbsent: vi.fn(async (key: string, value: string) => {
+      if (!config.has(key)) config.set(key, value);
+      return config.get(key) ?? "";
+    }),
     getAllConfig: vi.fn(async () => Object.fromEntries(config.entries())),
     countActivityLogs: vi.fn().mockResolvedValue(0),
     createActivityLog: vi.fn().mockResolvedValue(undefined),
@@ -28,18 +33,21 @@ function makeInMemoryStore(initialKeys: StoredKey[] = []) {
     listFolders: vi.fn().mockResolvedValue([]),
     getWorkspace: vi.fn().mockResolvedValue(null),
 
-    createApiKey: vi.fn(async (input: { id: string; name: string; key_hash: string; prefix: string }) => {
-      const record: StoredKey = {
-        id: input.id,
-        name: input.name,
-        prefix: input.prefix,
-        key_hash: input.key_hash,
-        created_at: "2026-11-25 14:40:00",
-        last_used_at: null,
-      };
-      keys.set(record.id, record);
-      return toPublic(record);
-    }),
+    createApiKey: vi.fn(
+      async (input: { id: string; name: string; key_hash: string; prefix: string; key_ciphertext?: string }) => {
+        const record: StoredKey = {
+          id: input.id,
+          name: input.name,
+          prefix: input.prefix,
+          key_hash: input.key_hash,
+          key_ciphertext: input.key_ciphertext ?? "",
+          created_at: "2026-11-25 14:40:00",
+          last_used_at: null,
+        };
+        keys.set(record.id, record);
+        return toPublic(record);
+      },
+    ),
     listApiKeys: vi.fn(async () => [...keys.values()].map(toPublic)),
     countApiKeys: vi.fn(async () => keys.size),
     findApiKeyByHash: vi.fn(async (keyHash: string) => {
@@ -47,6 +55,14 @@ function makeInMemoryStore(initialKeys: StoredKey[] = []) {
         if (item.key_hash === keyHash) return toPublic(item);
       }
       return null;
+    }),
+    getApiKeyById: vi.fn(async (id: string) => {
+      const item = keys.get(id);
+      return item ? toPublic(item) : null;
+    }),
+    getApiKeySecretById: vi.fn(async (id: string) => {
+      const item = keys.get(id);
+      return item ? { record: toPublic(item), key_ciphertext: item.key_ciphertext ?? "" } : null;
     }),
     touchApiKey: vi.fn(async (id: string) => {
       touched.push(id);
@@ -64,6 +80,7 @@ function toPublic(item: StoredKey): ApiKeyRecord {
     id: item.id,
     name: item.name,
     prefix: item.prefix,
+    recoverable: Boolean(item.key_ciphertext),
     created_at: item.created_at,
     last_used_at: item.last_used_at,
   };
@@ -103,13 +120,26 @@ describe("API Keys management & auth boundaries", () => {
     expect(stored?.key_hash).toBe(hashApiKey(created.key));
     expect(stored?.key_hash).not.toBe(created.key);
 
-    // Listing never returns plaintext or hash
+    // Listing never returns plaintext, hash, or ciphertext, and marks recoverable keys
     const listRes = await app.request("/api/v1/api-keys");
     expect(listRes.status).toBe(200);
     const listBody = (await listRes.json()) as { api_keys: Array<Record<string, unknown>> };
     expect(listBody.api_keys).toHaveLength(1);
     expect(listBody.api_keys[0]?.key).toBeUndefined();
     expect(listBody.api_keys[0]?.key_hash).toBeUndefined();
+    expect(listBody.api_keys[0]?.key_ciphertext).toBeUndefined();
+    expect(listBody.api_keys[0]?.recoverable).toBe(true);
+    expect(listBody.api_keys[0]?.can_reveal).toBe(true);
+
+    // Reveal returns exact plaintext key repeatedly with no-store header
+    const reveal1 = await app.request(`/api/v1/api-keys/${created.id}/reveal`, { method: "POST" });
+    expect(reveal1.status).toBe(200);
+    expect(reveal1.headers.get("cache-control")).toBe("no-store");
+    expect(((await reveal1.json()) as { key: string }).key).toBe(created.key);
+
+    const reveal2 = await app.request(`/api/v1/api-keys/${created.id}/reveal`, { method: "POST" });
+    expect(reveal2.status).toBe(200);
+    expect(((await reveal2.json()) as { key: string }).key).toBe(created.key);
 
     // API Key can call business endpoints and touches last_used_at
     const settingsRes = await app.request("/api/v1/settings", {
@@ -166,6 +196,9 @@ describe("API Keys management & auth boundaries", () => {
     ).toBe(403);
     expect(
       (await app.request(`/api/v1/api-keys/${created.id}`, { method: "DELETE", headers: authHeader })).status,
+    ).toBe(403);
+    expect(
+      (await app.request(`/api/v1/api-keys/${created.id}/reveal`, { method: "POST", headers: authHeader })).status,
     ).toBe(403);
 
     // Modifying api_token via PUT /api/v1/settings is also 403 for API Key
@@ -238,5 +271,34 @@ describe("API Keys management & auth boundaries", () => {
     const indexJson = (await indexRes.json()) as { entry: string; skills: Array<{ name: string }> };
     expect(indexJson.entry).toBe("/skill.md");
     expect(indexJson.skills.some((s) => s.name === "llmwiki")).toBe(true);
+  });
+
+  it("returns 409 for legacy keys without ciphertext and 404 for unknown keys", async () => {
+    const { store } = makeInMemoryStore([
+      {
+        id: "legacy-key-1",
+        name: "legacy-agent",
+        prefix: "llmwiki_sk_leg",
+        key_hash: hashApiKey("llmwiki_sk_legacy_secret_value_123456"),
+        key_ciphertext: "",
+        created_at: "2026-11-01 00:00:00",
+        last_used_at: null,
+      },
+    ]);
+    const app = makeApp(store);
+
+    const listRes = await app.request("/api/v1/api-keys");
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      api_keys: Array<{ id: string; recoverable: boolean; can_reveal: boolean }>;
+    };
+    expect(listBody.api_keys[0]?.recoverable).toBe(false);
+    expect(listBody.api_keys[0]?.can_reveal).toBe(false);
+
+    const revealLegacy = await app.request("/api/v1/api-keys/legacy-key-1/reveal", { method: "POST" });
+    expect(revealLegacy.status).toBe(409);
+
+    const revealMissing = await app.request("/api/v1/api-keys/does-not-exist/reveal", { method: "POST" });
+    expect(revealMissing.status).toBe(404);
   });
 });

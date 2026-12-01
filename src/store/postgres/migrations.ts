@@ -801,6 +801,12 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id)`,
     ],
   },
+  {
+    version: 16,
+    statements: [
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS key_ciphertext TEXT NOT NULL DEFAULT ''`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

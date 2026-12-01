@@ -1077,6 +1077,12 @@ export function createApiKey(
   })
 }
 
+export function revealApiKey(id: string): Promise<CreatedApiKey> {
+  return request<CreatedApiKey>(`/api/v1/api-keys/${encodeURIComponent(id)}/reveal`, {
+    method: "POST",
+  })
+}
+
 export function deleteApiKey(id: string): Promise<{ deleted: boolean }> {
   return request<{ deleted: boolean }>(`/api/v1/api-keys/${encodeURIComponent(id)}`, {
     method: "DELETE",

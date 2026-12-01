@@ -9,8 +9,6 @@ metadata:
 
 # llmwiki
 
-> **Version declaration**: `skill: project-design-patterns@1.1.0` — This document follows the `agent-api-ops` conventions in `project-design-patterns`. Before the first operation in a session, compare your local `project-design-patterns` version; if older, upgrade via `npx skills add sunzhenkai/solo-skills -s project-design-patterns -g -y` and re-read `references/agent-api-ops.md`.
-
 An LLM Wiki is a markdown vault (`wiki/` + `raw/`) backed by a PostgreSQL store that the server keeps in sync. This skill talks to that server over HTTP only. You do not need filesystem access to the vault, and you must not assume it — every read and write goes through the API.
 
 ## Access & Authentication

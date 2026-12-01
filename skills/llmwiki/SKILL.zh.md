@@ -10,8 +10,6 @@ metadata:
 
 # llmwiki
 
-> **版本声明**：`skill: project-design-patterns@1.1.0` —— 本文件依据该版本 skill 内的 `agent-api-ops` 操作规范编写。agent 每次会话首次操作前比对本机 `project-design-patterns` 的 `version`；低于此版本时先执行 `npx skills add sunzhenkai/solo-skills -s project-design-patterns -g -y` 升级再操作。
-
 LLM Wiki 是由 PostgreSQL 驱动的 markdown 知识库（`wiki/` + `raw/`）。本 skill 只通过 HTTP 访问服务端：你既不需要、也不应该伸手去摸知识库所在文件系统，所有读写都走 API。
 
 ## 接入与认证

@@ -259,12 +259,15 @@ describe("API Keys management & auth boundaries", () => {
         .status,
     ).toBe(200);
 
-    // Public skill endpoints are unauthenticated and carry version declaration
+    // Public skill endpoints are unauthenticated and self-contained
     const skillRes = await app.request("/skill.md");
     expect(skillRes.status).toBe(200);
     const skillText = await skillRes.text();
-    expect(skillText).toContain("skill: project-design-patterns@1.1.0");
     expect(skillText).toContain("llmwiki_sk_");
+    expect(skillText).toContain("/api/v1/workspace");
+    expect(skillText).not.toContain("project-design-patterns");
+    expect(skillText).not.toContain("solo-skills");
+    expect(skillText).not.toContain("npx skills");
 
     const indexRes = await app.request("/api/v1/skills");
     expect(indexRes.status).toBe(200);

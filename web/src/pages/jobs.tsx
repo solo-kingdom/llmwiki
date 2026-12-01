@@ -18,7 +18,7 @@ import { notify } from "@/components/blocks/notify"
 import { DataTable } from "@/components/blocks/data-table"
 import { Id, Num, Time } from "@/components/blocks/format"
 import { StatusBadge } from "@/components/blocks/status-badge"
-import { Inline, Page, Panel, Properties, Row, Rows, Stack, Toolbar } from "@/components/blocks/surfaces"
+import { Inline, Page, Panel, Properties, Row, Rows, ScrollRegion, Stack, Toolbar } from "@/components/blocks/surfaces"
 import { AppLink } from "@/components/blocks/router"
 import { EmptyState } from "@/components/blocks/state-boundary"
 import { Button } from "@/components/ui/button"
@@ -273,74 +273,82 @@ export function JobsPage() {
   return (
     <Page
       title="摄入任务"
+      layout="fill"
       actions={[{ label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => { void jobsQuery.refetch() } }]}
     >
-      <Toolbar
-        end={
-          jobsQuery.data !== undefined ? (
-            <span className="llmwiki-stat-pills" role="group" aria-label="按状态筛选">
-              <StatusFilterButton label="全部" count={knownTotal} tone="muted" pressed={status === ""} onClick={() => setStatus("")}>
-                <ListIcon aria-hidden="true" />
-              </StatusFilterButton>
-              <StatusFilterButton label="运行中" count={activeCount} tone="sky" pressed={status === "queued,running"} onClick={() => chooseStatus("queued,running")}>
-                <Loader2Icon className={counts.running > 0 ? "animate-spin" : undefined} aria-hidden="true" />
-              </StatusFilterButton>
-              <StatusFilterButton label="成功" count={counts.succeeded} tone="emerald" pressed={status === "succeeded"} onClick={() => chooseStatus("succeeded")}>
-                <CheckCircle2Icon aria-hidden="true" />
-              </StatusFilterButton>
-              <StatusFilterButton label="失败" count={counts.failed} tone="rose" pressed={status === "failed"} onClick={() => chooseStatus("failed")}>
-                <XCircleIcon aria-hidden="true" />
-              </StatusFilterButton>
-              <StatusFilterButton label="已取消" count={counts.cancelled} tone="amber" pressed={status === "cancelled"} onClick={() => chooseStatus("cancelled")}>
-                <BanIcon aria-hidden="true" />
-              </StatusFilterButton>
-            </span>
-          ) : undefined
-        }
-      >
-        <InputGroup className="max-w-sm">
-          <InputGroupAddon><SearchIcon /></InputGroupAddon>
-          <InputGroupInput
-            aria-label="搜索任务"
-            placeholder="搜索来源或 Job ID"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
+      <div className="llmwiki-jobs-shell">
+        <Toolbar
+          end={
+            jobsQuery.data !== undefined ? (
+              <span className="llmwiki-stat-pills" role="group" aria-label="按状态筛选">
+                <StatusFilterButton label="全部" count={knownTotal} tone="muted" pressed={status === ""} onClick={() => setStatus("")}>
+                  <ListIcon aria-hidden="true" />
+                </StatusFilterButton>
+                <StatusFilterButton label="运行中" count={activeCount} tone="sky" pressed={status === "queued,running"} onClick={() => chooseStatus("queued,running")}>
+                  <Loader2Icon className={counts.running > 0 ? "animate-spin" : undefined} aria-hidden="true" />
+                </StatusFilterButton>
+                <StatusFilterButton label="成功" count={counts.succeeded} tone="emerald" pressed={status === "succeeded"} onClick={() => chooseStatus("succeeded")}>
+                  <CheckCircle2Icon aria-hidden="true" />
+                </StatusFilterButton>
+                <StatusFilterButton label="失败" count={counts.failed} tone="rose" pressed={status === "failed"} onClick={() => chooseStatus("failed")}>
+                  <XCircleIcon aria-hidden="true" />
+                </StatusFilterButton>
+                <StatusFilterButton label="已取消" count={counts.cancelled} tone="amber" pressed={status === "cancelled"} onClick={() => chooseStatus("cancelled")}>
+                  <BanIcon aria-hidden="true" />
+                </StatusFilterButton>
+              </span>
+            ) : undefined
+          }
+        >
+          <InputGroup className="max-w-sm">
+            <InputGroupAddon><SearchIcon /></InputGroupAddon>
+            <InputGroupInput
+              aria-label="搜索任务"
+              placeholder="搜索来源或 Job ID"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </InputGroup>
+          <Select value={inputType} onValueChange={setInputType}>
+            <SelectTrigger size="sm" aria-label="按类型筛选"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {INPUT_TYPES.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Toolbar>
+        {jobsQuery.error !== null ? <p className="text-sm text-destructive">{jobsQuery.error.message}</p> : null}
+        {jobsQuery.isLoading ? <p className="text-sm text-muted-foreground">加载中…</p> : null}
+        {jobsQuery.error === null && !jobsQuery.isLoading && jobs.length === 0 ? (
+          <EmptyState
+            title={knownTotal === 0 ? "还没有摄入任务" : "没有匹配的任务"}
+            description={knownTotal === 0 ? "从对话或文本创建摄入后，任务会显示在这里。" : "没有符合当前状态、类型或关键词的任务。"}
+            action={knownTotal === 0 ? <Button variant="outline" asChild><AppLink to="/chat">去创建摄入</AppLink></Button> : undefined}
           />
-        </InputGroup>
-        <Select value={inputType} onValueChange={setInputType}>
-          <SelectTrigger size="sm" aria-label="按类型筛选"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {INPUT_TYPES.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      </Toolbar>
-      {jobsQuery.error !== null ? <p className="text-sm text-destructive">{jobsQuery.error.message}</p> : null}
-      {jobsQuery.isLoading ? <p className="text-sm text-muted-foreground">加载中…</p> : null}
-      {jobsQuery.error === null && !jobsQuery.isLoading && jobs.length === 0 ? (
-        <EmptyState
-          title={knownTotal === 0 ? "还没有摄入任务" : "没有匹配的任务"}
-          description={knownTotal === 0 ? "从对话或文本创建摄入后，任务会显示在这里。" : "没有符合当前状态、类型或关键词的任务。"}
-          action={knownTotal === 0 ? <Button variant="outline" asChild><AppLink to="/chat">去创建摄入</AppLink></Button> : undefined}
-        />
-      ) : null}
-      {jobs.length > 0 ? (
-        <DataTable
-          label="摄入任务"
-          columns={columns}
-          data={jobs}
-          getRowId={(job) => job.id}
-          onSelect={(job) => setSelectedId(job.id)}
-          selectedId={selectedId === "" ? undefined : selectedId}
-          paging={{
-            mode: "pages",
-            page: effectivePage,
-            pageSize: PAGE_SIZE,
-            total,
-            onPage: setPage,
-            loading: jobsQuery.isFetching,
-          }}
-        />
-      ) : null}
+        ) : null}
+        {jobs.length > 0 ? (
+          <div data-surface="panel" className="llmwiki-jobs-table-frame">
+            <ScrollRegion name="jobs" label="摄入任务">
+              <DataTable
+                frame="flush"
+                label="摄入任务"
+                columns={columns}
+                data={jobs}
+                getRowId={(job) => job.id}
+                onSelect={(job) => setSelectedId(job.id)}
+                selectedId={selectedId === "" ? undefined : selectedId}
+                paging={{
+                  mode: "pages",
+                  page: effectivePage,
+                  pageSize: PAGE_SIZE,
+                  total,
+                  onPage: setPage,
+                  loading: jobsQuery.isFetching,
+                }}
+              />
+            </ScrollRegion>
+          </div>
+        ) : null}
+      </div>
       {selectedId !== "" ? <JobDetail jobId={selectedId} onClose={() => setSelectedId("")} /> : null}
     </Page>
   )

@@ -1099,3 +1099,56 @@ button.llmwiki-stat-pill:focus-visible {
     border-bottom: 1px solid var(--border);
   }
 }
+
+/* ---------- Jobs sticky table frame ---------- */
+.llmwiki-jobs-shell {
+  container: page / inline-size;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+@container page (min-width: 48rem) {
+  .llmwiki-jobs-shell {
+    gap: 1.5rem;
+    padding: 1.5rem;
+  }
+}
+
+.llmwiki-jobs-shell > [data-surface="toolbar"] {
+  flex-shrink: 0;
+}
+
+.llmwiki-jobs-table-frame {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.llmwiki-jobs-table-frame > div,
+.llmwiki-jobs-table-frame [data-scroll-region] {
+  flex: 0 1 auto;
+}
+
+.llmwiki-jobs-table-frame thead[data-sticky="header"] tr {
+  background: color-mix(in oklch, var(--muted) 50%, var(--card));
+}
+
+.llmwiki-jobs-table-frame [data-slot="collection-footer"] {
+  border-top: 1px solid var(--border);
+}
+
+.llmwiki-jobs-table-frame ul[aria-label] {
+  border-top-width: 0;
+  border-bottom-width: 0;
+}

@@ -4,8 +4,8 @@ import { ChevronsDownIcon, DownloadIcon, RefreshCwIcon, Trash2Icon } from "lucid
 import { LogView, type LogLine } from "@/components/blocks/log-view"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
-import { Toolbar, Page, Panel } from "@/components/blocks/surfaces"
-import { EmptyState, ErrorState } from "@/components/blocks/state-boundary"
+import { Toolbar, Page } from "@/components/blocks/surfaces"
+import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { clearActivityLogs, listActivityLogs } from "@/lib/api"
@@ -112,11 +112,21 @@ export function LogsPage() {
         </Button>
       </Toolbar>
 
-      <Panel padding="none">
-        {logs.isError ? <ErrorState error={logs.error} onRetry={() => void logs.refetch()} /> : null}
-        {!logs.isError && lines.length === 0 && !logs.isLoading ? <EmptyState title="暂无活动日志" description="系统操作与摄入任务会记录在这里。" /> : null}
-        <LogView lines={lines} height="calc(100vh - 13rem)" follow={false} filterPlaceholder="过滤日志" className="llmwiki-logs [&_input]:max-sm:max-w-40" />
-      </Panel>
+      {logs.isError ? (
+        <ErrorState error={logs.error} onRetry={() => void logs.refetch()} />
+      ) : logs.isLoading ? (
+        <RowsSkeleton rows={6} />
+      ) : lines.length === 0 ? (
+        <EmptyState title="暂无活动日志" description="系统操作与摄入任务会记录在这里。" />
+      ) : (
+        <LogView
+          lines={lines}
+          height="calc(100vh - 13rem)"
+          follow={false}
+          filterPlaceholder="过滤日志"
+          className="bg-card llmwiki-logs [&_input]:max-sm:max-w-40"
+        />
+      )}
     </Page>
   )
 }

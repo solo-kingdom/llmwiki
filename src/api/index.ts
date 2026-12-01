@@ -66,3 +66,4 @@ export function createApi(ctx: ApiContext) {
 export type { ApiContext } from "./context.js";
 export { createApiContext } from "./context.js";
 export { authApi, type AuthApiDeps } from "./auth.js";
+export { oauthApi, type OAuthApiDeps } from "./oauth.js";

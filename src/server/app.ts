@@ -4,10 +4,11 @@ import path from "node:path";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { resolveAllOAuthProviders } from "../auth/oauth.js";
 import { resolvePersistentCookieSecret } from "../auth/provision.js";
 import { HarnessManager, hasEnabledAcpAgent, loadHarnixSettings } from "../harness/index.js";
 import { record } from "../activity/index.js";
-import { authApi, createApi, createApiContext } from "../api/index.js";
+import { authApi, createApi, createApiContext, oauthApi } from "../api/index.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
 import { writeError } from "../api/context.js";
 import { rebuildDerived } from "../ingest/rebuild.js";
@@ -67,9 +68,8 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   async function hasEnabledOAuthProviders(): Promise<boolean> {
-    if (typeof deps.db.listOAuthProviders !== "function") return false;
     try {
-      return (await deps.db.listOAuthProviders(true)).length > 0;
+      return (await resolveAllOAuthProviders(deps.db, true)).length > 0;
     } catch {
       return false;
     }
@@ -84,6 +84,11 @@ export function createApp(deps: AppDeps): Hono {
     resolveCookieSecret,
     hasUsers,
     hasEnabledOAuthProviders,
+    cookieSecretFallback,
+  });
+  const oauthRoutes = oauthApi(apiCtx, {
+    resolveToken: effectiveToken,
+    resolveCookieSecret,
     cookieSecretFallback,
   });
 
@@ -163,7 +168,7 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/public/wiki/documents/:id", api.getPublicWikiDocument);
   app.get("/api/public/wiki/search", api.searchPublicWiki);
 
-  // Auth session
+  // Auth session & OAuth2
   app.get("/api/v1/auth/me", authRoutes.authMe);
   app.post("/api/v1/auth/setup", authRoutes.authSetup);
   app.post("/api/v1/auth/register", authRoutes.authRegister);
@@ -172,6 +177,12 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/auth/change-password", authRoutes.authChangePassword);
   app.get("/api/v1/auth/identities", authRoutes.listMyIdentities);
   app.delete("/api/v1/auth/identities/:id", authRoutes.deleteMyIdentity);
+  app.get("/api/v1/auth/oauth/:providerId/start", oauthRoutes.oauthStart);
+  app.get("/api/v1/auth/oauth/:providerId/callback", oauthRoutes.oauthCallback);
+  app.get("/api/v1/oauth/providers", oauthRoutes.listOAuthProviders);
+  app.post("/api/v1/oauth/providers", oauthRoutes.upsertOAuthProvider);
+  app.put("/api/v1/oauth/providers/:id", oauthRoutes.upsertOAuthProvider);
+  app.delete("/api/v1/oauth/providers/:id", oauthRoutes.deleteOAuthProvider);
 
   // Spaces & mounts
   app.get("/api/v1/spaces", api.listSpaces);

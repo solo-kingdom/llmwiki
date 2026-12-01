@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
+import { resolveAllOAuthProviders } from "../auth/oauth.js";
 import { hashPassword, validatePassword, verifyPassword } from "../auth/password.js";
 import { ensurePersonalSpaceForUser } from "../auth/provision.js";
 import {
@@ -67,9 +68,8 @@ async function isSelfRegistrationEnabled(ctx: ApiContext): Promise<boolean> {
 }
 
 async function listPublicOAuthProviders(ctx: ApiContext): Promise<OAuthProviderPublicSummary[]> {
-  if (typeof ctx.db.listOAuthProviders !== "function") return [];
   try {
-    const rows = await ctx.db.listOAuthProviders(true);
+    const rows = await resolveAllOAuthProviders(ctx.db, true);
     return rows.map((p) => ({ id: p.id, name: p.name, preset: p.preset }));
   } catch {
     return [];

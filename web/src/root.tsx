@@ -7,6 +7,7 @@ import {
   HistoryIcon,
   LayoutDashboardIcon,
   ListChecksIcon,
+  LogOutIcon,
   MessageSquareIcon,
   NetworkIcon,
   ScrollTextIcon,
@@ -14,8 +15,14 @@ import {
   type LucideIcon,
   type LucideProps,
 } from "lucide-react"
+import { AuthGate } from "@/components/auth-gate"
 import { AppShell, type NavGroup } from "@/components/blocks/app-shell"
+import { RowsSkeleton } from "@/components/blocks/state-boundary"
 import { ThemeMenu } from "@/components/blocks/theme-menu"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { useAuth } from "@/context/auth-context"
 
 function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   const TintedIcon = React.forwardRef<SVGSVGElement, LucideProps>(({ className, ...props }, ref) => (
@@ -58,21 +65,85 @@ const nav: NavGroup[] = [
 ]
 
 function Brand() {
+  const { visibleSpaces, activeSpaceId, activeSpace, switchSpace } = useAuth()
+  const mountedIds = activeSpace?.mounted_space_ids ?? []
+
   // Brand is an identity asset, not a layout surface: the logo needs its own radius and the
   // collapsible-icon state needs raw group-data classes, so the layout-class rule is waived here.
   /* eslint-disable ui-template/no-layout-classes */
   return (
-    <div className="flex min-w-0 items-center gap-2 px-2 py-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-      <img src="/icon.png" alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] object-contain group-data-[collapsible=icon]:size-8" draggable={false} />
-      <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
-        <span className="truncate text-sm font-semibold">知林</span>
-        <span className="truncate text-xs text-muted-foreground">知识库工作台</span>
+    <div>
+      <div className="flex min-w-0 items-center gap-2 px-2 py-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+        <img src="/icon.png" alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] object-contain group-data-[collapsible=icon]:size-8" draggable={false} />
+        <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
+          <span className="truncate text-sm font-semibold">知林</span>
+          <span className="truncate text-xs text-muted-foreground">知识库工作台</span>
+        </div>
       </div>
+      {visibleSpaces.length > 0 ? (
+        <div className="llmwiki-space-switcher">
+          <Select value={activeSpaceId} onValueChange={switchSpace}>
+            <SelectTrigger size="sm" aria-label="切换知识空间">
+              <SelectValue placeholder="选择空间" />
+            </SelectTrigger>
+            <SelectContent>
+              {visibleSpaces.map((space) => (
+                <SelectItem key={space.id} value={space.id}>
+                  <span className="llmwiki-space-option">
+                    <span>{space.name}</span>
+                    {space.kind === "shared" ? <Badge variant="secondary">共享</Badge> : null}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {mountedIds.length > 0 ? (
+            <span className="llmwiki-space-mounts-hint">挂载: {mountedIds.join(", ")}</span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
   /* eslint-enable ui-template/no-layout-classes */
 }
 
+function SidebarSessionFooter() {
+  const { me, authRequired, isGlobalAdmin, visibleSpaces, logout } = useAuth()
+  const identityLabel = isGlobalAdmin
+    ? "管理员 · 全空间"
+    : `受限会话 · ${visibleSpaces.map((s) => s.id).join(" + ") || "无空间"}`
+  const canLogout = authRequired || me?.auth_kind === "web_cookie"
+
+  return (
+    <>
+      <div className="llmwiki-session-footer">
+        <Badge variant={isGlobalAdmin ? "secondary" : "outline"} title={identityLabel}>
+          {identityLabel}
+        </Badge>
+        {canLogout ? (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="退出登录"
+            title="退出登录"
+            onClick={() => void logout()}
+          >
+            <LogOutIcon />
+          </Button>
+        ) : null}
+      </div>
+      <ThemeMenu />
+    </>
+  )
+}
+
 export function Root() {
-  return <AppShell brand={<Brand />} nav={nav} footer={<ThemeMenu />}><Outlet /></AppShell>
+  const { isLoading, authRequired, authenticated } = useAuth()
+  if (isLoading) return <RowsSkeleton rows={6} />
+  if (authRequired && !authenticated) return <AuthGate />
+  return (
+    <AppShell brand={<Brand />} nav={nav} footer={<SidebarSessionFooter />}>
+      <Outlet />
+    </AppShell>
+  )
 }

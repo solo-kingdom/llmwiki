@@ -9,6 +9,7 @@ import {
   listProviderInstances,
   listProviders,
 } from "@/lib/api"
+import { useAuth } from "@/context/auth-context"
 import type {
   ACPAgent,
   CapabilitiesResponse,
@@ -35,24 +36,55 @@ export interface AppContextValue {
 const AppContext = React.createContext<AppContextValue | null>(null)
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const workspaceQuery = useQuery({ queryKey: ["workspace"], queryFn: getWorkspace })
-  const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: getSettings })
-  const capabilitiesQuery = useQuery({ queryKey: ["capabilities"], queryFn: getCapabilities })
-  const instancesQuery = useQuery({ queryKey: ["provider-instances"], queryFn: listProviderInstances })
-  const providersQuery = useQuery({ queryKey: ["providers"], queryFn: listProviders })
-  const acpQuery = useQuery({ queryKey: ["acp-agents"], queryFn: listACPAgents })
-  const descriptorsQuery = useQuery({ queryKey: ["harness-descriptors"], queryFn: listHarnessDescriptors })
+  const { authenticated, activeSpaceId } = useAuth()
+
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", activeSpaceId],
+    queryFn: getWorkspace,
+    enabled: authenticated,
+  })
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: getSettings,
+    enabled: authenticated,
+  })
+  const capabilitiesQuery = useQuery({
+    queryKey: ["capabilities"],
+    queryFn: getCapabilities,
+    enabled: authenticated,
+  })
+  const instancesQuery = useQuery({
+    queryKey: ["provider-instances"],
+    queryFn: listProviderInstances,
+    enabled: authenticated,
+  })
+  const providersQuery = useQuery({
+    queryKey: ["providers"],
+    queryFn: listProviders,
+    enabled: authenticated,
+  })
+  const acpQuery = useQuery({
+    queryKey: ["acp-agents"],
+    queryFn: listACPAgents,
+    enabled: authenticated,
+  })
+  const descriptorsQuery = useQuery({
+    queryKey: ["harness-descriptors"],
+    queryFn: listHarnessDescriptors,
+    enabled: authenticated,
+  })
 
   const queries = React.useMemo(
     () => [workspaceQuery, settingsQuery, capabilitiesQuery, instancesQuery, providersQuery, acpQuery, descriptorsQuery],
     [workspaceQuery, settingsQuery, capabilitiesQuery, instancesQuery, providersQuery, acpQuery, descriptorsQuery],
   )
-  const error = queries.find((query) => query.error !== null)?.error ?? null
-  const isLoading = queries.some((query) => query.isLoading)
+  const error = authenticated ? (queries.find((query) => query.error !== null)?.error ?? null) : null
+  const isLoading = authenticated && queries.some((query) => query.isLoading)
 
   const refresh = React.useCallback(async () => {
+    if (!authenticated) return
     await Promise.all(queries.map((query) => query.refetch()))
-  }, [queries])
+  }, [authenticated, queries])
 
   const value = React.useMemo<AppContextValue>(
     () => ({

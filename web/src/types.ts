@@ -144,6 +144,8 @@ export interface PublicWikiDocument {
 
 export interface SearchChunk {
   document_id: string
+  space_id?: string
+  space_name?: string
   content: string
   page: number
   header_breadcrumb: string
@@ -162,6 +164,8 @@ export type SearchMode = "keyword" | "semantic" | "hybrid"
 
 export interface SearchResponse {
   query: string
+  space_id?: string
+  searched_spaces?: string[]
   mode?: SearchMode
   results: SearchChunk[]
 }
@@ -556,12 +560,99 @@ export interface ArchiveStorageCheckResult {
   message: string
 }
 
+export type SpaceKind = "private" | "shared"
+export type SpaceVisibility = "private" | "public_readonly"
+export type SpaceNotifyPolicy = "full" | "redacted" | "mute"
+export type SpaceRole = "r" | "rw" | "admin"
+
+export interface ApiKeyScopes {
+  spaces: Record<string, SpaceRole>
+  allow_promote?: boolean
+}
+
 export interface ApiKey {
   id: string
   name: string
   prefix: string
+  default_space_id?: string
+  scopes?: ApiKeyScopes
+  legacy_wildcard?: boolean
   created_at: string
   last_used_at: string | null
+}
+
+export interface SpaceSummary {
+  id: string
+  name: string
+  description: string
+  kind: SpaceKind
+  visibility: SpaceVisibility
+  allow_public: boolean
+  sort_order: number
+  role: SpaceRole
+  mounted_space_ids: string[]
+}
+
+export interface SpaceRecord extends SpaceSummary {
+  purpose: string
+  rules: string
+  prompts_step_appends: string
+  rules_supplement: string
+  structure_policy_mode: string
+  storage_config: {
+    local_dir?: string
+    s3_prefix?: string
+  }
+  redaction_terms: string[]
+  notify_policy: SpaceNotifyPolicy
+  archived_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AuthMeResponse {
+  auth_required: boolean
+  authenticated: boolean
+  auth_kind?: "none" | "legacy_token" | "api_key" | "web_cookie"
+  is_global_admin?: boolean
+  can_manage_credentials?: boolean
+  can_access_global_settings?: boolean
+  allow_promote?: boolean
+  default_space_id?: string
+  key_id?: string | null
+  key_name?: string | null
+  key_prefix?: string | null
+  visible_spaces?: SpaceSummary[]
+  role_by_space?: Record<string, SpaceRole>
+}
+
+export interface PromoteFinding {
+  type: string
+  severity: "block" | "warn"
+  match_masked: string
+  line: number
+}
+
+export interface PromotePreviewResponse {
+  mode: "preview"
+  target_space_id: string
+  suggested_path: string
+  sanitized_title: string
+  sanitized_content: string
+  findings: PromoteFinding[]
+  blocked_reasons: string[]
+}
+
+export interface PromoteApplyResponse {
+  mode: "apply"
+  target_space_id: string
+  operation: "create" | "update"
+  document: {
+    id: string
+    space_id: string
+    title: string
+    relative_path: string
+  }
 }
 
 export interface CreatedApiKey extends ApiKey {

@@ -6,6 +6,7 @@ import { StatusBadge } from "@/components/blocks/status-badge"
 import { Badge } from "@/components/ui/badge"
 import { Command, CommandDialog, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Kbd } from "@/components/ui/kbd"
+import { useAuth } from "@/context/auth-context"
 import { searchArchiveFiles, searchDocuments } from "@/lib/api"
 import { WikiFileIcon } from "@/lib/file-icons"
 import { buildContentSnippet, splitHighlightSegments } from "@/lib/search-snippet"
@@ -196,6 +197,9 @@ export function WikiSearchDialog({
   onShowArchivedChange?: (value: boolean) => void
   onSelectDocument: (docId: string) => void
 }) {
+  const { activeSpace, activeSpaceId, switchSpace } = useAuth()
+  const hasMounts = (activeSpace?.mounted_space_ids?.length ?? 0) > 0
+  const [includeMounts, setIncludeMounts] = React.useState(true)
   const [query, setQuery] = React.useState("")
   const handleOpenChange = React.useCallback(
     (nextOpen: boolean) => {
@@ -207,14 +211,17 @@ export function WikiSearchDialog({
 
   const debounced = useDebounced(query.trim(), 220)
   const search = useQuery({
-    queryKey: ["wiki-modal-search", debounced, typeFilter, showArchived],
+    queryKey: ["wiki-modal-search", activeSpaceId, debounced, typeFilter, showArchived, includeMounts],
     queryFn: () =>
       searchDocuments(
         debounced,
         20,
         typeFilter === "all" || typeFilter === "system" ? undefined : [typeFilter],
         undefined,
-        { archived: showArchived ? "include" : "exclude" },
+        {
+          archived: showArchived ? "include" : "exclude",
+          include_mounts: includeMounts,
+        },
       ),
     enabled: open && debounced.length > 0,
     placeholderData: keepPreviousData,
@@ -241,7 +248,17 @@ export function WikiSearchDialog({
       scopeBar={
         <>
           <div className="llmwiki-search-scope-group">
-            <span className="llmwiki-search-scope-pill">Wiki 知识库</span>
+            <span className="llmwiki-search-scope-pill">{activeSpace?.name || "Wiki 知识库"}</span>
+            {hasMounts ? (
+              <button
+                type="button"
+                className="llmwiki-search-scope-action"
+                data-active={includeMounts ? "true" : "false"}
+                onClick={() => setIncludeMounts((prev) => !prev)}
+              >
+                {includeMounts ? "已含挂载空间" : "仅当前空间"}
+              </button>
+            ) : null}
             {typeFilter !== "all" && (
               <button
                 type="button"
@@ -301,6 +318,9 @@ export function WikiSearchDialog({
               className="llmwiki-search-item"
               onSelect={() => {
                 handleOpenChange(false)
+                if (hit.space_id && hit.space_id !== activeSpaceId) {
+                  switchSpace(hit.space_id)
+                }
                 onSelectDocument(hit.document_id)
               }}
             >
@@ -313,6 +333,9 @@ export function WikiSearchDialog({
                     <HighlightText text={title} query={debounced} />
                   </span>
                   <div className="llmwiki-search-item-badges">
+                    {hit.space_id && hit.space_id !== activeSpaceId ? (
+                      <Badge variant="outline">{hit.space_name || hit.space_id}</Badge>
+                    ) : null}
                     {hit.archived_at ? <Badge variant="outline">已归档</Badge> : null}
                     {hit.match_type === "semantic" ? <Badge variant="secondary">语义</Badge> : null}
                     <StatusBadge status={pageType} />

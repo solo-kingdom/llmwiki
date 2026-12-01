@@ -4,16 +4,18 @@ import { CopyIcon, ExternalLinkIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Inline, Panel, Row, Rows, Section, Stack } from "@/components/blocks/surfaces"
+import { Actions, Inline, Panel, Row, Rows, Section, Stack } from "@/components/blocks/surfaces"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useApp } from "@/context/app-context"
-import { createApiKey, deleteApiKey, listApiKeys } from "@/lib/api"
+import { createApiKey, deleteApiKey, listApiKeys, listSpaces } from "@/lib/api"
 import { agentHandoffText, apiKeyCurlExample } from "@/lib/apikeys"
-import type { CreatedApiKey } from "@/types"
+import type { CreatedApiKey, SpaceRole } from "@/types"
 import { SettingRow, useSettingsSave } from "./shared"
 
 async function copyText(text: string, label: string) {
@@ -30,6 +32,9 @@ function AgentApiKeysSection() {
   const queryClient = useQueryClient()
   const [createOpen, setCreateOpen] = React.useState(false)
   const [name, setName] = React.useState("")
+  const [defaultSpaceId, setDefaultSpaceId] = React.useState("default")
+  const [roleMatrix, setRoleMatrix] = React.useState<Record<string, SpaceRole | "none">>({})
+  const [allowPromote, setAllowPromote] = React.useState(false)
   const [created, setCreated] = React.useState<CreatedApiKey | null>(null)
 
   const apiBase = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8080"
@@ -38,12 +43,40 @@ function AgentApiKeysSection() {
     queryKey: ["api-keys"],
     queryFn: listApiKeys,
   })
+  const spacesQuery = useQuery({
+    queryKey: ["spaces"],
+    queryFn: () => listSpaces(false),
+  })
+  const spaces = spacesQuery.data ?? []
 
   const create = useMutation({
-    mutationFn: (keyName: string) => createApiKey(keyName),
+    mutationFn: () => {
+      const scopedSpaces: Record<string, SpaceRole> = {}
+      for (const s of spaces) {
+        const chosen = roleMatrix[s.id]
+        if (chosen && chosen !== "none") {
+          scopedSpaces[s.id] = chosen
+        }
+      }
+      if (Object.keys(scopedSpaces).length === 0) {
+        scopedSpaces[defaultSpaceId || "default"] = "rw"
+      }
+      const chosenDefault =
+        scopedSpaces[defaultSpaceId] ? defaultSpaceId : (Object.keys(scopedSpaces)[0] ?? "default")
+      return createApiKey({
+        name: name.trim(),
+        default_space_id: chosenDefault,
+        scopes: {
+          spaces: scopedSpaces,
+          allow_promote: allowPromote,
+        },
+      })
+    },
     onSuccess: async (result) => {
       setCreated(result)
       setName("")
+      setRoleMatrix({})
+      setAllowPromote(false)
       await queryClient.invalidateQueries({ queryKey: ["api-keys"] })
     },
     onError: (error: Error) => notify.error(error, "创建 API Key 失败"),
@@ -94,9 +127,20 @@ function AgentApiKeysSection() {
               {keys.map((item) => (
                 <Row key={item.id}>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium">{item.name}</div>
+                    <Inline gap="xs">
+                      <span className="truncate text-sm font-medium">{item.name}</span>
+                      {item.default_space_id ? (
+                        <Badge variant="outline">默认: {item.default_space_id}</Badge>
+                      ) : null}
+                      {item.legacy_wildcard ? (
+                        <Badge variant="secondary">通配兼容</Badge>
+                      ) : null}
+                    </Inline>
                     <div className="truncate font-mono text-xs text-muted-foreground">
                       {item.prefix}… · 创建于 {item.created_at} · {item.last_used_at ? `最近使用 ${item.last_used_at}` : "尚未使用"}
+                      {item.scopes?.spaces
+                        ? ` · 权限: ${Object.entries(item.scopes.spaces).map(([sid, role]) => `${sid}:${role}`).join(", ")}`
+                        : ""}
                     </div>
                   </div>
                   <Button
@@ -153,21 +197,72 @@ function AgentApiKeysSection() {
               <Stack gap="md">
                 <Input
                   aria-label="API Key 名称"
-                  placeholder="例如：个人助手 / 定时整理脚本"
+                  placeholder="例如：工作助手 / 个人助手"
                   maxLength={64}
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && name.trim() && !create.isPending) {
-                      create.mutate(name.trim())
+                      create.mutate()
                     }
                   }}
                 />
+                {spaces.length > 0 ? (
+                  <>
+                    <Stack gap="xs">
+                      <span className="text-xs font-medium text-muted-foreground">默认空间</span>
+                      <Select value={defaultSpaceId} onValueChange={setDefaultSpaceId}>
+                        <SelectTrigger aria-label="默认空间">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {spaces.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.name} ({s.id})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Stack>
+                    <Stack gap="xs">
+                      <span className="text-xs font-medium text-muted-foreground">各空间读写权限矩阵</span>
+                      {spaces.map((s) => (
+                        <Actions key={s.id} align="between">
+                          <span className="text-sm">{s.name} ({s.id})</span>
+                          <Select
+                            value={roleMatrix[s.id] ?? (s.id === defaultSpaceId ? "rw" : "none")}
+                            onValueChange={(val) =>
+                              setRoleMatrix((prev) => ({ ...prev, [s.id]: val as SpaceRole | "none" }))
+                            }
+                          >
+                            <SelectTrigger aria-label={`空间权限 ${s.id}`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none">无访问</SelectItem>
+                              <SelectItem value="r">只读 (r)</SelectItem>
+                              <SelectItem value="rw">读写 (rw)</SelectItem>
+                              <SelectItem value="admin">空间管理 (admin)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </Actions>
+                      ))}
+                    </Stack>
+                    <Actions align="between">
+                      <span className="text-sm">允许跨空间脱敏提炼（promote）</span>
+                      <Switch
+                        checked={allowPromote}
+                        onCheckedChange={setAllowPromote}
+                        aria-label="允许跨空间脱敏提炼"
+                      />
+                    </Actions>
+                  </>
+                ) : null}
               </Stack>
               <DialogFooter>
                 <Button variant="outline" onClick={() => handleDialogChange(false)}>取消</Button>
                 <Button
-                  onClick={() => create.mutate(name.trim())}
+                  onClick={() => create.mutate()}
                   disabled={name.trim() === "" || create.isPending}
                 >
                   创建

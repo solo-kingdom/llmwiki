@@ -19,6 +19,7 @@ import {
   PencilIcon,
   RotateCcwIcon,
   SearchIcon,
+  Share2Icon,
   Trash2Icon,
   UnfoldVerticalIcon,
 } from "lucide-react"
@@ -32,8 +33,10 @@ import { Time } from "@/components/blocks/format"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { useContainerWidth } from "@/components/blocks/use-container-width"
+import { PromoteDialog, type PromoteTargetDoc } from "@/components/promote-dialog"
 import { WikiSearchDialog, useSearchShortcut } from "@/components/search-modal"
 import { useApp } from "@/context/app-context"
+import { useAuth } from "@/context/auth-context"
 import { Button } from "@/components/ui/button"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -979,6 +982,9 @@ function Reader({
     onOpenSearch,
   })
 
+  const { allowPromote, visibleSpaces, activeSpaceId } = useAuth()
+  const [promoteDoc, setPromoteDoc] = React.useState<PromoteTargetDoc | null>(null)
+
   if (documentQuery.isLoading) return <RowsSkeleton rows={8} />
   if (documentQuery.isError) return <ErrorState error={documentQuery.error} onRetry={() => void documentQuery.refetch()} />
   if (!doc) return <EmptyState title="页面不存在" description="链接可能已失效，或该内容已被删除。" />
@@ -1245,6 +1251,10 @@ function Reader({
     </Dialog>
   )
 
+  const canPromote =
+    allowPromote &&
+    visibleSpaces.some((s) => s.id !== activeSpaceId && (s.role === "rw" || s.role === "admin"))
+
   const tocAction = outline.length === 0
     ? []
     : [narrow
@@ -1259,6 +1269,20 @@ function Reader({
       inlineMax={5}
       actions={[
         ...tocAction,
+        ...(canPromote
+          ? [
+              {
+                label: "提炼到共享空间",
+                icon: <Share2Icon />,
+                onSelect: () =>
+                  setPromoteDoc({
+                    id: doc.id,
+                    title: doc.title || doc.filename,
+                    relative_path: doc.relative_path || doc.path,
+                  }),
+              },
+            ]
+          : []),
         { label: "反向引用", icon: <Link2Icon />, iconOnly: true, onSelect: () => setDialog("backlinks") },
         { label: "前向引用", icon: <ExternalLinkIcon />, iconOnly: true, onSelect: () => setDialog("forward") },
         { label: "页面历史", icon: <HistoryIcon />, iconOnly: true, onSelect: () => setDialog("history") },
@@ -1302,12 +1326,20 @@ function Reader({
         onClose={() => setMoveDialog(null)}
         onCreatedDoc={(newId) => navigate(`/wiki/${encodeURIComponent(newId)}`)}
       />
+      <PromoteDialog
+        open={promoteDoc !== null}
+        onOpenChange={(open) => {
+          if (!open) setPromoteDoc(null)
+        }}
+        doc={promoteDoc}
+      />
     </Page>
   )
 }
 
 export function WikiReaderPage() {
   const { id } = useParams()
+  const { activeSpaceId } = useAuth()
   const navigate = useAppNavigate()
   const [typeFilter, setTypeFilter] = React.useState("all")
   const [searchOpen, setSearchOpen] = React.useState(false)
@@ -1319,7 +1351,7 @@ export function WikiReaderPage() {
   }, [showArchived])
   useSearchShortcut(() => setSearchOpen(true))
   const treeQuery = useQuery({
-    queryKey: ["wiki-tree", showArchived],
+    queryKey: ["wiki-tree", activeSpaceId, showArchived],
     queryFn: () => getWikiTree({ exclude_hidden: true, archived: showArchived ? "include" : "exclude" }),
   })
   const folders = React.useMemo(() => treeQuery.data?.folders ?? [], [treeQuery.data])

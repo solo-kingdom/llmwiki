@@ -662,7 +662,7 @@ function ProviderDialogForm({
           </div>
         ) : (
           <span className="text-xs text-muted-foreground">
-            请至少选择一个模型，保存后「默认模型」与「摄入任务模型」将从这些模型中选择。
+            请至少选择一个模型，保存后对话、后台摄入、自动评审与 Embedding 均可从这些模型中选择。
           </span>
         )}
       </div>

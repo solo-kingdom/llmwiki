@@ -16,13 +16,179 @@ import {
   getProviderCatalogStatus,
   syncProviderCatalog,
 } from "@/lib/api"
-import { resolveLinkedModelSelection } from "@/lib/instance-models"
+import {
+  formatInstanceModelSummary,
+  isLikelyEmbeddingModel,
+  isOpenAICompatibleInstance,
+  resolveLinkedModelSelection,
+  resolveOptionalModelBinding,
+  type ResolvedOptionalModelBinding,
+} from "@/lib/instance-models"
 import type { ProviderCheckResult, ProviderInstance } from "@/types"
 import { HarnessRuntimeSection } from "./harness"
 import { ProviderDialog } from "./provider-dialog"
 import { SettingRow, useCatalogModelNames, useSettingsSave } from "./shared"
 
-const INHERIT_JOB_INSTANCE = "__inherit__"
+const EMPTY_OPTION_VALUE = "__empty__"
+const MISSING_INSTANCE_VALUE = "__missing__"
+
+function OptionalModelBindingSection({
+  title,
+  description,
+  rowsLabel,
+  instanceLabel,
+  instanceAriaLabel,
+  instanceDescription,
+  modelLabel,
+  modelAriaLabel,
+  modelDescription,
+  emptyOptionLabel,
+  emptyModelPlaceholder,
+  instances,
+  binding,
+  isCompatible,
+  incompatibleTag,
+  incompatibleWarning,
+  onClear,
+  onSelectInstance,
+  onSelectModel,
+}: {
+  title: string
+  description: string
+  rowsLabel: string
+  instanceLabel: string
+  instanceAriaLabel: string
+  instanceDescription: string
+  modelLabel: string
+  modelAriaLabel: string
+  modelDescription: string
+  emptyOptionLabel: string
+  emptyModelPlaceholder: string
+  instances: readonly ProviderInstance[]
+  binding: ResolvedOptionalModelBinding
+  isCompatible?: (instance: ProviderInstance) => boolean
+  incompatibleTag?: string
+  incompatibleWarning?: string
+  onClear: () => void
+  onSelectInstance: (instanceId: string) => void
+  onSelectModel: (instanceId: string, modelId: string) => void
+}) {
+  const catalogNames = useCatalogModelNames(binding.instance?.catalog_id)
+  const selectedInstanceValue = binding.missingInstance
+    ? MISSING_INSTANCE_VALUE
+    : binding.instance
+      ? binding.instance.id
+      : EMPTY_OPTION_VALUE
+
+  const resolvedInstanceDescription = binding.missingInstance
+    ? `当前配置的实例「${binding.rawInstanceId}」已不存在，请重新选择或重置为「${emptyOptionLabel}」`
+    : binding.incompatibleInstance && incompatibleWarning
+      ? incompatibleWarning
+      : instanceDescription
+
+  const resolvedModelDescription =
+    binding.incompatibleInstance && incompatibleWarning
+      ? incompatibleWarning
+      : binding.instance && binding.availableModels.length === 0 && binding.legacyModel === ""
+        ? "当前实例尚未选择模型，请先在上方编辑该实例"
+        : binding.legacyModel !== ""
+          ? `当前已存模型「${binding.legacyModel}」不在该实例的模型列表中，可从下拉切换或去上方实例补充`
+          : modelDescription
+
+  const modelPlaceholder = !binding.instance
+    ? emptyModelPlaceholder
+    : binding.incompatibleInstance
+      ? "当前实例不支持"
+      : binding.availableModels.length === 0 && binding.legacyModel === ""
+        ? "实例未选模型"
+        : "选择模型"
+
+  return (
+    <Section size="lg" gap="lg" title={title} description={description}>
+      <Panel padding="none">
+        <Rows label={rowsLabel}>
+          <SettingRow
+            label={instanceLabel}
+            description={resolvedInstanceDescription}
+            control={
+              <Select
+                value={selectedInstanceValue}
+                disabled={instances.length === 0 && !binding.missingInstance}
+                onValueChange={(nextValue) => {
+                  if (nextValue === EMPTY_OPTION_VALUE) {
+                    onClear()
+                    return
+                  }
+                  if (nextValue === MISSING_INSTANCE_VALUE) return
+                  onSelectInstance(nextValue)
+                }}
+              >
+                <SelectTrigger aria-label={instanceAriaLabel} className="w-56 max-sm:w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={EMPTY_OPTION_VALUE}>{emptyOptionLabel}</SelectItem>
+                  {binding.missingInstance ? (
+                    <SelectItem value={MISSING_INSTANCE_VALUE} disabled>
+                      {`已失效实例（${binding.rawInstanceId}）`}
+                    </SelectItem>
+                  ) : null}
+                  {instances.map((instance) => {
+                    const compatible = isCompatible ? isCompatible(instance) : true
+                    return (
+                      <SelectItem key={instance.id} value={instance.id} disabled={!compatible}>
+                        {!compatible && incompatibleTag
+                          ? `${instance.name}（${incompatibleTag}）`
+                          : instance.name}
+                      </SelectItem>
+                    )
+                  })}
+                </SelectContent>
+              </Select>
+            }
+          />
+          <SettingRow
+            label={modelLabel}
+            description={resolvedModelDescription}
+            control={
+              <Select
+                value={binding.selectedModel}
+                disabled={
+                  !binding.instance ||
+                  binding.incompatibleInstance ||
+                  (binding.availableModels.length === 0 && binding.legacyModel === "")
+                }
+                onValueChange={(value) => {
+                  if (!binding.instance) return
+                  onSelectModel(binding.instance.id, value)
+                }}
+              >
+                <SelectTrigger aria-label={modelAriaLabel} className="w-56 max-sm:w-full">
+                  <SelectValue placeholder={modelPlaceholder} />
+                </SelectTrigger>
+                <SelectContent>
+                  {binding.legacyModel !== "" ? (
+                    <SelectItem value={binding.legacyModel}>
+                      {`${binding.legacyModel}（当前已存，未在实例列表中）`}
+                    </SelectItem>
+                  ) : null}
+                  {binding.availableModels.map((modelId) => {
+                    const label = catalogNames.get(modelId)
+                    return (
+                      <SelectItem key={modelId} value={modelId}>
+                        {label && label !== modelId ? `${label} (${modelId})` : modelId}
+                      </SelectItem>
+                    )
+                  })}
+                </SelectContent>
+              </Select>
+            }
+          />
+        </Rows>
+      </Panel>
+    </Section>
+  )
+}
 
 function ProviderInstances({ onSaved }: { onSaved: () => Promise<void> }) {
   const confirm = useConfirm()
@@ -216,115 +382,142 @@ export function ModelsSection() {
   const { settings, instances, refresh } = useApp()
   const save = useSettingsSave()
 
-  const defaultInstance =
-    instances.find((item) => item.id === settings?.last_instance_id) ?? undefined
-  const jobInstance =
-    instances.find((item) => item.id === settings?.job_instance_id) ?? undefined
-
-  const jobCatalogNames = useCatalogModelNames(jobInstance?.catalog_id)
-
   if (settings === undefined) return <RowsSkeleton rows={6} />
 
-  const defaultModels = defaultInstance?.models ?? []
-  const selectedDefaultModel = defaultModels.includes(settings.last_model)
-    ? settings.last_model
-    : ""
+  const defaultBinding = resolveOptionalModelBinding(
+    instances,
+    settings.last_instance_id,
+    settings.last_model,
+  )
+  const defaultSummary = formatInstanceModelSummary(
+    defaultBinding.instance,
+    defaultBinding.selectedModel,
+  )
 
-  const jobModels = jobInstance?.models ?? []
-  const selectedJobInstanceValue = jobInstance ? jobInstance.id : INHERIT_JOB_INSTANCE
-  const selectedJobModel = jobModels.includes(settings.job_model) ? settings.job_model : ""
-  const defaultSummary = defaultInstance
-    ? `${defaultInstance.name}${selectedDefaultModel ? ` / ${selectedDefaultModel}` : ""}`
-    : "未设置"
+  const jobBinding = resolveOptionalModelBinding(
+    instances,
+    settings.job_instance_id,
+    settings.job_model,
+  )
+  const effectiveJobSummary = jobBinding.instance
+    ? formatInstanceModelSummary(jobBinding.instance, jobBinding.effectiveModel)
+    : defaultSummary
+
+  const autoReviewBinding = resolveOptionalModelBinding(
+    instances,
+    settings.auto_review_instance_id,
+    settings.auto_review_model,
+  )
+
+  const embeddingBinding = resolveOptionalModelBinding(
+    instances,
+    settings.embedding_instance_id,
+    settings.embedding_model,
+    { isCompatible: isOpenAICompatibleInstance },
+  )
 
   return (
     <>
-      <Section size="lg" gap="lg" title="Provider 实例" description="从 models.dev 或自定义端点配置，并选择要使用的模型；下方对话 Harness 与后台任务共用此实例池。">
+      <Section
+        size="lg"
+        gap="lg"
+        title="Provider 实例"
+        description="从 models.dev 或自定义端点配置，并选择要使用的模型；下方对话 Harness、后台摄入、自动评审与 Embedding 共用此实例池。"
+      >
         <ProviderInstances onSaved={refresh} />
       </Section>
 
       <HarnessRuntimeSection />
 
-      <Section size="lg" gap="lg" title="后台摄入任务模型" description="异步摄入与知识整理任务使用的模型，不受对话侧 ACP 选择影响。">
-        <Panel padding="none">
-          <Rows label="后台摄入任务模型">
-            <SettingRow
-              label="摄入任务 Provider 实例"
-              description="后台整理任务使用的实例；默认沿用当前对话默认模型"
-              control={
-                <Select
-                  value={selectedJobInstanceValue}
-                  disabled={instances.length === 0}
-                  onValueChange={(nextValue) => {
-                    if (nextValue === INHERIT_JOB_INSTANCE) {
-                      save.mutate({ job_instance_id: "", job_model: "" })
-                      return
-                    }
-                    const nextModel = resolveLinkedModelSelection(
-                      instances,
-                      nextValue,
-                      settings.job_model,
-                    )
-                    save.mutate({ job_instance_id: nextValue, job_model: nextModel })
-                  }}
-                >
-                  <SelectTrigger aria-label="摄入任务 Provider 实例" className="w-56 max-sm:w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={INHERIT_JOB_INSTANCE}>沿用默认</SelectItem>
-                    {instances.map((instance) => (
-                      <SelectItem key={instance.id} value={instance.id}>
-                        {instance.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              }
-            />
-            <SettingRow
-              label="摄入任务模型"
-              description={
-                jobInstance && jobModels.length === 0
-                  ? "当前任务实例尚未选择模型，请先编辑该实例"
-                  : "后台整理任务使用的模型"
-              }
-              control={
-                <Select
-                  value={selectedJobModel}
-                  disabled={!jobInstance || jobModels.length === 0}
-                  onValueChange={(value) => {
-                    if (!jobInstance) return
-                    save.mutate({ job_instance_id: jobInstance.id, job_model: value })
-                  }}
-                >
-                  <SelectTrigger aria-label="摄入任务模型" className="w-56 max-sm:w-full">
-                    <SelectValue
-                      placeholder={
-                        !jobInstance
-                          ? `沿用默认（${defaultSummary}）`
-                          : jobModels.length === 0
-                            ? "实例未选模型"
-                            : "选择模型"
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {jobModels.map((modelId) => {
-                      const label = jobCatalogNames.get(modelId)
-                      return (
-                        <SelectItem key={modelId} value={modelId}>
-                          {label && label !== modelId ? `${label} (${modelId})` : modelId}
-                        </SelectItem>
-                      )
-                    })}
-                  </SelectContent>
-                </Select>
-              }
-            />
-          </Rows>
-        </Panel>
-      </Section>
+      <OptionalModelBindingSection
+        title="后台摄入任务模型"
+        description="异步摄入与知识整理任务使用的模型，不受对话侧 ACP 选择影响。"
+        rowsLabel="后台摄入任务模型"
+        instanceLabel="摄入任务 Provider 实例"
+        instanceAriaLabel="摄入任务 Provider 实例"
+        instanceDescription="后台整理任务使用的实例；默认沿用当前对话默认模型"
+        modelLabel="摄入任务模型"
+        modelAriaLabel="摄入任务模型"
+        modelDescription="后台整理任务使用的模型"
+        emptyOptionLabel="沿用默认"
+        emptyModelPlaceholder={`沿用默认（${defaultSummary}）`}
+        instances={instances}
+        binding={jobBinding}
+        onClear={() => save.mutate({ job_instance_id: "", job_model: "" })}
+        onSelectInstance={(nextId) =>
+          save.mutate({
+            job_instance_id: nextId,
+            job_model: resolveLinkedModelSelection(instances, nextId, settings.job_model),
+          })
+        }
+        onSelectModel={(instId, modelId) =>
+          save.mutate({ job_instance_id: instId, job_model: modelId })
+        }
+      />
+
+      <OptionalModelBindingSection
+        title="自动评审模型"
+        description="自动摄入审阅模式设为 auto 时使用的评审模型；默认复用当前后台摄入任务模型。"
+        rowsLabel="自动评审模型"
+        instanceLabel="自动评审 Provider 实例"
+        instanceAriaLabel="自动评审 Provider 实例"
+        instanceDescription="不单独指定时复用当前后台摄入任务所用的 Provider 实例"
+        modelLabel="自动评审模型"
+        modelAriaLabel="自动评审模型"
+        modelDescription="自动评审任务使用的模型；切换实例时自动联动可用模型"
+        emptyOptionLabel="复用摄入任务实例"
+        emptyModelPlaceholder={`复用摄入任务模型（${effectiveJobSummary}）`}
+        instances={instances}
+        binding={autoReviewBinding}
+        onClear={() => save.mutate({ auto_review_instance_id: "", auto_review_model: "" })}
+        onSelectInstance={(nextId) =>
+          save.mutate({
+            auto_review_instance_id: nextId,
+            auto_review_model: resolveLinkedModelSelection(
+              instances,
+              nextId,
+              settings.auto_review_model ?? "",
+            ),
+          })
+        }
+        onSelectModel={(instId, modelId) =>
+          save.mutate({ auto_review_instance_id: instId, auto_review_model: modelId })
+        }
+      />
+
+      <OptionalModelBindingSection
+        title="Embedding 模型"
+        description="用于 chunk 向量化与语义/混合检索；仅支持 OpenAI 兼容协议的 Provider 实例。"
+        rowsLabel="Embedding 模型"
+        instanceLabel="Embedding Provider 实例"
+        instanceAriaLabel="Embedding Provider 实例"
+        instanceDescription="选择用于向量化的 OpenAI 兼容 Provider 实例；设为未启用则关闭向量化"
+        modelLabel="Embedding 模型"
+        modelAriaLabel="Embedding 模型"
+        modelDescription="用于生成 chunk 向量的模型；切换实例时优先匹配含 embed 的模型"
+        emptyOptionLabel="未启用"
+        emptyModelPlaceholder="未启用"
+        instances={instances}
+        binding={embeddingBinding}
+        isCompatible={isOpenAICompatibleInstance}
+        incompatibleTag="仅支持 OpenAI 兼容"
+        incompatibleWarning="当前实例不是 OpenAI 兼容协议，Embedding 仅支持 OpenAI 兼容端点，请更换实例或设为未启用"
+        onClear={() => save.mutate({ embedding_instance_id: "", embedding_model: "" })}
+        onSelectInstance={(nextId) =>
+          save.mutate({
+            embedding_instance_id: nextId,
+            embedding_model: resolveLinkedModelSelection(
+              instances,
+              nextId,
+              settings.embedding_model ?? "",
+              isLikelyEmbeddingModel,
+            ),
+          })
+        }
+        onSelectModel={(instId, modelId) =>
+          save.mutate({ embedding_instance_id: instId, embedding_model: modelId })
+        }
+      />
     </>
   )
 }

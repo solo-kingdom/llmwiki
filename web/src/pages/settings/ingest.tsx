@@ -1,18 +1,45 @@
+import { AppLink } from "@/components/blocks/router"
 import { RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Panel, Rows, Section } from "@/components/blocks/surfaces"
+import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useApp } from "@/context/app-context"
+import {
+  formatInstanceModelSummary,
+  isOpenAICompatibleInstance,
+  resolveOptionalModelBinding,
+} from "@/lib/instance-models"
 import { NumberSetting, SettingRow, useSettingsSave } from "./shared"
 
 export function IngestSection() {
-  const { settings } = useApp()
+  const { settings, instances } = useApp()
   const save = useSettingsSave()
   if (settings === undefined) return <RowsSkeleton rows={6} />
 
+  const autoReviewBinding = resolveOptionalModelBinding(
+    instances,
+    settings.auto_review_instance_id,
+    settings.auto_review_model,
+  )
+  const embeddingBinding = resolveOptionalModelBinding(
+    instances,
+    settings.embedding_instance_id,
+    settings.embedding_model,
+    { isCompatible: isOpenAICompatibleInstance },
+  )
+  const autoReviewSummary = autoReviewBinding.instance
+    ? formatInstanceModelSummary(autoReviewBinding.instance, autoReviewBinding.effectiveModel)
+    : "复用摄入任务"
+  const embeddingSummary =
+    embeddingBinding.instance && !embeddingBinding.incompatibleInstance
+      ? formatInstanceModelSummary(embeddingBinding.instance, embeddingBinding.effectiveModel)
+      : "未启用"
+
   return (
-    <Section size="lg" gap="lg" title="摄入与检索" description="内容切分、索引与向量化。">
+    <>
+      <Section size="lg" gap="lg" title="摄入与检索" description="内容切分、目录与审阅策略及后台并发控制。">
       <Panel padding="none">
         <Rows label="摄入设置">
           <NumberSetting label="最大 token" value={settings.max_tokens} defaultValue={4096} onSave={(value) => save.mutate({ max_tokens: value })} />
@@ -101,7 +128,7 @@ export function IngestSection() {
           />
           <SettingRow
             label="自动摄入审阅模式（全局默认）"
-            description="命中页数/concept 阈值或新建非开放域目录时的默认处理方式；auto 异常时安全降级人工"
+            description="命中页数/concept 阈值或新建非开放域目录时的默认处理方式；auto 异常时安全降级人工，评审模型在「模型与 Harness」中配置"
             control={
               <Select
                 value={settings.ingest_review_mode ?? "manual"}
@@ -114,32 +141,6 @@ export function IngestSection() {
                   <SelectItem value="auto">自动评审（auto）</SelectItem>
                 </SelectContent>
               </Select>
-            }
-          />
-          <SettingRow
-            label="自动评审模型实例（可选）"
-            description="留空则默认复用当前后台任务所用的 Provider 实例"
-            control={
-              <Input
-                aria-label="自动评审模型实例"
-                className="w-52 max-sm:w-full"
-                placeholder="留空复用任务实例"
-                defaultValue={settings.auto_review_instance_id ?? ""}
-                onBlur={(event) => save.mutate({ auto_review_instance_id: event.target.value.trim() })}
-              />
-            }
-          />
-          <SettingRow
-            label="自动评审模型（可选）"
-            description="留空则默认复用后台任务模型或实例首个模型"
-            control={
-              <Input
-                aria-label="自动评审模型"
-                className="w-52 max-sm:w-full"
-                placeholder="留空复用任务模型"
-                defaultValue={settings.auto_review_model ?? ""}
-                onBlur={(event) => save.mutate({ auto_review_model: event.target.value.trim() })}
-              />
             }
           />
           <SettingRow
@@ -160,17 +161,30 @@ export function IngestSection() {
             defaultValue={3}
             onSave={(value) => save.mutate({ job_max_concurrent: value })}
           />
+        </Rows>
+      </Panel>
+    </Section>
+
+    <Section
+      size="lg"
+      gap="lg"
+      title="任务与向量模型"
+      description="后台摄入、自动评审与 Embedding 模型已统一收口到「模型与 Harness」设置。"
+    >
+      <Panel padding="none">
+        <Rows label="任务与向量模型">
           <SettingRow
-            label="Embedding 实例"
-            description="用于 chunk 向量化"
-            control={<Input aria-label="Embedding 实例" className="w-52 max-sm:w-full" defaultValue={settings.embedding_instance_id ?? ""} onBlur={(event) => save.mutate({ embedding_instance_id: event.target.value })} />}
-          />
-          <SettingRow
-            label="Embedding 模型"
-            control={<Input aria-label="Embedding 模型" className="w-52 max-sm:w-full" defaultValue={settings.embedding_model ?? ""} onBlur={(event) => save.mutate({ embedding_model: event.target.value })} />}
+            label="模型配置入口"
+            description={`自动评审：${autoReviewSummary} · Embedding：${embeddingSummary}`}
+            control={
+              <Button size="sm" variant="outline" asChild>
+                <AppLink to="/settings/models">前往模型与 Harness 设置</AppLink>
+              </Button>
+            }
           />
         </Rows>
       </Panel>
     </Section>
+    </>
   )
 }

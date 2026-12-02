@@ -55,14 +55,92 @@ export function removeSelectedModel(
   return selected.filter((item) => item !== modelId)
 }
 
+export function isOpenAICompatibleInstance(
+  instance: Pick<ProviderInstance, "api_format">,
+): boolean {
+  const format = instance.api_format.trim().toLowerCase()
+  return format === "" || format === "openai"
+}
+
+export function isLikelyEmbeddingModel(modelId: string): boolean {
+  return /embed/i.test(modelId)
+}
+
 export function resolveLinkedModelSelection(
   instances: readonly Pick<ProviderInstance, "id" | "models">[],
   nextInstanceId: string,
   currentModel: string,
+  preferModel?: (modelId: string) => boolean,
 ): string {
   const target = instances.find((item) => item.id === nextInstanceId)
   if (!target) return ""
   const available = target.models ?? []
   if (available.length === 0) return ""
-  return available.includes(currentModel) ? currentModel : (available[0] ?? "")
+  if (available.includes(currentModel)) return currentModel
+  if (preferModel) {
+    const preferred = available.find(preferModel)
+    if (preferred !== undefined) return preferred
+  }
+  return available[0] ?? ""
+}
+
+export interface ResolvedOptionalModelBinding {
+  rawInstanceId: string
+  instance: ProviderInstance | undefined
+  missingInstance: boolean
+  incompatibleInstance: boolean
+  availableModels: string[]
+  selectedModel: string
+  legacyModel: string
+  effectiveModel: string
+}
+
+export function resolveOptionalModelBinding(
+  instances: readonly ProviderInstance[],
+  storedInstanceId: string | undefined,
+  storedModel: string | undefined,
+  options?: { isCompatible?: (instance: ProviderInstance) => boolean },
+): ResolvedOptionalModelBinding {
+  const rawInstanceId = (storedInstanceId ?? "").trim()
+  const rawModel = (storedModel ?? "").trim()
+  const instance = rawInstanceId !== "" ? instances.find((item) => item.id === rawInstanceId) : undefined
+  const missingInstance = rawInstanceId !== "" && instance === undefined
+  const incompatibleInstance =
+    instance !== undefined &&
+    options?.isCompatible !== undefined &&
+    !options.isCompatible(instance)
+  const availableModels = instance?.models ?? []
+  const inAvailable =
+    instance !== undefined &&
+    !incompatibleInstance &&
+    rawModel !== "" &&
+    availableModels.includes(rawModel)
+  const legacyModel =
+    instance !== undefined && !incompatibleInstance && rawModel !== "" && !inAvailable
+      ? rawModel
+      : ""
+  const selectedModel = inAvailable ? rawModel : legacyModel
+  const effectiveModel =
+    instance !== undefined && !incompatibleInstance
+      ? selectedModel || (availableModels[0] ?? "")
+      : ""
+
+  return {
+    rawInstanceId,
+    instance,
+    missingInstance,
+    incompatibleInstance,
+    availableModels,
+    selectedModel,
+    legacyModel,
+    effectiveModel,
+  }
+}
+
+export function formatInstanceModelSummary(
+  instance: Pick<ProviderInstance, "name"> | undefined,
+  model: string,
+): string {
+  if (!instance) return "未设置"
+  return model ? `${instance.name} / ${model}` : instance.name
 }

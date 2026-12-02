@@ -92,7 +92,7 @@ export async function validateAnalysisPagePlanAgainstStore(
   for (const page of plan.pages) {
     const existing = await db.getDocumentByRelativePath(page.path);
     if (page.action === "create" && existing) {
-      throw new Error(`page plan create 目标已存在，应改为 update: ${page.path}`);
+      throw new Error(`page plan create 目标已存在，应改为 update（document_id=${existing.id}）: ${page.path}`);
     }
     if (page.action === "update" && !existing) {
       throw new Error(`page plan update 目标不存在: ${page.path}`);
@@ -252,7 +252,7 @@ export function assertBlocksMatchApprovedPlan(
   }
 }
 
-function assertPagePlanReviewThreshold(plan: AnalysisPagePlan): void {
+export function assertPagePlanReviewThreshold(plan: AnalysisPagePlan): void {
   const pages = plan.pages;
   const business = pages.filter((page) => page.action === "create" && page.type !== "source");
   if (business.length > 3) {

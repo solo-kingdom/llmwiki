@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { Client } from "../llm/client.js";
+import { isTruncatedStopReason, type Client } from "../llm/client.js";
 import { defaultToolLoopConfig, runToolLoop } from "../llm/tools.js";
 import type { Message, ToolLoopConfig } from "../llm/types.js";
 import type { McpRouter } from "../mcp/router.js";
@@ -22,6 +22,7 @@ import {
   PagePlanReviewRequiredError,
   assertBlocksMatchApprovedPlan,
   assertGenerationMatchesPagePlan,
+  assertPagePlanReviewThreshold,
   parseAnalysisPagePlan,
   validateAnalysisPagePlanAgainstStore,
   type AnalysisPagePlan,
@@ -235,11 +236,31 @@ export class Pipeline {
     const rawAnalysis = await this.analyze(name, content);
     const { analysis } = await this.resolveValidatedPagePlan(name, rawAnalysis, false);
     const planRaw = await this.generatePlan(name, content, analysis, feedback);
-    const result = parsePlanResult(planRaw);
+    const result = await this.resolvePlanResult(name, planRaw);
     this.recorder?.record("plan", "complete", "review plan generated", {
       plan_chars: [...result.planMarkdown].length,
     });
     return result;
+  }
+
+  private async resolvePlanResult(name: string, planRaw: string): Promise<PlanResult> {
+    try {
+      return parsePlanResult(planRaw);
+    } catch (error) {
+      if (!planRaw.trim() || !this.llmClient) {
+        throw error;
+      }
+      const message = errorMessage(error);
+      this.recorder?.record("plan", "warn", "review plan JSON invalid; retrying tool-free JSON repair", {
+        error: message,
+        char_count: planRaw.length,
+      });
+      const repaired = await this.repairReviewPlan(name, planRaw, message);
+      if (!repaired.trim()) {
+        throw new Error(`review plan JSON repair returned empty output (original error: ${message})`);
+      }
+      return parsePlanResult(repaired);
+    }
   }
 
   async applyFromPlan(
@@ -299,7 +320,7 @@ export class Pipeline {
         { role: "user", content: userBody },
       ],
       0.1,
-      8192,
+      16384,
       { promptStep: "analysis" },
     );
   }
@@ -329,6 +350,9 @@ export class Pipeline {
         char_count: analysis.length,
       });
       const repairedAnalysis = await this.repairAnalysisPagePlan(name, analysis, message);
+      if (!repairedAnalysis.trim()) {
+        throw new Error(`analysis page plan repair returned empty output (original error: ${message})`);
+      }
       const pagePlan = await this.validatedPagePlan(repairedAnalysis, enforceReviewThreshold);
       return { analysis: repairedAnalysis, pagePlan };
     }
@@ -339,33 +363,81 @@ export class Pipeline {
     analysis: string,
     parseError: string,
   ): Promise<string> {
-    if (!this.llmClient) throw new Error("LLM client not configured");
     const truncated = analysis.length > 12000 ? `${analysis.slice(0, 12000)}\n...(truncated)` : analysis;
     const system =
-      "你是 JSON 格式修复器。请将给定的 analysis 文本修复并只输出一个合法 RFC 8259 围栏 ```json page plan（不要调用工具，不要输出 FILE 块）。" +
-      "确保 summary 简洁（<=120字），字符串内不要有未转义半角双引号或裸换行，pages 保留原有路径、action、type、title、document_id、reuse_reason 与 relations。";
+      "你是 JSON 格式修复器。请将给定的 analysis 文本修复并只输出一个合法 RFC 8259 围栏 ```json 代码块（围栏首行直接以 `{` 开头，不要写 `page plan` 等标题或解释，不要调用工具，不要输出 FILE 块）。" +
+      "若原输出中途截断，请补全并闭合被截断的最后一个对象；若报错指出 create 目标已存在，请将该项改为 action: \"update\" 并填入提示中的 document_id。" +
+      "确保 summary <= 120 字、create 的 reuse_reason <= 60 字、update 省略 reuse_reason，不要附加 schema 外的 frontmatter 字段，字符串内不要有未转义半角双引号或裸换行。";
     const user =
       `源文件：**${name}**\n\n` +
       `上次解析失败原因：${parseError}\n\n` +
       `请修复以下 analysis 输出中的 JSON page plan：\n\n${truncated}`;
-    const chunks: string[] = [];
-    for await (const event of this.llmClient.streamChat(
-      [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      0,
-      4096,
-    )) {
-      if (event.type === "token") chunks.push(event.content ?? "");
-      if (event.type === "error" && event.error) throw event.error;
+    return this.streamRepairStep("analysis_repair", system, user, 16384);
+  }
+
+  private async repairReviewPlan(
+    name: string,
+    planRaw: string,
+    parseError: string,
+  ): Promise<string> {
+    const truncated = planRaw.length > 12000 ? `${planRaw.slice(0, 12000)}\n...(truncated)` : planRaw;
+    const system =
+      "你是 JSON 格式修复器。请修复给定 review plan 中的 JSON，只输出简洁 Markdown 说明 + 一个以 `{` 开头的合法 RFC 8259 围栏 ```json 代码块（不要写额外标题，不要调用工具，不要输出 FILE 块）。" +
+      "若原输出中途截断，请补全并闭合被截断的最后一个 change 对象；保持 summary 与 rationale 简洁，字符串内不要有未转义半角双引号或裸换行。";
+    const user =
+      `源文件：**${name}**\n\n` +
+      `上次解析失败原因：${parseError}\n\n` +
+      `请修复以下 review plan：\n\n${truncated}`;
+    return this.streamRepairStep("plan_repair", system, user, 16384);
+  }
+
+  /** Runs a tool-free repair stream with full request/response/truncation observability. */
+  private async streamRepairStep(
+    step: string,
+    system: string,
+    user: string,
+    maxTokens: number,
+  ): Promise<string> {
+    if (!this.llmClient) throw new Error("LLM client not configured");
+    const messages: Message[] = [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ];
+    const stopTrace = traceRetries(this.llmClient, this.recorder, step);
+    recordLLMRequest(this.recorder, step, this.llmClient.model, llmMessagesForRecord(messages), 0, maxTokens);
+    const started = Date.now();
+    try {
+      const chunks: string[] = [];
+      let stopReason: string | undefined;
+      for await (const event of this.llmClient.streamChat(messages, 0, maxTokens)) {
+        if (event.type === "token") chunks.push(event.content ?? "");
+        if (event.type === "done" && event.stopReason) stopReason = event.stopReason;
+        if (event.type === "error" && event.error) {
+          this.recorder?.record(step, "error", event.error.message, null);
+          throw event.error;
+        }
+      }
+      const output = chunks.join("");
+      recordLLMResponse(this.recorder, step, output, Date.now() - started);
+      if (isTruncatedStopReason(stopReason)) {
+        this.recorder?.record(step, "warn", "LLM response truncated at max_tokens", {
+          stop_reason: stopReason,
+          max_tokens: maxTokens,
+          char_count: output.length,
+        });
+      }
+      return output;
+    } finally {
+      stopTrace();
     }
-    return chunks.join("");
   }
 
   private async validatedPagePlan(analysis: string, enforceReviewThreshold = true): Promise<AnalysisPagePlan> {
-    const pagePlan = parseAnalysisPagePlan(analysis, { enforceReviewThreshold });
+    // Validate store conflicts before enforcing review thresholds so mislabeled
+    // creates on existing paths can be repaired into updates instead of auto-reviewing.
+    const pagePlan = parseAnalysisPagePlan(analysis, { enforceReviewThreshold: false });
     await validateAnalysisPagePlanAgainstStore(pagePlan, this.db);
+    if (enforceReviewThreshold) assertPagePlanReviewThreshold(pagePlan);
     if (pagePlan.proposed_folders && pagePlan.proposed_folders.length > 0 && this.db) {
       const existingFolders =
         typeof this.db.listFolders === "function" ? await this.db.listFolders(true) : [];
@@ -476,7 +548,7 @@ ${content}
         { role: "user", content: parts.join("\n\n---\n\n") },
       ],
       0.2,
-      4096,
+      16384,
       { promptStep: planStep, toolMode },
     );
   }
@@ -672,8 +744,10 @@ ${content}
     }
 
     const chunks: string[] = [];
+    let stopReason: string | undefined;
     for await (const event of this.llmClient.streamChat(messages, temperature, maxTokens)) {
       if (event.type === "token") chunks.push(event.content ?? "");
+      if (event.type === "done" && event.stopReason) stopReason = event.stopReason;
       if (event.type === "error" && event.error) {
         this.recorder?.record(step, "error", event.error.message, null);
         throw event.error;
@@ -681,6 +755,13 @@ ${content}
     }
     const result = chunks.join("");
     recordLLMResponse(this.recorder, step, result, Date.now() - started);
+    if (isTruncatedStopReason(stopReason)) {
+      this.recorder?.record(step, "warn", "LLM response truncated at max_tokens", {
+        stop_reason: stopReason,
+        max_tokens: maxTokens,
+        char_count: result.length,
+      });
+    }
     return this.ensureGenerationBlocks(step, result, messages, temperature, maxTokens);
   }
 

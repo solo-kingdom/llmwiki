@@ -71,7 +71,14 @@ export function extractJsonCandidates(raw: string): string[] {
       if (kwDiff !== 0) return kwDiff;
       return b.order - a.order;
     })
-    .forEach((item) => add(item.body));
+    .forEach((item) => {
+      const trimmed = item.body;
+      if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+        const braceIdx = trimmed.indexOf("{");
+        if (braceIdx > 0) add(trimmed.slice(braceIdx));
+      }
+      add(trimmed);
+    });
 
   // Scan top-level balanced `{...}` objects from raw text
   const balancedObjects = extractBalancedObjects(raw);
@@ -83,6 +90,8 @@ export function extractJsonCandidates(raw: string): string[] {
   const lastBrace = raw.lastIndexOf("}");
   if (firstBrace >= 0 && lastBrace > firstBrace) {
     add(raw.slice(firstBrace, lastBrace + 1));
+  } else if (firstBrace >= 0) {
+    add(raw.slice(firstBrace));
   }
 
   return candidates;

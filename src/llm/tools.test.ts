@@ -137,4 +137,46 @@ describe("runToolLoop", () => {
       ),
     ).rejects.toThrow("tool loop exceeded max rounds (1)");
   });
+
+  it("records a warn event when stopReason indicates max_tokens truncation", async () => {
+    const client = {
+      chat: vi.fn(async (): Promise<ChatResult> => ({
+        content: '{"summary":"partial"',
+        reasoningContent: "",
+        toolCalls: [],
+        stopReason: "max_tokens",
+      })),
+    } as unknown as Client;
+    const executor: ToolExecutor = {
+      listTools: async () => tools,
+      execute: vi.fn(async () => "ok"),
+    };
+    const events: Array<{ step: string; phase: string; message: string; payload: Record<string, unknown> | null }> = [];
+    const recorder = {
+      record(step: string, phase: string, message: string, payload: Record<string, unknown> | null) {
+        events.push({ step, phase, message, payload });
+      },
+    };
+
+    const out = await runToolLoop(
+      client,
+      executor,
+      [{ role: "user", content: "analyze" }],
+      tools,
+      0.1,
+      8192,
+      { maxRounds: 2, maxToolCallsPerRound: 4 },
+      { step: "analysis", recorder },
+    );
+
+    expect(out).toBe('{"summary":"partial"');
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        step: "analysis",
+        phase: "warn",
+        message: "LLM response truncated at max_tokens",
+        payload: expect.objectContaining({ stop_reason: "max_tokens", max_tokens: 8192 }),
+      }),
+    );
+  });
 });

@@ -23,6 +23,7 @@ export interface ChatResult {
   content: string;
   reasoningContent: string;
   toolCalls: ToolCall[];
+  stopReason?: string;
 }
 
 export interface ChatOptions {
@@ -35,6 +36,7 @@ export interface StreamEvent {
   type: StreamEventType;
   content?: string;
   error?: Error;
+  stopReason?: string;
 }
 
 export interface LLMConfig {

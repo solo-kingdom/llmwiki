@@ -26,4 +26,10 @@ describe("ingest prompts A1 folder & path consistency", () => {
     expect(en).toContain("noun phrases");
     expect(en).toContain("do not plan or generate wiki/sources/");
   });
+
+  it("analysis (zh) includes single-experience default and clean fenced json start", () => {
+    const zh = composeSystemPrompt("analysis", baseContext);
+    expect(zh).toContain("每个经验 source 默认只新建 1 个主 experience");
+    expect(zh).toContain("围栏内第一行直接以 `{` 开头");
+  });
 });

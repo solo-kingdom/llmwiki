@@ -108,4 +108,24 @@ describe("json_repair", () => {
     expect(result?.repaired).toBe(false);
     expect(result?.json).toBe(valid);
   });
+
+  it("strips leading non-JSON label inside fenced json block (page plan prefix)", () => {
+    const raw = `分析完成。\n\n\`\`\`json\npage plan\n${JSON.stringify({
+      summary: "带前缀的计划",
+      pages: [{
+        path: "wiki/system-network/tls-dns-edge/dns-failure.md",
+        action: "create",
+        type: "experience",
+        title: "DNS 解析失败",
+        reuse_reason: "可复用",
+      }],
+    })}\n\`\`\``;
+    const result = parseJsonWithRepair<{ pages: Array<{ path: string }> }>(
+      raw,
+      (v) => Boolean(v && typeof v === "object" && "pages" in v),
+    );
+    expect(result).not.toBeNull();
+    expect(result?.repaired).toBe(false);
+    expect(result?.value.pages[0]?.path).toBe("wiki/system-network/tls-dns-edge/dns-failure.md");
+  });
 });

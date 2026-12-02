@@ -52,6 +52,16 @@ export function defaultLLMConfig(): LLMConfig {
   };
 }
 
+export function isTruncatedStopReason(stopReason: string | undefined): boolean {
+  const normalized = (stopReason ?? "").trim().toLowerCase();
+  return normalized === "max_tokens" || normalized === "length";
+}
+
+function isMiniMaxBaseUrl(baseUrl: string): boolean {
+  const lower = baseUrl.toLowerCase();
+  return lower.includes("minimaxi.com") || lower.includes("minimax.io");
+}
+
 export class Client {
   readonly provider: string;
   readonly baseUrl: string;
@@ -371,6 +381,11 @@ export class Client {
         max_tokens: maxTokens > 0 ? maxTokens : 4096,
         stream,
       };
+      if (isMiniMaxBaseUrl(this.baseUrl)) {
+        // MiniMax-M3.1-Flash enables adaptive thinking on Anthropic-compatible
+        // endpoints with default effort="max", which consumes max_tokens before text.
+        request.output_config = { effort: "low" };
+      }
       if (systemText) request.system = systemText;
       if (tools.length > 0) {
         request.tools = tools.map((tool) => ({
@@ -410,7 +425,7 @@ export class Client {
       stream,
     };
     if (maxTokens > 0) request.max_tokens = maxTokens;
-    if (this.baseUrl.includes("minimaxi.com")) {
+    if (isMiniMaxBaseUrl(this.baseUrl)) {
       // MiniMax runs adaptive thinking by default and can spend the whole token
       // budget on reasoning, leaving empty visible content; keep reasoning small.
       request.reasoning_effort = "low";
@@ -451,7 +466,7 @@ export class Client {
         const content = choice?.delta?.content;
         if (content) yield { type: "token", content };
         if (choice?.finish_reason) {
-          yield { type: "done" };
+          yield { type: "done", stopReason: choice.finish_reason };
           return;
         }
       }
@@ -464,6 +479,7 @@ export class Client {
     idleTimeoutMs: number,
   ): AsyncGenerator<StreamEvent> {
     let eventData = "";
+    let stopReason = "";
     for await (const line of readLines(body, idleTimeoutMs)) {
       if (line.startsWith("data: ")) {
         eventData = line.slice("data: ".length);
@@ -479,8 +495,10 @@ export class Client {
         }
         if (chunk.type === "content_block_delta") {
           if (chunk.delta?.text) yield { type: "token", content: chunk.delta.text };
+        } else if (chunk.type === "message_delta") {
+          if (chunk.delta?.stop_reason) stopReason = chunk.delta.stop_reason;
         } else if (chunk.type === "message_stop") {
-          yield { type: "done" };
+          yield { type: "done", ...(stopReason ? { stopReason } : {}) };
           return;
         } else if (chunk.type === "error") {
           yield { type: "error", error: new Error(`anthropic stream error: ${eventData}`) };
@@ -489,7 +507,7 @@ export class Client {
         eventData = "";
       }
     }
-    yield { type: "done" };
+    yield { type: "done", ...(stopReason ? { stopReason } : {}) };
   }
 
   private async *readJSONLines(
@@ -512,7 +530,7 @@ export class Client {
       const content = chunk.message?.content;
       if (content) yield { type: "token", content };
       if (chunk.done) {
-        yield { type: "done" };
+        yield { type: "done", ...(chunk.done_reason ? { stopReason: chunk.done_reason } : {}) };
         return;
       }
     }
@@ -534,12 +552,13 @@ interface OpenAIStreamChunk {
 
 interface AnthropicStreamChunk {
   type?: string;
-  delta?: { text?: string };
+  delta?: { text?: string; stop_reason?: string | null };
 }
 
 interface OllamaStreamChunk {
   message?: { content?: string };
   done?: boolean;
+  done_reason?: string;
   error?: string;
 }
 
@@ -564,6 +583,7 @@ export function toWireMessages(messages: Message[]): Array<Record<string, unknow
 export function parseChatResponse(data: string, provider: string): ChatResult {
   if (provider === "anthropic") {
     const response = JSON.parse(data) as {
+      stop_reason?: string | null;
       content?: Array<{ type?: string; text?: string; id?: string; name?: string; input?: unknown }>;
     };
     const textParts: string[] = [];
@@ -578,12 +598,18 @@ export function parseChatResponse(data: string, provider: string): ChatResult {
         });
       }
     }
-    return { content: textParts.join(""), reasoningContent: "", toolCalls };
+    return {
+      content: textParts.join(""),
+      reasoningContent: "",
+      toolCalls,
+      stopReason: response.stop_reason ?? "",
+    };
   }
 
   if (provider === "ollama") {
     const response = JSON.parse(data) as {
       content?: string;
+      done_reason?: string | null;
       message?: {
         content?: string;
         tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }>;
@@ -598,11 +624,17 @@ export function parseChatResponse(data: string, provider: string): ChatResult {
           ? call.function.arguments
           : JSON.stringify(call.function?.arguments ?? {}),
     }));
-    return { content: text, reasoningContent: "", toolCalls };
+    return {
+      content: text,
+      reasoningContent: "",
+      toolCalls,
+      stopReason: response.done_reason ?? "",
+    };
   }
 
   const response = JSON.parse(data) as {
     choices?: Array<{
+      finish_reason?: string | null;
       message?: {
         content?: string;
         reasoning_content?: string;
@@ -625,6 +657,7 @@ export function parseChatResponse(data: string, provider: string): ChatResult {
     content: message.content ?? "",
     reasoningContent: message.reasoning_content ?? "",
     toolCalls,
+    stopReason: choices[0]?.finish_reason ?? "",
   };
 }
 

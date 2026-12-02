@@ -248,4 +248,195 @@ describe("Pipeline page plan gate", () => {
     await expect(pipeline.ingestNormalized(source)).rejects.toThrow("必须转入 review");
     expect(repairCalled).toBe(false);
   });
+
+  it("uses 16384 maxTokens for analyze, analysis_repair, and generatePlan", async () => {
+    const tokenBudgets: number[] = [];
+    const brokenTruncated = `\`\`\`json\n{"summary": "broken", "pages": [{"path": "${pagePath}"`;
+    const customClient = {
+      model: "fake",
+      onRetry: null,
+      chat: async () => ({ content: "", reasoningContent: "", toolCalls: [] }),
+      streamChat: async function* (
+        messages: Array<{ role: string; content?: string }>,
+        _temp: number,
+        maxTokens: number,
+      ): AsyncGenerator<StreamEvent> {
+        tokenBudgets.push(maxTokens);
+        const user = messages.find((m) => m.role === "user")?.content ?? "";
+        if (user.includes("请按 FILE 块格式生成 wiki 页面")) {
+          yield { type: "token", content: file };
+        } else if (user.includes("请修复以下 analysis 输出中的 JSON page plan")) {
+          yield { type: "token", content: `\`\`\`json\n${plan}\n\`\`\`` };
+        } else {
+          yield { type: "token", content: brokenTruncated };
+        }
+        yield { type: "done" };
+      },
+    } as unknown as Client;
+    const pipeline = new Pipeline("", mockStore(), customClient);
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    await expect(pipeline.ingestNormalized(source)).resolves.toEqual([pagePath]);
+    expect(tokenBudgets.slice(0, 2)).toEqual([16384, 16384]);
+
+    const planBudgets: number[] = [];
+    const planClient = {
+      model: "fake",
+      onRetry: null,
+      chat: async () => ({ content: "", reasoningContent: "", toolCalls: [] }),
+      streamChat: async function* (
+        messages: Array<{ role: string; content?: string }>,
+        _temp: number,
+        maxTokens: number,
+      ): AsyncGenerator<StreamEvent> {
+        const user = messages.find((m) => m.role === "user")?.content ?? "";
+        planBudgets.push(maxTokens);
+        if (user.includes("分析：")) {
+          yield { type: "token", content: `Markdown plan\n\n\`\`\`json\n{"summary":"ok","changes":[]}\n\`\`\`` };
+        } else {
+          yield { type: "token", content: plan };
+        }
+        yield { type: "done" };
+      },
+    } as unknown as Client;
+    const planPipeline = new Pipeline("", mockStore(), planClient);
+    planPipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    await planPipeline.planOnly(source, "");
+    expect(planBudgets).toEqual([16384, 16384]);
+  });
+
+  it("reports empty repair output distinctly instead of masking as analysis is empty", async () => {
+    const events: Array<{ step: string; phase: string; message: string }> = [];
+    const brokenTruncated = `\`\`\`json\n{"summary": "broken", "pages": [{"path": "${pagePath}"`;
+    const customClient = {
+      model: "fake",
+      onRetry: null,
+      chat: async () => ({ content: "", reasoningContent: "", toolCalls: [] }),
+      streamChat: async function* (messages: Array<{ role: string; content?: string }>): AsyncGenerator<StreamEvent> {
+        const user = messages.find((m) => m.role === "user")?.content ?? "";
+        if (user.includes("请修复以下 analysis 输出中的 JSON page plan")) {
+          yield { type: "token", content: "" };
+          yield { type: "done", stopReason: "max_tokens" };
+          return;
+        }
+        yield { type: "token", content: brokenTruncated };
+        yield { type: "done" };
+      },
+    } as unknown as Client;
+    const pipeline = new Pipeline("", mockStore(), customClient);
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    pipeline.setJobRecorder({
+      record(step, phase, message) {
+        events.push({ step, phase, message });
+      },
+    });
+
+    await expect(pipeline.ingestNormalized(source)).rejects.toThrow("analysis page plan repair returned empty output");
+    expect(events).toContainEqual(expect.objectContaining({ step: "analysis_repair", phase: "request" }));
+    expect(events).toContainEqual(expect.objectContaining({ step: "analysis_repair", phase: "warn" }));
+  });
+
+  it("validates store conflicts before review thresholds so mislabeled creates repair into updates", async () => {
+    const existingPath = "wiki/system-network/proxy-dns/existing.md";
+    const newPaths = [
+      "wiki/system-network/proxy-dns/new-1.md",
+      "wiki/system-network/proxy-dns/new-2.md",
+      "wiki/system-network/proxy-dns/new-3.md",
+    ];
+    const fourCreatesPlan = JSON.stringify({
+      summary: "four creates",
+      pages: [existingPath, ...newPaths].map((p, i) => ({
+        path: p,
+        action: "create",
+        type: "experience",
+        title: `页面${i}`,
+        reuse_reason: "独立经验",
+      })),
+    });
+    const repairedThreeCreatesOneUpdate = JSON.stringify({
+      summary: "three creates one update",
+      pages: [
+        {
+          path: existingPath,
+          action: "update",
+          type: "experience",
+          title: "页面0",
+          document_id: "doc-existing-1",
+        },
+        ...newPaths.map((p, i) => ({
+          path: p,
+          action: "create",
+          type: "experience",
+          title: `页面${i + 1}`,
+          reuse_reason: "独立经验",
+        })),
+      ],
+    });
+    const generatedFiles = [existingPath, ...newPaths]
+      .map((p, i) => `---FILE: ${p}\n---\ntitle: 页面${i}\ntype: experience\n---\n# 页面${i}\n正文\n---END FILE---\n`)
+      .join("\n");
+
+    const db = {
+      ...mockStore(),
+      getDocumentByRelativePath: async (p: string) => (p === existingPath ? { id: "doc-existing-1", content: "old" } : null),
+    } as unknown as Store;
+
+    const repairPrompts: string[] = [];
+    const customClient = {
+      model: "fake",
+      onRetry: null,
+      chat: async () => ({ content: "", reasoningContent: "", toolCalls: [] }),
+      streamChat: async function* (messages: Array<{ role: string; content?: string }>): AsyncGenerator<StreamEvent> {
+        const user = messages.find((m) => m.role === "user")?.content ?? "";
+        if (user.includes("请按 FILE 块格式生成 wiki 页面")) {
+          yield { type: "token", content: generatedFiles };
+        } else if (user.includes("请修复以下 analysis 输出中的 JSON page plan")) {
+          repairPrompts.push(user);
+          yield { type: "token", content: `\`\`\`json\n${repairedThreeCreatesOneUpdate}\n\`\`\`` };
+        } else {
+          yield { type: "token", content: `\`\`\`json\n${fourCreatesPlan}\n\`\`\`` };
+        }
+        yield { type: "done" };
+      },
+    } as unknown as Client;
+
+    const pipeline = new Pipeline("", db, customClient);
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    const written = await pipeline.ingestNormalized(source);
+    expect(written).toHaveLength(4);
+    expect(repairPrompts).toHaveLength(1);
+    expect(repairPrompts[0]).toContain("document_id=doc-existing-1");
+  });
+
+  it("retries tool-free JSON repair when planOnly encounters truncated plan JSON", async () => {
+    const customClient = {
+      model: "fake",
+      onRetry: null,
+      chat: async () => ({ content: "", reasoningContent: "", toolCalls: [] }),
+      streamChat: async function* (messages: Array<{ role: string; content?: string }>): AsyncGenerator<StreamEvent> {
+        const user = messages.find((m) => m.role === "user")?.content ?? "";
+        if (user.includes("请修复以下 review plan")) {
+          yield {
+            type: "token",
+            content: '已修复。\n\n```json\n{"summary":"repaired plan","changes":[{"path":"wiki/system-network/proxy-dns/a.md","action":"update","rationale":"ok"}]}\n```',
+          };
+        } else if (user.includes("分析：")) {
+          yield {
+            type: "token",
+            content: '计划说明\n\n```json\n{"summary":"truncated","changes":[{"path":"wiki/system-network/proxy-dns/a.md"',
+          };
+        } else {
+          yield { type: "token", content: plan };
+        }
+        yield { type: "done" };
+      },
+    } as unknown as Client;
+
+    const pipeline = new Pipeline("", mockStore(), customClient);
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    const res = await pipeline.planOnly(source, "");
+    expect(JSON.parse(res.planJson)).toEqual({
+      summary: "repaired plan",
+      changes: [{ path: "wiki/system-network/proxy-dns/a.md", action: "update", rationale: "ok" }],
+    });
+  });
 });

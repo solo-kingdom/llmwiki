@@ -1,4 +1,4 @@
-import type { Client } from "./client.js";
+import { isTruncatedStopReason, type Client } from "./client.js";
 import type { ChatResult, Message, ToolCall, ToolDefinition, ToolExecutor, ToolLoopConfig } from "./types.js";
 
 export interface ToolLoopRecorder {
@@ -78,8 +78,16 @@ export async function runToolLoop(
       temperature,
       maxTokens,
     );
-    if (result.toolCalls.length === 0) return result.content;
-    if (!useTools) return result.content;
+    if (result.toolCalls.length === 0 || !useTools) {
+      if (isTruncatedStopReason(result.stopReason)) {
+        recorder?.record(step, "warn", "LLM response truncated at max_tokens", {
+          stop_reason: result.stopReason,
+          max_tokens: maxTokens,
+          char_count: result.content.length,
+        });
+      }
+      return result.content;
+    }
 
     let calls: ToolCall[] = result.toolCalls;
     if (calls.length > maxToolCallsPerRound) {
@@ -161,6 +169,13 @@ export async function runToolLoop(
       content: `工具调用轮次已达上限（${maxRounds} 轮）。请停止继续调用工具，立即基于前面已查询到的所有信息按要求格式输出最终结果。`,
     });
     const finalResult: ChatResult = await client.chat(working, null, temperature, maxTokens);
+    if (isTruncatedStopReason(finalResult.stopReason)) {
+      recorder?.record(step, "warn", "LLM response truncated at max_tokens", {
+        stop_reason: finalResult.stopReason,
+        max_tokens: maxTokens,
+        char_count: finalResult.content.length,
+      });
+    }
     if (finalResult.content.trim()) {
       return finalResult.content;
     }

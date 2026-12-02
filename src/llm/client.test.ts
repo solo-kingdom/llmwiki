@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { Client, DEFAULT_MAX_RATE_LIMIT_RETRIES, classifyError, type LLMRetryInfo } from "./client.js";
+import { Client, DEFAULT_MAX_RATE_LIMIT_RETRIES, classifyError, parseChatResponse, type LLMRetryInfo } from "./client.js";
 import type { LLMConfig, StreamEvent } from "./types.js";
 
 interface FakeServer {
@@ -282,5 +282,93 @@ describe("LLM client retries (streaming)", () => {
     expect(text).toBe("fresh");
     expect(server.requests).toBe(2);
     expect(retries.map((info) => info.kind)).toEqual(["transient"]);
+  });
+});
+
+describe("MiniMax thinking effort & stopReason propagation", () => {
+  it("sets output_config.effort=low for MiniMax Anthropic endpoints only", () => {
+    const minimaxiAnthropic = new Client({
+      provider: "anthropic",
+      baseUrl: "https://api.minimaxi.com/anthropic/v1",
+      apiKey: "k",
+      model: "MiniMax-M3.1-Flash",
+      timeoutMs: 1000,
+      streamIdleTimeoutMs: 1000,
+    });
+    const body1 = JSON.parse(minimaxiAnthropic.buildChatBody(MESSAGES, [], 0.1, 16384, false, "")) as Record<string, unknown>;
+    expect(body1.output_config).toEqual({ effort: "low" });
+
+    const minimaxIoAnthropic = new Client({
+      provider: "anthropic",
+      baseUrl: "https://api.minimax.io/anthropic/v1",
+      apiKey: "k",
+      model: "MiniMax-M3.1-Flash",
+      timeoutMs: 1000,
+      streamIdleTimeoutMs: 1000,
+    });
+    const body2 = JSON.parse(minimaxIoAnthropic.buildChatBody(MESSAGES, [], 0.1, 16384, false, "")) as Record<string, unknown>;
+    expect(body2.output_config).toEqual({ effort: "low" });
+
+    const plainAnthropic = new Client({
+      provider: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+      apiKey: "k",
+      model: "claude-sonnet-4",
+      timeoutMs: 1000,
+      streamIdleTimeoutMs: 1000,
+    });
+    const body3 = JSON.parse(plainAnthropic.buildChatBody(MESSAGES, [], 0.1, 16384, false, "")) as Record<string, unknown>;
+    expect(body3.output_config).toBeUndefined();
+  });
+
+  it("sets reasoning_effort=low for both minimaxi.com and minimax.io OpenAI endpoints", () => {
+    for (const baseUrl of ["https://api.minimaxi.com/v1", "https://api.minimax.io/v1"]) {
+      const c = new Client({
+        provider: "openai",
+        baseUrl,
+        apiKey: "k",
+        model: "MiniMax-M3.1-Flash",
+        timeoutMs: 1000,
+        streamIdleTimeoutMs: 1000,
+      });
+      const body = JSON.parse(c.buildChatBody(MESSAGES, [], 0.1, 16384, false, "")) as Record<string, unknown>;
+      expect(body.reasoning_effort).toBe("low");
+    }
+  });
+
+  it("propagates stopReason in parseChatResponse and SSE streams", async () => {
+    expect(
+      parseChatResponse(
+        JSON.stringify({ stop_reason: "max_tokens", content: [{ type: "text", text: "hi" }] }),
+        "anthropic",
+      ).stopReason,
+    ).toBe("max_tokens");
+    expect(
+      parseChatResponse(
+        JSON.stringify({ choices: [{ finish_reason: "length", message: { content: "hi" } }] }),
+        "openai",
+      ).stopReason,
+    ).toBe("length");
+
+    const anthropicServer = await startServer((res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write('data: {"type":"content_block_delta","delta":{"text":"part"}}\n\n');
+      res.write('data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n');
+      res.write('data: {"type":"message_stop"}\n\n');
+      res.end();
+    });
+    const anthropicClient = clientFor(anthropicServer.baseUrl, { provider: "anthropic" });
+    const anthropicStream = await collect(anthropicClient.streamChat(MESSAGES, 0.1, 256));
+    expect(anthropicStream.text).toBe("part");
+    expect(anthropicStream.events.at(-1)?.stopReason).toBe("max_tokens");
+
+    const openAIServer = await startServer((res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write('data: {"choices":[{"delta":{"content":"part"}}]}\n\n');
+      res.write('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n');
+      res.end("data: [DONE]\n\n");
+    });
+    const openAIStream = await collect(clientFor(openAIServer.baseUrl).streamChat(MESSAGES, 0.1, 256));
+    expect(openAIStream.events.at(-1)?.stopReason).toBe("length");
   });
 });

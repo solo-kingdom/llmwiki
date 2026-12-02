@@ -4,7 +4,9 @@ import {
   assertBlocksMatchApprovedPlan,
   assertGenerationMatchesPagePlan,
   parseAnalysisPagePlan,
+  validateAnalysisPagePlanAgainstStore,
 } from "./page_plan.js";
+import type { Store } from "../store/interfaces.js";
 
 const validPlan = JSON.stringify({
   pages: [
@@ -112,5 +114,13 @@ describe("analysis page plan", () => {
 
   it("still rejects completely unrecoverable invalid JSON", () => {
     expect(() => parseAnalysisPagePlan("```json\n{not-json-at-all\n```")).toThrow("analysis page plan is invalid JSON");
+  });
+
+  it("includes existing document_id when create target already exists in store", async () => {
+    const parsed = parseAnalysisPagePlan(validPlan);
+    const db = {
+      getDocumentByRelativePath: async () => ({ id: "doc-existing-123" }),
+    } as unknown as Store;
+    await expect(validateAnalysisPagePlanAgainstStore(parsed, db)).rejects.toThrow("document_id=doc-existing-123");
   });
 });

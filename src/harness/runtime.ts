@@ -22,8 +22,14 @@ import { assembleIngestChatMessages } from "../ingest/session_chat.js";
 import { ChatWikiExecutor, recordToolReadReference } from "../ingest/tools.js";
 import { logger } from "../logger.js";
 import {
+  resolveContextWindow,
+  resolveEffectiveSettingsMaxTokens,
+  resolveModelMetadata,
+  resolveTurnMaxTokens,
+  type ResolvedModelMetadata,
+} from "../llm/model_limits.js";
+import {
   toolChoiceForMode,
-  toolMaxTokensForMode,
   toolTemperatureForMode,
 } from "../mcp/local_tools.js";
 import { McpRegistry } from "../mcp/registry.js";
@@ -185,6 +191,7 @@ export class HarnixChatRuntime implements Runtime {
     private readonly provider?: HarnessProviderCredentials,
     private readonly acpEntry?: AcpAgentEntry,
     private readonly harnessMgr?: HarnessManager,
+    private readonly modelMeta?: ResolvedModelMetadata,
   ) {}
 
   kind(): string {
@@ -368,21 +375,44 @@ export class HarnixChatRuntime implements Runtime {
     const kindCfg = this.harnessKind === "pi" ? this.settings.pi : this.settings.native;
     const permissionHandler: PermissionHandler = createPermissionHandlerForMode(kindCfg.permissionMode);
 
-    const harness = createHarness({
-      kind: this.harnessKind,
-      settings: this.settings,
-      provider: this.provider,
-      defaultTools: harnessTools,
-    });
-
     const temperature =
       this.harnessKind === "native" && this.settings.native.temperature !== undefined
         ? this.settings.native.temperature
         : toolTemperatureForMode(request.mode);
-    const maxTokens =
+    const maxTokens = resolveTurnMaxTokens({
+      purpose: "session",
+      modelMeta: this.modelMeta,
+      explicitOverride: resolveEffectiveSettingsMaxTokens(this.harnessKind, this.settings),
+    });
+    const reasoningEffort =
       this.harnessKind === "pi"
-        ? this.settings.pi.maxTokens
-        : this.settings.native.maxTokens ?? toolMaxTokensForMode(request.mode);
+        ? this.settings.pi.reasoningEffort
+        : this.settings.native.reasoningEffort;
+
+    const effectiveSettings: HarnixSettings =
+      this.harnessKind === "pi"
+        ? {
+            ...this.settings,
+            pi: {
+              ...this.settings.pi,
+              maxTokens,
+              contextWindow: resolveContextWindow(this.modelMeta, this.settings.pi.contextWindow),
+            },
+          }
+        : {
+            ...this.settings,
+            native: {
+              ...this.settings.native,
+              maxTokens,
+            },
+          };
+
+    const harness = createHarness({
+      kind: this.harnessKind,
+      settings: effectiveSettings,
+      provider: this.provider,
+      defaultTools: harnessTools,
+    });
 
     const result = await harness.run(
       {
@@ -393,6 +423,7 @@ export class HarnixChatRuntime implements Runtime {
         tools: harnessTools,
         temperature,
         maxTokens,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         toolChoice: toToolChoice(toolChoiceForMode(request.mode, 0)),
         limits: {
           maxTurns: loopCfg.maxRounds > 0 ? loopCfg.maxRounds : kindCfg.maxTurns,
@@ -485,7 +516,8 @@ export async function resolveSessionRuntime(
       error instanceof Error ? error.message : String(error),
     );
   }
-  return new HarnixChatRuntime(db, workspace, kind, settings, provider);
+  const modelMeta = await resolveModelMetadata(db, instanceId, model);
+  return new HarnixChatRuntime(db, workspace, kind, settings, provider, undefined, undefined, modelMeta);
 }
 
 export type { IngestSession };

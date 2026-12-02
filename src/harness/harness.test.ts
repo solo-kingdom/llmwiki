@@ -510,4 +510,113 @@ describe("llmwiki harnix integration", () => {
     expect(thoughts.join("")).toBe("thinking...");
     await mgr.closeSession(acpSession.id);
   });
+
+  it("overrides legacy pi.maxTokens=4096 with models.dev dynamic max_tokens in session runtime", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "llmwiki-harness-limits-"));
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
+
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const srv = await startServer((_req, body, res) => {
+      capturedBodies.push(JSON.parse(body) as Record<string, unknown>);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chat_dyn",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: { role: "assistant", content: "dynamic-ok" }, finish_reason: null }],
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chat_dyn",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    cleanups.push(() => srv.close());
+
+    const { store } = makeStore(
+      {
+        last_instance_id: "inst_1",
+        last_model: "MiniMax-M2.5",
+        harnix_settings_json: JSON.stringify({
+          version: 1,
+          defaultKind: "pi",
+          pi: { maxTokens: 4096, reasoning: false },
+        }),
+      },
+      srv.url,
+    );
+    (store as unknown as Record<string, unknown>)["listModelsByProvider"] = async () => [
+      {
+        provider_id: "openai",
+        model_id: "MiniMax-M2.5",
+        name: "MiniMax M2.5",
+        family: "minimax",
+        context_limit: 200_000,
+        output_limit: 65_536,
+        cost_input: 0,
+        cost_output: 0,
+        reasoning: true,
+        tool_call: true,
+        attachment: false,
+        modalities: "text",
+      },
+    ];
+    (store as unknown as Record<string, unknown>)["listProviders"] = async () => [];
+
+    const mgr = new HarnessManager();
+    cleanups.push(() => mgr.closeAll());
+
+    const session: IngestSession = {
+      id: "s_dyn_limits",
+      title: "dyn",
+      status: "active",
+      storage_path: "",
+      llm_instance_id: "inst_1",
+      llm_model: "MiniMax-M2.5",
+      mode: "qa",
+      agent_kind: "pi",
+      acp_agent_id: "",
+      created_at: "",
+      updated_at: "",
+    };
+
+    const rt = await resolveSessionRuntime(store, dir, mgr, session);
+    const tokens: string[] = [];
+    const sink: EventSink = {
+      token: (t) => tokens.push(t),
+      thought: () => undefined,
+      toolStart: () => undefined,
+      toolDone: () => undefined,
+      plan: () => undefined,
+      permission: () => undefined,
+      warning: () => undefined,
+      debug: () => undefined,
+    };
+
+    const res = await rt.prompt(
+      {
+        sessionId: session.id,
+        mode: "qa",
+        docLang: "zh",
+        userContent: "hello",
+        displayUserContent: "hello",
+        history: [],
+        wikiRefs: [],
+        recorder: null,
+      },
+      sink,
+    );
+
+    expect(res.text).toBe("dynamic-ok");
+    expect(capturedBodies).toHaveLength(1);
+    const maxTokensSent =
+      (capturedBodies[0]?.["max_tokens"] as number | undefined) ??
+      (capturedBodies[0]?.["max_completion_tokens"] as number | undefined);
+    expect(maxTokensSent).toBe(32_768);
+  });
 });

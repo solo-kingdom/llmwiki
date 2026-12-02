@@ -1,5 +1,5 @@
 import path from "node:path";
-import { clientFromInstance } from "../llm/instance_client.js";
+import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
 import { loadWorkspaceRules } from "../ingest/prompts.js";
 import { Pipeline } from "../ingest/pipeline.js";
 import { toolLoopConfigForModeFromStore } from "../mcp/tool_loop_settings.js";
@@ -23,8 +23,8 @@ export async function runIngest(
       const inst = await store.getProviderInstance(instanceId);
       model = inst?.models[0] ?? "";
     }
-    const client = await clientFromInstance(store, instanceId, model);
-    const pipeline = new Pipeline("", store, client);
+    const runner = await createIngestRunnerFromInstance(store, instanceId, model);
+    const pipeline = new Pipeline("", store, runner);
     pipeline.setToolLoopConfig(await toolLoopConfigForModeFromStore("", store));
     pipeline.setWorkspaceRules(await loadWorkspaceRules(store));
     pipeline.setForceOverwrite(forceOverwrite);

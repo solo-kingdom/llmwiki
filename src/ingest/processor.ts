@@ -6,8 +6,7 @@ import { CanonicalPageConflictError } from "../engine/canonical.js";
 import { refreshFolderOverviews } from "../engine/folder_overview.js";
 import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
 import { ArchiveStorageService } from "../archive/storage.js";
-import { clientFromInstance } from "../llm/instance_client.js";
-import type { Client } from "../llm/client.js";
+import { createIngestRunnerFromInstance, type IngestRunner } from "../harness/ingest_runner.js";
 import { logger } from "../logger.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
 import { McpRegistry } from "../mcp/registry.js";
@@ -430,8 +429,8 @@ export class JobProcessor {
 
   private async preparePipelineForJob(pipeline: Pipeline, job: IngestJob): Promise<boolean> {
     try {
-      const client = await this.resolveLLMClientForJob(job);
-      pipeline.setLLMClient(client);
+      const runner = await this.resolveRunnerForJob(job);
+      pipeline.setIngestRunner(runner);
     } catch (error) {
       await this.failJob(job.id, "llm_config_invalid", errorMessage(error), "", remediationForCode("llm_config_invalid"));
       return false;
@@ -448,8 +447,8 @@ export class JobProcessor {
     review: IngestReview,
   ): Promise<boolean> {
     try {
-      const client = await this.resolveLLMClientForReview(review);
-      pipeline.setLLMClient(client);
+      const runner = await this.resolveRunnerForReview(review);
+      pipeline.setIngestRunner(runner);
     } catch (error) {
       await this.failJob(job.id, "llm_config_invalid", errorMessage(error), "", remediationForCode("llm_config_invalid"));
       return false;
@@ -488,29 +487,29 @@ export class JobProcessor {
     }
   }
 
-  private async resolveLLMClientForJob(job: IngestJob): Promise<Client> {
+  private async resolveRunnerForJob(job: IngestJob): Promise<IngestRunner> {
     if (job.input_type === "session_archive" && job.source_ref.startsWith("session:")) {
       const session = await this.db.getIngestSession(job.source_ref.slice("session:".length));
       if (session?.llm_instance_id && session.llm_model) {
-        return clientFromInstance(this.db, session.llm_instance_id, session.llm_model);
+        return createIngestRunnerFromInstance(this.db, session.llm_instance_id, session.llm_model);
       }
     }
     const { instanceId, model } = await this.resolveJobInstanceAndModel();
-    if (instanceId && model) return clientFromInstance(this.db, instanceId, model);
+    if (instanceId && model) return createIngestRunnerFromInstance(this.db, instanceId, model);
     throw new Error(
       "provider instance and model are not configured; set them in Settings under Provider instances",
     );
   }
 
-  private async resolveLLMClientForReview(review: IngestReview): Promise<Client> {
+  private async resolveRunnerForReview(review: IngestReview): Promise<IngestRunner> {
     if (review.session_id) {
       const session = await this.db.getIngestSession(review.session_id);
       if (session?.llm_instance_id && session.llm_model) {
-        return clientFromInstance(this.db, session.llm_instance_id, session.llm_model);
+        return createIngestRunnerFromInstance(this.db, session.llm_instance_id, session.llm_model);
       }
     }
     const { instanceId, model } = await this.resolveJobInstanceAndModel();
-    if (instanceId && model) return clientFromInstance(this.db, instanceId, model);
+    if (instanceId && model) return createIngestRunnerFromInstance(this.db, instanceId, model);
     throw new Error(
       "provider instance and model are not configured; set them in Settings under Provider instances",
     );

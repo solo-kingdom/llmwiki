@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
-import { clientFromInstance } from "../llm/instance_client.js";
+import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
 import {
   sanitizeForPromote,
   scanUnredactedForApply,
@@ -104,22 +104,17 @@ export function promoteApi(ctx: ApiContext) {
               const instanceId = (await rootDb.getConfig("last_instance_id")).trim();
               const model = (await rootDb.getConfig("last_model")).trim();
               if (instanceId && model) {
-                const client = await clientFromInstance(rootDb, instanceId, model);
-                const resp = await client.chat(
-                  [
-                    {
-                      role: "system",
-                      content:
-                        "Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. Output only the Markdown body.",
-                    },
-                    { role: "user", content: sanitizedContent },
-                  ],
-                  null,
-                  0.2,
-                  2048,
-                );
-                if (resp.content?.trim()) {
-                  sanitizedContent = stripPrivateSourceReferences(resp.content.trim());
+                const runner = await createIngestRunnerFromInstance(rootDb, instanceId, model);
+                const resp = await runner.runTextTurn({
+                  step: "promote_sanitize",
+                  purpose: "promote",
+                  systemPrompt:
+                    "Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. Output only the Markdown body.",
+                  userPrompt: sanitizedContent,
+                  temperature: 0.2,
+                });
+                if (resp.text?.trim()) {
+                  sanitizedContent = stripPrivateSourceReferences(resp.text.trim());
                 }
               }
             } catch {

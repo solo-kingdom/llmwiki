@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { isTruncatedStopReason, type Client } from "../llm/client.js";
-import { defaultToolLoopConfig, runToolLoop } from "../llm/tools.js";
-import type { Message, ToolLoopConfig } from "../llm/types.js";
+import type { IngestRunner } from "../harness/ingest_runner.js";
+import type { TurnPurpose } from "../llm/model_limits.js";
+import type { ToolLoopConfig } from "../llm/types.js";
 import type { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
 import {
@@ -15,7 +15,6 @@ import { formatFolderTreeForPrompt } from "../mcp/diagnostic_tools.js";
 import { IngestCache } from "./cache.js";
 import { applyBlocksToStore } from "./dbapply.js";
 import { NoWikiFilesWrittenError, normalizeWikiFileBlocks, normalizeWikiFilePath, parseFileBlocks, parseFileBlocksWithContent } from "./fileblocks.js";
-import { llmMessagesForRecord, recordLLMRequest, recordLLMResponse, traceRetries } from "./job_events.js";
 import { PageLockManager, withPageLocks } from "./lock.js";
 import { normalizeUpload } from "./normalize.js";
 import {
@@ -47,11 +46,11 @@ import type {
   WikiRefInput,
 } from "./types.js";
 
-const EMPTY_MERGE: MergeContext = { llmClient: null, docLang: "zh", recorder: null };
+const EMPTY_MERGE: MergeContext = { runner: null, docLang: "zh", recorder: null };
 
 export class Pipeline {
   private db: Store | null;
-  private llmClient: Client | null;
+  private runner: IngestRunner | null;
   private readonly lockMgr: PageLockManager;
   private recorder: JobRecorder | null = null;
   private mcpExecutor: PipelineMcpExecutor | null = null;
@@ -75,12 +74,12 @@ export class Pipeline {
   constructor(
     private readonly workspace: string,
     db: Store | null,
-    llmClient: Client | null,
+    runner: IngestRunner | null,
     // Pipelines that may write the same page (concurrent jobs, the HTTP API) must share one manager.
     lockManager?: PageLockManager,
   ) {
     this.db = db;
-    this.llmClient = llmClient;
+    this.runner = runner;
     this.cache = new IngestCache(workspace, db);
     this.lockMgr = lockManager ?? new PageLockManager();
   }
@@ -110,8 +109,8 @@ export class Pipeline {
     this.archiveFileId = archiveFileId;
   }
 
-  setLLMClient(client: Client | null): void {
-    this.llmClient = client;
+  setIngestRunner(runner: IngestRunner | null): void {
+    this.runner = runner;
   }
 
   setJobRecorder(recorder: JobRecorder | null): void {
@@ -165,7 +164,7 @@ export class Pipeline {
     return {
       forceOverwrite: this.forceOverwrite,
       merge: {
-        llmClient: this.llmClient,
+        runner: this.runner,
         docLang: this.docLang,
         recorder: this.recorder,
       },
@@ -191,7 +190,7 @@ export class Pipeline {
 
   async ingestNormalized(source: NormalizedSource, legacyKeys: string[] = []): Promise<string[]> {
     if (!source) throw new Error("normalized source is nil");
-    if (!this.llmClient) throw new Error("LLM client not configured");
+    if (!this.runner) throw new Error("LLM runner not configured");
 
     const name = path.basename(source.canonicalPath);
     const content = new TextDecoder().decode(source.content);
@@ -226,7 +225,7 @@ export class Pipeline {
 
   async planOnly(source: NormalizedSource, feedback: string): Promise<PlanResult> {
     if (!source) throw new Error("normalized source is nil");
-    if (!this.llmClient) throw new Error("LLM client not configured");
+    if (!this.runner) throw new Error("LLM runner not configured");
     const name = path.basename(source.canonicalPath);
     const content = new TextDecoder().decode(source.content);
 
@@ -247,7 +246,7 @@ export class Pipeline {
     try {
       return parsePlanResult(planRaw);
     } catch (error) {
-      if (!planRaw.trim() || !this.llmClient) {
+      if (!planRaw.trim() || !this.runner) {
         throw error;
       }
       const message = errorMessage(error);
@@ -268,7 +267,7 @@ export class Pipeline {
     planJson: string,
   ): Promise<ApplyWikiResult> {
     if (!source) throw new Error("normalized source is nil");
-    if (!this.llmClient) throw new Error("LLM client not configured");
+    if (!this.runner) throw new Error("LLM runner not configured");
     const plan = planJson.trim();
     if (!plan) throw new Error("approved plan is empty");
 
@@ -315,13 +314,10 @@ export class Pipeline {
     }
     return this.runLLMStep(
       "analysis",
-      [
-        { role: "system", content: system },
-        { role: "user", content: userBody },
-      ],
+      system,
+      userBody,
       0.1,
-      16384,
-      { promptStep: "analysis" },
+      { promptStep: "analysis", purpose: "analysis" },
     );
   }
 
@@ -337,7 +333,7 @@ export class Pipeline {
       if (
         !analysis.trim() ||
         error instanceof PagePlanReviewRequiredError ||
-        !this.llmClient
+        !this.runner
       ) {
         throw error;
       }
@@ -372,7 +368,7 @@ export class Pipeline {
       `源文件：**${name}**\n\n` +
       `上次解析失败原因：${parseError}\n\n` +
       `请修复以下 analysis 输出中的 JSON page plan：\n\n${truncated}`;
-    return this.streamRepairStep("analysis_repair", system, user, 16384);
+    return this.streamRepairStep("analysis_repair", system, user);
   }
 
   private async repairReviewPlan(
@@ -388,48 +384,25 @@ export class Pipeline {
       `源文件：**${name}**\n\n` +
       `上次解析失败原因：${parseError}\n\n` +
       `请修复以下 review plan：\n\n${truncated}`;
-    return this.streamRepairStep("plan_repair", system, user, 16384);
+    return this.streamRepairStep("plan_repair", system, user);
   }
 
-  /** Runs a tool-free repair stream with full request/response/truncation observability. */
+  /** Runs a tool-free repair turn via Harnix IngestRunner. */
   private async streamRepairStep(
     step: string,
     system: string,
     user: string,
-    maxTokens: number,
   ): Promise<string> {
-    if (!this.llmClient) throw new Error("LLM client not configured");
-    const messages: Message[] = [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ];
-    const stopTrace = traceRetries(this.llmClient, this.recorder, step);
-    recordLLMRequest(this.recorder, step, this.llmClient.model, llmMessagesForRecord(messages), 0, maxTokens);
-    const started = Date.now();
-    try {
-      const chunks: string[] = [];
-      let stopReason: string | undefined;
-      for await (const event of this.llmClient.streamChat(messages, 0, maxTokens)) {
-        if (event.type === "token") chunks.push(event.content ?? "");
-        if (event.type === "done" && event.stopReason) stopReason = event.stopReason;
-        if (event.type === "error" && event.error) {
-          this.recorder?.record(step, "error", event.error.message, null);
-          throw event.error;
-        }
-      }
-      const output = chunks.join("");
-      recordLLMResponse(this.recorder, step, output, Date.now() - started);
-      if (isTruncatedStopReason(stopReason)) {
-        this.recorder?.record(step, "warn", "LLM response truncated at max_tokens", {
-          stop_reason: stopReason,
-          max_tokens: maxTokens,
-          char_count: output.length,
-        });
-      }
-      return output;
-    } finally {
-      stopTrace();
-    }
+    if (!this.runner) throw new Error("LLM runner not configured");
+    const res = await this.runner.runTextTurn({
+      step,
+      purpose: "repair",
+      systemPrompt: system,
+      userPrompt: user,
+      temperature: 0,
+      recorder: this.recorder,
+    });
+    return res.text;
   }
 
   private async validatedPagePlan(analysis: string, enforceReviewThreshold = true): Promise<AnalysisPagePlan> {
@@ -502,13 +475,10 @@ ${content}
     const system = composeSystemPrompt("generation", this.promptContext());
     const result = await this.runLLMStep(
       "generation",
-      [
-        { role: "system", content: system },
-        { role: "user", content: prompt },
-      ],
+      system,
+      prompt,
       0.1,
-      32768,
-      { promptStep: "generation" },
+      { promptStep: "generation", purpose: "generation" },
     );
 
     const parsed = parseFileBlocksWithContent(result);
@@ -543,13 +513,10 @@ ${content}
     if (feedback.trim()) parts.push(feedback);
     return this.runLLMStep(
       "plan",
-      [
-        { role: "system", content: system },
-        { role: "user", content: parts.join("\n\n---\n\n") },
-      ],
+      system,
+      parts.join("\n\n---\n\n"),
       0.2,
-      16384,
-      { promptStep: planStep, toolMode },
+      { promptStep: planStep, toolMode, purpose: "plan" },
     );
   }
 
@@ -574,13 +541,10 @@ ${content}
     const system = composeSystemPrompt("generation", this.promptContext());
     const result = await this.runLLMStep(
       "generation",
-      [
-        { role: "system", content: system },
-        { role: "user", content: prompt },
-      ],
+      system,
+      prompt,
       0.1,
-      32768,
-      { promptStep: "generation" },
+      { promptStep: "generation", purpose: "generation" },
     );
 
     const parsed = parseFileBlocksWithContent(result);
@@ -662,32 +626,15 @@ ${content}
 
   private async runLLMStep(
     step: string,
-    messages: Message[],
+    systemPrompt: string,
+    userPrompt: string,
     temperature: number,
-    maxTokens: number,
-    options: { promptStep?: PromptStep; toolMode?: string } = {},
+    options: { promptStep?: PromptStep; toolMode?: string; purpose?: TurnPurpose } = {},
   ): Promise<string> {
-    if (!this.llmClient) throw new Error("LLM client not configured");
-    const stopTrace = traceRetries(this.llmClient, this.recorder, step);
-    try {
-      return await this.runLLMStepTraced(step, messages, temperature, maxTokens, options);
-    } finally {
-      stopTrace();
-    }
-  }
-
-  private async runLLMStepTraced(
-    step: string,
-    messages: Message[],
-    temperature: number,
-    maxTokens: number,
-    options: { promptStep?: PromptStep; toolMode?: string } = {},
-  ): Promise<string> {
-    if (!this.llmClient) throw new Error("LLM client not configured");
-    recordLLMRequest(this.recorder, step, this.llmClient.model, llmMessagesForRecord(messages), temperature, maxTokens);
-    const started = Date.now();
+    if (!this.runner) throw new Error("LLM runner not configured");
 
     const promptStep = options.promptStep ?? promptStepForStepName(step);
+    const purpose = options.purpose ?? (promptStep === "generation" ? "generation" : promptStep === "analysis" ? "analysis" : "plan");
     // Generation must emit FILE blocks as plain text. With tools enabled, MiniMax
     // often finishes on a tool-call-only message whose content is empty, which
     // used to surface as "applied 0 pages"; keep generation tool-free instead.
@@ -701,12 +648,17 @@ ${content}
       try {
         const tools = await executor.listTools();
         if (tools.length > 0) {
-          const result = await runToolLoop(this.llmClient, executor, messages, tools, temperature, maxTokens, config, {
+          const res = await this.runner.runStep({
             step,
+            purpose,
+            systemPrompt,
+            userPrompt,
+            temperature,
+            tools: executor,
+            toolLoopConfig: config,
             recorder: this.recorder,
           });
-          recordLLMResponse(this.recorder, step, result, Date.now() - started);
-          return this.ensureGenerationBlocks(step, result, messages, temperature, maxTokens);
+          return this.ensureGenerationBlocks(step, res.text, systemPrompt, userPrompt, temperature);
         }
       } catch (error) {
         if (promptStep === "analysis") {
@@ -724,16 +676,21 @@ ${content}
     }
 
     if (!generationOnly && this.mcpExecutor && !this.mcpExecutor.isLocalOnly()) {
-      const mcpConfig = this.toolLoopConfig ?? defaultToolLoopConfig();
+      const mcpConfig = this.toolLoopConfig ?? { maxRounds: 12, maxToolCallsPerRound: 4 };
       try {
         const tools = await this.mcpExecutor.listTools();
         if (tools.length > 0) {
-          const result = await runToolLoop(this.llmClient, this.mcpExecutor, messages, tools, temperature, maxTokens, mcpConfig, {
+          const res = await this.runner.runStep({
             step,
+            purpose,
+            systemPrompt,
+            userPrompt,
+            temperature,
+            tools: this.mcpExecutor,
+            toolLoopConfig: mcpConfig,
             recorder: this.recorder,
           });
-          recordLLMResponse(this.recorder, step, result, Date.now() - started);
-          return this.ensureGenerationBlocks(step, result, messages, temperature, maxTokens);
+          return this.ensureGenerationBlocks(step, res.text, systemPrompt, userPrompt, temperature);
         }
       } catch (error) {
         this.recorder?.record(step, "warn", "tool loop failed, falling back to stream", {
@@ -743,60 +700,45 @@ ${content}
       }
     }
 
-    const chunks: string[] = [];
-    let stopReason: string | undefined;
-    for await (const event of this.llmClient.streamChat(messages, temperature, maxTokens)) {
-      if (event.type === "token") chunks.push(event.content ?? "");
-      if (event.type === "done" && event.stopReason) stopReason = event.stopReason;
-      if (event.type === "error" && event.error) {
-        this.recorder?.record(step, "error", event.error.message, null);
-        throw event.error;
-      }
-    }
-    const result = chunks.join("");
-    recordLLMResponse(this.recorder, step, result, Date.now() - started);
-    if (isTruncatedStopReason(stopReason)) {
-      this.recorder?.record(step, "warn", "LLM response truncated at max_tokens", {
-        stop_reason: stopReason,
-        max_tokens: maxTokens,
-        char_count: result.length,
-      });
-    }
-    return this.ensureGenerationBlocks(step, result, messages, temperature, maxTokens);
+    const res = await this.runner.runTextTurn({
+      step,
+      purpose,
+      systemPrompt,
+      userPrompt,
+      temperature,
+      recorder: this.recorder,
+    });
+    return this.ensureGenerationBlocks(step, res.text, systemPrompt, userPrompt, temperature);
   }
 
   private async ensureGenerationBlocks(
     step: string,
     result: string,
-    messages: Message[],
+    systemPrompt: string,
+    userPrompt: string,
     temperature: number,
-    maxTokens: number,
   ): Promise<string> {
     if (promptStepForStepName(step) !== "generation") return result;
     if (parseFileBlocks(result).length > 0) return result;
-    if (!this.llmClient) throw new Error("LLM client not configured");
+    if (!this.runner) throw new Error("LLM runner not configured");
     this.recorder?.record(step, "warn", "generation returned no FILE blocks; retrying with strict format", {
       char_count: result.length,
     });
-    const strict: Message[] = [
-      ...messages,
-      {
-        role: "user",
-        content:
-          "上一条回复没有可用的 FILE 块。现在只输出 wiki 文件，严格使用如下格式：\n" +
-          "---FILE: wiki/<目录>/<页面>.md\n（markdown 正文）\n---END FILE---\n" +
-          "路径必须以 wiki/ 开头，至少一个 FILE 块；不要输出分析、解释或任何额外文字。",
-      },
-    ];
-    const chunks: string[] = [];
-    for await (const event of this.llmClient.streamChat(strict, temperature, maxTokens)) {
-      if (event.type === "token") chunks.push(event.content ?? "");
-      if (event.type === "error" && event.error) throw event.error;
-    }
-    const retry = chunks.join("");
-    recordLLMResponse(this.recorder, step, retry, 0);
-    if (parseFileBlocks(retry).length === 0) throw new NoWikiFilesWrittenError();
-    return retry;
+    const strictPrompt =
+      `${userPrompt}\n\n` +
+      "上一条回复没有可用的 FILE 块。现在只输出 wiki 文件，严格使用如下格式：\n" +
+      "---FILE: wiki/<目录>/<页面>.md\n（markdown 正文）\n---END FILE---\n" +
+      "路径必须以 wiki/ 开头，至少一个 FILE 块；不要输出分析、解释或任何额外文字。";
+    const retry = await this.runner.runTextTurn({
+      step,
+      purpose: "generation",
+      systemPrompt,
+      userPrompt: strictPrompt,
+      temperature,
+      recorder: this.recorder,
+    });
+    if (parseFileBlocks(retry.text).length === 0) throw new NoWikiFilesWrittenError();
+    return retry.text;
   }
 }
 

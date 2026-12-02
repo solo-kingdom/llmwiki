@@ -28,7 +28,8 @@
     "@harnix/core": "file:./vendor/harnix/harnix-core.tgz",
     "@harnix/native": "file:./vendor/harnix/harnix-native.tgz",
     "@harnix/pi": "file:./vendor/harnix/harnix-pi.tgz",
-    "@harnix/acp": "file:./vendor/harnix/harnix-acp.tgz"
+    "@harnix/acp": "file:./vendor/harnix/harnix-acp.tgz",
+    "@harnix/tools-web": "file:./vendor/harnix/harnix-tools-web.tgz"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

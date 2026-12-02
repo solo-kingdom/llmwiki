@@ -1,5 +1,4 @@
 import { composeSystemPrompt } from "./prompts.js";
-import { recordLLMRequest, recordLLMResponse, traceRetries } from "./job_events.js";
 import type { MergeContext, Section, SectionDiff } from "./types.js";
 
 const MERGE_MIN_BODY_RATIO = 0.7;
@@ -209,8 +208,8 @@ async function mergeModifiedSection(
   oldSection: Section,
   newSection: Section,
 ): Promise<string> {
-  const client = context.llmClient;
-  if (!client) return newSection.content;
+  const runner = context.runner;
+  if (!runner) return newSection.content;
 
   const headingLabel = oldSection.heading ? oldSection.heading.replace(/^##\s*/, "") : "前言";
   const systemMessage = composeSystemPrompt("merge_body", {
@@ -223,28 +222,15 @@ async function mergeModifiedSection(
     `请合并：保留旧内容所有重要信息，仅补充新内容中的增量。\n` +
     `仅输出合并后的章节正文（不含标题行）。\n\n` +
     `## 旧正文\n\n${oldSection.content}\n\n## 新正文\n\n${newSection.content}`;
-  const messages = [
-    { role: "system", content: systemMessage },
-    { role: "user", content: userMessage },
-  ];
-  const temperature = 0.1;
-  const maxTokens = 4096;
-  recordLLMRequest(context.recorder, "diff_merge_section", client.model, messages, temperature, maxTokens);
-
-  const stopTrace = traceRetries(client, context.recorder, "diff_merge_section");
-  let result = "";
-  try {
-    const chunks: string[] = [];
-    for await (const event of client.streamChat(messages, temperature, maxTokens)) {
-      if (event.type === "token") chunks.push(event.content ?? "");
-      if (event.type === "error" && event.error) throw event.error;
-    }
-    result = chunks.join("").trim();
-  } finally {
-    stopTrace();
-  }
-  recordLLMResponse(context.recorder, "diff_merge_section", result, 0);
-  return result;
+  const { text } = await runner.runTextTurn({
+    step: "diff_merge_section",
+    purpose: "merge",
+    systemPrompt: systemMessage,
+    userPrompt: userMessage,
+    temperature: 0.1,
+    recorder: context.recorder,
+  });
+  return text.trim();
 }
 
 export async function diffMergeBody(
@@ -254,7 +240,7 @@ export async function diffMergeBody(
 ): Promise<string> {
   if (!shouldUseDiffMerge(oldBody, newBody)) {
     const { mergeBodyLLM } = await import("./merge.js");
-    return mergeBodyLLM(context.llmClient, context.docLang, context.recorder, oldBody, newBody);
+    return mergeBodyLLM(context.runner, context.docLang, context.recorder, oldBody, newBody);
   }
 
   const oldSections = splitSections(oldBody);

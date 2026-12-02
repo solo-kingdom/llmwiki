@@ -342,7 +342,7 @@ describe("pipeline structure failures", () => {
         ({
           setJobRecorder: () => undefined,
           setToolLoopConfig: () => undefined,
-          setLLMClient: () => undefined,
+          setIngestRunner: () => undefined,
           setMcpRouter: () => undefined,
           setDocLanguage: () => undefined,
           setWorkspaceRules: () => undefined,

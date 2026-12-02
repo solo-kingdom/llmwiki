@@ -578,7 +578,7 @@ describe("S3 Multi-Space Routing, Federated Search, Chat QA, JobProcessor, Hela 
         return {
           setJobRecorder: vi.fn(),
           setToolLoopConfig: vi.fn(),
-          setLLMClient: vi.fn(),
+          setIngestRunner: vi.fn(),
           setDocLanguage: vi.fn(),
           setWorkspaceRules: vi.fn((bundle: { purpose: string }) => {
             seenPurpose = bundle.purpose;

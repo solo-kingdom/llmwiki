@@ -3,8 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Client } from "../llm/client.js";
-import type { StreamEvent } from "../llm/types.js";
+import type { IngestRunner, IngestStepInput, IngestStepResult } from "../harness/ingest_runner.js";
 import type { Store } from "../store/interfaces.js";
 import type { ChangeSet, Document, PageWrite } from "../store/types.js";
 import { IngestCache } from "./cache.js";
@@ -52,10 +51,10 @@ function fakeStore(docs: Map<string, Document>, changeSets: ChangeSet[], readDel
  * A model that answers the three prompts the ingest pipeline issues: analysis, generation
  * (one wiki page carrying the job's tag) and the whole-body merge (old body + new body).
  */
-function fakeClient(
+function fakeRunner(
   tag: string,
   hooks: { beforeGenerationEnds?: () => Promise<void> } = {},
-): Client {
+): IngestRunner {
   const analysis = JSON.stringify({
     pages: [{
       path: PAGE,
@@ -74,8 +73,10 @@ type: concept
 ${tag} 写入的内容
 ---END FILE---
 `;
-  async function* streamChat(messages: Array<{ role: string; content?: string }>): AsyncGenerator<StreamEvent> {
-    const user = messages.find((message) => message.role === "user")?.content ?? "";
+  const runTextTurn = async (
+    input: Omit<IngestStepInput, "tools" | "toolLoopConfig">,
+  ): Promise<IngestStepResult> => {
+    const user = input.userPrompt;
     let answer = analysis;
     if (user.includes("请按 FILE 块格式生成 wiki 页面")) {
       await hooks.beforeGenerationEnds?.();
@@ -86,15 +87,18 @@ ${tag} 写入的内容
       const newBody = match?.[2]?.trim() ?? "";
       answer = [oldBody, newBody].filter(Boolean).join("\n\n");
     }
-    yield { type: "token", content: answer };
-    yield { type: "done" };
-  }
+    return {
+      text: answer,
+      stopReason: "end_turn",
+      truncated: false,
+      maxTokensUsed: 16_384,
+    };
+  };
   return {
     model: "fake",
-    onRetry: null,
-    chat: async () => ({ content: "", reasoningContent: "", toolCalls: [] }),
-    streamChat,
-  } as unknown as Client;
+    runTextTurn,
+    runStep: (input: IngestStepInput) => runTextTurn(input),
+  };
 }
 
 async function runJob(
@@ -104,7 +108,7 @@ async function runJob(
   tag: string,
   beforeGenerationEnds: () => Promise<void>,
 ): Promise<void> {
-  const pipeline = new Pipeline(workspace, store, fakeClient(tag, { beforeGenerationEnds }), lockManager);
+  const pipeline = new Pipeline(workspace, store, fakeRunner(tag, { beforeGenerationEnds }), lockManager);
   pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
   pipeline.setChangeSetMeta("ingest", `job-${tag}`, "", `${tag}.md`, "");
   await pipeline.ingestNormalized({

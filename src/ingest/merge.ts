@@ -1,9 +1,8 @@
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import type { Client } from "../llm/client.js";
+import type { IngestRunner } from "../harness/ingest_runner.js";
 import { diffMergeBody } from "./diff_merge.js";
 import { composeSystemPrompt } from "./prompts.js";
 import type { MergeContext } from "./types.js";
-import { recordLLMRequest, recordLLMResponse, traceRetries } from "./job_events.js";
 
 const MERGE_MIN_BODY_RATIO = 0.7;
 const WIKI_FRONTMATTER_RE = /^---[ \t]*\n([\s\S]+?\n)---[ \t]*\n([\s\S]*)$/;
@@ -120,13 +119,13 @@ function runeLength(value: string): number {
 }
 
 export async function mergeBodyLLM(
-  llmClient: Client | null,
+  runner: IngestRunner | null,
   docLang: string,
   recorder: MergeContext["recorder"],
   oldBody: string,
   newBody: string,
 ): Promise<string> {
-  if (!llmClient) throw new Error("LLM client not configured for body merge");
+  if (!runner) throw new Error("LLM runner not configured for body merge");
   if (oldBody === newBody) return oldBody;
 
   const oldLen = runeLength(oldBody);
@@ -140,27 +139,15 @@ export async function mergeBodyLLM(
     `仅输出完整 markdown 正文（不含 frontmatter）。\n` +
     `旧内容长度: ${oldLen} 字符。合并结果不得少于旧内容的 70%。\n\n` +
     `## 旧正文\n\n${oldBody}\n\n## 新正文\n\n${newBody}`;
-  const messages = [
-    { role: "system", content: systemMessage },
-    { role: "user", content: userMessage },
-  ];
-  const temperature = 0.1;
-  const maxTokens = 8192;
-  recordLLMRequest(recorder, "merge_body", llmClient.model, messages, temperature, maxTokens);
-  const stopTrace = traceRetries(llmClient, recorder, "merge_body");
-
-  let result = "";
-  try {
-    const chunks: string[] = [];
-    for await (const event of llmClient.streamChat(messages, temperature, maxTokens)) {
-      if (event.type === "token") chunks.push(event.content ?? "");
-      if (event.type === "error" && event.error) throw event.error;
-    }
-    result = chunks.join("").trim();
-  } finally {
-    stopTrace();
-  }
-  recordLLMResponse(recorder, "merge_body", result, 0);
+  const { text } = await runner.runTextTurn({
+    step: "merge_body",
+    purpose: "merge",
+    systemPrompt: systemMessage,
+    userPrompt: userMessage,
+    temperature: 0.1,
+    recorder,
+  });
+  const result = text.trim();
 
   if (oldLen > 0) {
     const mergedLen = runeLength(result);

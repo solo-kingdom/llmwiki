@@ -34,7 +34,7 @@ import {
 import { enqueueReviewPlanJob } from "../ingest/processor.js";
 import { reviewSourceRef } from "../ingest/review.js";
 import { INPUT_KIND_REVIEW_PLAN } from "../ingest/types.js";
-import { clientFromInstance } from "../llm/instance_client.js";
+import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
 import type { IngestReview, IngestSession, IngestSessionMessage } from "../store/types.js";
 import {
   getID,
@@ -890,13 +890,13 @@ export function ingestSessionsApi(ctx: ApiContext) {
     const extracted = extractAttachmentText(filename, data);
     const instanceId = await ctx.db.getConfig("last_instance_id");
     const model = await ctx.db.getConfig("last_model");
-    let client;
+    let runner;
     try {
-      client = instanceId && model ? await clientFromInstance(ctx.db, instanceId, model) : null;
+      runner = instanceId && model ? await createIngestRunnerFromInstance(ctx.db, instanceId, model) : null;
     } catch {
-      client = null;
+      runner = null;
     }
-    if (!client) {
+    if (!runner) {
       if (extracted) {
         return `已上传附件 **${filename}**。\n\n提取内容摘要：\n${truncateRunes(extracted, 500)}`;
       }
@@ -906,21 +906,14 @@ export function ingestSessionsApi(ctx: ApiContext) {
     const prompt = attachmentSummaryPrompt(filename, extracted, docLang);
     const langName = docLang === "en" ? "English" : "Chinese";
     try {
-      let summary = "";
-      for await (const event of client.streamChat(
-        [
-          {
-            role: "system",
-            content: `You help summarize uploaded files for a personal wiki ingest session. Reply in ${langName}.`,
-          },
-          { role: "user", content: prompt },
-        ],
-        0.3,
-        512,
-      )) {
-        if (event.type === "token") summary += event.content ?? "";
-      }
-      return summary || `已上传附件 **${filename}**（\`${relPath}\`）。`;
+      const { text } = await runner.runTextTurn({
+        step: "attachment_summary",
+        purpose: "attachment",
+        systemPrompt: `You help summarize uploaded files for a personal wiki ingest session. Reply in ${langName}.`,
+        userPrompt: prompt,
+        temperature: 0.3,
+      });
+      return text || `已上传附件 **${filename}**（\`${relPath}\`）。`;
     } catch (error) {
       return `已上传 **${filename}**，但理解失败：${errorMessage(error)}`;
     }

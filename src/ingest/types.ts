@@ -1,4 +1,4 @@
-import type { Client } from "../llm/client.js";
+import type { IngestRunner } from "../harness/ingest_runner.js";
 
 export type InputKind = "conversation" | "text" | "upload" | "session_archive" | "review_plan" | "review_apply";
 
@@ -35,7 +35,7 @@ export interface ApplyWikiResult {
 }
 
 export interface MergeContext {
-  llmClient: Client | null;
+  runner: IngestRunner | null;
   docLang: string;
   recorder: JobRecorder | null;
 }

@@ -5,6 +5,7 @@ import type { TurnPurpose } from "../llm/model_limits.js";
 import type { ToolLoopConfig } from "../llm/types.js";
 import type { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
+import type { ArchiveLinkedDocument, ArchiveNodeMetadata } from "../store/types.js";
 import {
   isDomainOpenForAutoFolder,
   resolveSpaceIngestPolicy,
@@ -60,11 +61,50 @@ export interface AutoReviewAudit {
   finalPlan: AnalysisPagePlan;
 }
 
+export interface ArchiveSyncContext {
+  eventType: string;
+  archiveFileId: string;
+  relativePath: string;
+  tags?: string[];
+  metadata?: ArchiveNodeMetadata;
+  linkedDocuments?: ArchiveLinkedDocument[];
+}
+
+function buildArchiveContextPrompt(ctx: ArchiveSyncContext | null): string {
+  if (!ctx) return "";
+  const sections: string[] = [];
+  const hints: string[] = [];
+  if (ctx.metadata?.wiki_folder_hint) {
+    hints.push(`- 建议目标两级主题目录：\`wiki/${ctx.metadata.wiki_folder_hint}/\`（若合规请优先使用）`);
+  }
+  if (ctx.metadata?.page_type_hint) {
+    hints.push(`- 建议页面类型（\`type\`）：\`${ctx.metadata.page_type_hint}\``);
+  }
+  if (ctx.tags && ctx.tags.length > 0) {
+    hints.push(`- 档案标签：${ctx.tags.join(", ")}`);
+  }
+  if (hints.length > 0) {
+    sections.push(`## 档案节点元信息提示\n\n${hints.join("\n")}`);
+  }
+  if (ctx.eventType === "archive_update" && ctx.linkedDocuments && ctx.linkedDocuments.length > 0) {
+    const docLines = ctx.linkedDocuments.map(
+      (d) => `- \`${d.relative_path}\` (document_id: \`${d.document_id}\`, title: ${d.title || "-"})`,
+    );
+    sections.push(
+      `## 档案更新同步上下文（既有已关联 Wiki 页面）\n\n` +
+        `该档案已关联以下 Wiki 页面，请优先在计划中使用 \`action: "update"\`（填写对应 \`document_id\`）增量融合新事实并保留无关人工修订，避免重复新建同类页面：\n` +
+        docLines.join("\n"),
+    );
+  }
+  return sections.join("\n\n");
+}
+
 export class Pipeline {
   private db: Store | null;
   private runner: IngestRunner | null;
   private autoReviewRunner: IngestRunner | null = null;
   private lastAutoReviewAudit: AutoReviewAudit | null = null;
+  private archiveContext: ArchiveSyncContext | null = null;
   private readonly lockMgr: PageLockManager;
   private recorder: JobRecorder | null = null;
   private mcpExecutor: PipelineMcpExecutor | null = null;
@@ -174,6 +214,10 @@ export class Pipeline {
 
   setTargetDir(dir: string): void {
     this.targetDir = dir;
+  }
+
+  setArchiveContext(ctx: ArchiveSyncContext | null): void {
+    this.archiveContext = ctx;
   }
 
   lockManager(): PageLockManager {
@@ -330,7 +374,9 @@ export class Pipeline {
   private async analyze(name: string, content: string): Promise<string> {
     const system = composeSystemPrompt("analysis", this.promptContext());
     const treeCtx = await this.folderTreeContext();
+    const archiveCtxPrompt = buildArchiveContextPrompt(this.archiveContext);
     let userBody = `源文件：**${name}**\n\n---\n\n${content}`;
+    if (archiveCtxPrompt) userBody = `${archiveCtxPrompt}\n\n---\n\n${userBody}`;
     if (treeCtx) userBody = `${treeCtx}\n\n---\n\n${userBody}`;
     const refs = parseReferencedWikiPagesFromArchive(content);
     if (refs.length > 0) {

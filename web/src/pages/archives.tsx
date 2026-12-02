@@ -64,6 +64,25 @@ function backendLabel(backend: ArchiveFile["storage_backend"]): string {
   return "本地目录"
 }
 
+function syncStatusLabel(status?: ArchiveFile["sync_status"]): string {
+  switch (status) {
+    case "pending":
+      return "待同步"
+    case "review_pending":
+      return "待审阅"
+    case "synced":
+      return "已同步"
+    case "dirty":
+      return "待更新"
+    case "failed":
+      return "同步失败"
+    case "ignored":
+      return "已忽略"
+    default:
+      return "未跟踪"
+  }
+}
+
 const ARCHIVE_TREE_OVERRIDES_KEY = "llmwiki:archive:tree-overrides"
 
 const ARCHIVE_KIND_OPTIONS: { value: string; label: string; filename: string }[] = [
@@ -358,6 +377,9 @@ function ArchiveTreeRows({
                     icon={<WikiFileIcon doc={file} treeAligned />}
                     trailing={
                       <Inline gap="xs">
+                        {file.sync_status && file.sync_status !== "untracked" && (
+                          <span className="text-[10px] text-muted-foreground">{syncStatusLabel(file.sync_status)}</span>
+                        )}
                         <span className="text-xs tabular-nums text-muted-foreground">{formatBytes(file.size)}</span>
                         <span className="wiki-tree-row-actions">
                           <DropdownMenu>
@@ -729,6 +751,16 @@ function ArchiveFileReader({
     onError: (err: Error) => notify.error(err, "删除文件失败"),
   })
 
+  const updateSyncPolicyMut = useMutation({
+    mutationFn: (syncPolicy: string) => updateArchiveFileLocation(fileId, { sync_policy: syncPolicy }),
+    onSuccess: async () => {
+      notify.success("档案同步策略已更新")
+      await queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
+      await queryClient.invalidateQueries({ queryKey: ["archive-file", fileId] })
+    },
+    onError: (err: Error) => notify.error(err, "更新同步策略失败"),
+  })
+
   const folderPath = file?.folder_path
   const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
   const breadcrumbs = React.useMemo(() => {
@@ -843,6 +875,20 @@ function ArchiveFileReader({
                 <Badge variant="outline">{file.kind}</Badge>
                 <Badge variant="secondary">{formatBytes(file.size)}</Badge>
                 <Badge variant="outline">{backendLabel(file.storage_backend)}</Badge>
+                {file.sync_status && file.sync_status !== "untracked" && (
+                  <Badge variant={file.sync_status === "failed" ? "destructive" : "outline"}>
+                    {syncStatusLabel(file.sync_status)}
+                  </Badge>
+                )}
+                {file.sync_status === "review_pending" && file.last_review_id && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => navigate(`/timeline?review=${encodeURIComponent(file.last_review_id!)}`)}
+                  >
+                    前往审阅
+                  </Button>
+                )}
               </Actions>
               {viewMode === "edit" && (
                 <Actions align="end">
@@ -928,6 +974,8 @@ function ArchiveFileReader({
                 ...(file.storage_key ? [{ label: "存储键", value: file.storage_key }] : []),
                 { label: "SHA-256", value: file.sha256 },
                 { label: "来源", value: file.origin },
+                { label: "同步状态", value: `${syncStatusLabel(file.sync_status)}（生效策略：${file.effective_sync_policy ?? "manual"}）` },
+                ...(file.tags?.length ? [{ label: "标签", value: file.tags.join(", ") }] : []),
                 { label: "更新时间", value: <Time value={file.updated_at} mode="datetime" /> },
               ].map((item) => (
                 <Row key={item.label}>
@@ -935,6 +983,26 @@ function ArchiveFileReader({
                   <span className="min-w-0 flex-1 break-all text-xs">{item.value}</span>
                 </Row>
               ))}
+              <Row>
+                <span className="shrink-0 text-xs text-muted-foreground">同步策略</span>
+                <div className="flex-1">
+                  <Select
+                    value={file.sync_policy ?? "inherit"}
+                    disabled={updateSyncPolicyMut.isPending}
+                    onValueChange={(value) => updateSyncPolicyMut.mutate(value)}
+                  >
+                    <SelectTrigger aria-label="文件同步策略" className="h-7 w-44 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="inherit">继承目录（inherit）</SelectItem>
+                      <SelectItem value="auto">自动同步（auto）</SelectItem>
+                      <SelectItem value="manual">手动触发（manual）</SelectItem>
+                      <SelectItem value="ignore">忽略（ignore）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </Row>
               {file.wiki_documents.length > 0 && (
                 <Row>
                   <span className="shrink-0 text-xs text-muted-foreground">关联 Wiki</span>

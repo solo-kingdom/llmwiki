@@ -132,6 +132,15 @@ export function ingestReviewsApi(ctx: ApiContext) {
         await ctx.db.updateIngestReviewStatus(getID(c), "approved");
         const updated = (await ctx.db.getIngestReview(getID(c))) ?? review;
         const job = await enqueueReviewApplyJob(ctx.db, ctx.workspace, updated);
+        if (updated.archive_file_id && typeof ctx.db.updateArchiveFileSyncState === "function") {
+          await ctx.db
+            .updateArchiveFileSyncState(updated.archive_file_id, {
+              sync_status: "pending",
+              last_review_id: updated.id,
+              ingest_job_id: job.id,
+            })
+            .catch(() => undefined);
+        }
         logReviewLifecycle(getID(c), updated.session_id, "review_approved", "approved; apply queued", "success");
         return writeJson(c, 202, {
           review: updated,
@@ -170,6 +179,24 @@ export function ingestReviewsApi(ctx: ApiContext) {
           });
         }
         const updated = (await ctx.db.getIngestReview(getID(c))) ?? { ...review, status: "cancelled" };
+        if (updated.archive_file_id && typeof ctx.db.updateArchiveFileSyncState === "function") {
+          const af =
+            typeof ctx.db.getArchiveFile === "function"
+              ? await ctx.db.getArchiveFile(updated.archive_file_id).catch(() => null)
+              : null;
+          const nextStatus =
+            af?.ingested_sha256 && af.sha256 === af.ingested_sha256
+              ? "synced"
+              : af?.ingested_sha256
+                ? "dirty"
+                : "untracked";
+          await ctx.db
+            .updateArchiveFileSyncState(updated.archive_file_id, {
+              sync_status: nextStatus,
+              last_review_id: "",
+            })
+            .catch(() => undefined);
+        }
         logReviewLifecycle(getID(c), updated.session_id, "review_rejected", reason || "rejected", "success");
         return writeJson(c, 200, {
           review: updated,

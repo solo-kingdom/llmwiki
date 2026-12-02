@@ -51,6 +51,7 @@ import {
   parseArchiveDefaultSyncPolicy,
   resolveSpaceArchiveDefaultSyncPolicy,
 } from "../archive/sync_policy.js";
+import { parseArchiveSyncDebounceSeconds } from "../archive/sync_scheduler.js";
 import {
   formatHelaNotifyEvents,
   normalizeHelaBaseUrl,
@@ -71,6 +72,8 @@ import {
   CONFIG_HELA_NOTIFY_EVENTS,
   CONFIG_INGEST_REVIEW_MODE,
   CONFIG_ARCHIVE_INLINE_MAX_BYTES,
+  CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
+  DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
   CONFIG_ARCHIVE_LOCAL_DIR,
   CONFIG_ARCHIVE_S3_ACCESS_KEY_ID,
   CONFIG_ARCHIVE_S3_BUCKET,
@@ -222,6 +225,7 @@ const ALLOWED_KEYS = new Set([
   "rules_supplement",
   CONFIG_STRUCTURE_POLICY_MODE,
   CONFIG_INGEST_REVIEW_MODE,
+  CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
   CONFIG_AUTO_REVIEW_INSTANCE_ID,
   CONFIG_AUTO_REVIEW_MODEL,
   CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_INGEST,
@@ -300,6 +304,8 @@ export function settingsApi(ctx: ApiContext) {
       open_auto_folder_domains_own: spacePolicy.openAutoFolderDomainsOwn,
       space_ingest_review_mode: spacePolicy.ingestReviewModeOwn,
       archive_default_sync_policy: archiveDefaultSyncPolicy,
+      archive_sync_debounce_seconds:
+        value(CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS).trim() || String(DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS),
       ingest_review_mode: globalReviewMode,
       auto_review_instance_id: value(CONFIG_AUTO_REVIEW_INSTANCE_ID),
       auto_review_model: value(CONFIG_AUTO_REVIEW_MODEL),
@@ -541,6 +547,9 @@ export function settingsApi(ctx: ApiContext) {
           }
           if (key === CONFIG_INGEST_REVIEW_MODE) {
             value = parseIngestReviewMode(value) || "manual";
+          }
+          if (key === CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS) {
+            value = String(parseArchiveSyncDebounceSeconds(value));
           }
           if (
             key === CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_INGEST ||

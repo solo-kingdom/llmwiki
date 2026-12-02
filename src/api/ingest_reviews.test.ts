@@ -10,6 +10,7 @@ function makeReviewApp(initialStatus = "ready_for_review") {
     space_id: "development",
     session_id: "",
     archive_source_path: "ingest/texts/2026-12/grepom.md",
+    archive_file_id: "af-1",
     status: initialStatus,
     current_plan_version: 1,
     approved_plan_version: 0,
@@ -44,6 +45,20 @@ function makeReviewApp(initialStatus = "ready_for_review") {
     createIngestReviewMessage: vi.fn(async (msg: IngestReviewMessage) => {
       messages.push({ ...msg, id: `msg-${messages.length + 1}`, created_at: "2026-12-02T00:01:00Z" });
     }),
+    setIngestReviewApprovedPlan: vi.fn(async (id: string, v: number) => {
+      if (id === "rev-1") review.approved_plan_version = v;
+    }),
+    createIngestJob: vi.fn(async (job: { id: string }) => {
+      job.id = "apply-job-1";
+    }),
+    getJobEventsMaxCount: vi.fn(async () => 200),
+    insertIngestJobEvent: vi.fn(async () => undefined),
+    getArchiveFile: vi.fn(async () => ({
+      id: "af-1",
+      sha256: "sha-cur",
+      ingested_sha256: "sha-old",
+    })),
+    updateArchiveFileSyncState: vi.fn(async () => null),
     insertActivityLog: vi.fn(async () => undefined),
   } as unknown as Store;
 
@@ -57,7 +72,7 @@ function makeReviewApp(initialStatus = "ready_for_review") {
     webRoot: "/tmp/nonexistent-web",
     skillsRoot: path.resolve(process.cwd(), "skills"),
   });
-  return { app, review, messages };
+  return { app, review, messages, store };
 }
 
 describe("ingest reviews API", () => {
@@ -72,7 +87,7 @@ describe("ingest reviews API", () => {
   });
 
   it("POST /api/v1/ingest/reviews/:id/reject transitions review to cancelled and records reason", async () => {
-    const { app, review, messages } = makeReviewApp("ready_for_review");
+    const { app, review, messages, store } = makeReviewApp("ready_for_review");
     const res = await app.request("/api/v1/ingest/reviews/rev-1/reject", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -85,6 +100,25 @@ describe("ingest reviews API", () => {
     expect(messages.some((m) => m.message_type === "rejection" && m.content.includes("测试不需要写入该文档"))).toBe(
       true,
     );
+    expect(store.updateArchiveFileSyncState).toHaveBeenCalledWith("af-1", {
+      sync_status: "dirty",
+      last_review_id: "",
+    });
+  });
+
+  it("POST /api/v1/ingest/reviews/:id/approve marks linked archive pending", async () => {
+    const { app, store } = makeReviewApp("ready_for_review");
+    const res = await app.request("/api/v1/ingest/reviews/rev-1/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(res.status).toBe(202);
+    expect(store.updateArchiveFileSyncState).toHaveBeenCalledWith("af-1", {
+      sync_status: "pending",
+      last_review_id: "rev-1",
+      ingest_job_id: "apply-job-1",
+    });
   });
 
   it("POST /api/v1/ingest/reviews/:id/reject returns 409 for already succeeded review", async () => {

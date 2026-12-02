@@ -833,6 +833,7 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''`,
       `CREATE INDEX IF NOT EXISTS idx_archive_files_sync_status ON archive_files(space_id, sync_status)`,
       `CREATE INDEX IF NOT EXISTS idx_archive_files_deleted_at ON archive_files(space_id, deleted_at)`,
+      `ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS run_after TEXT NOT NULL DEFAULT ''`,
     ],
   },
 ];

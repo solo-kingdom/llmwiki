@@ -11,6 +11,7 @@ import {
   resolveEffectiveArchiveSyncPolicy,
   resolveSpaceArchiveDefaultSyncPolicy,
 } from "../archive/sync_policy.js";
+import { parseArchiveSyncTriggerMode, scheduleArchiveSync } from "../archive/sync_scheduler.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import { buildArchiveRelativePath, normalizeArchiveFolderPath, validateArchiveFilename } from "../store/postgres/archives.js";
@@ -296,6 +297,7 @@ export function registerArchiveTools(
           tags: { type: "array", items: { type: "string" } },
           metadata: { type: "object", description: "Optional metadata (e.g. wiki_folder_hint, page_type_hint)" },
           sync_policy: { type: "string", enum: ["inherit", "auto", "manual", "ignore"] },
+          sync: { type: "string", enum: ["auto", "now", "skip"], default: "auto" },
           content: { type: "string", description: "UTF-8 text content" },
           content_base64: { type: "string", description: "Base64 encoded binary content" },
           media_type: { type: "string" },
@@ -324,6 +326,9 @@ export function registerArchiveTools(
         typeof args["sync_policy"] === "string"
           ? parseArchiveNodeSyncPolicy(args["sync_policy"])
           : undefined;
+      const syncMode = parseArchiveSyncTriggerMode(args["sync"]);
+      const relPath = buildArchiveRelativePath(normalizeArchiveFolderPath(folderPath), validateArchiveFilename(filename));
+      const existedBefore = Boolean(args["overwrite"]) && Boolean(await db.getArchiveFileByRelativePath(relPath));
       const saved = await storage().storeNewFile({
         folderPath,
         filename,
@@ -337,7 +342,15 @@ export function registerArchiveTools(
         origin: "upload",
         overwrite: Boolean(args["overwrite"]),
       });
-      return `Uploaded archive file [${saved.id}] ${saved.relative_path} (${saved.size} bytes, backend=${saved.storage_backend})`;
+      const syncResult = await scheduleArchiveSync(
+        db,
+        workspace,
+        saved,
+        existedBefore ? "archive_update" : "archive_create",
+        { sync: syncMode, sourceRef: saved.source_ref, actor: "mcp" },
+      );
+      const syncNote = syncResult.job_id ? `, sync=${syncResult.action}(job=${syncResult.job_id})` : `, sync=${syncResult.action}`;
+      return `Uploaded archive file [${saved.id}] ${saved.relative_path} (${saved.size} bytes, backend=${saved.storage_backend}${syncNote})`;
     },
   );
 
@@ -428,6 +441,7 @@ export function registerArchiveTools(
           },
           expected_sha256: { type: "string", description: "Optimistic lock expected sha256" },
           dry_run: { type: "boolean", description: "Preview patch without persisting" },
+          sync: { type: "string", enum: ["auto", "now", "skip"], default: "auto" },
         },
         required: ["edits"],
       },
@@ -437,6 +451,7 @@ export function registerArchiveTools(
       const id = typeof args["id"] === "string" ? args["id"].trim() : "";
       const relPath = typeof args["path"] === "string" ? args["path"].trim() : "";
       if (!id && !relPath) return "Error: id or path is required";
+      const syncMode = parseArchiveSyncTriggerMode(args["sync"]);
       const file = id ? await db.getArchiveFile(id) : await db.getArchiveFileByRelativePath(relPath);
       if (!file) return `Archive file not found: ${id || relPath}`;
       if (!isTextEditableKind(file.kind)) {
@@ -462,7 +477,15 @@ export function registerArchiveTools(
         return `Dry-run OK: ${file.relative_path} (applied_edits=${patched.applied_edits}, changed=${patched.changed}, line_delta=${patched.line_delta})\n---\n${patched.content}`;
       }
       const result = await storage().replaceFileBytes(file, Buffer.from(patched.content, "utf8"));
-      return `Patched archive [${result.file.id}] ${result.file.relative_path} (sha256=${result.file.sha256}, applied_edits=${patched.applied_edits})`;
+      let syncNote = "";
+      if (patched.changed || syncMode === "now") {
+        const sr = await scheduleArchiveSync(db, workspace, result.file, "archive_update", {
+          sync: syncMode,
+          actor: "mcp",
+        });
+        syncNote = sr.job_id ? `, sync=${sr.action}(job=${sr.job_id})` : `, sync=${sr.action}`;
+      }
+      return `Patched archive [${result.file.id}] ${result.file.relative_path} (sha256=${result.file.sha256}, applied_edits=${patched.applied_edits}${syncNote})`;
     },
   );
 

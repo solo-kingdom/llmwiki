@@ -51,6 +51,7 @@ export function SpacesSection() {
   const [editStructureMode, setEditStructureMode] = React.useState("")
   const [editOpenDomains, setEditOpenDomains] = React.useState("")
   const [editReviewMode, setEditReviewMode] = React.useState("")
+  const [editArchiveSyncPolicy, setEditArchiveSyncPolicy] = React.useState<"auto" | "manual" | "ignore">("manual")
   const [editTerms, setEditTerms] = React.useState("")
   const [editLocalDir, setEditLocalDir] = React.useState("")
   const [editS3Prefix, setEditS3Prefix] = React.useState("")
@@ -147,6 +148,7 @@ export function SpacesSection() {
         structure_policy_mode: editStructureMode,
         open_auto_folder_domains: openDomains,
         ingest_review_mode: editReviewMode,
+        archive_default_sync_policy: editArchiveSyncPolicy,
         redaction_terms: terms,
         storage_config,
       })
@@ -194,6 +196,7 @@ export function SpacesSection() {
     setEditStructureMode(space.structure_policy_mode ?? "")
     setEditOpenDomains((space.open_auto_folder_domains ?? []).join(", "))
     setEditReviewMode(space.ingest_review_mode ?? "")
+    setEditArchiveSyncPolicy(space.archive_default_sync_policy ?? "manual")
     setEditTerms((space.redaction_terms ?? []).join("\n"))
     setEditLocalDir(space.storage_config?.local_dir ?? "")
     setEditS3Prefix(space.storage_config?.s3_prefix ?? "")
@@ -518,6 +521,22 @@ export function SpacesSection() {
                   <SelectItem value="skip">可跳过（skip）</SelectItem>
                   <SelectItem value="manual">人工评审（manual）</SelectItem>
                   <SelectItem value="auto">自动评审（auto）</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-archive-sync">档案默认同步策略</Label>
+              <Select
+                value={editArchiveSyncPolicy}
+                onValueChange={(v) => setEditArchiveSyncPolicy(v as "auto" | "manual" | "ignore")}
+              >
+                <SelectTrigger id="edit-space-archive-sync" aria-label="空间档案默认同步策略" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="manual">手动触发（manual）</SelectItem>
+                  <SelectItem value="auto">自动同步（auto）</SelectItem>
+                  <SelectItem value="ignore">忽略（ignore）</SelectItem>
                 </SelectContent>
               </Select>
             </Stack>

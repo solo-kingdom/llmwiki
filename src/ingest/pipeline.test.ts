@@ -455,4 +455,60 @@ describe("Pipeline page plan gate", () => {
       autoReviewNote: "需人工确认域归属",
     });
   });
+
+  it("injects archive metadata hints and linked documents into analysis prompt on archive_update", async () => {
+    const capturedPrompts: string[] = [];
+    const db = {
+      ...mockStore(),
+      getDocument: async (id: string) =>
+        id === "doc-99"
+          ? { id: "doc-99", relative_path: "wiki/git-operations/branch-audit/audit.md", title: "分支盘点", content: "# 分支盘点" }
+          : null,
+      getDocumentByRelativePath: async (p: string) =>
+        p === "wiki/git-operations/branch-audit/audit.md"
+          ? { id: "doc-99", relative_path: "wiki/git-operations/branch-audit/audit.md", title: "分支盘点", content: "# 分支盘点" }
+          : null,
+      listFolders: async () => [
+        { path: "git-operations", display_name: "Git", description: "", sort_order: 0 },
+        { path: "git-operations/branch-audit", display_name: "Branch Audit", description: "", sort_order: 0 },
+      ],
+    } as unknown as Store;
+    const pipeline = new Pipeline(
+      "",
+      db,
+      makeRunner((input) => {
+        if (input.purpose === "analysis") {
+          capturedPrompts.push(input.userPrompt);
+          return `\`\`\`json
+{"summary":"更新已有页","pages":[{"path":"wiki/git-operations/branch-audit/audit.md","action":"update","document_id":"doc-99","type":"experience","title":"分支盘点","relations":[]}]}
+\`\`\``;
+        }
+        if (input.purpose === "repair") return "";
+        return "---FILE: wiki/git-operations/branch-audit/audit.md\n---\ntitle: 分支盘点\ntype: experience\nstatus: draft\n---\n# 分支盘点\n新事实\n---END FILE---\n";
+      }),
+    );
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    pipeline.setArchiveContext({
+      eventType: "archive_update",
+      archiveFileId: "af-99",
+      relativePath: "ops/audit.md",
+      tags: ["git", "audit"],
+      metadata: { wiki_folder_hint: "git-operations/branch-audit", page_type_hint: "experience" },
+      linkedDocuments: [
+        {
+          document_id: "doc-99",
+          title: "分支盘点",
+          relative_path: "wiki/git-operations/branch-audit/audit.md",
+          page_type: "experience",
+          relation: "ingest_source",
+          created_at: "",
+        },
+      ],
+    });
+    const written = await pipeline.ingestNormalized(source);
+    expect(written).toEqual(["wiki/git-operations/branch-audit/audit.md"]);
+    expect(capturedPrompts[0]).toContain("wiki/git-operations/branch-audit/");
+    expect(capturedPrompts[0]).toContain("doc-99");
+    expect(capturedPrompts[0]).toContain("档案更新同步上下文");
+  });
 });

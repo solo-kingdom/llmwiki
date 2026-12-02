@@ -74,6 +74,10 @@ function ArchiveTreeDialogInner({
     return ""
   })
   const [deleteMode, setDeleteMode] = React.useState<FolderDeleteMode>("empty")
+  const [syncPolicy, setSyncPolicy] = React.useState<string>(() => {
+    if (state.kind === "rename-folder") return state.folder.sync_policy ?? "inherit"
+    return "inherit"
+  })
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
 
@@ -81,7 +85,7 @@ function ArchiveTreeDialogInner({
     mutationFn: () => {
       const clean = name.trim().replace(/^\/+|\/+$/g, "")
       const fullPath = targetFolder ? `${targetFolder}/${clean}` : clean
-      return createArchiveFolder({ path: fullPath })
+      return createArchiveFolder({ path: fullPath, sync_policy: syncPolicy })
     },
     onSuccess: async () => {
       notify.success("目录已创建")
@@ -94,7 +98,11 @@ function ArchiveTreeDialogInner({
   const renameFolderMut = useMutation({
     mutationFn: () => {
       if (state?.kind !== "rename-folder") throw new Error("invalid state")
-      return updateArchiveFolder({ path: state.folder.path, display_name: name.trim() })
+      return updateArchiveFolder({
+        path: state.folder.path,
+        display_name: name.trim(),
+        sync_policy: syncPolicy,
+      })
     },
     onSuccess: async () => {
       notify.success("目录已更新")
@@ -175,6 +183,18 @@ function ArchiveTreeDialogInner({
                 支持用 / 一次创建多级子目录，例如 docs/2026。
               </p>
             </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="archive-new-folder-sync">同步策略</Label>
+              <Select value={syncPolicy} onValueChange={setSyncPolicy}>
+                <SelectTrigger id="archive-new-folder-sync" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="inherit">继承上级（inherit）</SelectItem>
+                  <SelectItem value="auto">自动同步（auto）</SelectItem>
+                  <SelectItem value="manual">手动触发（manual）</SelectItem>
+                  <SelectItem value="ignore">忽略（ignore）</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
             <DialogFooter>
               <Actions align="end">
                 <Button variant="ghost" onClick={onClose}>取消</Button>
@@ -207,6 +227,18 @@ function ArchiveTreeDialogInner({
               <p className="text-xs text-muted-foreground">
                 仅修改侧栏展示名，不改变实际路径。
               </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="archive-rename-folder-sync">同步策略</Label>
+              <Select value={syncPolicy} onValueChange={setSyncPolicy}>
+                <SelectTrigger id="archive-rename-folder-sync" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="inherit">继承上级（inherit）</SelectItem>
+                  <SelectItem value="auto">自动同步（auto）</SelectItem>
+                  <SelectItem value="manual">手动触发（manual）</SelectItem>
+                  <SelectItem value="ignore">忽略（ignore）</SelectItem>
+                </SelectContent>
+              </Select>
             </Stack>
             <DialogFooter>
               <Actions align="end">

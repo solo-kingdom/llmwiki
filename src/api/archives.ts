@@ -11,6 +11,11 @@ import {
   resolveEffectiveArchiveSyncPolicy,
   resolveSpaceArchiveDefaultSyncPolicy,
 } from "../archive/sync_policy.js";
+import {
+  parseArchiveSyncTriggerMode,
+  scheduleArchiveSync,
+  type ScheduleArchiveSyncResult,
+} from "../archive/sync_scheduler.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import {
@@ -374,6 +379,7 @@ export function archivesApi(ctx: ApiContext) {
           tags?: string[];
           metadata?: ArchiveNodeMetadata;
           sync_policy?: string;
+          sync?: string;
           overwrite?: boolean;
         }>(c);
         if (!req) return writeError(c, 400, "invalid request body");
@@ -387,14 +393,18 @@ export function archivesApi(ctx: ApiContext) {
             ? new Uint8Array(Buffer.from(req.content_base64, "base64"))
             : new Uint8Array(Buffer.from(req.content ?? "", "utf8"));
         try {
+          const syncMode = parseArchiveSyncTriggerMode(req.sync);
           const tags = req.tags !== undefined ? normalizeArchiveTags(req.tags) : undefined;
           const metadata = req.metadata !== undefined ? normalizeArchiveMetadata(req.metadata) : undefined;
           const syncPolicy =
             req.sync_policy !== undefined
               ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
               : undefined;
+          const folderPath = (req.folder_path ?? "").trim();
+          const relPath = buildArchiveRelativePath(normalizeArchiveFolderPath(folderPath), validateArchiveFilename(filename));
+          const existedBefore = Boolean(req.overwrite) && Boolean(await ctx.db.getArchiveFileByRelativePath(relPath));
           const saved = await storage().storeNewFile({
-            folderPath: (req.folder_path ?? "").trim(),
+            folderPath,
             filename,
             title: req.title,
             bytes,
@@ -416,7 +426,15 @@ export function archivesApi(ctx: ApiContext) {
             resourceId: saved.id,
             source: "api",
           });
-          return writeJson(c, 201, { file: saved, files: [saved] });
+          const syncResult = await scheduleArchiveSync(
+            ctx.db,
+            ctx.workspace,
+            saved,
+            existedBefore ? "archive_update" : "archive_create",
+            { sync: syncMode, sourceRef: req.source_ref, actor: "api" },
+          );
+          const latest = (await ctx.db.getArchiveFile(saved.id).catch(() => null)) ?? saved;
+          return writeJson(c, 201, { file: latest, files: [latest], sync_result: syncResult });
         } catch (error) {
           return mapArchiveError(c, error);
         }
@@ -436,13 +454,16 @@ export function archivesApi(ctx: ApiContext) {
       const rawOverwrite = String(form.get("overwrite") ?? "").trim().toLowerCase();
       const overwrite = rawOverwrite === "true" || rawOverwrite === "1";
       const rawSyncPolicy = String(form.get("sync_policy") ?? "").trim();
+      const rawSync = form.get("sync");
       const rawTags = form.get("tags");
       const rawMetadata = form.get("metadata");
 
       let multipartSyncPolicy: ArchiveNodeSyncPolicy | undefined;
+      let multipartSyncMode: ReturnType<typeof parseArchiveSyncTriggerMode> = "auto";
       let multipartTags: string[] | undefined;
       let multipartMetadata: ArchiveNodeMetadata | undefined;
       try {
+        multipartSyncMode = parseArchiveSyncTriggerMode(typeof rawSync === "string" ? rawSync : undefined);
         if (rawSyncPolicy) {
           multipartSyncPolicy = parseArchiveNodeSyncPolicy(rawSyncPolicy);
         }
@@ -523,8 +544,10 @@ export function archivesApi(ctx: ApiContext) {
         }
 
         const uploaded: ArchiveFile[] = [];
+        const syncResults: Array<ScheduleArchiveSyncResult & { file_id: string }> = [];
         for (const p of planned) {
           const bytes = new Uint8Array(await p.item.arrayBuffer());
+          const existedBefore = overwrite && Boolean(await ctx.db.getArchiveFileByRelativePath(p.relPath));
           const saved = await svc.storeNewFile({
             folderPath: p.targetFolder,
             filename: p.filename,
@@ -537,7 +560,6 @@ export function archivesApi(ctx: ApiContext) {
             overwrite,
             autoRename: false,
           });
-          uploaded.push(saved);
           record(ctx.db, {
             level: "info",
             category: "archive",
@@ -547,8 +569,18 @@ export function archivesApi(ctx: ApiContext) {
             resourceId: saved.id,
             source: "api",
           });
+          const sr = await scheduleArchiveSync(
+            ctx.db,
+            ctx.workspace,
+            saved,
+            existedBefore ? "archive_update" : "archive_create",
+            { sync: multipartSyncMode, actor: "api" },
+          );
+          syncResults.push({ ...sr, file_id: saved.id });
+          const latest = (await ctx.db.getArchiveFile(saved.id).catch(() => null)) ?? saved;
+          uploaded.push(latest);
         }
-        return writeJson(c, 201, { files: uploaded });
+        return writeJson(c, 201, { files: uploaded, sync_results: syncResults });
       } catch (error) {
         return mapArchiveError(c, error);
       }
@@ -791,21 +823,32 @@ export function archivesApi(ctx: ApiContext) {
     async updateArchiveFileContent(c: Context): Promise<Response> {
       const id = getID(c);
       if (!id) return writeError(c, 400, "missing archive file id");
-      const req = await readJsonBody<{ content?: string; expected_sha256?: string }>(c);
+      const req = await readJsonBody<{ content?: string; expected_sha256?: string; sync?: string }>(c);
       if (!req || typeof req.content !== "string") {
         return writeError(c, 400, "content is required");
       }
       try {
+        const syncMode = parseArchiveSyncTriggerMode(req.sync);
         const existing = await ctx.db.getArchiveFile(id);
         if (!existing) return writeError(c, 404, "archive file not found");
         const conflict = checkArchiveConcurrency(c, existing, req.expected_sha256);
         if (conflict) return conflict;
         const bytes = Buffer.from(req.content, "utf8");
         const result = await storage().replaceFileBytes(existing, bytes);
+        const contentChanged = result.file.sha256 !== existing.sha256;
+        const syncResult =
+          contentChanged || syncMode === "now"
+            ? await scheduleArchiveSync(ctx.db, ctx.workspace, result.file, "archive_update", {
+                sync: syncMode,
+                actor: "api",
+              })
+            : undefined;
+        const latest = (await ctx.db.getArchiveFile(result.file.id).catch(() => null)) ?? result.file;
         return writeJson(c, 200, {
-          file: result.file,
+          file: latest,
           promoted: result.promoted,
           previous_backend: result.previousBackend,
+          ...(syncResult ? { sync_result: syncResult } : {}),
         });
       } catch (error) {
         return mapArchiveError(c, error);
@@ -819,9 +862,11 @@ export function archivesApi(ctx: ApiContext) {
         edits?: TextEdit[];
         expected_sha256?: string;
         dry_run?: boolean;
+        sync?: string;
       }>(c);
       if (!req) return writeError(c, 400, "invalid request body");
       try {
+        const syncMode = parseArchiveSyncTriggerMode(req.sync);
         const existing = await ctx.db.getArchiveFile(id);
         if (!existing) return writeError(c, 404, "archive file not found");
         if (!isTextEditableKind(existing.kind)) {
@@ -847,13 +892,22 @@ export function archivesApi(ctx: ApiContext) {
         }
         const bytes = Buffer.from(patched.content, "utf8");
         const result = await storage().replaceFileBytes(existing, bytes);
+        const syncResult =
+          patched.changed || syncMode === "now"
+            ? await scheduleArchiveSync(ctx.db, ctx.workspace, result.file, "archive_update", {
+                sync: syncMode,
+                actor: "api",
+              })
+            : undefined;
+        const latest = (await ctx.db.getArchiveFile(result.file.id).catch(() => null)) ?? result.file;
         return writeJson(c, 200, {
-          file: result.file,
+          file: latest,
           promoted: result.promoted,
           previous_backend: result.previousBackend,
           applied_edits: patched.applied_edits,
           changed: patched.changed,
           line_delta: patched.line_delta,
+          ...(syncResult ? { sync_result: syncResult } : {}),
         });
       } catch (error) {
         if (error instanceof TextPatchError) {

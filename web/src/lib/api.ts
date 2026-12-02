@@ -1149,6 +1149,7 @@ export function createArchiveFolder(body: {
   display_name?: string
   description?: string
   sort_order?: number
+  sync_policy?: string
 }): Promise<ArchiveFolder> {
   return request("/api/v1/archives/folders", {
     method: "POST",
@@ -1161,6 +1162,7 @@ export function updateArchiveFolder(body: {
   display_name?: string
   description?: string
   sort_order?: number
+  sync_policy?: string
 }): Promise<ArchiveFolder> {
   return request("/api/v1/archives/folders", {
     method: "PATCH",
@@ -1223,7 +1225,15 @@ export async function getArchiveFileText(id: string): Promise<string> {
 
 export function updateArchiveFileLocation(
   id: string,
-  body: { folder_path?: string; filename?: string },
+  body: {
+    folder_path?: string
+    filename?: string
+    title?: string
+    source_ref?: string
+    tags?: string[]
+    metadata?: Record<string, unknown>
+    sync_policy?: string
+  },
 ): Promise<ArchiveFile> {
   return request(`/api/v1/archives/files/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -1538,6 +1548,7 @@ export function createSpace(payload: {
   structure_policy_mode?: string
   open_auto_folder_domains?: string[] | null
   ingest_review_mode?: string
+  archive_default_sync_policy?: string
 }): Promise<SpaceSummary> {
   return request<SpaceSummary>("/api/v1/spaces", {
     method: "POST",
@@ -1556,6 +1567,7 @@ export function updateSpace(
     structure_policy_mode: string
     open_auto_folder_domains: string[] | null
     ingest_review_mode: string
+    archive_default_sync_policy: string
     redaction_terms: string[]
     storage_config: { local_dir?: string; s3_prefix?: string }
   }>,

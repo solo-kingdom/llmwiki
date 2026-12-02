@@ -29,7 +29,8 @@ const JOB_COLUMNS = `
   COALESCE(missing_dependency, ''), COALESCE(remediation, ''),
   COALESCE(result_summary, ''), COALESCE(runner_id, ''), COALESCE(heartbeat_at, ''),
   COALESCE(archive_file_id, ''),
-  COALESCE(created_at, ''), COALESCE(updated_at, ''), COALESCE(space_id, 'default')`;
+  COALESCE(created_at, ''), COALESCE(updated_at, ''), COALESCE(space_id, 'default'),
+  COALESCE(run_after, '')`;
 
 const STALE_CUTOFF = `to_char((now() AT TIME ZONE 'utc') - interval '${STALE_HEARTBEAT_SECONDS} seconds', 'YYYY-MM-DD HH24:MI:SS')`;
 
@@ -90,6 +91,7 @@ function scanJob(row: unknown[]): IngestJob {
     created_at: asUtcTimestamp(row[17]),
     updated_at: asUtcTimestamp(row[18]),
     space_id: asString(row[19]) || DEFAULT_SPACE_ID,
+    run_after: asUtcTimestamp(row[20]),
   };
 }
 
@@ -162,8 +164,8 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
         `INSERT INTO ingest_jobs (
           id, space_id, parent_job_id, input_type, source_path, source_ref, status,
           retries, max_retries, error, error_code, error_message,
-          missing_dependency, remediation, result_summary, archive_file_id, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, ${NOW_TEXT}, ${NOW_TEXT})
+          missing_dependency, remediation, result_summary, archive_file_id, run_after, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, ${NOW_TEXT}, ${NOW_TEXT})
         RETURNING ${JOB_COLUMNS}`,
         [
           randomUUID(),
@@ -182,6 +184,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
           job.remediation,
           job.result_summary,
           (job.archive_file_id ?? "").trim(),
+          (job.run_after ?? "").trim(),
         ],
       );
       if (!row) throw new Error("create ingest job: no row returned");
@@ -199,6 +202,49 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
         [ref, type, spaceId],
+      );
+      return row ? scanJob(row) : null;
+    },
+
+    async findQueuedArchiveSyncJob(archiveFileId: string): Promise<IngestJob | null> {
+      const afId = archiveFileId.trim();
+      if (!afId) return null;
+      const row = await queryOne(
+        pool,
+        `SELECT ${JOB_COLUMNS} FROM ingest_jobs
+         WHERE space_id = $1
+           AND archive_file_id = $2
+           AND status = 'queued'
+           AND input_type IN ('archive_create', 'archive_update', 'upload')
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+        [spaceId, afId],
+      );
+      return row ? scanJob(row) : null;
+    },
+
+    async rescheduleQueuedArchiveSyncJob(
+      jobId: string,
+      patch: { input_type?: string; source_path?: string; source_ref?: string; run_after: string },
+    ): Promise<IngestJob | null> {
+      const row = await queryOne(
+        pool,
+        `UPDATE ingest_jobs
+         SET input_type = COALESCE($3, input_type),
+             source_path = COALESCE($4, source_path),
+             source_ref = COALESCE($5, source_ref),
+             run_after = $6,
+             updated_at = ${NOW_TEXT}
+         WHERE id = $1 AND space_id = $2 AND status = 'queued'
+         RETURNING ${JOB_COLUMNS}`,
+        [
+          jobId,
+          spaceId,
+          patch.input_type ?? null,
+          patch.source_path ?? null,
+          patch.source_ref ?? null,
+          patch.run_after,
+        ],
       );
       return row ? scanJob(row) : null;
     },
@@ -341,7 +387,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
           status = 'queued',
           error = '', error_code = '', error_message = '',
           missing_dependency = '', remediation = '', result_summary = '',
-          runner_id = '', heartbeat_at = '',
+          runner_id = '', heartbeat_at = '', run_after = '',
           retries = retries + 1,
           updated_at = ${NOW_TEXT}
         WHERE id = $1 AND space_id = $2 AND status IN ('failed', 'cancelled')`,
@@ -375,6 +421,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
            WHERE id = (
              SELECT id FROM ingest_jobs
              WHERE status = 'queued'
+               AND (COALESCE(run_after, '') = '' OR run_after <= ${NOW_TEXT})
              ORDER BY created_at ASC, id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 1

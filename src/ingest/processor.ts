@@ -201,6 +201,26 @@ export class JobProcessor {
       }
 
       if (!(await this.preparePipelineForJob(pipeline, job))) return;
+      const archiveRecord =
+        job.archive_file_id && typeof this.db.getArchiveFile === "function"
+          ? await this.db.getArchiveFile(job.archive_file_id).catch(() => null)
+          : null;
+      const linkedDocuments =
+        archiveRecord && typeof this.db.listArchiveFileDocuments === "function"
+          ? await this.db.listArchiveFileDocuments(archiveRecord.id).catch(() => [])
+          : [];
+      pipeline.setArchiveContext?.(
+        archiveRecord
+          ? {
+              eventType: job.input_type,
+              archiveFileId: archiveRecord.id,
+              relativePath: archiveRecord.relative_path,
+              tags: archiveRecord.tags,
+              metadata: archiveRecord.metadata,
+              linkedDocuments,
+            }
+          : null,
+      );
       pipeline.setChangeSetMeta(
         "ingest",
         job.id,
@@ -221,6 +241,7 @@ export class JobProcessor {
           });
         }
         await this.finalizeWikiApply(job.id, job.source_path, "", { written: files, deleted: [] });
+        await this.markArchiveSyncSucceeded(archiveRecord?.id || job.archive_file_id || "", archiveRecord?.sha256, job.id);
         await this.markJobSucceeded(job.id, files);
       } catch (error) {
         const code = classifyPipelineError(error);
@@ -231,7 +252,12 @@ export class JobProcessor {
           if (reviewId) {
             remediation = `review ${reviewId} created; inspect and approve it via /timeline?review=${reviewId} (API: /api/v1/ingest/reviews/${reviewId})`;
             message = `${message} (review_id=${reviewId})`;
+            await this.markArchiveSyncReviewPending(job.archive_file_id ?? "", reviewId, job.id);
+          } else {
+            await this.markArchiveSyncFailed(job.archive_file_id ?? "", job.id);
           }
+        } else {
+          await this.markArchiveSyncFailed(job.archive_file_id ?? "", job.id);
         }
         await this.failJob(job.id, code, message, "", remediation);
       }
@@ -875,6 +901,7 @@ export class JobProcessor {
     if (changeSetId) await this.db.setIngestReviewChangeSet(reviewId, changeSetId);
 
     const summary = `applied ${result.written.length} wiki page(s) from approved plan v${review.approved_plan_version}`;
+    await this.markArchiveSyncSucceeded(archiveFileId, undefined, job.id);
     await this.db.markIngestJobSucceeded(job.id, summary);
     await this.db.updateIngestReviewStatus(reviewId, "succeeded");
     this.logReviewEvent(reviewId, review.session_id, "review_succeeded", summary, "success");
@@ -942,6 +969,9 @@ export class JobProcessor {
     await this.db.updateIngestReviewStatus(reviewId, "failed");
     const review = await this.db.getIngestReview(reviewId);
     if (review) {
+      if (review.archive_file_id) {
+        await this.markArchiveSyncFailed(review.archive_file_id, jobId);
+      }
       this.logReviewEvent(reviewId, review.session_id, "review_apply_failed", errorMessage(error), "failure");
       if (review.session_id) {
         logSession(
@@ -956,6 +986,45 @@ export class JobProcessor {
       }
     }
     await this.failJob(jobId, code, errorMessage(error), "", remediationForCode(code));
+  }
+
+  private async markArchiveSyncSucceeded(archiveFileId: string, knownSha256: string | undefined, jobId: string): Promise<void> {
+    if (!archiveFileId || typeof this.db.updateArchiveFileSyncState !== "function") return;
+    let sha = knownSha256;
+    if (!sha && typeof this.db.getArchiveFile === "function") {
+      const af = await this.db.getArchiveFile(archiveFileId).catch(() => null);
+      sha = af?.sha256;
+    }
+    await this.db
+      .updateArchiveFileSyncState(archiveFileId, {
+        sync_status: "synced",
+        ...(sha ? { ingested_sha256: sha } : {}),
+        last_synced_at: new Date().toISOString().replace("T", " ").slice(0, 19),
+        last_review_id: "",
+        ingest_job_id: jobId,
+      })
+      .catch(() => undefined);
+  }
+
+  private async markArchiveSyncReviewPending(archiveFileId: string, reviewId: string, jobId: string): Promise<void> {
+    if (!archiveFileId || typeof this.db.updateArchiveFileSyncState !== "function") return;
+    await this.db
+      .updateArchiveFileSyncState(archiveFileId, {
+        sync_status: "review_pending",
+        last_review_id: reviewId,
+        ingest_job_id: jobId,
+      })
+      .catch(() => undefined);
+  }
+
+  private async markArchiveSyncFailed(archiveFileId: string, jobId: string): Promise<void> {
+    if (!archiveFileId || typeof this.db.updateArchiveFileSyncState !== "function") return;
+    await this.db
+      .updateArchiveFileSyncState(archiveFileId, {
+        sync_status: "failed",
+        ingest_job_id: jobId,
+      })
+      .catch(() => undefined);
   }
 
   private logReviewEvent(

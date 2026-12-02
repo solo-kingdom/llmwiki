@@ -76,6 +76,30 @@ export function IngestSection() {
             }
           />
           <SettingRow
+            label="档案默认同步策略（当前空间）"
+            description="决定档案新建/修改后是否自动防抖提交 Wiki 同步任务（auto / manual / ignore）"
+            control={
+              <Select
+                value={settings.archive_default_sync_policy ?? "manual"}
+                onValueChange={(value: "auto" | "manual" | "ignore") => save.mutate({ archive_default_sync_policy: value })}
+              >
+                <SelectTrigger aria-label="档案默认同步策略" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="manual">手动触发（manual）</SelectItem>
+                  <SelectItem value="auto">自动同步（auto）</SelectItem>
+                  <SelectItem value="ignore">忽略（ignore）</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <NumberSetting
+            label="档案变更防抖窗口（秒）"
+            description="同一档案连续编辑合并等待秒数（0–300，默认 20）"
+            value={Number(settings.archive_sync_debounce_seconds ?? 20)}
+            defaultValue={20}
+            onSave={(value) => save.mutate({ archive_sync_debounce_seconds: value })}
+          />
+          <SettingRow
             label="自动摄入审阅模式（全局默认）"
             description="命中页数/concept 阈值或新建非开放域目录时的默认处理方式；auto 异常时安全降级人工"
             control={

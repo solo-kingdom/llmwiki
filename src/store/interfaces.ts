@@ -165,6 +165,11 @@ export interface JobStore {
   createIngestJob(job: IngestJob): Promise<void>;
   getIngestJob(id: string): Promise<IngestJob | null>;
   getIngestJobBySourceRef(sourceRef: string, inputType: string): Promise<IngestJob | null>;
+  findQueuedArchiveSyncJob?(archiveFileId: string): Promise<IngestJob | null>;
+  rescheduleQueuedArchiveSyncJob?(
+    jobId: string,
+    patch: { input_type?: string; source_path?: string; source_ref?: string; run_after: string },
+  ): Promise<IngestJob | null>;
   listIngestJobs(filter: IngestJobListFilter): Promise<IngestJobListResult>;
   updateIngestJobStatus(id: string, status: string): Promise<void>;
   updateIngestJobFailure(

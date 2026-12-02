@@ -302,6 +302,7 @@ export interface IngestJob {
   runner_id?: string;
   heartbeat_at?: string;
   archive_file_id?: string;
+  run_after?: string;
   created_at: string;
   updated_at: string;
 }
@@ -611,6 +612,8 @@ export const CONFIG_HELA_NOTIFY_EVENTS = "hela_notify_events";
 export const DEFAULT_HELA_NOTIFY_EVENTS = "ingest_failed,review_required,server_error";
 
 export const DEFAULT_ARCHIVE_INLINE_MAX_BYTES = 131072; // 128 KB
+export const CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS = "archive_sync_debounce_seconds";
+export const DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS = 20;
 export const CONFIG_ARCHIVE_INLINE_MAX_BYTES = "archive_inline_max_bytes";
 export const CONFIG_ARCHIVE_STORAGE_BACKEND = "archive_storage_backend";
 export const CONFIG_ARCHIVE_LOCAL_DIR = "archive_local_dir";

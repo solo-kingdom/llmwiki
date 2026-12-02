@@ -411,6 +411,8 @@ export interface Settings {
   open_auto_folder_domains?: string[] | null
   open_auto_folder_domains_own?: string[] | null
   space_ingest_review_mode?: "" | "skip" | "manual" | "auto"
+  archive_default_sync_policy?: ArchiveDefaultSyncPolicy
+  archive_sync_debounce_seconds?: string | number
   ingest_review_mode?: "skip" | "manual" | "auto"
   auto_review_instance_id?: string
   auto_review_model?: string
@@ -486,11 +488,30 @@ export type ArchiveFileOrigin =
   | "ingest_conversation"
   | "ingest_session"
 
+export type ArchiveDefaultSyncPolicy = "auto" | "manual" | "ignore"
+
+export type ArchiveNodeSyncPolicy = "inherit" | ArchiveDefaultSyncPolicy
+
+export type ArchiveSyncStatus =
+  | "untracked"
+  | "pending"
+  | "review_pending"
+  | "synced"
+  | "dirty"
+  | "failed"
+  | "ignored"
+
+export type ArchiveNodeMetadata = Record<string, unknown> & {
+  wiki_folder_hint?: string
+  page_type_hint?: string
+}
+
 export interface ArchiveFolder {
   path: string
   display_name: string
   description: string
   sort_order: number
+  sync_policy?: ArchiveNodeSyncPolicy
   created_at: string
   updated_at: string
   direct_count: number
@@ -512,6 +533,14 @@ export interface ArchiveFile {
   origin: ArchiveFileOrigin
   source_ref: string
   ingest_job_id: string
+  tags?: string[]
+  metadata?: ArchiveNodeMetadata
+  sync_policy?: ArchiveNodeSyncPolicy
+  effective_sync_policy?: ArchiveDefaultSyncPolicy
+  sync_status?: ArchiveSyncStatus
+  ingested_sha256?: string
+  last_synced_at?: string
+  last_review_id?: string
   created_at: string
   updated_at: string
 }
@@ -613,6 +642,7 @@ export interface SpaceRecord extends SpaceSummary {
   structure_policy_mode: string
   open_auto_folder_domains?: string[] | null | null
   ingest_review_mode?: "" | "skip" | "manual" | "auto"
+  archive_default_sync_policy?: ArchiveDefaultSyncPolicy
   storage_config: {
     local_dir?: string
     s3_prefix?: string

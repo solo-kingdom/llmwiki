@@ -313,6 +313,17 @@ export async function submitTextIngestItem(
       if (typeof itemCtx.db.markIngestJobSucceeded === "function") {
         await itemCtx.db.markIngestJobSucceeded(job.id, summary);
       }
+      if (archiveFile.id && typeof itemCtx.db.updateArchiveFileSyncState === "function") {
+        await itemCtx.db
+          .updateArchiveFileSyncState(archiveFile.id, {
+            sync_status: "synced",
+            ingested_sha256: archiveFile.sha256,
+            last_synced_at: new Date().toISOString().replace("T", " ").slice(0, 19),
+            last_review_id: "",
+            ingest_job_id: job.id,
+          })
+          .catch(() => undefined);
+      }
       job.status = "succeeded";
       job.result_summary = summary;
       logIngestJob(itemCtx.db, job, "succeeded", opts.actor ?? "api");

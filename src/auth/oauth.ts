@@ -112,6 +112,10 @@ async function fetchOidcDiscovery(issuerUrl: string): Promise<OidcDiscoveryDoc> 
   }
 }
 
+export function loadCasdoorTrustedClientIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  return parseCsvOrJsonList(env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS);
+}
+
 export async function applyOAuthPresetDefaults(input: {
   preset: OAuthProviderPreset;
   issuer_url?: string;
@@ -490,7 +494,14 @@ const SUPPORTED_JWT_ALGS: Record<string, { nodeAlg: string; ecdsa?: boolean }> =
 export async function verifyJwtWithJwks(
   jwt: string,
   jwksUrl: string,
-  options: { issuerUrl?: string; clientId?: string; nowSec?: number },
+  options: {
+    issuerUrl?: string;
+    clientId?: string;
+    allowedAudiences?: string[];
+    requireIssuer?: boolean;
+    requireAudience?: boolean;
+    nowSec?: number;
+  },
 ): Promise<Record<string, unknown>> {
   const parts = jwt.split(".");
   if (parts.length !== 3) {
@@ -558,21 +569,78 @@ export async function verifyJwtWithJwks(
   if (options.issuerUrl) {
     const expectedIss = stripTrailingSlash(options.issuerUrl);
     const actualIss = typeof payload.iss === "string" ? stripTrailingSlash(payload.iss) : "";
-    if (actualIss && actualIss !== expectedIss) {
+    if ((options.requireIssuer && !actualIss) || (actualIss && actualIss !== expectedIss)) {
       throw new OAuthError("oauth_jwt_invalid", 401, "jwt issuer mismatch");
     }
   }
 
-  if (options.clientId && payload.aud !== undefined) {
-    const audList = Array.isArray(payload.aud)
-      ? payload.aud.map((item) => String(item))
-      : [String(payload.aud)];
-    if (!audList.includes(options.clientId)) {
-      throw new OAuthError("oauth_jwt_invalid", 401, "jwt audience mismatch");
+  const allowedAudiences =
+    options.allowedAudiences && options.allowedAudiences.length > 0
+      ? options.allowedAudiences
+      : options.clientId
+        ? [options.clientId]
+        : [];
+  if (allowedAudiences.length > 0) {
+    if (payload.aud === undefined || payload.aud === null || payload.aud === "") {
+      if (options.requireAudience) {
+        throw new OAuthError("oauth_jwt_invalid", 401, "jwt missing audience");
+      }
+    } else {
+      const audList = Array.isArray(payload.aud)
+        ? payload.aud.map((item) => String(item).trim()).filter(Boolean)
+        : [String(payload.aud).trim()].filter(Boolean);
+      if (!audList.some((aud) => allowedAudiences.includes(aud))) {
+        throw new OAuthError("oauth_jwt_invalid", 401, "jwt audience mismatch");
+      }
     }
   }
 
   return payload;
+}
+
+export async function resolveTrustedCasdoorProfile(
+  provider: OAuthProviderRecord,
+  accessToken: string,
+  trustedClientIds: string[],
+  nowSec?: number,
+): Promise<OAuthUserProfile> {
+  if (!provider.jwks_url || !provider.issuer_url) {
+    throw new OAuthError("oauth_sso_disabled", 503, "casdoor provider missing jwks_url or issuer_url");
+  }
+  const claims = await verifyJwtWithJwks(accessToken, provider.jwks_url, {
+    issuerUrl: provider.issuer_url,
+    allowedAudiences: trustedClientIds,
+    requireIssuer: true,
+    requireAudience: true,
+    ...(nowSec !== undefined ? { nowSec } : {}),
+  });
+
+  const tokenType = claims.tokenType;
+  if (tokenType !== undefined && tokenType !== null && tokenType !== "" && tokenType !== "access-token") {
+    throw new OAuthError("oauth_jwt_invalid", 401, "jwt tokenType must be access-token");
+  }
+
+  if (claims.isForbidden === true || claims.isDeleted === true) {
+    throw new OAuthError("oauth_user_disabled", 403, "casdoor user is forbidden or deleted");
+  }
+
+  const subject = pickString(claims, ["sub", "id"]);
+  if (!subject) {
+    throw new OAuthError("oauth_jwt_invalid", 401, "missing subject in casdoor token");
+  }
+  const username =
+    pickString(claims, ["preferred_username", "login", "username", "name"]) || `user-${subject.slice(0, 8)}`;
+  const displayName = pickString(claims, ["displayName", "name", "preferred_username", "login"]) || username;
+  const email = pickString(claims, ["email"]);
+  const avatarUrl = pickString(claims, ["avatar_url", "avatar", "picture"]);
+
+  return {
+    subject,
+    username,
+    displayName,
+    email,
+    avatarUrl,
+  };
 }
 
 function pickString(obj: Record<string, unknown>, keys: string[]): string {

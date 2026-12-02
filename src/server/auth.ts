@@ -560,6 +560,7 @@ export function bearerAuth(
     if (
       reqPath === "/api/v1/auth/me" ||
       reqPath === "/api/v1/auth/setup" ||
+      reqPath === "/api/v1/auth/sso/exchange" ||
       reqPath.startsWith("/api/v1/auth/oauth/")
     ) {
       await next();

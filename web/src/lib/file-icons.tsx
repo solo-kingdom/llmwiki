@@ -115,12 +115,19 @@ export function WikiFolderIcon({ open }: { open: boolean }) {
   )
 }
 
+export type WikiFileStatusDot = {
+  tone: "success" | "warning" | "destructive"
+  label: string
+}
+
 export function WikiFileIcon({
   doc,
   treeAligned = false,
+  statusDot,
 }: {
   doc: WikiFileIconDoc
   treeAligned?: boolean | undefined
+  statusDot?: WikiFileStatusDot | null | undefined
 }) {
   const kind = resolveFileKind(doc)
   const pageIconType = kind === "markdown" ? resolvePageIconType(doc) : null
@@ -128,7 +135,7 @@ export function WikiFileIcon({
   const Icon = pageEntry?.icon ?? FILE_KIND_ICON[kind]
   const className = pageEntry?.className ?? FILE_KIND_CLASS[kind]
 
-  if (treeAligned) {
+  if (treeAligned || statusDot) {
     return (
       <span
         className="wiki-tree-file-lead"
@@ -136,6 +143,14 @@ export function WikiFileIcon({
         data-page-type={pageIconType ?? undefined}
       >
         <Icon className={className} aria-hidden="true" />
+        {statusDot ? (
+          <span
+            className="wiki-tree-sync-dot"
+            data-tone={statusDot.tone}
+            title={statusDot.label}
+            aria-label={statusDot.label}
+          />
+        ) : null}
       </span>
     )
   }

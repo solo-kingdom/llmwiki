@@ -211,8 +211,8 @@ function TreeRows({
   onOpenDialog: (dialog: TreeDialogState) => void
   onDeleteDoc: (doc: DocumentListItem) => void
 }) {
-  const clampedDepth = Math.min(3, depth)
   const sorted = sortNodes(nodes, lang)
+  const depthStyle = { "--wiki-tree-depth": depth } as React.CSSProperties
   return (
     <>
       {sorted.map((node) => {
@@ -302,10 +302,11 @@ function TreeRows({
                         // ignore invalid drag payload
                       }
                     }}
+                    data-depth={depth}
+                    style={depthStyle}
                     className={isDropTarget ? "wiki-tree-row bg-accent/50" : "wiki-tree-row"}
                   >
                     <NavItem
-                      depth={clampedDepth}
                       icon={<WikiFolderIcon open={open} />}
                       onSelect={() => toggle(node.key)}
                       trailing={
@@ -355,12 +356,58 @@ function TreeRows({
         }
         const doc = node.doc as DocumentListItem
         const system = isSystemPage(doc)
+        const docActions = system ? null : (
+          <span className="wiki-tree-row-actions">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={`操作页面 ${doc.title || doc.filename}`}
+                  onClick={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                  }}
+                >
+                  <MoreHorizontalIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+                <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "move-doc", doc })}>
+                  <FolderInputIcon />移动 / 重命名
+                </DropdownMenuItem>
+                {doc.archived_at ? (
+                  <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "reopen-doc", doc })}>
+                    <ArchiveRestoreIcon />重新启用
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "archive-doc", doc })}>
+                    <ArchiveIcon />归档页面
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => onDeleteDoc(doc)}>
+                  <Trash2Icon />删除页面
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </span>
+        )
+        const docTrailing = system || doc.archived_at ? (
+          <Inline gap="xs">
+            {system ? <StatusBadge status="system" /> : null}
+            {doc.archived_at ? <StatusBadge status="archived" /> : null}
+            {docActions}
+          </Inline>
+        ) : docActions
         return (
           <React.Fragment key={node.key}>
             <ContextMenu>
               <ContextMenuTrigger asChild>
                 <div
                   draggable={!system}
+                  data-depth={depth}
+                  style={depthStyle}
                   className={doc.archived_at ? "wiki-tree-row is-archived" : "wiki-tree-row"}
                   onDragStart={(e) => {
                     if (system) {
@@ -375,53 +422,10 @@ function TreeRows({
                   }}
                 >
                   <NavItem
-                    depth={clampedDepth}
                     to={`/wiki/${encodeURIComponent(doc.id)}`}
                     active={doc.id === currentId}
                     icon={<WikiFileIcon doc={doc} treeAligned />}
-                    trailing={
-                      <Inline gap="xs">
-                        {system ? <StatusBadge status="system" /> : null}
-                        {doc.archived_at ? <StatusBadge status="archived" /> : null}
-                        {system ? null : (
-                          <span className="wiki-tree-row-actions">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={`操作页面 ${doc.title || doc.filename}`}
-                                  onClick={(e) => {
-                                    e.preventDefault()
-                                    e.stopPropagation()
-                                  }}
-                                >
-                                  <MoreHorizontalIcon />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
-                                <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "move-doc", doc })}>
-                                  <FolderInputIcon />移动 / 重命名
-                                </DropdownMenuItem>
-                                {doc.archived_at ? (
-                                  <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "reopen-doc", doc })}>
-                                    <ArchiveRestoreIcon />重新启用
-                                  </DropdownMenuItem>
-                                ) : (
-                                  <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "archive-doc", doc })}>
-                                    <ArchiveIcon />归档页面
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem variant="destructive" onSelect={() => onDeleteDoc(doc)}>
-                                  <Trash2Icon />删除页面
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </span>
-                        )}
-                      </Inline>
-                    }
+                    trailing={docTrailing}
                   >
                     {doc.title || doc.filename}
                   </NavItem>

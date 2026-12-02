@@ -46,6 +46,7 @@ import {
   updateArchiveFileLocation,
   uploadArchiveFiles,
 } from "@/lib/api"
+import { resolveArchiveSyncDot, syncStatusLabel } from "@/lib/archive-sync"
 import { WikiFileIcon, WikiFolderIcon } from "@/lib/file-icons"
 import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
 import { ArchiveTreeDialogs, type ArchiveDialogState } from "@/pages/archive-dialogs"
@@ -62,25 +63,6 @@ function backendLabel(backend: ArchiveFile["storage_backend"]): string {
   if (backend === "db") return "数据库"
   if (backend === "s3") return "S3 对象存储"
   return "本地目录"
-}
-
-function syncStatusLabel(status?: ArchiveFile["sync_status"]): string {
-  switch (status) {
-    case "pending":
-      return "待同步"
-    case "review_pending":
-      return "待审阅"
-    case "synced":
-      return "已同步"
-    case "dirty":
-      return "待更新"
-    case "failed":
-      return "同步失败"
-    case "ignored":
-      return "已忽略"
-    default:
-      return "未跟踪"
-  }
 }
 
 const ARCHIVE_TREE_OVERRIDES_KEY = "llmwiki:archive:tree-overrides"
@@ -205,8 +187,8 @@ function ArchiveTreeRows({
   onTriggerUpload: (folderPath: string) => void
   onDeleteFile: (file: ArchiveFile) => void
 }) {
-  const clampedDepth = Math.min(3, depth)
   const sorted = sortArchiveNodes(nodes, lang)
+  const depthStyle = { "--wiki-tree-depth": depth } as React.CSSProperties
   return (
     <>
       {sorted.map((node) => {
@@ -300,10 +282,11 @@ function ArchiveTreeRows({
                         // ignore invalid drag payload
                       }
                     }}
+                    data-depth={depth}
+                    style={depthStyle}
                     className={isDropTarget ? "wiki-tree-row bg-accent/50" : "wiki-tree-row"}
                   >
                     <NavItem
-                      depth={clampedDepth}
                       icon={<WikiFolderIcon open={open} />}
                       onSelect={() => toggle(node.key)}
                       trailing={
@@ -361,6 +344,8 @@ function ArchiveTreeRows({
               <ContextMenuTrigger asChild>
                 <div
                   draggable
+                  data-depth={depth}
+                  style={depthStyle}
                   className="wiki-tree-row"
                   onDragStart={(e) => {
                     e.dataTransfer.setData(
@@ -371,43 +356,36 @@ function ArchiveTreeRows({
                   }}
                 >
                   <NavItem
-                    depth={clampedDepth}
                     to={`/archives/${encodeURIComponent(file.id)}`}
                     active={file.id === currentId}
-                    icon={<WikiFileIcon doc={file} treeAligned />}
+                    icon={<WikiFileIcon doc={file} treeAligned statusDot={resolveArchiveSyncDot(file.sync_status)} />}
                     trailing={
-                      <Inline gap="xs">
-                        {file.sync_status && file.sync_status !== "untracked" && (
-                          <span className="text-[10px] text-muted-foreground">{syncStatusLabel(file.sync_status)}</span>
-                        )}
-                        <span className="text-xs tabular-nums text-muted-foreground">{formatBytes(file.size)}</span>
-                        <span className="wiki-tree-row-actions">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={`操作文件 ${file.filename}`}
-                                onClick={(e) => {
-                                  e.preventDefault()
-                                  e.stopPropagation()
-                                }}
-                              >
-                                <MoreHorizontalIcon />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
-                              <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "move-file", file })}>
-                                <FolderInputIcon />移动 / 重命名
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem variant="destructive" onSelect={() => onDeleteFile(file)}>
-                                <Trash2Icon />删除文件
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </span>
-                      </Inline>
+                      <span className="wiki-tree-row-actions">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={`操作文件 ${file.filename}`}
+                              onClick={(e) => {
+                                e.preventDefault()
+                                e.stopPropagation()
+                              }}
+                            >
+                              <MoreHorizontalIcon />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+                            <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "move-file", file })}>
+                              <FolderInputIcon />移动 / 重命名
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem variant="destructive" onSelect={() => onDeleteFile(file)}>
+                              <Trash2Icon />删除文件
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </span>
                     }
                   >
                     <span title={file.relative_path}>{file.title || file.filename}</span>

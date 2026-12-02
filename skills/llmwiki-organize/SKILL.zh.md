@@ -45,8 +45,8 @@ Lint 会强制检查的规则：
 
 - `type` 必须是合法枚举值（`entity` / `concept` / `source` / `synthesis` / `comparison` / `query` / `experience` / `ledger` / `page`）；仅 `wiki/sources/` 强制 `type: source`，其余业务页可放在任意主题多级目录。
 - `experience` 必填 `status`（`draft`/`validated`/`deprecated`），可选 `kind`（`practice`/`pitfall`/`pattern`）与 `symptoms`；`ledger` 必填 `status`；`confidence: high` 需 `last_verified`，`validated` 经验需 `last_verified` 与 `review_after`。
-- 业务页只能放在主题子目录里（如 `wiki/AI工程/Agent/harness.md`）。`wiki/foo.md` 会报 `misplaced_wiki_page`；顶层只允许 `wiki/overview.md`。
-- 链接用 Obsidian 语法：`[[AI工程/Agent/harness|Harness]]`、`[[entities/transformer|Transformer]]`，slug 唯一时可写 `[[attention]]`；markdown 链接 `[文本](/wiki/concepts/attention.md)` 也认。指向不存在页面的链接是 `dead_link`。
+- 业务页只能放在主题子目录里（如 `wiki/ai-engineering/agents/harness.md`），目录与文件名统一使用小写英文 kebab-case；中文或可读名称填在 `display_name`。`wiki/foo.md` 会报 `misplaced_wiki_page`；全局与目录总览由数据库实时计算，不再写入物理 `overview.md` / `_overview.md` 文件。
+- 链接用 Obsidian 语法：`[[ai-engineering/agents/harness|Harness]]`、`[[entities/transformer|Transformer]]`，slug 唯一时可写 `[[attention]]`；markdown 链接 `[文本](/wiki/concepts/attention.md)` 也认。指向不存在页面的链接是 `dead_link`。
 - 一页一个主题。页面里长出第二个主题时拆开并互相链接。
 
 ## 新建页面
@@ -60,14 +60,14 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/documents" \
   -H 'Content-Type: application/json' \
   -d '{
     "filename": "attention-mechanism.md",
-    "path": "/wiki/AI与Agent/Skills与工具",
+    "path": "/wiki/ai-agents/skills-tools",
     "title": "注意力机制",
     "tags": ["transformer"],
     "content": "---\ntitle: 注意力机制\ntype: concept\ndate: 2025-01-31\n---\n\n# 定义\n…\n"
   }'
 ```
 
-返回创建后的整行：确认 `source_kind == "wiki"`、`relative_path == "wiki/AI与Agent/Skills与工具/attention-mechanism.md"`。`content` 里必须自带 frontmatter——API 原样落盘，不会替你补元数据。
+返回创建后的整行：确认 `source_kind == "wiki"`、`relative_path == "wiki/ai-agents/skills-tools/attention-mechanism.md"`。`content` 里必须自带 frontmatter——API 原样落盘，不会替你补元数据。
 
 ## 改写页面
 
@@ -111,7 +111,7 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/documents/batch" \
 
 ## 移动/改名
 
-使用 `POST /api/v1/documents/{id}/move`（`{"target_folder": "AI工程/Agent", "filename": "new-name.md"}`）或 `POST /api/v1/folders/move`（`{"from_path": "旧目录", "to_path": "新目录", "on_conflict": "fail|merge"}`）。`on_conflict: "merge"` 支持原子合并目录与子目录，同名文件冲突整事务回滚并返回 `409` 及 `conflicts[]`。移动会保留 `document_id` 与历史链，并自动重写显式路径链接。可通过 `GET /api/v1/tree` 与 `POST/PATCH/DELETE /api/v1/folders`（`exist_ok: true` 幂等建目录）管理目录树。
+使用 `POST /api/v1/documents/{id}/move`（`{"target_folder": "ai-engineering/agents", "filename": "new-name.md"}`）或 `POST /api/v1/folders/move`（`{"from_path": "old-topic", "to_path": "new-topic", "on_conflict": "fail|merge"}`）。`on_conflict: "merge"` 支持原子合并目录与子目录，同名文件冲突整事务回滚并返回 `409` 及 `conflicts[]`。移动会保留 `document_id` 与历史链，并自动重写显式路径链接。可通过 `GET /api/v1/tree`、`GET /api/v1/folders/overview` 与 `POST/PATCH/DELETE /api/v1/folders`（`exist_ok: true` 幂等建目录）管理目录树。
 
 ## 归档与重开（原地标记，区别于删除）
 

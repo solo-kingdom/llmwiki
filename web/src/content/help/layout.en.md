@@ -7,12 +7,9 @@ PostgreSQL SSOT
 ├── Knowledge Base Rules (app_config)
 │   ├── Purpose
 │   └── Rules
-├── wiki/                     # Structured knowledge pages (logical paths)
-│   ├── overview.md           # Global pyramid overview
+├── wiki/                     # Structured knowledge pages (overviews computed dynamically from DB)
 │   ├── <domain>/             # Lowercase kebab-case topic domain
-│   │   ├── _overview.md      # Domain overview
-│   │   └── <group>/          # Topic group
-│   │       ├── _overview.md  # Group overview
+│   │   └── <group>/          # Lowercase kebab-case topic group
 │   │       └── <page>.md     # Knowledge page
 └── archives/                 # Raw source archive (DB inline / local / S3)
 ```

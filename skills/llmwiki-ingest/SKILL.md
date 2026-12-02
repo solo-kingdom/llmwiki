@@ -105,10 +105,10 @@ SSE events: `user_message`, `assistant_start`, `token`, `thought`, `tool_start`,
 ```bash
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/sessions/{id}/archive" \
   -H 'Content-Type: application/json' -d '{"title":"季报要点","deep_organize":false}'
-# → 201 {"review_id":"…","status":"planning","source_path":"raw/sources/…","plan_job_id":"…"}
+# → 201 {"review_id":"…","status":"planning","source_path":"ingest/sessions/…","plan_job_id":"…"}
 ```
 
-The archive transcript becomes a source file in `archives`; the review then plans how to fold it into the wiki. `deep_organize: true` lets the planner touch existing pages, not just add new ones.
+The archive transcript becomes a source file in `archives` (under `ingest/sessions/YYYY-MM`); the review then plans how to fold it into the wiki (using the space's `doc_language` or falling back to the global `doc_language` setting). `deep_organize: true` lets the planner touch existing pages, not just add new ones.
 
 Review statuses: `planning → ready_for_review → (revising ⇄) → approved → applying → succeeded | failed | cancelled`. Read plans and request changes:
 

@@ -7,12 +7,9 @@ PostgreSQL SSOT
 ├── 知识库规则（app_config）
 │   ├── 研究目标（Purpose）
 │   └── 全局规则（Rules）
-├── wiki/                     # 结构化知识页（逻辑路径）
-│   ├── overview.md           # 全局金字塔总览
+├── wiki/                     # 结构化知识页（逻辑路径，总览由数据库实时计算）
 │   ├── <domain>/             # 英文小写 kebab-case 主题域
-│   │   ├── _overview.md      # 主题域总览
-│   │   └── <group>/          # 主题组
-│   │       ├── _overview.md  # 主题组总览
+│   │   └── <group>/          # 英文小写 kebab-case 主题组
 │   │       └── <page>.md     # 知识页
 └── archives/                 # 原始档案库（DB inline / local / S3）
 ```

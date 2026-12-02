@@ -44,7 +44,7 @@ Rules the linter enforces:
 
 - `type` must be valid (`entity`, `concept`, `source`, `synthesis`, `comparison`, `query`, `experience`, `ledger`, `page`). Only `wiki/sources/` requires `type: source`; business pages can live in any nested topic folder under `wiki/`.
 - `experience` requires `status` (`draft`/`validated`/`deprecated`) and supports `kind` (`practice`/`pitfall`/`pattern`) and `symptoms`; `ledger` requires `status`; `confidence: high` requires `last_verified`, and `validated` experience requires `last_verified` and `review_after`.
-- Business pages live inside topic subfolders (e.g. `wiki/ai-agent/agent-runtime/harness.md`). `wiki/foo.md` is `misplaced_wiki_page`; only `wiki/overview.md` may sit at the top level.
+- Business pages live inside topic subfolders (e.g. `wiki/ai-agent/agent-runtime/harness.md`) using lowercase English kebab-case slugs; store Chinese or human-readable titles in `display_name`. `wiki/foo.md` is `misplaced_wiki_page`; global and folder overviews are computed dynamically from PostgreSQL rather than stored as `overview.md` / `_overview.md` files.
 - Links use Obsidian syntax: `[[ai-agent/agent-runtime/harness|Harness]]`, `[[entities/transformer|Transformer]]`, or bare `[[attention]]` when the slug is unique. Markdown links `[text](/wiki/concepts/attention.md)` work too. A link to a missing page is `dead_link`.
 - One page, one subject. If a page grows two subjects, split it and link the halves.
 

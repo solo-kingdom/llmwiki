@@ -8,7 +8,7 @@ Workbench 顶栏导航：
 | **任务** | 查看 ingest 任务状态（queued / running / succeeded / failed），重试或取消 |
 | **时间线** | 查看 wiki 的变更历史、差异与回滚（PostgreSQL 修订历史） |
 | **日志** | 系统活动日志 |
-| **设置** | Provider、界面/文档语言、Wiki 规则补充、MCP 配置等 |
-| **Wiki** | 只读阅读器：目录树、全文搜索（⌘K / Ctrl+K）、知识图谱 |
+| **设置** | Provider、界面语言、内容生成语言（全局在摄取页，空间级覆盖在空间页）、Wiki 规则补充、MCP 配置等 |
+| **Wiki** | 只读阅读器：`/wiki` 全局总览、`/wiki/folder/*` 目录总览、目录树、全文搜索（⌘K / Ctrl+K）、知识图谱 |
 
 推荐工作流：**对话或添加上下文 → 归档 → 在审核卡片中确认计划 → Jobs 观察执行 → Wiki 阅读结果**。

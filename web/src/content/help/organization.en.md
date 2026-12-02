@@ -2,7 +2,7 @@
 
 Knowledge pages are organized into **topic domain → topic group → page** using lowercase kebab-case slug paths, while frontmatter `type` (`entity` / `concept` / `synthesis` / `comparison` / `query` / `experience` / `ledger`) describes page role.
 
-Navigation pages: `wiki/overview.md` (global overview) and per-folder `_overview.md`. Change history is tracked automatically in PostgreSQL `change_sets` and `activity_logs`.
+Global overview (`/wiki`) and per-folder overviews (`/wiki/folder/*`) are computed dynamically from PostgreSQL via `GET /api/v1/folders/overview` instead of stored `overview.md` / `_overview.md` files. Change history is tracked automatically in PostgreSQL `change_sets` and `activity_logs`.
 
 ### Invalid layouts (anti-patterns)
 

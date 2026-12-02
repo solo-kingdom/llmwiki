@@ -49,6 +49,7 @@ import {
 import { resolveArchiveSyncDot, syncStatusLabel } from "@/lib/archive-sync"
 import { WikiFileIcon, WikiFolderIcon } from "@/lib/file-icons"
 import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
+import { demoteHeadings, parseMarkdownFrontmatter, stripDuplicateTitle } from "@/lib/markdown-frontmatter"
 import { ArchiveTreeDialogs, type ArchiveDialogState } from "@/pages/archive-dialogs"
 import type { ArchiveFile, ArchiveFolder } from "@/types"
 
@@ -702,6 +703,15 @@ function ArchiveFileReader({
   })
 
   const activeDraft = draft ?? textQuery.data ?? ""
+  const parsedMarkdown = React.useMemo(() => {
+    if (file?.kind !== "markdown") return null
+    return parseMarkdownFrontmatter(textQuery.data ?? "")
+  }, [file?.kind, textQuery.data])
+  const displayTitle = file?.title || parsedMarkdown?.title || file?.filename || ""
+  const renderedMarkdown = React.useMemo(() => {
+    if (!parsedMarkdown) return ""
+    return demoteHeadings(stripDuplicateTitle(parsedMarkdown.body, displayTitle))
+  }, [parsedMarkdown, displayTitle])
 
   const saveContentMut = useMutation({
     mutationFn: () => updateArchiveFileContent(fileId, activeDraft),
@@ -780,7 +790,7 @@ function ArchiveFileReader({
 
   return (
     <Page
-      title={file.filename}
+      title={displayTitle}
       breadcrumbs={breadcrumbs}
       layout="fill"
       actions={[
@@ -848,35 +858,34 @@ function ArchiveFileReader({
       <Split sideLabel="档案文件树" sideWidth="lg" collapseBelow={900} sideHeader={sideHeader} side={side}>
         <Body width="full" align="start">
           <Stack gap="md">
-            <Actions align="between">
-              <Actions align="start">
-                <Badge variant="outline">{file.kind}</Badge>
-                <Badge variant="secondary">{formatBytes(file.size)}</Badge>
-                <Badge variant="outline">{backendLabel(file.storage_backend)}</Badge>
-                {file.sync_status && file.sync_status !== "untracked" && (
-                  <Badge variant={file.sync_status === "failed" ? "destructive" : "outline"}>
-                    {syncStatusLabel(file.sync_status)}
-                  </Badge>
-                )}
-                {file.sync_status === "review_pending" && file.last_review_id && (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => navigate(`/timeline?review=${encodeURIComponent(file.last_review_id!)}`)}
-                  >
-                    前往审阅
-                  </Button>
+            {(file.sync_status === "failed" || file.sync_status === "review_pending" || viewMode === "edit") && (
+              <Actions align="between">
+                <Actions align="start">
+                  {(file.sync_status === "failed" || file.sync_status === "review_pending") && (
+                    <Badge variant={file.sync_status === "failed" ? "destructive" : "outline"}>
+                      {syncStatusLabel(file.sync_status)}
+                    </Badge>
+                  )}
+                  {file.sync_status === "review_pending" && file.last_review_id && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => navigate(`/timeline?review=${encodeURIComponent(file.last_review_id!)}`)}
+                    >
+                      前往审阅
+                    </Button>
+                  )}
+                </Actions>
+                {viewMode === "edit" && (
+                  <Actions align="end">
+                    <Button size="sm" variant="ghost" onClick={() => setViewMode("preview")}>取消</Button>
+                    <Button size="sm" disabled={saveContentMut.isPending} onClick={() => saveContentMut.mutate()}>
+                      <SaveIcon />保存修改
+                    </Button>
+                  </Actions>
                 )}
               </Actions>
-              {viewMode === "edit" && (
-                <Actions align="end">
-                  <Button size="sm" variant="ghost" onClick={() => setViewMode("preview")}>取消</Button>
-                  <Button size="sm" disabled={saveContentMut.isPending} onClick={() => saveContentMut.mutate()}>
-                    <SaveIcon />保存修改
-                  </Button>
-                </Actions>
-              )}
-            </Actions>
+            )}
 
             {viewMode === "edit" && isTextLike ? (
               <Textarea
@@ -886,7 +895,7 @@ function ArchiveFileReader({
                 onChange={(e) => setDraft(e.target.value)}
               />
             ) : file.kind === "markdown" && viewMode === "preview" ? (
-              <Markdown>{textQuery.data ?? ""}</Markdown>
+              <Markdown>{renderedMarkdown}</Markdown>
             ) : file.kind === "html" && viewMode === "preview" ? (
               <Panel padding="none">
                 <iframe
@@ -942,70 +951,84 @@ function ArchiveFileReader({
             <DialogTitle>档案文件信息</DialogTitle>
             <DialogDescription>{file.relative_path}</DialogDescription>
           </DialogHeader>
-          <Panel padding="none">
-            <Rows label="档案属性">
-              {[
-                { label: "路径", value: file.relative_path },
-                { label: "类型", value: `${file.kind} (${file.media_type})` },
-                { label: "大小", value: `${formatBytes(file.size)} (${file.size} bytes)` },
-                { label: "存储后端", value: backendLabel(file.storage_backend) },
-                ...(file.storage_key ? [{ label: "存储键", value: file.storage_key }] : []),
-                { label: "SHA-256", value: file.sha256 },
-                { label: "来源", value: file.origin },
-                { label: "同步状态", value: `${syncStatusLabel(file.sync_status)}（生效策略：${file.effective_sync_policy ?? "manual"}）` },
-                ...(file.tags?.length ? [{ label: "标签", value: file.tags.join(", ") }] : []),
-                { label: "更新时间", value: <Time value={file.updated_at} mode="datetime" /> },
-              ].map((item) => (
-                <Row key={item.label}>
-                  <span className="shrink-0 text-xs text-muted-foreground">{item.label}</span>
-                  <span className="min-w-0 flex-1 break-all text-xs">{item.value}</span>
-                </Row>
-              ))}
-              <Row>
-                <span className="shrink-0 text-xs text-muted-foreground">同步策略</span>
-                <div className="flex-1">
-                  <Select
-                    value={file.sync_policy ?? "inherit"}
-                    disabled={updateSyncPolicyMut.isPending}
-                    onValueChange={(value) => updateSyncPolicyMut.mutate(value)}
-                  >
-                    <SelectTrigger aria-label="文件同步策略" className="h-7 w-44 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="inherit">继承目录（inherit）</SelectItem>
-                      <SelectItem value="auto">自动同步（auto）</SelectItem>
-                      <SelectItem value="manual">手动触发（manual）</SelectItem>
-                      <SelectItem value="ignore">忽略（ignore）</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </Row>
-              {file.wiki_documents.length > 0 && (
+          <Stack gap="md">
+            <Panel padding="none">
+              <Rows label="档案属性">
+                {[
+                  { label: "路径", value: file.relative_path },
+                  { label: "类型", value: `${file.kind} (${file.media_type})` },
+                  { label: "大小", value: `${formatBytes(file.size)} (${file.size} bytes)` },
+                  { label: "存储后端", value: backendLabel(file.storage_backend) },
+                  ...(file.storage_key ? [{ label: "存储键", value: file.storage_key }] : []),
+                  { label: "SHA-256", value: file.sha256 },
+                  { label: "来源", value: file.origin },
+                  { label: "同步状态", value: `${syncStatusLabel(file.sync_status)}（生效策略：${file.effective_sync_policy ?? "manual"}）` },
+                  ...(file.tags?.length ? [{ label: "标签", value: file.tags.join(", ") }] : []),
+                  { label: "更新时间", value: <Time value={file.updated_at} mode="datetime" /> },
+                ].map((item) => (
+                  <Row key={item.label}>
+                    <span className="shrink-0 text-xs text-muted-foreground">{item.label}</span>
+                    <span className="min-w-0 flex-1 break-all text-xs">{item.value}</span>
+                  </Row>
+                ))}
                 <Row>
-                  <span className="shrink-0 text-xs text-muted-foreground">关联 Wiki</span>
-                  <Stack gap="xs">
-                    {file.wiki_documents.map((doc) => (
-                      <button
-                        key={doc.document_id}
-                        type="button"
-                        onClick={() => {
-                          setInfoOpen(false)
-                          navigate(`/wiki/${encodeURIComponent(doc.document_id)}`)
-                        }}
-                        className="text-left text-xs text-primary hover:underline"
-                      >
-                        <Inline gap="xs">
-                          <ExternalLinkIcon className="size-3" />
-                          <span>{doc.title || doc.relative_path}</span>
-                        </Inline>
-                      </button>
-                    ))}
-                  </Stack>
+                  <span className="shrink-0 text-xs text-muted-foreground">同步策略</span>
+                  <div className="flex-1">
+                    <Select
+                      value={file.sync_policy ?? "inherit"}
+                      disabled={updateSyncPolicyMut.isPending}
+                      onValueChange={(value) => updateSyncPolicyMut.mutate(value)}
+                    >
+                      <SelectTrigger aria-label="文件同步策略" className="h-7 w-44 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="inherit">继承目录（inherit）</SelectItem>
+                        <SelectItem value="auto">自动同步（auto）</SelectItem>
+                        <SelectItem value="manual">手动触发（manual）</SelectItem>
+                        <SelectItem value="ignore">忽略（ignore）</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </Row>
-              )}
-            </Rows>
-          </Panel>
+                {file.wiki_documents.length > 0 && (
+                  <Row>
+                    <span className="shrink-0 text-xs text-muted-foreground">关联 Wiki</span>
+                    <Stack gap="xs">
+                      {file.wiki_documents.map((doc) => (
+                        <button
+                          key={doc.document_id}
+                          type="button"
+                          onClick={() => {
+                            setInfoOpen(false)
+                            navigate(`/wiki/${encodeURIComponent(doc.document_id)}`)
+                          }}
+                          className="text-left text-xs text-primary hover:underline"
+                        >
+                          <Inline gap="xs">
+                            <ExternalLinkIcon className="size-3" />
+                            <span>{doc.title || doc.relative_path}</span>
+                          </Inline>
+                        </button>
+                      ))}
+                    </Stack>
+                  </Row>
+                )}
+              </Rows>
+            </Panel>
+            {parsedMarkdown && parsedMarkdown.entries.length > 0 && (
+              <Panel title="文档属性" padding="none">
+                <Rows label="文档属性">
+                  {parsedMarkdown.entries.map((entry) => (
+                    <Row key={entry.key}>
+                      <span className="shrink-0 text-xs text-muted-foreground">{entry.key}</span>
+                      <span className="min-w-0 flex-1 break-all text-xs">{entry.value}</span>
+                    </Row>
+                  ))}
+                </Rows>
+              </Panel>
+            )}
+          </Stack>
         </DialogContent>
       </Dialog>
     </Page>

@@ -857,6 +857,13 @@ button.llmwiki-stat-pill:focus-visible {
   }
 }
 
+/* Collapsed icon-only sidebar slides group labels up with -mt-8 and opacity: 0;
+   disable pointer events so hidden labels do not cover the previous group's last item. */
+[data-collapsible="icon"] [data-sidebar="group-label"] {
+  pointer-events: none;
+  user-select: none;
+}
+
 .llmwiki-space-option {
   display: inline-flex;
   align-items: center;

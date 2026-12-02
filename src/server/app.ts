@@ -179,6 +179,7 @@ export function createApp(deps: AppDeps): Hono {
   app.delete("/api/v1/auth/identities/:id", authRoutes.deleteMyIdentity);
   app.get("/api/v1/auth/oauth/:providerId/start", oauthRoutes.oauthStart);
   app.get("/api/v1/auth/oauth/:providerId/callback", oauthRoutes.oauthCallback);
+  app.post("/api/v1/auth/sso/exchange", oauthRoutes.ssoExchange);
   app.get("/api/v1/oauth/providers", oauthRoutes.listOAuthProviders);
   app.post("/api/v1/oauth/providers", oauthRoutes.upsertOAuthProvider);
   app.put("/api/v1/oauth/providers/:id", oauthRoutes.upsertOAuthProvider);

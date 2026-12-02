@@ -10,12 +10,14 @@ import {
   extractRequestOrigin,
   generatePkcePair,
   hashNonce,
+  loadCasdoorTrustedClientIds,
   OAUTH_STATE_COOKIE_NAME,
   OAUTH_STATE_TTL_SECONDS,
   OAuthError,
   resolveAllOAuthProviders,
   resolveOAuthProfile,
   resolveOAuthProviderById,
+  resolveTrustedCasdoorProfile,
   resolveValidatedOrigin,
   sanitizeReturnTo,
   signOAuthStateCookie,
@@ -261,6 +263,77 @@ export function oauthApi(ctx: ApiContext, deps: OAuthApiDeps) {
         const code = error instanceof OAuthError ? error.code : "oauth_internal_error";
         logger.warn({ err: error, providerId, code }, "oauth callback failed");
         return c.redirect(appendAuthErrorParam(errorReturnTo, code), 302);
+      }
+    },
+
+    async ssoExchange(c: Context): Promise<Response> {
+      if (isApiKeyRequest(c) || (c.req.header("authorization") ?? "").trim() !== "") {
+        return writeError(c, 403, "api key or authorization header is not allowed for sso exchange");
+      }
+
+      const trustedClientIds = loadCasdoorTrustedClientIds();
+      if (trustedClientIds.length === 0) {
+        return writeError(c, 503, "casdoor sso exchange is disabled (LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS)");
+      }
+
+      try {
+        const providers = await resolveAllOAuthProviders(ctx.db, true);
+        const provider = providers.find((p) => p.preset === "casdoor");
+        if (!provider) {
+          return writeError(c, 503, "no enabled casdoor oauth provider");
+        }
+
+        const body = await readJsonBody<{ token?: unknown; origin?: unknown }>(c);
+        const token = typeof body?.token === "string" ? body.token.trim() : "";
+        if (!token) {
+          return writeError(c, 400, "token is required");
+        }
+        const requestedOrigin = typeof body?.origin === "string" ? body.origin.trim() : undefined;
+        resolveValidatedOrigin(requestedOrigin, extractRequestOrigin(c), provider.allowed_origins);
+
+        const profile = await resolveTrustedCasdoorProfile(provider, token, trustedClientIds);
+        const user = await completeOAuthIdentity(ctx.db, provider, profile, { mode: "login" });
+
+        const secret = await resolveSecret(deps);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const sessionVal = signSessionCookie(
+          {
+            v: 2,
+            k: "user",
+            uid: user.id,
+            sv: user.session_version,
+            iat: nowSec,
+            exp: nowSec + SESSION_MAX_AGE_SECONDS,
+          },
+          secret,
+        );
+        c.header("Set-Cookie", buildSessionSetCookie(sessionVal, c), { append: true });
+
+        record(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "sso_exchange_login",
+          message: `用户「${user.username}」通过联合 SSO（${provider.id}）登录`,
+          resourceType: "user",
+          resourceId: user.id,
+          source: "api",
+        });
+
+        return writeJson(c, 200, {
+          ok: true,
+          user: {
+            id: user.id,
+            username: user.username,
+            display_name: user.display_name,
+            email: user.email,
+            role: user.role,
+          },
+        });
+      } catch (error) {
+        if (error instanceof OAuthError) {
+          return writeError(c, error.status, error.message);
+        }
+        return writeError(c, 500, errorMessage(error));
       }
     },
 

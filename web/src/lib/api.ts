@@ -1549,6 +1549,7 @@ export function createSpace(payload: {
   open_auto_folder_domains?: string[] | null
   ingest_review_mode?: string
   archive_default_sync_policy?: string
+  doc_language?: string
 }): Promise<SpaceSummary> {
   return request<SpaceSummary>("/api/v1/spaces", {
     method: "POST",
@@ -1568,6 +1569,7 @@ export function updateSpace(
     open_auto_folder_domains: string[] | null
     ingest_review_mode: string
     archive_default_sync_policy: string
+    doc_language: string
     redaction_terms: string[]
     storage_config: { local_dir?: string; s3_prefix?: string }
   }>,

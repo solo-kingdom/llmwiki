@@ -52,6 +52,7 @@ export function SpacesSection() {
   const [editOpenDomains, setEditOpenDomains] = React.useState("")
   const [editReviewMode, setEditReviewMode] = React.useState("")
   const [editArchiveSyncPolicy, setEditArchiveSyncPolicy] = React.useState<"auto" | "manual" | "ignore">("manual")
+  const [editDocLanguage, setEditDocLanguage] = React.useState("")
   const [editTerms, setEditTerms] = React.useState("")
   const [editLocalDir, setEditLocalDir] = React.useState("")
   const [editS3Prefix, setEditS3Prefix] = React.useState("")
@@ -101,6 +102,7 @@ export function SpacesSection() {
   const invalidateSpaces = async () => {
     await queryClient.invalidateQueries({ queryKey: ["spaces"] })
     await queryClient.invalidateQueries({ queryKey: ["auth-me"] })
+    await queryClient.invalidateQueries({ queryKey: ["settings"] })
   }
 
   const createMut = useMutation({
@@ -149,6 +151,7 @@ export function SpacesSection() {
         open_auto_folder_domains: openDomains,
         ingest_review_mode: editReviewMode,
         archive_default_sync_policy: editArchiveSyncPolicy,
+        doc_language: editDocLanguage,
         redaction_terms: terms,
         storage_config,
       })
@@ -197,6 +200,7 @@ export function SpacesSection() {
     setEditOpenDomains((space.open_auto_folder_domains ?? []).join(", "))
     setEditReviewMode(space.ingest_review_mode ?? "")
     setEditArchiveSyncPolicy(space.archive_default_sync_policy ?? "manual")
+    setEditDocLanguage(space.doc_language ?? "")
     setEditTerms((space.redaction_terms ?? []).join("\n"))
     setEditLocalDir(space.storage_config?.local_dir ?? "")
     setEditS3Prefix(space.storage_config?.s3_prefix ?? "")
@@ -243,6 +247,9 @@ export function SpacesSection() {
                         ) : null}
                         {space.ingest_review_mode ? (
                           <Badge variant="outline">审阅: {space.ingest_review_mode}</Badge>
+                        ) : null}
+                        {space.doc_language ? (
+                          <Badge variant="outline">语言: {space.doc_language}</Badge>
                         ) : null}
                       </Inline>
                       <div className="truncate text-xs text-muted-foreground">
@@ -521,6 +528,22 @@ export function SpacesSection() {
                   <SelectItem value="skip">可跳过（skip）</SelectItem>
                   <SelectItem value="manual">人工评审（manual）</SelectItem>
                   <SelectItem value="auto">自动评审（auto）</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-doc-language">内容生成语言</Label>
+              <Select
+                value={editDocLanguage || "__inherit__"}
+                onValueChange={(v) => setEditDocLanguage(v === "__inherit__" ? "" : v)}
+              >
+                <SelectTrigger id="edit-space-doc-language" aria-label="空间内容生成语言" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__inherit__">继承全局默认</SelectItem>
+                  <SelectItem value="zh">简体中文</SelectItem>
+                  <SelectItem value="en">English</SelectItem>
                 </SelectContent>
               </Select>
             </Stack>

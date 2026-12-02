@@ -10,8 +10,10 @@ import {
 } from "./wiki_org.js";
 import type { Store } from "../store/interfaces.js";
 import {
+  CONFIG_DOC_LANGUAGE,
   CONFIG_INGEST_REVIEW_MODE,
   DEFAULT_SPACE_ID,
+  type DocLanguage,
   type IngestReviewMode,
 } from "../store/types.js";
 
@@ -71,6 +73,51 @@ export function parseIngestReviewMode(
   }
   if (value === "skip" || value === "manual" || value === "auto") return value;
   throw new Error(`ingest_review_mode must be skip, manual, or auto; got "${raw}"`);
+}
+
+export function parseDocLanguage(
+  raw: string,
+  options: { allowEmpty?: boolean } = {},
+): "" | DocLanguage {
+  const value = raw.trim().toLowerCase();
+  if (!value) {
+    return options.allowEmpty ? "" : "zh";
+  }
+  if (value === "zh" || value === "en") return value;
+  throw new Error(`doc_language must be 'zh' or 'en'; got "${raw}"`);
+}
+
+export interface ResolvedSpaceDocLanguage {
+  effective: DocLanguage;
+  own: "" | DocLanguage;
+  global: DocLanguage;
+}
+
+export async function resolveSpaceDocLanguage(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">> | null | undefined,
+): Promise<ResolvedSpaceDocLanguage> {
+  if (!db) {
+    return { effective: "zh", own: "", global: "zh" };
+  }
+  const spaceId = (db.spaceId ?? "").trim() || DEFAULT_SPACE_ID;
+  const [space, rawGlobal] = await Promise.all([
+    typeof db.getSpace === "function" ? db.getSpace(spaceId).catch(() => null) : Promise.resolve(null),
+    typeof db.getConfig === "function" ? db.getConfig(CONFIG_DOC_LANGUAGE).catch(() => "") : Promise.resolve(""),
+  ]);
+  const globalLang: DocLanguage = rawGlobal.trim().toLowerCase() === "en" ? "en" : "zh";
+  const ownRaw = (space?.doc_language ?? "").trim().toLowerCase();
+  const own: "" | DocLanguage = ownRaw === "zh" || ownRaw === "en" ? ownRaw : "";
+  return {
+    effective: own || globalLang,
+    own,
+    global: globalLang,
+  };
+}
+
+export async function resolveEffectiveDocLanguage(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">> | null | undefined,
+): Promise<DocLanguage> {
+  return (await resolveSpaceDocLanguage(db)).effective;
 }
 
 export function normalizeOpenAutoFolderDomains(domains: readonly string[]): string[] {

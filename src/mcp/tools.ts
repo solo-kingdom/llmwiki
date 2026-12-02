@@ -10,6 +10,7 @@ import {
   MAX_BATCH_GET,
   type BatchDocOp,
 } from "../engine/wiki_batch.js";
+import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import {
   folderPathFromWikiRelPath,
   isWikiSystemPath,
@@ -693,12 +694,14 @@ async function guideText(
   output += `\n## Knowledge Base Status (Space: \`${activeSpaceId}\`)\n\n`;
 
   try {
-    const [folders, docs, archives] = await Promise.all([
+    const [folders, docs, archives, effectiveDocLang] = await Promise.all([
       db.listFolders(true).catch(() => []),
       db.listDocumentsFiltered({ archived: "exclude" }),
       typeof db.listArchiveFiles === "function" ? db.listArchiveFiles().catch(() => []) : Promise.resolve([]),
+      resolveEffectiveDocLanguage(db).catch(() => "zh" as const),
     ]);
     const wikiDocs = docs.filter((d) => d.source_kind === "wiki");
+    output += `- **Content Generation Language (\`effective_doc_language\`)**: \`${effectiveDocLang}\`\n`;
     output += `- **Active Wiki Pages**: ${wikiDocs.length}\n`;
     output += `- **Topic Folders**: ${folders.length}\n`;
     output += `- **Archive Files**: ${archives.length}\n\n`;

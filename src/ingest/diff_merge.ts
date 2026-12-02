@@ -211,17 +211,26 @@ async function mergeModifiedSection(
   const runner = context.runner;
   if (!runner) return newSection.content;
 
-  const headingLabel = oldSection.heading ? oldSection.heading.replace(/^##\s*/, "") : "前言";
+  const isEn = context.docLang === "en";
+  const headingLabel = oldSection.heading
+    ? oldSection.heading.replace(/^##\s*/, "")
+    : isEn
+      ? "Introduction"
+      : "前言";
   const systemMessage = composeSystemPrompt("merge_body", {
     workspace: "",
     docLang: context.docLang,
     rulesSupplement: "",
   });
-  const userMessage =
-    `以下是 wiki 页面中「${headingLabel}」章节的旧正文和新正文。\n` +
-    `请合并：保留旧内容所有重要信息，仅补充新内容中的增量。\n` +
-    `仅输出合并后的章节正文（不含标题行）。\n\n` +
-    `## 旧正文\n\n${oldSection.content}\n\n## 新正文\n\n${newSection.content}`;
+  const userMessage = isEn
+    ? `Below are the existing and new versions of the "${headingLabel}" section in a wiki page.\n` +
+      `Merge them: preserve all important existing information and integrate only new additions.\n` +
+      `Output ONLY the merged section body (without the heading line).\n\n` +
+      `## Existing Body\n\n${oldSection.content}\n\n## New Body\n\n${newSection.content}`
+    : `以下是 wiki 页面中「${headingLabel}」章节的旧正文和新正文。\n` +
+      `请合并：保留旧内容所有重要信息，仅补充新内容中的增量。\n` +
+      `仅输出合并后的章节正文（不含标题行）。\n\n` +
+      `## 旧正文\n\n${oldSection.content}\n\n## 新正文\n\n${newSection.content}`;
   const { text } = await runner.runTextTurn({
     step: "diff_merge_section",
     purpose: "merge",

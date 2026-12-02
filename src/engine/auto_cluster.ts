@@ -74,7 +74,7 @@ function toKebabSlug(raw: string): string {
   return ascii || "misc-group";
 }
 
-function extractClusterKey(doc: Document): { key: string; label: string } {
+function extractClusterKey(doc: Document, docLang = "zh"): { key: string; label: string } {
   const tags = (doc.tags ?? []).map((t) => t.trim()).filter(Boolean);
   if (tags.length > 0) {
     const tag = tags[0]!;
@@ -86,7 +86,7 @@ function extractClusterKey(doc: Document): { key: string; label: string } {
   if (lead && isCanonicalSlugSegment(slug)) {
     return { key: slug, label: lead };
   }
-  return { key: "general", label: "通用" };
+  return { key: "general", label: docLang === "en" ? "General" : "通用" };
 }
 
 /**
@@ -97,8 +97,9 @@ function extractClusterKey(doc: Document): { key: string; label: string } {
 export function buildDeterministicClusterPlan(
   docs: Document[],
   folderPath: string,
-  options: { minClusterSize?: number; maxClusters?: number; batch?: string } = {},
+  options: { minClusterSize?: number; maxClusters?: number; batch?: string; docLang?: string } = {},
 ): ClusterPlanResult {
+  const docLang = options.docLang === "en" ? "en" : "zh";
   const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, "").replace(/^wiki\//, "");
   const depth = cleanFolder ? cleanFolder.split("/").length : 0;
   if (depth >= 3) {
@@ -121,7 +122,7 @@ export function buildDeterministicClusterPlan(
 
   const buckets = new Map<string, { label: string; docs: Document[] }>();
   for (const doc of directDocs) {
-    const { key, label } = extractClusterKey(doc);
+    const { key, label } = extractClusterKey(doc, docLang);
     const existing = buckets.get(key) ?? { label, docs: [] };
     existing.docs.push(doc);
     buckets.set(key, existing);
@@ -141,7 +142,10 @@ export function buildDeterministicClusterPlan(
     clusters.push({
       path: targetFolder,
       display_name: group.label,
-      description: `自动聚类子组：收录 ${group.label} 相关主题页面（${group.docs.length} 页）。`,
+      description:
+        docLang === "en"
+          ? `Auto-clustered subgroup: covers pages related to ${group.label} (${group.docs.length} pages).`
+          : `自动聚类子组：收录 ${group.label} 相关主题页面（${group.docs.length} 页）。`,
       sort_order: (idx + 1) * 10,
     });
     for (const doc of group.docs) {
@@ -155,7 +159,10 @@ export function buildDeterministicClusterPlan(
         old_type: doc.page_type || "concept",
         new_type: doc.page_type || "concept",
         action: "move",
-        rationale: `按主题聚类归入 ${targetFolder}（${group.label}）`,
+        rationale:
+          docLang === "en"
+            ? `Clustered into ${targetFolder} (${group.label})`
+            : `按主题聚类归入 ${targetFolder}（${group.label}）`,
         confidence: "medium",
         status: "pending",
         ...(doc.content_hash ? { content_hash: doc.content_hash } : {}),

@@ -135,10 +135,15 @@ export async function mergeBodyLLM(
     rulesSupplement: "",
   });
   const userMessage =
-    `合并以下 wiki 页面正文，保留旧内容所有重要信息，整合新内容增量。\n` +
-    `仅输出完整 markdown 正文（不含 frontmatter）。\n` +
-    `旧内容长度: ${oldLen} 字符。合并结果不得少于旧内容的 70%。\n\n` +
-    `## 旧正文\n\n${oldBody}\n\n## 新正文\n\n${newBody}`;
+    docLang === "en"
+      ? `Merge the following wiki page body, preserving all important existing information while integrating new content.\n` +
+        `Output ONLY the full markdown body (without frontmatter).\n` +
+        `Existing body length: ${oldLen} chars. Merged result must not be shorter than 70% of existing content.\n\n` +
+        `## Existing Body\n\n${oldBody}\n\n## New Body\n\n${newBody}`
+      : `合并以下 wiki 页面正文，保留旧内容所有重要信息，整合新内容增量。\n` +
+        `仅输出完整 markdown 正文（不含 frontmatter）。\n` +
+        `旧内容长度: ${oldLen} 字符。合并结果不得少于旧内容的 70%。\n\n` +
+        `## 旧正文\n\n${oldBody}\n\n## 新正文\n\n${newBody}`;
   const { text } = await runner.runTextTurn({
     step: "merge_body",
     purpose: "merge",

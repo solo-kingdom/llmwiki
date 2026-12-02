@@ -23,6 +23,7 @@ import type {
   ArchiveNodeMetadata,
   ArchiveNodeSyncPolicy,
   ArchiveSearchHit,
+  DocLanguage,
   ArchiveSearchOptions,
   ArchiveSourceSummary,
   ArchiveStorageBackend,
@@ -513,6 +514,7 @@ export interface SpaceUpdatePatch {
   open_auto_folder_domains?: string[] | null;
   ingest_review_mode?: string;
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+  doc_language?: "" | DocLanguage;
   storage_config?: SpaceStorageConfig;
   redaction_terms?: string[];
   notify_policy?: SpaceNotifyPolicy;
@@ -539,6 +541,7 @@ export interface SpaceManagementStore {
     open_auto_folder_domains?: string[] | null;
     ingest_review_mode?: string;
     archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+    doc_language?: "" | DocLanguage;
     storage_config?: SpaceStorageConfig;
     redaction_terms?: string[];
     notify_policy?: SpaceNotifyPolicy;

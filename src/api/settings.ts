@@ -22,8 +22,10 @@ import { validateRulesSupplement } from "../ingest/prompts.js";
 import {
   CONFIG_STRUCTURE_POLICY_MODE,
   normalizeOpenAutoFolderDomains,
+  parseDocLanguage,
   parseIngestReviewMode,
   parseStructurePolicyMode,
+  resolveSpaceDocLanguage,
   resolveSpaceIngestPolicy,
 } from "../engine/placement_policy.js";
 import * as mcpConfig from "../mcp/config.js";
@@ -62,6 +64,7 @@ import {
 import {
   CONFIG_API_TOKEN,
   type ArchiveDefaultSyncPolicy,
+  type DocLanguage,
   CONFIG_AUTO_REVIEW_INSTANCE_ID,
   CONFIG_AUTO_REVIEW_MODEL,
   CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
@@ -267,9 +270,10 @@ export function settingsApi(ctx: ApiContext) {
     }
     const helaConfig = await resolveHelaConfig(ctx.db);
     const spaceCtx = withRequestSpace(ctx, c);
-    const [spacePolicy, archiveDefaultSyncPolicy] = await Promise.all([
+    const [spacePolicy, archiveDefaultSyncPolicy, docLangInfo] = await Promise.all([
       resolveSpaceIngestPolicy(spaceCtx.db),
       resolveSpaceArchiveDefaultSyncPolicy(spaceCtx.db),
+      resolveSpaceDocLanguage(spaceCtx.db),
     ]);
     const value = (key: string) => all[key] ?? "";
     let globalReviewMode = "manual";
@@ -296,7 +300,9 @@ export function settingsApi(ctx: ApiContext) {
       ),
       mcp_servers_json: mcpServersJsonForResponse(value("mcp_servers_json")),
       ui_language: languageForResponse(value("ui_language")),
-      doc_language: languageForResponse(value("doc_language")),
+      doc_language: docLangInfo.global,
+      space_doc_language: docLangInfo.own,
+      effective_doc_language: docLangInfo.effective,
       rules_supplement: value("rules_supplement"),
       structure_policy_mode: spacePolicy.structurePolicyMode,
       open_auto_folder_domains:
@@ -417,6 +423,7 @@ export function settingsApi(ctx: ApiContext) {
           CONFIG_AUTO_REVIEW_MODEL,
           "job_events_max_count",
           "session_msg_events_max_count",
+          "doc_language",
         ];
         if (globalInfraKeys.some((key) => key in req)) {
           return writeError(c, 403, "forbidden: global admin required to modify global settings");
@@ -488,6 +495,7 @@ export function settingsApi(ctx: ApiContext) {
         open_auto_folder_domains?: string[] | null;
         ingest_review_mode?: string;
         archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+        doc_language?: "" | DocLanguage;
       } = {};
       if ("open_auto_folder_domains" in req) {
         const rawDomains = req.open_auto_folder_domains;
@@ -523,6 +531,16 @@ export function settingsApi(ctx: ApiContext) {
           return writeError(c, 400, errorMessage(error));
         }
       }
+      if ("space_doc_language" in req) {
+        try {
+          spacePatch.doc_language = parseDocLanguage(
+            parseSettingsValue(req.space_doc_language),
+            { allowEmpty: true },
+          );
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
 
       for (const [key, raw] of Object.entries(req)) {
         if (!ALLOWED_KEYS.has(key) || key === CONFIG_HARNIX_SETTINGS) continue;
@@ -534,7 +552,7 @@ export function settingsApi(ctx: ApiContext) {
           if (key === "session_message_events_max_count") parseSessionMsgEventsMaxCount(value);
           if (key === "mcp_servers_json") value = validateAndCanonicalizeMcpJson(value);
           if ((key === "ui_language" || key === "doc_language") && value !== "zh" && value !== "en") {
-            throw new Error(`${key} must be 'zh' or 'en`);
+            throw new Error(`${key} must be 'zh' or 'en'`);
           }
           if (key === "rules_supplement") validateRulesSupplement(value);
           if (key === CONFIG_STRUCTURE_POLICY_MODE) {

@@ -44,7 +44,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     enabled: authenticated,
   })
   const settingsQuery = useQuery({
-    queryKey: ["settings"],
+    queryKey: ["settings", activeSpaceId],
     queryFn: getSettings,
     enabled: authenticated,
   })

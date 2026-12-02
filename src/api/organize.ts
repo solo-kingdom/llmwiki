@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Context } from "hono";
 import { buildDeterministicClusterPlan, detectOvercrowdedFolders } from "../engine/auto_cluster.js";
+import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
 import { readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 
@@ -25,9 +26,13 @@ export function organizeApi(ctx: ApiContext) {
       const folder = (req.folder ?? "").trim();
       if (!folder) return writeError(c, 400, "folder is required");
       try {
-        const docs = await ctx.db.listDocumentsWithContent();
+        const [docs, docLang] = await Promise.all([
+          ctx.db.listDocumentsWithContent(),
+          resolveEffectiveDocLanguage(ctx.db),
+        ]);
         const plan = buildDeterministicClusterPlan(docs, folder, {
           minClusterSize: req.min_cluster_size ?? 3,
+          docLang,
         });
         const batch_ops = plan.entries.map((entry) => ({
           op: "move" as const,

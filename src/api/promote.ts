@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
+import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
 import {
   sanitizeForPromote,
@@ -104,12 +105,20 @@ export function promoteApi(ctx: ApiContext) {
               const instanceId = (await rootDb.getConfig("last_instance_id")).trim();
               const model = (await rootDb.getConfig("last_model")).trim();
               if (instanceId && model) {
+                const targetDbForLang = scopedStore(rootDb, targetSpaceId);
+                const targetDocLang = await resolveEffectiveDocLanguage(targetDbForLang).catch(
+                  () => "zh" as const,
+                );
+                const langRule =
+                  targetDocLang === "en"
+                    ? "Write the output in English."
+                    : "使用简体中文输出正文。";
                 const runner = await createIngestRunnerFromInstance(rootDb, instanceId, model);
                 const resp = await runner.runTextTurn({
                   step: "promote_sanitize",
                   purpose: "promote",
                   systemPrompt:
-                    "Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. Output only the Markdown body.",
+                    `Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. ${langRule} Output only the Markdown body.`,
                   userPrompt: sanitizedContent,
                   temperature: 0.2,
                 });

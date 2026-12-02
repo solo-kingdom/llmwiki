@@ -31,6 +31,7 @@ import {
   wikiRefsFromStoredJson,
   wikiRefsJsonFromInputs,
 } from "../ingest/tools.js";
+import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { enqueueReviewPlanJob } from "../ingest/processor.js";
 import { reviewSourceRef } from "../ingest/review.js";
 import { INPUT_KIND_REVIEW_PLAN } from "../ingest/types.js";
@@ -83,8 +84,7 @@ async function parseWikiRefRequests(
 
 async function resolveDocLanguage(ctx: ApiContext): Promise<string> {
   try {
-    const value = await ctx.db.getConfig("doc_language");
-    return value === "en" || value === "zh" ? value : "zh";
+    return await resolveEffectiveDocLanguage(ctx.db);
   } catch {
     return "zh";
   }
@@ -896,13 +896,18 @@ export function ingestSessionsApi(ctx: ApiContext) {
     } catch {
       runner = null;
     }
+    const docLang = await resolveDocLanguage(ctx);
+    const isEn = docLang === "en";
     if (!runner) {
       if (extracted) {
-        return `已上传附件 **${filename}**。\n\n提取内容摘要：\n${truncateRunes(extracted, 500)}`;
+        return isEn
+          ? `Uploaded attachment **${filename}**.\n\nExtracted summary:\n${truncateRunes(extracted, 500)}`
+          : `已上传附件 **${filename}**。\n\n提取内容摘要：\n${truncateRunes(extracted, 500)}`;
       }
-      return `已上传附件 **${filename}**（路径：\`${relPath}\`）。请在对话中说明你想如何从该文件沉淀知识。`;
+      return isEn
+        ? `Uploaded attachment **${filename}** (path: \`${relPath}\`). Describe in chat how you would like to distill knowledge from it.`
+        : `已上传附件 **${filename}**（路径：\`${relPath}\`）。请在对话中说明你想如何从该文件沉淀知识。`;
     }
-    const docLang = await resolveDocLanguage(ctx);
     const prompt = attachmentSummaryPrompt(filename, extracted, docLang);
     const langName = docLang === "en" ? "English" : "Chinese";
     try {
@@ -913,9 +918,16 @@ export function ingestSessionsApi(ctx: ApiContext) {
         userPrompt: prompt,
         temperature: 0.3,
       });
-      return text || `已上传附件 **${filename}**（\`${relPath}\`）。`;
+      return (
+        text ||
+        (isEn
+          ? `Uploaded attachment **${filename}** (\`${relPath}\`).`
+          : `已上传附件 **${filename}**（\`${relPath}\`）。`)
+      );
     } catch (error) {
-      return `已上传 **${filename}**，但理解失败：${errorMessage(error)}`;
+      return isEn
+        ? `Uploaded **${filename}**, but summarization failed: ${errorMessage(error)}`
+        : `已上传 **${filename}**，但理解失败：${errorMessage(error)}`;
     }
   }
 }

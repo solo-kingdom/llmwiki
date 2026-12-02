@@ -406,6 +406,8 @@ export interface Settings {
   mcp_servers_json?: string
   ui_language: string
   doc_language: string
+  space_doc_language?: "" | "zh" | "en"
+  effective_doc_language?: "zh" | "en"
   rules_supplement?: string
   structure_policy_mode?: "legacy" | "report" | "enforce"
   open_auto_folder_domains?: string[] | null
@@ -643,6 +645,7 @@ export interface SpaceRecord extends SpaceSummary {
   open_auto_folder_domains?: string[] | null | null
   ingest_review_mode?: "" | "skip" | "manual" | "auto"
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy
+  doc_language?: "" | "zh" | "en"
   storage_config: {
     local_dir?: string
     s3_prefix?: string

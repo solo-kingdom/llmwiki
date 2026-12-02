@@ -264,4 +264,66 @@ describe("settings: hela notifications", () => {
     });
     expect(invalid.status).toBe(400);
   });
+
+  it("supports global doc_language with per-space space_doc_language override", async () => {
+    const config = new Map<string, string>();
+    const spaces = new Map<string, Record<string, unknown>>([
+      ["default", { id: "default", name: "Personal", doc_language: "" }],
+      ["work", { id: "work", name: "Work", doc_language: "" }],
+    ]);
+    const store = {
+      spaceId: "default",
+      getConfig: vi.fn(async (key: string) => config.get(key) ?? ""),
+      setConfig: vi.fn(async (key: string, value: string) => {
+        config.set(key, value);
+      }),
+      getAllConfig: vi.fn(async () => Object.fromEntries(config.entries())),
+      getSpace: vi.fn(async (id: string) => (spaces.get(id) ?? null) as never),
+      updateSpace: vi.fn(async (id: string, patch: Record<string, unknown>) => {
+        const cur = spaces.get(id);
+        if (!cur) return null;
+        const next = { ...cur, ...patch };
+        spaces.set(id, next);
+        return next as never;
+      }),
+      listDocumentsFiltered: vi.fn().mockResolvedValue([]),
+      listDocuments: vi.fn().mockResolvedValue([]),
+      listFolders: vi.fn().mockResolvedValue([]),
+      getWorkspace: vi.fn().mockResolvedValue(null),
+      countActivityLogs: vi.fn().mockResolvedValue(0),
+      createActivityLog: vi.fn().mockResolvedValue(undefined),
+      forSpace: vi.fn((sid: string) => ({ ...store, spaceId: sid })),
+    } as unknown as Store;
+
+    const app = makeApp(store);
+
+    const setGlobal = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ doc_language: "en" }),
+    });
+    expect(setGlobal.status).toBe(200);
+    const globalBody = (await setGlobal.json()) as Record<string, unknown>;
+    expect(globalBody.doc_language).toBe("en");
+    expect(globalBody.space_doc_language).toBe("");
+    expect(globalBody.effective_doc_language).toBe("en");
+
+    const overrideWork = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-LLMWiki-Space": "work" },
+      body: JSON.stringify({ space_doc_language: "zh" }),
+    });
+    expect(overrideWork.status).toBe(200);
+    const workBody = (await overrideWork.json()) as Record<string, unknown>;
+    expect(workBody.doc_language).toBe("en");
+    expect(workBody.space_doc_language).toBe("zh");
+    expect(workBody.effective_doc_language).toBe("zh");
+
+    const bad = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ space_doc_language: "jp" }),
+    });
+    expect(bad.status).toBe(400);
+  });
 });

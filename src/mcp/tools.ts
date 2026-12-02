@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildArchivedDocument, buildReopenedDocument } from "../engine/archive.js";
-import { refreshFolderOverviews } from "../engine/folder_overview.js";
+import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import {
@@ -1053,6 +1053,9 @@ async function writeToolHandler(
     } catch (error) {
       return `Error: ${error instanceof Error ? error.message : String(error)}`;
     }
+    if (isOverviewPseudoPath(relPath)) {
+      return `Error: overview pages (${relPath}) are dynamically computed from PostgreSQL and cannot be written as files`;
+    }
     existing = (await db.getDocumentByRelativePath(relPath)) ?? (await db.getDocumentByPath(filename, dirPath));
     try {
       await assertCanonicalWikiWritePath(db, relPath, {
@@ -1134,9 +1137,7 @@ async function deleteToolHandler(
     [{ relative_path: relPath, document: null, operation: "delete", chunks: [], refs: [] }],
   );
   const folder = folderPathFromWikiRelPath(relPath);
-  if (folder) {
-    await refreshFolderOverviews(db, [folder]).catch(() => undefined);
-  }
+  void folder;
   await activity?.logDocument(db, "deleted", doc.id, relPath, "mcp");
   return `Deleted document: ${doc.title || doc.filename} (ID: ${doc.id}, path: ${relPath})`;
 }
@@ -1173,13 +1174,6 @@ async function moveToolHandler(
     const toRebuild = [...new Set([result.document.relative_path, ...result.updated_link_paths])].filter(Boolean);
     if (toRebuild.length > 0) {
       await rebuildReferences(db, toRebuild).catch(() => undefined);
-    }
-    const affectedFolders = [
-      folderPathFromWikiRelPath(result.old_relative_path),
-      folderPathFromWikiRelPath(result.document.relative_path),
-    ].filter(Boolean);
-    if (affectedFolders.length > 0) {
-      await refreshFolderOverviews(db, [...new Set(affectedFolders)]).catch(() => undefined);
     }
     await activity?.logDocument(db, "moved", doc.id, result.document.relative_path, "mcp");
     return `Moved: ${result.old_relative_path} -> ${result.document.relative_path} (updated ${result.updated_link_paths.length} backlink(s))`;
@@ -1242,7 +1236,6 @@ async function folderToolHandler(
         if (toRebuild.length > 0) {
           await rebuildReferences(db, toRebuild).catch(() => undefined);
         }
-        await refreshFolderOverviews(db, [result.to_path]).catch(() => undefined);
         return `Moved folder: ${result.from_path} -> ${result.to_path} (${result.moved_folders} folders, ${result.moved_documents} docs)`;
       }
       case "delete": {
@@ -1253,12 +1246,6 @@ async function folderToolHandler(
           ? await assertCanonicalWikiFolderPath(db, targetFolder, { allowEmpty: true })
           : "";
         const result = await db.deleteFolder(folderPath, mode, canonicalTarget, "mcp");
-        if (mode === "move_to_parent") {
-          const fallbackTarget = targetFolder.trim() || (folderPath.includes("/") ? folderPath.slice(0, folderPath.lastIndexOf("/")) : "");
-          if (fallbackTarget) {
-            await refreshFolderOverviews(db, [fallbackTarget]).catch(() => undefined);
-          }
-        }
         await activity?.logDocument(db, "folder_deleted", folderPath, `wiki/${result.path}`, "mcp");
         return `Deleted folder: ${result.path} (mode=${result.mode}, moved=${result.moved_documents}, deleted=${result.deleted_documents})`;
       }

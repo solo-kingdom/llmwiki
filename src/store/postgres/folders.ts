@@ -336,6 +336,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
       const directCounts = new Map<string, number>();
       for (const row of docRows) {
         const rel = asString(row[0]);
+        if (rel === "wiki/overview.md" || rel.endsWith("/_overview.md")) continue;
         const folder = folderPathFromWikiRelPath(rel);
         if (!folder) continue;
         if (excludeHidden && isHiddenFolderPath(folder)) continue;

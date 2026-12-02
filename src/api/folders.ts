@@ -1,7 +1,11 @@
 import type { Context } from "hono";
 import { logDocument, record } from "../activity/index.js";
-import { refreshFolderOverviews } from "../engine/folder_overview.js";
-import { assertCanonicalWikiFolderPath } from "../engine/placement_policy.js";
+import {
+  isOverviewPseudoPath,
+  queryFolderOverview,
+  queryRootOverview,
+} from "../engine/folder_overview.js";
+import { assertCanonicalWikiFolderPath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { rebuildReferences } from "../ingest/dbapply.js";
 import {
   FolderConflictError,
@@ -55,7 +59,26 @@ export function foldersApi(ctx: ApiContext) {
             review_overdue: reviewOverdue,
           }),
         ]);
-        return writeJson(c, 200, { folders, documents });
+        return writeJson(c, 200, {
+          folders,
+          documents: documents.filter((d) => !isOverviewPseudoPath(d.relative_path)),
+        });
+      } catch (error) {
+        return mapFolderError(c, error);
+      }
+    },
+
+    async getOverview(c: Context): Promise<Response> {
+      const folderPath = (c.req.query("path") ?? "").trim();
+      try {
+        const docLang = await resolveEffectiveDocLanguage(ctx.db);
+        if (!folderPath) {
+          const overview = await queryRootOverview(ctx.db, docLang);
+          return writeJson(c, 200, overview);
+        }
+        const overview = await queryFolderOverview(ctx.db, folderPath, docLang);
+        if (!overview) return writeError(c, 404, `folder not found: ${folderPath}`);
+        return writeJson(c, 200, overview);
       } catch (error) {
         return mapFolderError(c, error);
       }
@@ -146,7 +169,6 @@ export function foldersApi(ctx: ApiContext) {
         if (toRebuild.length > 0) {
           await rebuildReferences(ctx.db, toRebuild).catch(() => undefined);
         }
-        await refreshFolderOverviews(ctx.db, [result.to_path]).catch(() => undefined);
         record(ctx.db, {
           level: "info",
           category: "folder",

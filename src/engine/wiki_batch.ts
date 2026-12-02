@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildArchivedDocument, buildReopenedDocument } from "./archive.js";
 import { CanonicalPageConflictError, findCanonicalPageConflict } from "./canonical.js";
-import { refreshFolderOverviews } from "./folder_overview.js";
+import { isOverviewPseudoPath } from "./folder_overview.js";
 import { assertCanonicalWikiWritePath, resolveSpaceIngestPolicy } from "./placement_policy.js";
 import {
   isValidIsoDate,
@@ -286,6 +286,14 @@ export async function executeWikiBatch(
           throw new BatchOperationError(409, "PATH_CONFLICT", `op[${i}] target path already exists: ${relPath}`, i);
         }
         if (sourceKind === "wiki") {
+          if (isOverviewPseudoPath(relPath)) {
+            throw new BatchOperationError(
+              400,
+              "SYSTEM_PAGE_PROTECTED",
+              `op[${i}] overview pages (${relPath}) are dynamically computed from DB`,
+              i,
+            );
+          }
           try {
             await assertCanonicalWikiWritePath(db, relPath, {
               existing: false,
@@ -715,9 +723,7 @@ export async function executeWikiBatch(
   if (rebuildPaths.size > 0) {
     await rebuildReferences(db, [...rebuildPaths]).catch(() => undefined);
   }
-  if (affectedFolders.size > 0) {
-    await refreshFolderOverviews(db, [...affectedFolders]).catch(() => undefined);
-  }
+  void affectedFolders;
 
   return {
     dry_run: false,

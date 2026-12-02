@@ -1,4 +1,10 @@
 import type { Context } from "hono";
+import {
+  isOverviewPseudoPath,
+  queryFolderOverview,
+  queryRootOverview,
+} from "../engine/folder_overview.js";
+import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
 import { DEFAULT_SPACE_ID, type Document, type SearchChunk, type Space } from "../store/types.js";
 import {
@@ -138,7 +144,11 @@ export function publicWikiApi(ctx: ApiContext) {
           source_kind: "wiki",
           exclude_hidden: true,
         });
-        return writeJson(c, 200, docs.map(toPublicListItem));
+        return writeJson(
+          c,
+          200,
+          docs.filter((d) => !isOverviewPseudoPath(d.relative_path)).map(toPublicListItem),
+        );
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
@@ -155,7 +165,27 @@ export function publicWikiApi(ctx: ApiContext) {
             exclude_hidden: true,
           }),
         ]);
-        return writeJson(c, 200, { folders, documents: docs.map(toPublicListItem) });
+        return writeJson(c, 200, {
+          folders,
+          documents: docs.filter((d) => !isOverviewPseudoPath(d.relative_path)).map(toPublicListItem),
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async getPublicWikiOverview(c: Context): Promise<Response> {
+      const resolved = await resolvePublicSpace(ctx, c);
+      if (resolved.denied) return resolved.denied;
+      const folderPath = (c.req.query("path") ?? "").trim();
+      try {
+        const docLang = await resolveEffectiveDocLanguage(resolved.db);
+        if (!folderPath) {
+          return writeJson(c, 200, await queryRootOverview(resolved.db, docLang));
+        }
+        const overview = await queryFolderOverview(resolved.db, folderPath, docLang);
+        if (!overview) return writeError(c, 404, `folder not found: ${folderPath}`);
+        return writeJson(c, 200, overview);
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }

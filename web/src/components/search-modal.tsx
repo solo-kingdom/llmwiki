@@ -175,7 +175,7 @@ const SYSTEM_PAGE_PATHS = new Set(["wiki/overview.md"])
 
 function isSystemHit(hit: SearchChunk): boolean {
   const cleaned = hit.path.replace(/^\/+/, "")
-  return SYSTEM_PAGE_PATHS.has(cleaned) || hit.page_type === "system"
+  return SYSTEM_PAGE_PATHS.has(cleaned) || cleaned.endsWith("/_overview.md") || hit.page_type === "system"
 }
 
 export function WikiSearchDialog({

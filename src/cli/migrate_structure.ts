@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chunkText, defaultChunkConfig } from "../engine/chunker.js";
-import { refreshFolderOverviews } from "../engine/folder_overview.js";
 import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { folderPathFromWikiRelPath, isValidPageType, validateWikiWritePath } from "../engine/wiki_org.js";
 import type { Store } from "../store/interfaces.js";
@@ -379,10 +378,6 @@ export async function applyStructureMigration(
       }
     }
     merged++;
-  }
-
-  if (affectedFolders.size > 0 && typeof db.listFolders === "function") {
-    await refreshFolderOverviews(db, Array.from(affectedFolders));
   }
 
   if (options.reverseOut) {

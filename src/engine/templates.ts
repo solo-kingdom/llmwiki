@@ -20,7 +20,7 @@ Directory placement:
 - Raw sources are stored in archives (not wiki/sources/ summary pages).
 - Trailing reference sections (Related Entities/Concepts, Sources, References) are extracted into structured reference data on ingest and stripped from stored content — still generate them per template, as bullet lists of [[wikilinks]] with optional "— annotation" notes.
 
-Business pages MUST NOT be written as top-level wiki/*.md files (only wiki/overview.md and folder _overview.md serve as pyramid navigation pages).`;
+Business pages MUST NOT be written as top-level wiki/*.md files (folder overviews are dynamically computed from PostgreSQL; do not create overview.md or _overview.md files).`;
   }
   return `页面类型（frontmatter \`type:\`）与必需章节：
 - entity：概述、关键事实、相关概念、来源
@@ -42,5 +42,5 @@ Frontmatter 元数据：
 - 原始来源由档案库（archives）唯一承载，不再自动生成 wiki/sources/ 摘要页。
 - 尾部引用章节（相关实体/概念、来源、引用）会在入库时提取为结构化引用数据并从正文中剥离——仍按模板生成，写成 [[wikilink]] bullet 列表，可带「— 说明」标注。
 
-业务知识页不得写入 wiki/ 顶层（仅 wiki/overview.md 与各组 _overview.md 作为金字塔导航页）。`;
+业务知识页不得写入 wiki/ 顶层（目录概览由数据库实时聚合，无需创建 overview.md 或 _overview.md 文件）。`;
 }

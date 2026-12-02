@@ -235,7 +235,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
             message: `confidence 必须是 high / medium / low，当前为 "${fm.confidence}"`,
           });
         }
-      } else if (!archived) {
+      } else if (!archived && !isOverview) {
         issues.push({
           severity: LINT_SEVERITY_WARNING,
           code: LINT_CODE_CONFIDENCE_MISSING,
@@ -420,6 +420,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
 
     // Link resolution (both body links and DB reference entries)
     const archivedRefs = new Set<string>();
+    if (isFolderOverviewPath(page.relPath)) continue;
     const seenIncomingFromThisPage = new Set<string>();
     const targets = extractRawLinkTargets(page.content, page.relPath);
     for (const rawTarget of targets) {
@@ -1036,7 +1037,7 @@ function lintPyramidFolders(parsedPages: ParsedLintPage[], options: LintOptions)
   const allFolders = new Set<string>();
   const directPages = new Map<string, number>();
   for (const item of parsedPages) {
-    if (item.archived || !item.page.inTypedSubdir || item.page.isSystem) continue;
+    if (item.archived || !item.page.inTypedSubdir || item.page.isSystem || isFolderOverviewPath(item.page.relPath)) continue;
     const folder = path.posix.dirname(item.page.relPath).replace(/^wiki\/?/, "");
     if (!folder || folder === "." || !isTopicFolder(folder)) continue;
     directPages.set(folder, (directPages.get(folder) ?? 0) + 1);

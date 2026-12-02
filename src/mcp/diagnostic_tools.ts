@@ -304,7 +304,9 @@ export async function executeLocalStructure(
     db.listDocuments(),
     typeof db.listFolders === "function" ? db.listFolders(false).catch(() => []) : Promise.resolve([]),
   ]);
-  const wikiDocs = filterBySourceKind(docs, "wiki");
+  const wikiDocs = filterBySourceKind(docs, "wiki").filter(
+    (doc) => doc.relative_path !== "wiki/overview.md" && !doc.relative_path.endsWith("/_overview.md"),
+  );
   const contentCount = wikiDocs.filter((doc) => !isWikiSystemPath(doc.relative_path)).length;
 
   const dirPages = new Map<string, Document[]>();

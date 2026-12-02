@@ -322,4 +322,83 @@ describe("folders and tree API", () => {
     expect(reopenedBody.archived_at).toBe("");
     expect(reopenedBody.confidence).toBe("high");
   });
+
+  it("GET /api/v1/folders/overview computes root and folder overviews from DB and filters pseudo-pages from tree", async () => {
+    const store = makeMockStore({
+      listDocumentsFiltered: vi.fn().mockResolvedValue([
+        {
+          id: "doc-ov",
+          filename: "_overview.md",
+          title: "旧概览",
+          path: "/wiki/AI工程/",
+          relative_path: "wiki/AI工程/_overview.md",
+          source_kind: "wiki",
+          page_type: "page",
+          file_type: "md",
+          page_count: 0,
+          updated_at: "2026-11-24",
+        },
+        {
+          id: "doc-1",
+          filename: "harness.md",
+          title: "Harness",
+          path: "/wiki/AI工程/",
+          relative_path: "wiki/AI工程/harness.md",
+          source_kind: "wiki",
+          page_type: "concept",
+          file_type: "md",
+          page_count: 0,
+          updated_at: "2026-11-24",
+        },
+      ]),
+      listDocumentsWithContent: vi.fn().mockResolvedValue([
+        {
+          id: "doc-ov",
+          filename: "_overview.md",
+          title: "旧概览",
+          path: "/wiki/AI工程/",
+          relative_path: "wiki/AI工程/_overview.md",
+          source_kind: "wiki",
+          page_type: "page",
+          file_type: "md",
+          content: "",
+          archived_at: "",
+          updated_at: "2026-11-24",
+        },
+        {
+          id: "doc-1",
+          filename: "harness.md",
+          title: "Harness",
+          path: "/wiki/AI工程/",
+          relative_path: "wiki/AI工程/harness.md",
+          source_kind: "wiki",
+          page_type: "concept",
+          file_type: "md",
+          content: "# Harness\n\nAgent harness overview.",
+          archived_at: "",
+          updated_at: "2026-11-24",
+        },
+      ]),
+    });
+    const app = makeApp(store);
+
+    const treeRes = await app.request("/api/v1/tree");
+    expect(treeRes.status).toBe(200);
+    const treeBody = (await treeRes.json()) as { documents: Array<{ relative_path: string }> };
+    expect(treeBody.documents.map((d) => d.relative_path)).toEqual(["wiki/AI工程/harness.md"]);
+
+    const rootOvRes = await app.request("/api/v1/folders/overview");
+    expect(rootOvRes.status).toBe(200);
+    const rootOv = (await rootOvRes.json()) as { kind: string; total_pages: number; domains: Array<{ path: string }> };
+    expect(rootOv.kind).toBe("root");
+    expect(rootOv.total_pages).toBe(1);
+    expect(rootOv.domains.map((d) => d.path)).toEqual(["AI工程"]);
+
+    const folderOvRes = await app.request("/api/v1/folders/overview?path=AI%E5%B7%A5%E7%A8%8B");
+    expect(folderOvRes.status).toBe(200);
+    const folderOv = (await folderOvRes.json()) as { kind: string; direct_count: number; groups: Array<{ type: string }> };
+    expect(folderOv.kind).toBe("folder");
+    expect(folderOv.direct_count).toBe(1);
+    expect(folderOv.groups.map((g) => g.type)).toEqual(["concept"]);
+  });
 });

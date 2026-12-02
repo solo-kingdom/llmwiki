@@ -14,6 +14,7 @@ import {
   type FrontmatterMergePatch,
 } from "../engine/frontmatter.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
+import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import { assertCanonicalWikiWritePath, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import {
@@ -328,6 +329,9 @@ export function documentsApi(ctx: ApiContext) {
       const relPath = path.posix.join("/", req.path ?? "", req.filename).replace(/^\/+/, "");
       const sourceKind = relPath.startsWith("wiki/") ? "wiki" : "source";
       if (sourceKind === "wiki") {
+        if (isOverviewPseudoPath(relPath)) {
+          return writeError(c, 400, `overview pages (${relPath}) are dynamically computed from DB`);
+        }
         try {
           validateWikiWritePath(relPath);
           const existingByPath =

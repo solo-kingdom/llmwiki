@@ -2,6 +2,8 @@ import type {
   ArchiveFilter,
   Document,
   DocumentListItem,
+  FolderOverviewData,
+  RootOverviewData,
   SearchResponse,
   Settings,
   WorkspaceRuleFilesPreview,
@@ -538,6 +540,13 @@ export function getSourceUrl(id: string): string {
 
 export function getCapabilities(): Promise<CapabilitiesResponse> {
   return request<CapabilitiesResponse>("/api/v1/capabilities")
+}
+
+export function getFolderOverview(): Promise<RootOverviewData>
+export function getFolderOverview(folderPath: string): Promise<FolderOverviewData>
+export function getFolderOverview(folderPath?: string): Promise<RootOverviewData | FolderOverviewData> {
+  const qs = folderPath ? `?path=${encodeURIComponent(folderPath)}` : ""
+  return request<RootOverviewData | FolderOverviewData>(`/api/v1/folders/overview${qs}`)
 }
 
 export function createIngestSession(title?: string, mode?: string, agentKind?: AgentKind, acpAgentId?: string): Promise<{ session: IngestSession }> {

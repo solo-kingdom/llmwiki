@@ -6,6 +6,7 @@ import { evaluateArchiveFolderPlacement } from "../archive/path_policy.js";
 import { ArchiveStorageService, ingestAutoFolder } from "../archive/storage.js";
 import { ArchiveValidationError } from "../store/postgres/archives.js";
 import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
+import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import { assertCanonicalWikiFolderPath, assertCanonicalWikiWritePath } from "../engine/placement_policy.js";
 import {
   isValidExperienceKind,
@@ -266,8 +267,8 @@ export async function submitTextIngestItem(
       const msg = errorMessage(error);
       return { status: 400, body: { error: msg }, error_code: "invalid_target_path", error_message: msg };
     }
-    if (RESERVED_TOP_LEVEL_WIKI_PAGES.has(directRelPath)) {
-      const msg = `cannot overwrite reserved path in direct mode: ${directRelPath}`;
+    if (RESERVED_TOP_LEVEL_WIKI_PAGES.has(directRelPath) || isOverviewPseudoPath(directRelPath)) {
+      const msg = `cannot overwrite reserved overview path in direct mode: ${directRelPath}`;
       return { status: 400, body: { error: msg }, error_code: "reserved_path", error_message: msg };
     }
     if (typeof itemCtx.db.getDocumentByRelativePath === "function") {

@@ -52,6 +52,7 @@ const router = createBrowserRouter([{
     ] },
     { path: "wiki", element: <WikiReaderPage /> },
     { path: "wiki/graph", element: <GraphPage /> },
+    { path: "wiki/folder/*", element: <WikiReaderPage /> },
     { path: "wiki/:id", element: <WikiReaderPage /> },
     { path: "archives", element: <ArchivesPage /> },
     { path: "archives/:id", element: <ArchivesPage /> },

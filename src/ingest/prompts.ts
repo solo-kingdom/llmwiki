@@ -191,14 +191,14 @@ function workflowPrinciplesInstruction(docLang: string): string {
 - Keep raw sources in archives and wiki/ as the structured, persistent knowledge product
 - Search and read existing pages before planning updates; preserve old information when merging
 - Use wikilinks and structured references so claims remain traceable
-- Keep pyramid navigation pages (wiki/overview.md and folder _overview.md) accurate`;
+- Keep directory navigation accurate via folder display_name and description (overviews are computed dynamically from PostgreSQL)`;
   }
   return `【LLM Wiki 工作流原则】
 - PostgreSQL 是 wiki 页面、目录、变更历史（change_sets）与原始档案（archives）的唯一真源
 - 原始来源由 archives 承载，wiki/ 是结构化持久知识产物
 - 规划更新前先搜索并读取已有页面；合并时保留旧信息
 - 使用 wikilink 与结构化引用保证论断可追溯
-- 审慎维护金字塔导航页（wiki/overview.md 与各组 _overview.md）`;
+- 目录概览由 PostgreSQL 实时动态聚合，无需创建或维护 overview.md / _overview.md 伪文件`;
 }
 
 function defaultTaskInstruction(step: PromptStep, docLang: string): string {
@@ -306,7 +306,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
         "- 对 lint 报告中的 entity_concept_coupling 警告：将实体绑定型概念标题拆为中性概念页，并通过 wikilink 链接实体案例\n" +
         "- 若存在 ≥2 个共享相同触发信号或最短判别的活跃 pitfall，建议归纳为 kind: pattern 经验页；对 review_overdue 建议复审或通过归档（archive）隔离过时页面\n" +
         "- 优先处理影响最大的问题，给出优先级排序\n" +
-        "- 不要建议删除 overview.md 或各组 _overview.md；合并/移动前必须保留所有独特信息并考虑链接更新\n" +
+        "- 目录概览由数据库实时生成，不要建议创建或删除 overview.md / _overview.md；合并/移动前必须保留所有独特信息并考虑链接更新\n" +
         "- 用户满意后会点击「归档」将重组方案写入 wiki"
       );
     case "merge_body":
@@ -387,7 +387,7 @@ You can use search, read, and references to find existing wiki pages. Keep tool 
         "- Provide actionable reorganization plans (move/merge/split/add tags/add links)\n" +
         "- For entity_concept_coupling lint warnings: split entity-bound concept titles into neutral concepts and link entity cases via wikilinks\n" +
         "- Prioritize issues by impact and provide a priority ranking\n" +
-        "- Do not propose deleting overview.md or folder _overview.md; preserve all unique information when merging/moving pages and consider link updates\n" +
+        "- Directory overviews are dynamically computed from PostgreSQL; do not propose creating or deleting overview.md or _overview.md files; preserve all unique information when merging/moving pages\n" +
         `- The user will click "Archive" when satisfied to write the reorganization plan to the wiki`
       );
     case "merge_body":

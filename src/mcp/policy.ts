@@ -55,6 +55,8 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "archive_read",
       "archive_search",
       "batch_read",
+      "list_spaces",
+      "ingest_job_status",
     ]),
     writeTools: new Set([
       "write",
@@ -72,6 +74,7 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "archive_link",
       "archive_ingest",
       "archive_batch",
+      "ingest_text",
       "promote",
     ]),
   };

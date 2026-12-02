@@ -35,12 +35,15 @@ export function spacesApi(ctx: ApiContext) {
       const includeArchived =
         (c.req.query("include_archived") === "true" || c.req.query("include_archived") === "1") &&
         auth.isGlobalAdmin;
+      const writableOnly =
+        c.req.query("writable") === "1" || c.req.query("writable") === "true";
       try {
         const all = await ctx.db.listSpaces(includeArchived);
         const spaces = [];
         for (const s of all) {
           if (!hasSpaceRole(auth, s.id, "r")) continue;
           const role = getEffectiveSpaceRole(auth, s.id);
+          if (writableOnly && role !== "rw" && role !== "admin") continue;
           let mountedSpaceIds: string[] = [];
           if (typeof ctx.db.listSpaceMounts === "function") {
             const mounts = await ctx.db.listSpaceMounts(s.id);

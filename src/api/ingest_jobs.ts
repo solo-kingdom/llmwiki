@@ -1,10 +1,20 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Context } from "hono";
-import { logIngestJob } from "../activity/index.js";
+import { logDocument, logIngestJob } from "../activity/index.js";
 import { ArchiveStorageService, ingestAutoFolder } from "../archive/storage.js";
-import { normalizeConversation, normalizeText, normalizeUpload } from "../ingest/normalize.js";
+import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
+import {
+  isValidPageType,
+  PAGE_TYPE_TO_WIKI_SUBDIR,
+  RESERVED_TOP_LEVEL_WIKI_PAGES,
+  resolvePageType,
+  validateWikiWritePath,
+} from "../engine/wiki_org.js";
+import { normalizeConversation, normalizeText, normalizeUpload, slug } from "../ingest/normalize.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
+import { getAuthContext, hasSpaceRole } from "../server/auth.js";
+import { scopedStore } from "../store/interfaces.js";
 import {
   JOB_LIST_DEFAULT_LIMIT,
   clampJobListLimit,
@@ -12,8 +22,10 @@ import {
   parseJobStatusFilter,
   type IngestJobListFilter,
 } from "../store/job_list.js";
-import type { ArchiveFileOrigin, IngestJob } from "../store/types.js";
+import { DEFAULT_SPACE_ID, type ArchiveFileOrigin, type Document, type IngestJob } from "../store/types.js";
 import {
+  applyPageWrite,
+  contentHash,
   getID,
   parseQueryInt,
   readJsonBody,
@@ -127,6 +139,226 @@ async function waitForIngestJob(
   return { job: latest, timedOut: !isTerminalIngestStatus(latest.status) };
 }
 
+export interface TextIngestItemInput {
+  content?: string;
+  filename?: string;
+  title?: string;
+  source_ref?: string;
+  archive_folder?: string;
+  mode?: "full" | "direct";
+  target_path?: string;
+  page_type?: string;
+  tags?: string[];
+  on_conflict?: "fail" | "update";
+}
+
+export interface TextIngestItemResult {
+  status: number;
+  body: Record<string, unknown>;
+  error_code?: string;
+  error_message?: string;
+}
+
+function resolveDirectTargetPath(req: TextIngestItemInput, fallbackFilename: string): string {
+  const explicit = (req.target_path ?? "").trim().replace(/^\/+/, "");
+  if (explicit) {
+    return explicit.startsWith("wiki/") ? explicit : `wiki/${explicit}`;
+  }
+  const pageType = (req.page_type ?? "").trim().toLowerCase();
+  const subdir = PAGE_TYPE_TO_WIKI_SUBDIR[pageType] || "notes";
+  const stemRaw = path.posix.basename(fallbackFilename, path.posix.extname(fallbackFilename));
+  const stem = slug(stemRaw) || slug(req.title ?? "") || "page";
+  return `wiki/${subdir}/${stem}.md`;
+}
+
+export async function submitTextIngestItem(
+  itemCtx: ApiContext,
+  req: TextIngestItemInput,
+  opts: { waitMs?: number; actor?: string } = {},
+): Promise<TextIngestItemResult> {
+  if (!(req.content ?? "").trim()) {
+    return { status: 400, body: { error: "content is required" }, error_code: "invalid_request", error_message: "content is required" };
+  }
+  const mode = req.mode ?? "full";
+  if (mode !== "full" && mode !== "direct") {
+    return { status: 400, body: { error: `invalid mode: ${mode}` }, error_code: "invalid_mode", error_message: `invalid mode: ${mode}` };
+  }
+  if (req.page_type && !isValidPageType(req.page_type)) {
+    return { status: 400, body: { error: `invalid page_type: ${req.page_type}` }, error_code: "invalid_page_type", error_message: `invalid page_type: ${req.page_type}` };
+  }
+
+  const normalized = normalizeText(
+    req.title ?? "",
+    req.filename ?? "",
+    req.content ?? "",
+    req.source_ref ?? "",
+    new Date(),
+  );
+
+  let directRelPath = "";
+  let existingDoc: Document | null = null;
+  if (mode === "direct") {
+    directRelPath = resolveDirectTargetPath(req, normalized.originalName);
+    try {
+      validateWikiWritePath(directRelPath);
+    } catch (error) {
+      const msg = errorMessage(error);
+      return { status: 400, body: { error: msg }, error_code: "invalid_target_path", error_message: msg };
+    }
+    if (RESERVED_TOP_LEVEL_WIKI_PAGES.has(directRelPath)) {
+      const msg = `cannot overwrite reserved path in direct mode: ${directRelPath}`;
+      return { status: 400, body: { error: msg }, error_code: "reserved_path", error_message: msg };
+    }
+    if (typeof itemCtx.db.getDocumentByRelativePath === "function") {
+      existingDoc = await itemCtx.db.getDocumentByRelativePath(directRelPath);
+    }
+    if (existingDoc && req.on_conflict !== "update") {
+      return {
+        status: 409,
+        body: { error: `document already exists: ${directRelPath}`, code: "DOCUMENT_EXISTS", relative_path: directRelPath },
+        error_code: "DOCUMENT_EXISTS",
+        error_message: `document already exists: ${directRelPath}`,
+      };
+    }
+  }
+
+  try {
+    const svc = new ArchiveStorageService(itemCtx.db, itemCtx.workspace);
+    const folderPath = (req.archive_folder ?? "").trim() || ingestAutoFolder("ingest_text", new Date());
+    const archiveFile = await svc.storeNewFile({
+      folderPath,
+      filename: normalized.originalName,
+      title: req.title,
+      bytes: normalized.content,
+      origin: "ingest_text",
+      sourceRef: normalized.sourceRef,
+      autoRename: true,
+      dedup: "reuse",
+    });
+
+    const job = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id);
+    await itemCtx.db.createIngestJob(job);
+    if (archiveFile.id && typeof itemCtx.db.setArchiveFileIngestJobId === "function") {
+      await itemCtx.db.setArchiveFileIngestJobId(archiveFile.id, job.id).catch(() => undefined);
+    }
+    await recordRulesSnapshot(itemCtx.db, job.id, itemCtx.workspace);
+
+    if (mode === "direct") {
+      const rawContent = req.content ?? "";
+      const fm = parseFrontmatter(rawContent);
+      const resolvedPageType = resolvePageType(fm.type, req.page_type ?? "", directRelPath);
+      const pageContent =
+        req.page_type && !fm.type
+          ? upsertFrontmatterFields(rawContent, { type: resolvedPageType })
+          : rawContent;
+      let dir = path.posix.dirname(`/${directRelPath}`);
+      if (!dir.endsWith("/")) dir += "/";
+
+      const doc: Document = existingDoc
+        ? {
+            ...existingDoc,
+            title: req.title || fm.title || existingDoc.title,
+            content: pageContent,
+            tags: req.tags ?? fm.tags ?? existingDoc.tags,
+            page_type: resolvedPageType,
+            content_hash: contentHash(pageContent),
+          }
+        : {
+            id: "",
+            user_id: "",
+            filename: path.posix.basename(directRelPath),
+            title: req.title || fm.title || "",
+            path: dir,
+            relative_path: directRelPath,
+            source_kind: "wiki",
+            file_type: path.extname(directRelPath).replace(/^\./, "") || "md",
+            file_size: 0,
+            document_number: 0,
+            status: "ready",
+            page_count: 0,
+            content: pageContent,
+            tags: req.tags ?? fm.tags ?? [],
+            date: fm.date || "",
+            metadata: "",
+            error_message: "",
+            version: 0,
+            parser: "",
+            content_hash: contentHash(pageContent),
+            stale_since: "",
+            highlights: "[]",
+            created_at: "",
+            updated_at: "",
+            page_type: resolvedPageType,
+          };
+
+      const release = itemCtx.lockMgr ? await itemCtx.lockMgr.lock(doc.relative_path) : null;
+      try {
+        await applyPageWrite(
+          itemCtx,
+          "ingest_direct",
+          existingDoc ? "direct ingest update page" : "direct ingest create page",
+          doc,
+          existingDoc ? "update" : "create",
+        );
+      } finally {
+        release?.();
+      }
+      const savedDoc = (doc.id ? await itemCtx.db.getDocument(doc.id).catch(() => null) : null) ?? doc;
+      if (savedDoc.id && archiveFile.id && typeof itemCtx.db.linkDocumentArchiveSource === "function") {
+        await itemCtx.db.linkDocumentArchiveSource(savedDoc.id, archiveFile.id).catch(() => undefined);
+      }
+      logDocument(itemCtx.db, existingDoc ? "updated" : "created", savedDoc.id, savedDoc.relative_path, opts.actor ?? "api");
+
+      const summary = `direct: ${savedDoc.relative_path}`;
+      if (typeof itemCtx.db.markIngestJobSucceeded === "function") {
+        await itemCtx.db.markIngestJobSucceeded(job.id, summary);
+      }
+      job.status = "succeeded";
+      job.result_summary = summary;
+      logIngestJob(itemCtx.db, job, "succeeded", opts.actor ?? "api");
+      const latestJob = (await itemCtx.db.getIngestJob(job.id).catch(() => null)) ?? job;
+
+      return {
+        status: 201,
+        body: {
+          job: latestJob,
+          archive_file: archiveFile,
+          mode: "direct",
+          document: {
+            id: savedDoc.id,
+            relative_path: savedDoc.relative_path,
+            version: savedDoc.version,
+            page_type: savedDoc.page_type,
+          },
+        },
+      };
+    }
+
+    logIngestJob(itemCtx.db, job, "queued", opts.actor ?? "api");
+    const waitMs = opts.waitMs ?? 0;
+    if (waitMs > 0 && typeof itemCtx.db.getIngestJob === "function") {
+      const { job: latestJob, timedOut } = await waitForIngestJob(
+        (id) => itemCtx.db.getIngestJob(id),
+        job,
+        waitMs,
+      );
+      return {
+        status: 201,
+        body: {
+          job: latestJob,
+          archive_file: archiveFile,
+          waited: true,
+          timed_out: timedOut,
+        },
+      };
+    }
+    return { status: 201, body: { job, archive_file: archiveFile } };
+  } catch (error) {
+    const msg = `persist source failed: ${errorMessage(error)}`;
+    return { status: 500, body: { error: msg }, error_code: "persist_failed", error_message: msg };
+  }
+}
+
 export function ingestJobsApi(ctx: ApiContext) {
   async function persistArchiveSource(
     origin: ArchiveFileOrigin,
@@ -216,56 +448,125 @@ export function ingestJobsApi(ctx: ApiContext) {
     },
 
     async createTextIngestJob(c: Context): Promise<Response> {
-      const req = await readJsonBody<{
-        content?: string;
-        filename?: string;
-        title?: string;
-        source_ref?: string;
-        archive_folder?: string;
-      }>(c);
+      const req = await readJsonBody<TextIngestItemInput>(c);
       if (!req) return writeError(c, 400, "invalid request body");
-      if (!(req.content ?? "").trim()) return writeError(c, 400, "content is required");
-      try {
-        const normalized = normalizeText(
-          req.title ?? "",
-          req.filename ?? "",
-          req.content ?? "",
-          req.source_ref ?? "",
-          new Date(),
-        );
-        const archiveFile = await persistArchiveSource(
-          "ingest_text",
-          normalized.originalName,
-          normalized.content,
-          normalized.sourceRef,
-          req.archive_folder,
-          undefined,
-          req.title,
-        );
-        const job = await createQueuedJob(
-          normalized.kind,
-          archiveFile.relative_path,
-          normalized.sourceRef,
-          archiveFile.id,
-        );
-        const waitMs = parseWaitMs(c.req.query("wait"));
-        if (waitMs > 0 && typeof ctx.db.getIngestJob === "function") {
-          const { job: latestJob, timedOut } = await waitForIngestJob(
-            (id) => ctx.db.getIngestJob(id),
-            job,
-            waitMs,
-          );
-          return writeJson(c, 201, {
-            job: latestJob,
-            archive_file: archiveFile,
-            waited: true,
-            timed_out: timedOut,
+      const waitMs = parseWaitMs(c.req.query("wait"));
+      const res = await submitTextIngestItem(ctx, req, { waitMs, actor: "api" });
+      return writeJson(c, res.status, res.body);
+    },
+
+    async createTextIngestJobsBatch(c: Context): Promise<Response> {
+      const req = await readJsonBody<{
+        items?: Array<TextIngestItemInput & { space_id?: string }>;
+      }>(c);
+      if (!req || !Array.isArray(req.items) || req.items.length === 0) {
+        return writeError(c, 400, "items array is required");
+      }
+      if (req.items.length > 50) {
+        return writeError(c, 400, "items cannot exceed 50 per batch");
+      }
+
+      const auth = getAuthContext(c);
+      const rootDb = ctx.globalDb ?? ctx.db;
+      const accepted: Array<Record<string, unknown>> = [];
+      const rejected: Array<Record<string, unknown>> = [];
+
+      for (let i = 0; i < req.items.length; i += 1) {
+        const item = req.items[i] ?? {};
+        const targetSpace = (item.space_id ?? "").trim() || ctx.spaceId || DEFAULT_SPACE_ID;
+        if (!hasSpaceRole(auth, targetSpace, "rw")) {
+          rejected.push({
+            index: i,
+            space_id: targetSpace,
+            filename: item.filename ?? "",
+            error_code: "forbidden",
+            message: `forbidden: insufficient rw permission for space "${targetSpace}"`,
+          });
+          continue;
+        }
+        const itemCtx: ApiContext = {
+          ...ctx,
+          db: scopedStore(rootDb, targetSpace),
+          globalDb: rootDb,
+          spaceId: targetSpace,
+          lockMgr: ctx.lockMgr ? ctx.lockMgr.forSpace(targetSpace) : null,
+        };
+        const res = await submitTextIngestItem(itemCtx, item, { actor: "api" });
+        if (res.status === 201) {
+          const job = res.body.job as IngestJob;
+          const af = res.body.archive_file as { id?: string } | undefined;
+          const entry: Record<string, unknown> = {
+            index: i,
+            space_id: targetSpace,
+            filename: item.filename ?? "",
+            job_id: job.id,
+            status: job.status,
+            archive_file_id: af?.id ?? job.archive_file_id ?? "",
+            mode: (res.body.mode as string | undefined) ?? "full",
+          };
+          if (res.body.document) entry.document = res.body.document;
+          accepted.push(entry);
+        } else {
+          rejected.push({
+            index: i,
+            space_id: targetSpace,
+            filename: item.filename ?? "",
+            error_code: res.error_code ?? "ingest_failed",
+            message: res.error_message ?? String(res.body.error ?? "ingest failed"),
           });
         }
-        return writeJson(c, 201, { job, archive_file: archiveFile });
-      } catch (error) {
-        return writeError(c, 500, `persist source failed: ${errorMessage(error)}`);
       }
+
+      return writeJson(c, accepted.length === 0 ? 400 : 201, { accepted, rejected });
+    },
+
+    async batchGetIngestJobs(c: Context): Promise<Response> {
+      const req = await readJsonBody<{
+        items?: Array<{ id?: string; space_id?: string }>;
+        ids?: string[];
+      }>(c);
+      if (!req) return writeError(c, 400, "invalid request body");
+      const rawItems: Array<{ id: string; space_id: string }> = [];
+      if (Array.isArray(req.items)) {
+        for (const it of req.items) {
+          const id = (it?.id ?? "").trim();
+          const sp = (it?.space_id ?? "").trim() || ctx.spaceId || DEFAULT_SPACE_ID;
+          if (id) rawItems.push({ id, space_id: sp });
+        }
+      } else if (Array.isArray(req.ids)) {
+        const sp = ctx.spaceId || DEFAULT_SPACE_ID;
+        for (const rawId of req.ids) {
+          const id = String(rawId ?? "").trim();
+          if (id) rawItems.push({ id, space_id: sp });
+        }
+      }
+      if (rawItems.length === 0) {
+        return writeError(c, 400, "items or ids is required");
+      }
+      if (rawItems.length > 100) {
+        return writeError(c, 400, "cannot query more than 100 jobs at once");
+      }
+
+      const auth = getAuthContext(c);
+      const rootDb = ctx.globalDb ?? ctx.db;
+      const jobs: Array<IngestJob & { space_id: string }> = [];
+      const notFound: Array<{ id: string; space_id: string; reason: string }> = [];
+
+      for (const item of rawItems) {
+        if (!hasSpaceRole(auth, item.space_id, "r")) {
+          notFound.push({ id: item.id, space_id: item.space_id, reason: "forbidden" });
+          continue;
+        }
+        const scopedDb = scopedStore(rootDb, item.space_id);
+        const job = await scopedDb.getIngestJob(item.id).catch(() => null);
+        if (!job) {
+          notFound.push({ id: item.id, space_id: item.space_id, reason: "not_found" });
+        } else {
+          jobs.push({ ...job, space_id: item.space_id });
+        }
+      }
+
+      return writeJson(c, 200, { jobs, not_found: notFound });
     },
 
     async createUploadIngestJobs(c: Context): Promise<Response> {

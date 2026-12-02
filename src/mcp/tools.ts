@@ -28,7 +28,8 @@ import {
   scanUnredactedForApply,
   stripPrivateSourceReferences,
 } from "../promote/sanitize.js";
-import { hasSpaceRole, type AuthContext } from "../server/auth.js";
+import { hasSpaceRole, getEffectiveSpaceRole, type AuthContext } from "../server/auth.js";
+import { submitTextIngestItem } from "../api/ingest_jobs.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
 import { DEFAULT_SPACE_ID, type Document, type SpaceRole } from "../store/types.js";
 import {
@@ -489,6 +490,162 @@ export function registerTools(
   );
 
   registerArchiveTools(register, workspace, db);
+
+  register(
+    {
+      name: "list_spaces",
+      description: "List visible knowledge spaces with role and description. Supports writable=true filter.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          writable: { type: "boolean", default: false, description: "Only return rw/admin spaces" },
+        },
+        required: [],
+      },
+    },
+    async (args, callCtx) => {
+      if (!db || typeof db.listSpaces !== "function") return "Error: spaces management is not available";
+      const auth = callCtx?.auth;
+      const writableOnly = args["writable"] === true;
+      const all = await db.listSpaces(false);
+      const spaces = [];
+      for (const s of all) {
+        if (auth && !hasSpaceRole(auth, s.id, "r")) continue;
+        const role = auth ? getEffectiveSpaceRole(auth, s.id) : "admin";
+        if (writableOnly && role !== "rw" && role !== "admin") continue;
+        const mountedSpaceIds = await resolveReadableMountIds(db, s.id, auth);
+        spaces.push({
+          id: s.id,
+          name: s.name,
+          role,
+          description: s.description,
+          kind: s.kind,
+          mounted_space_ids: mountedSpaceIds,
+        });
+      }
+      return JSON.stringify({ spaces }, null, 2);
+    },
+  );
+
+  register(
+    {
+      name: "ingest_text",
+      description:
+        "Submit text/markdown for wiki ingestion (full async pipeline or direct fast-path without secondary LLM generation).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          space: { type: "string", description: "Target space ID" },
+          content: { type: "string", description: "Markdown or text content" },
+          title: { type: "string" },
+          filename: { type: "string" },
+          source_ref: { type: "string" },
+          mode: { type: "string", enum: ["full", "direct"], default: "full" },
+          target_path: { type: "string", description: "Target wiki path for direct mode" },
+          page_type: { type: "string" },
+          tags: { type: "array", items: { type: "string" } },
+          on_conflict: { type: "string", enum: ["fail", "update"], default: "fail" },
+        },
+        required: ["content"],
+      },
+    },
+    async (args, callCtx) => {
+      if (!db) return "Error: database not connected";
+      const resolved = resolveMcpSpace(db, args, callCtx, "rw");
+      if (resolved.error) return resolved.error;
+      const res = await submitTextIngestItem(
+        {
+          db: resolved.db,
+          globalDb: db,
+          spaceId: resolved.spaceId,
+          workspace,
+          lockMgr: null,
+          publicWikiEnabled: false,
+          harnessMgr: null,
+          flagToken: "",
+        },
+        {
+          content: typeof args["content"] === "string" ? args["content"] : "",
+          title: typeof args["title"] === "string" ? args["title"] : undefined,
+          filename: typeof args["filename"] === "string" ? args["filename"] : undefined,
+          source_ref: typeof args["source_ref"] === "string" ? args["source_ref"] : "mcp",
+          mode: args["mode"] === "direct" ? "direct" : "full",
+          target_path: typeof args["target_path"] === "string" ? args["target_path"] : undefined,
+          page_type: typeof args["page_type"] === "string" ? args["page_type"] : undefined,
+          tags: Array.isArray(args["tags"]) ? args["tags"].map((t) => String(t)) : undefined,
+          on_conflict: args["on_conflict"] === "update" ? "update" : "fail",
+        },
+        { actor: "mcp" },
+      );
+      if (res.status !== 201) {
+        return `Error (${res.status}): ${res.error_message || String(res.body["error"] ?? "ingest failed")}`;
+      }
+      const job = res.body["job"] as { id?: string; status?: string } | undefined;
+      const af = res.body["archive_file"] as { id?: string } | undefined;
+      return JSON.stringify(
+        {
+          ok: true,
+          space_id: resolved.spaceId,
+          job_id: job?.id ?? "",
+          status: job?.status ?? "",
+          archive_file_id: af?.id ?? "",
+          mode: (res.body["mode"] as string | undefined) ?? "full",
+          ...(res.body["document"] ? { document: res.body["document"] } : {}),
+        },
+        null,
+        2,
+      );
+    },
+  );
+
+  register(
+    {
+      name: "ingest_job_status",
+      description: "Query status of one or more ingest jobs without blocking.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          space: { type: "string", description: "Target space ID" },
+          id: { type: "string", description: "Single job ID" },
+          ids: { type: "array", items: { type: "string" }, description: "Multiple job IDs" },
+        },
+        required: [],
+      },
+    },
+    async (args, callCtx) => {
+      if (!db) return "Error: database not connected";
+      const resolved = resolveMcpSpace(db, args, callCtx, "r");
+      if (resolved.error) return resolved.error;
+      const idList: string[] = [];
+      if (typeof args["id"] === "string" && args["id"].trim()) idList.push(args["id"].trim());
+      if (Array.isArray(args["ids"])) {
+        for (const v of args["ids"]) {
+          const s = String(v ?? "").trim();
+          if (s) idList.push(s);
+        }
+      }
+      if (idList.length === 0) return "Error: id or ids is required";
+      const jobs = [];
+      const not_found = [];
+      for (const id of idList) {
+        const job = await resolved.db.getIngestJob(id).catch(() => null);
+        if (!job) {
+          not_found.push(id);
+        } else {
+          jobs.push({
+            id: job.id,
+            space_id: resolved.spaceId,
+            status: job.status,
+            error_code: job.error_code,
+            error_message: job.error_message,
+            remediation: job.remediation,
+            result_summary: job.result_summary,
+          });
+        }
+      }
+      return JSON.stringify({ jobs, not_found }, null, 2);
+    },
+  );
 
   register(
     {

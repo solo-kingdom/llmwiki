@@ -723,7 +723,7 @@ async function guideText(
   if (!auth || auth.isGlobalAdmin || auth.allowPromote) {
     output += "- **promote** — Sanitize and promote a page to another space (`preview` / `apply`, one-way without backpointers)\n";
   }
-  output += "- **archive_list / archive_read / archive_search / archive_patch / archive_batch** — Raw Archive search, read, patch & batch operations\n";
+  output += "- **archive_list / archive_read / archive_search / archive_update / archive_patch / archive_batch** — Raw Archive search, read, node metadata update, patch & batch operations\n";
   output += "- **audit / structure / gaps / similar** — DB-native diagnostics\n";
   output += "- **ping** — Test connectivity\n";
   return output;

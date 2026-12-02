@@ -14,15 +14,19 @@ import type {
   ApiStatsOverviewResponse,
   ApiStatsRouteSort,
   ApiStatsRoutesResponse,
+  ArchiveDefaultSyncPolicy,
   ArchiveFile,
   ArchiveFileKind,
   ArchiveFolder,
   ArchiveFolderWithCounts,
   ArchiveLinkedDocument,
+  ArchiveNodeMetadata,
+  ArchiveNodeSyncPolicy,
   ArchiveSearchHit,
   ArchiveSearchOptions,
   ArchiveSourceSummary,
   ArchiveStorageBackend,
+  ArchiveSyncStatus,
   ChangeSet,
   Chunk,
   ChunkEmbedding,
@@ -373,10 +377,16 @@ export interface ArchiveStore {
     display_name?: string;
     description?: string;
     sort_order?: number;
+    sync_policy?: ArchiveNodeSyncPolicy;
   }): Promise<ArchiveFolder>;
   updateArchiveFolder(
     folderPath: string,
-    patch: { display_name?: string; description?: string; sort_order?: number },
+    patch: {
+      display_name?: string;
+      description?: string;
+      sort_order?: number;
+      sync_policy?: ArchiveNodeSyncPolicy;
+    },
   ): Promise<ArchiveFolder | null>;
   moveArchiveFolder(
     fromPath: string,
@@ -389,7 +399,12 @@ export interface ArchiveStore {
     targetFolder?: string,
   ): Promise<DeleteArchiveFolderResult>;
 
-  listArchiveFiles(filter?: { folder_path?: string; kind?: string; q?: string }): Promise<ArchiveFile[]>;
+  listArchiveFiles(filter?: {
+    folder_path?: string;
+    kind?: string;
+    q?: string;
+    include_deleted?: boolean;
+  }): Promise<ArchiveFile[]>;
   getArchiveFile(id: string): Promise<ArchiveFile | null>;
   getArchiveFileByRelativePath(relativePath: string): Promise<ArchiveFile | null>;
   findArchiveFileBySha256?(sha256: string, folderPath?: string): Promise<ArchiveFile | null>;
@@ -404,7 +419,23 @@ export interface ArchiveStore {
   updateArchiveFileTitle?(id: string, title: string): Promise<ArchiveFile | null>;
   updateArchiveFileMeta?(
     id: string,
-    patch: { title?: string; source_ref?: string },
+    patch: {
+      title?: string;
+      source_ref?: string;
+      tags?: string[];
+      metadata?: ArchiveNodeMetadata;
+      sync_policy?: ArchiveNodeSyncPolicy;
+    },
+  ): Promise<ArchiveFile | null>;
+  updateArchiveFileSyncState?(
+    id: string,
+    patch: {
+      sync_status?: ArchiveSyncStatus;
+      ingested_sha256?: string;
+      last_synced_at?: string;
+      last_review_id?: string;
+      ingest_job_id?: string;
+    },
   ): Promise<ArchiveFile | null>;
   mergeDuplicateArchiveFiles?(
     keepId: string,
@@ -474,6 +505,7 @@ export interface SpaceUpdatePatch {
   structure_policy_mode?: string;
   open_auto_folder_domains?: string[] | null;
   ingest_review_mode?: string;
+  archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
   storage_config?: SpaceStorageConfig;
   redaction_terms?: string[];
   notify_policy?: SpaceNotifyPolicy;
@@ -499,6 +531,7 @@ export interface SpaceManagementStore {
     structure_policy_mode?: string;
     open_auto_folder_domains?: string[] | null;
     ingest_review_mode?: string;
+    archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
     storage_config?: SpaceStorageConfig;
     redaction_terms?: string[];
     notify_policy?: SpaceNotifyPolicy;

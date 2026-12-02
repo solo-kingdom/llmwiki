@@ -16,6 +16,8 @@ Archives store raw files and media independently from the Wiki abstraction layer
 - **Inspect before upload**: Always call `GET /api/v1/archives/tree` first and reuse existing folders (e.g. `experience`, `knowledge`) instead of inventing duplicate folders or copying `wiki/` topic-domain paths into `archives/`.
 - **Single taxonomy & noun phrases**: Keep a single classification axis across live archive folders; folder slugs must be concise lowercase kebab-case noun phrases (never verb/action phrases).
 - **Document boundaries**: When creating a folder with `POST /api/v1/archives/folders`, always fill `description` stating what belongs there and what does not.
+- **Archive sovereignty**: Agents own the archive folder tree and files. Background wiki sync never relocates or deletes user/agent archive files.
+- **Lightweight node attributes**: Files support `tags` (`string[]`), `metadata` (including optional `wiki_folder_hint` and `page_type_hint` to guide wiki organization without polluting source text), `sync_policy` (`inherit|auto|manual|ignore`), `sync_status` (`untracked|pending|review_pending|synced|dirty|failed|ignored`), and `last_review_id`. Folders support `sync_policy` (`inherit|auto|manual|ignore`), inherited from file → nearest ancestor folder → space `archive_default_sync_policy` (default `manual`).
 
 ## Storage model
 
@@ -73,7 +75,7 @@ Archives store raw files and media independently from the Wiki abstraction layer
 ## MCP Tools
 
 - Readonly: `archive_list`, `archive_read`, `archive_search`
-- Write (requires `--mcp-allow-write`): `archive_mkdir`, `archive_upload`, `archive_patch`, `archive_move`, `archive_delete`, `archive_link`, `archive_ingest`, `archive_batch`
+- Write (requires `--mcp-allow-write`): `archive_mkdir`, `archive_upload`, `archive_update`, `archive_patch`, `archive_move`, `archive_delete`, `archive_link`, `archive_ingest`, `archive_batch`
 
 ## Examples
 

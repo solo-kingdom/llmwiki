@@ -10,11 +10,14 @@ import {
   type ArchiveFolder,
   type ArchiveFolderWithCounts,
   type ArchiveLinkedDocument,
+  type ArchiveNodeMetadata,
+  type ArchiveNodeSyncPolicy,
   type ArchiveSearchHit,
   type ArchiveSearchMatchType,
   type ArchiveSearchOptions,
   type ArchiveSourceSummary,
   type ArchiveStorageBackend,
+  type ArchiveSyncStatus,
   type DeleteArchiveFolderResult,
   type FolderDeleteMode,
   type MatchedLine,
@@ -151,7 +154,55 @@ function isPgUniqueViolation(error: unknown): boolean {
 
 const ARCHIVE_FILE_COLUMNS = `
   id, folder_path, filename, title, relative_path, media_type, kind, size, sha256,
-  storage_backend, storage_key, origin, source_ref, ingest_job_id, created_at, updated_at, space_id`;
+  storage_backend, storage_key, origin, source_ref, ingest_job_id, created_at, updated_at, space_id,
+  tags_json, metadata_json, sync_policy, sync_status, ingested_sha256, last_synced_at, last_review_id, deleted_at`;
+
+function parseNodeSyncPolicy(raw: string): ArchiveNodeSyncPolicy {
+  const clean = raw.trim().toLowerCase();
+  if (clean === "auto" || clean === "manual" || clean === "ignore") return clean;
+  return "inherit";
+}
+
+function parseSyncStatus(raw: string): ArchiveSyncStatus {
+  const clean = raw.trim().toLowerCase();
+  if (
+    clean === "pending" ||
+    clean === "review_pending" ||
+    clean === "synced" ||
+    clean === "dirty" ||
+    clean === "failed" ||
+    clean === "ignored"
+  ) {
+    return clean;
+  }
+  return "untracked";
+}
+
+function parseTagsJson(raw: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === "string");
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return [];
+}
+
+function parseMetadataJson(raw: string): ArchiveNodeMetadata {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as ArchiveNodeMetadata;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return {};
+}
 
 function scanFolder(row: unknown[]): ArchiveFolder {
   return {
@@ -159,8 +210,9 @@ function scanFolder(row: unknown[]): ArchiveFolder {
     display_name: asString(row[1]),
     description: asString(row[2]),
     sort_order: asNumber(row[3]),
-    created_at: asUtcTimestamp(row[4]),
-    updated_at: asUtcTimestamp(row[5]),
+    sync_policy: parseNodeSyncPolicy(asString(row[4])),
+    created_at: asUtcTimestamp(row[5]),
+    updated_at: asUtcTimestamp(row[6]),
   };
 }
 
@@ -183,6 +235,14 @@ function scanArchiveFile(row: unknown[]): ArchiveFile {
     created_at: asUtcTimestamp(row[14]),
     updated_at: asUtcTimestamp(row[15]),
     space_id: asString(row[16]) || DEFAULT_SPACE_ID,
+    tags: parseTagsJson(asString(row[17])),
+    metadata: parseMetadataJson(asString(row[18])),
+    sync_policy: parseNodeSyncPolicy(asString(row[19])),
+    sync_status: parseSyncStatus(asString(row[20])),
+    ingested_sha256: asString(row[21]),
+    last_synced_at: asUtcTimestamp(row[22]),
+    last_review_id: asString(row[23]),
+    deleted_at: asUtcTimestamp(row[24]),
   };
 }
 
@@ -222,9 +282,9 @@ export function archivesRepo(
     async listArchiveFolders(): Promise<ArchiveFolderWithCounts[]> {
       const rows = await queryRows(
         pool,
-        `SELECT f.path, f.display_name, f.description, f.sort_order, f.created_at, f.updated_at,
-          (SELECT COUNT(*)::int FROM archive_files af WHERE af.space_id = $1 AND af.folder_path = f.path) AS direct_count,
-          (SELECT COUNT(*)::int FROM archive_files af WHERE af.space_id = $1 AND (af.folder_path = f.path OR af.folder_path LIKE f.path || '/%')) AS total_count
+        `SELECT f.path, f.display_name, f.description, f.sort_order, f.sync_policy, f.created_at, f.updated_at,
+          (SELECT COUNT(*)::int FROM archive_files af WHERE af.space_id = $1 AND COALESCE(af.deleted_at, '') = '' AND af.folder_path = f.path) AS direct_count,
+          (SELECT COUNT(*)::int FROM archive_files af WHERE af.space_id = $1 AND COALESCE(af.deleted_at, '') = '' AND (af.folder_path = f.path OR af.folder_path LIKE f.path || '/%')) AS total_count
          FROM archive_folders f
          WHERE f.space_id = $1
          ORDER BY f.sort_order ASC, f.path ASC`,
@@ -232,8 +292,8 @@ export function archivesRepo(
       );
       return rows.map((row) => ({
         ...scanFolder(row),
-        direct_count: asNumber(row[6]),
-        total_count: asNumber(row[7]),
+        direct_count: asNumber(row[7]),
+        total_count: asNumber(row[8]),
       }));
     },
 
@@ -242,7 +302,7 @@ export function archivesRepo(
       if (!norm) return null;
       const row = await queryOne(
         pool,
-        `SELECT path, display_name, description, sort_order, created_at, updated_at
+        `SELECT path, display_name, description, sort_order, sync_policy, created_at, updated_at
          FROM archive_folders WHERE space_id = $1 AND path = $2`,
         [spaceId, norm],
       );
@@ -267,12 +327,13 @@ export function archivesRepo(
         const parent = parentFolderOf(folderPath);
         if (parent) await ensureArchiveFoldersTx(client, [parent], spaceId);
         const displayName = (input.display_name ?? "").trim() || path.posix.basename(folderPath);
+        const syncPolicy = input.sync_policy ?? "inherit";
         const row = await queryOne(
           client,
-          `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, ${NOW_TEXT}, ${NOW_TEXT})
-           RETURNING path, display_name, description, sort_order, created_at, updated_at`,
-          [spaceId, folderPath, displayName, (input.description ?? "").trim(), input.sort_order ?? 0],
+          `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, sync_policy, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, ${NOW_TEXT}, ${NOW_TEXT})
+           RETURNING path, display_name, description, sort_order, sync_policy, created_at, updated_at`,
+          [spaceId, folderPath, displayName, (input.description ?? "").trim(), input.sort_order ?? 0, syncPolicy],
         );
         if (!row) throw new Error("create archive folder failed");
         return scanFolder(row);
@@ -286,13 +347,14 @@ export function archivesRepo(
       const displayName = patch.display_name !== undefined ? patch.display_name.trim() : existing.display_name;
       const description = patch.description !== undefined ? patch.description.trim() : existing.description;
       const sortOrder = patch.sort_order !== undefined ? patch.sort_order : existing.sort_order;
+      const syncPolicy = patch.sync_policy !== undefined ? patch.sync_policy : (existing.sync_policy ?? "inherit");
       const row = await queryOne(
         pool,
         `UPDATE archive_folders
-         SET display_name = $3, description = $4, sort_order = $5, updated_at = ${NOW_TEXT}
+         SET display_name = $3, description = $4, sort_order = $5, sync_policy = $6, updated_at = ${NOW_TEXT}
          WHERE space_id = $1 AND path = $2
-         RETURNING path, display_name, description, sort_order, created_at, updated_at`,
-        [spaceId, norm, displayName, description, sortOrder],
+         RETURNING path, display_name, description, sort_order, sync_policy, created_at, updated_at`,
+        [spaceId, norm, displayName, description, sortOrder, syncPolicy],
       );
       return row ? scanFolder(row) : null;
     },
@@ -332,9 +394,9 @@ export function archivesRepo(
         const parent = parentFolderOf(toPath);
         if (parent) await ensureArchiveFoldersTx(client, [parent], spaceId);
 
-        const subFolders = await queryRows<[string, string, string, number, string]>(
+        const subFolders = await queryRows<[string, string, string, number, string, string]>(
           client,
-          `SELECT path, display_name, description, sort_order, created_at
+          `SELECT path, display_name, description, sort_order, sync_policy, created_at
            FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3) ORDER BY length(path) ASC`,
           [spaceId, fromPath, `${fromPath}/%`],
         );
@@ -365,14 +427,14 @@ export function archivesRepo(
           }
         }
 
-        for (const [oldFolder, displayName, description, sortOrder, createdAt] of subFolders) {
+        for (const [oldFolder, displayName, description, sortOrder, syncPolicy, createdAt] of subFolders) {
           const suffix = oldFolder.slice(fromPath.length);
           const nextFolder = `${toPath}${suffix}`;
           await client.query(
-            `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, ${NOW_TEXT})
+            `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, sync_policy, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, ${NOW_TEXT})
              ON CONFLICT (space_id, path) DO NOTHING`,
-            [spaceId, nextFolder, displayName, description, sortOrder, createdAt],
+            [spaceId, nextFolder, displayName, description, sortOrder, syncPolicy || "inherit", createdAt],
           );
         }
 
@@ -494,14 +556,14 @@ export function archivesRepo(
           for (const oldChild of childSubFolders) {
             const subTail = oldChild.slice(folderPath.length + 1);
             const nextChild = targetFolder ? `${targetFolder}/${subTail}` : subTail;
-            const metaRow = await queryOne<[string, string, number, string]>(
+            const metaRow = await queryOne<[string, string, number, string, string]>(
               client,
-              `SELECT display_name, description, sort_order, created_at FROM archive_folders WHERE space_id = $1 AND path = $2`,
+              `SELECT display_name, description, sort_order, sync_policy, created_at FROM archive_folders WHERE space_id = $1 AND path = $2`,
               [spaceId, oldChild],
             );
             await client.query(
-              `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, created_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, $6, ${NOW_TEXT})
+              `INSERT INTO archive_folders (space_id, path, display_name, description, sort_order, sync_policy, created_at, updated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, ${NOW_TEXT})
                ON CONFLICT (space_id, path) DO NOTHING`,
               [
                 spaceId,
@@ -509,7 +571,8 @@ export function archivesRepo(
                 asString(metaRow?.[0]) || path.posix.basename(nextChild),
                 asString(metaRow?.[1]),
                 asNumber(metaRow?.[2]),
-                asString(metaRow?.[3]),
+                asString(metaRow?.[3]) || "inherit",
+                asString(metaRow?.[4]),
               ],
             );
           }
@@ -567,6 +630,9 @@ export function archivesRepo(
 
     async listArchiveFiles(filter = {}): Promise<ArchiveFile[]> {
       const clauses: string[] = [`space_id = $1`];
+      if (!filter.include_deleted) {
+        clauses.push(`COALESCE(deleted_at, '') = ''`);
+      }
       const params: unknown[] = [spaceId];
       if (filter.folder_path !== undefined && filter.folder_path !== "") {
         const norm = normalizeArchiveFolderPath(filter.folder_path);
@@ -604,7 +670,8 @@ export function archivesRepo(
       if (!cleaned) return null;
       const row = await queryOne(
         pool,
-        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE space_id = $1 AND relative_path = $2`,
+        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
+         WHERE space_id = $1 AND relative_path = $2 AND COALESCE(deleted_at, '') = ''`,
         [spaceId, cleaned],
       );
       return row ? scanArchiveFile(row) : null;
@@ -618,7 +685,7 @@ export function archivesRepo(
         const row = await queryOne(
           pool,
           `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
-           WHERE space_id = $1 AND sha256 = $2 AND folder_path = $3
+           WHERE space_id = $1 AND sha256 = $2 AND folder_path = $3 AND COALESCE(deleted_at, '') = ''
            ORDER BY created_at ASC LIMIT 1`,
           [spaceId, clean, norm],
         );
@@ -627,7 +694,7 @@ export function archivesRepo(
       const row = await queryOne(
         pool,
         `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
-         WHERE space_id = $1 AND sha256 = $2
+         WHERE space_id = $1 AND sha256 = $2 AND COALESCE(deleted_at, '') = ''
          ORDER BY created_at ASC LIMIT 1`,
         [spaceId, clean],
       );
@@ -663,8 +730,9 @@ export function archivesRepo(
             `INSERT INTO archive_files (
               id, space_id, folder_path, filename, title, relative_path, media_type, kind, size, sha256,
               storage_backend, storage_key, inline_bytes, searchable_text, origin, source_ref, ingest_job_id,
+              tags_json, metadata_json, sync_policy, sync_status, ingested_sha256, last_synced_at, last_review_id, deleted_at,
               created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,${NOW_TEXT},${NOW_TEXT})
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,${NOW_TEXT},${NOW_TEXT})
             RETURNING ${ARCHIVE_FILE_COLUMNS}`,
             [
               id,
@@ -684,6 +752,14 @@ export function archivesRepo(
               file.origin,
               file.source_ref,
               file.ingest_job_id,
+              JSON.stringify(file.tags ?? []),
+              JSON.stringify(file.metadata ?? {}),
+              file.sync_policy ?? "inherit",
+              file.sync_status ?? "untracked",
+              file.ingested_sha256 ?? "",
+              file.last_synced_at ?? "",
+              file.last_review_id ?? "",
+              file.deleted_at ?? "",
             ],
           );
           if (!row) throw new Error("create archive file failed");
@@ -750,20 +826,74 @@ export function archivesRepo(
 
     async updateArchiveFileMeta(
       id: string,
-      patch: { title?: string; source_ref?: string },
+      patch: {
+        title?: string;
+        source_ref?: string;
+        tags?: string[];
+        metadata?: ArchiveNodeMetadata;
+        sync_policy?: ArchiveNodeSyncPolicy;
+      },
     ): Promise<ArchiveFile | null> {
       const existing = await this.getArchiveFile(id);
       if (!existing) return null;
       const nextTitle = patch.title !== undefined ? patch.title.trim() : (existing.title ?? "");
       const nextSourceRef =
         patch.source_ref !== undefined ? patch.source_ref.trim() : (existing.source_ref ?? "");
+      const nextTags = patch.tags !== undefined ? patch.tags : (existing.tags ?? []);
+      const nextMetadata = patch.metadata !== undefined ? patch.metadata : (existing.metadata ?? {});
+      const nextSyncPolicy =
+        patch.sync_policy !== undefined ? patch.sync_policy : (existing.sync_policy ?? "inherit");
       const row = await queryOne(
         pool,
         `UPDATE archive_files
-         SET title = $2, source_ref = $3, updated_at = ${NOW_TEXT}
-         WHERE id = $1 AND space_id = $4
+         SET title = $2, source_ref = $3, tags_json = $4, metadata_json = $5, sync_policy = $6, updated_at = ${NOW_TEXT}
+         WHERE id = $1 AND space_id = $7
          RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-        [id, nextTitle, nextSourceRef, spaceId],
+        [
+          id,
+          nextTitle,
+          nextSourceRef,
+          JSON.stringify(nextTags),
+          JSON.stringify(nextMetadata),
+          nextSyncPolicy,
+          spaceId,
+        ],
+      );
+      return row ? scanArchiveFile(row) : null;
+    },
+
+    async updateArchiveFileSyncState(
+      id: string,
+      patch: {
+        sync_status?: ArchiveSyncStatus;
+        ingested_sha256?: string;
+        last_synced_at?: string;
+        last_review_id?: string;
+        ingest_job_id?: string;
+      },
+    ): Promise<ArchiveFile | null> {
+      const existing = await this.getArchiveFile(id);
+      if (!existing) return null;
+      const row = await queryOne(
+        pool,
+        `UPDATE archive_files
+         SET sync_status = $2,
+             ingested_sha256 = $3,
+             last_synced_at = $4,
+             last_review_id = $5,
+             ingest_job_id = $6,
+             updated_at = ${NOW_TEXT}
+         WHERE id = $1 AND space_id = $7
+         RETURNING ${ARCHIVE_FILE_COLUMNS}`,
+        [
+          id,
+          patch.sync_status !== undefined ? patch.sync_status : (existing.sync_status ?? "untracked"),
+          patch.ingested_sha256 !== undefined ? patch.ingested_sha256 : (existing.ingested_sha256 ?? ""),
+          patch.last_synced_at !== undefined ? patch.last_synced_at : (existing.last_synced_at ?? ""),
+          patch.last_review_id !== undefined ? patch.last_review_id : (existing.last_review_id ?? ""),
+          patch.ingest_job_id !== undefined ? patch.ingest_job_id : existing.ingest_job_id,
+          spaceId,
+        ],
       );
       return row ? scanArchiveFile(row) : null;
     },
@@ -897,7 +1027,7 @@ export function archivesRepo(
 
       const likePattern = `%${escapeLikePattern(trimmed)}%`;
       const baseArgs: unknown[] = [trimmed, likePattern, spaceIds];
-      const clauses: string[] = [`space_id = ANY($3::text[])`];
+      const clauses: string[] = [`space_id = ANY($3::text[])`, `COALESCE(deleted_at, '') = ''`];
       if (options.kind && options.kind.trim() && options.kind.trim().toLowerCase() !== "all") {
         baseArgs.push(options.kind.trim().toLowerCase());
         clauses.push(`kind = $${baseArgs.length}`);
@@ -1057,9 +1187,9 @@ export function archivesRepo(
       const lowerQ = trimmed.toLowerCase();
       return rows.map((row) => {
         const file = scanArchiveFile(row);
-        const searchableText = asString(row[17]);
-        const score = Number(row[18] ?? 0);
-        const tier = asNumber(row[19]);
+        const searchableText = asString(row[25]);
+        const score = Number(row[26] ?? 0);
+        const tier = asNumber(row[27]);
         const nameHit = file.filename.toLowerCase().includes(lowerQ);
         const titleHit = (file.title ?? "").toLowerCase().includes(lowerQ);
         const pathHit = file.relative_path.toLowerCase().includes(lowerQ);

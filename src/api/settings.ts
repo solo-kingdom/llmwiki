@@ -48,6 +48,10 @@ import {
   parseArchiveInlineMaxBytes,
 } from "../archive/storage.js";
 import {
+  parseArchiveDefaultSyncPolicy,
+  resolveSpaceArchiveDefaultSyncPolicy,
+} from "../archive/sync_policy.js";
+import {
   formatHelaNotifyEvents,
   normalizeHelaBaseUrl,
   parseHelaNotifyEvents,
@@ -56,6 +60,7 @@ import {
 } from "../notify/hela.js";
 import {
   CONFIG_API_TOKEN,
+  type ArchiveDefaultSyncPolicy,
   CONFIG_AUTO_REVIEW_INSTANCE_ID,
   CONFIG_AUTO_REVIEW_MODEL,
   CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
@@ -258,7 +263,10 @@ export function settingsApi(ctx: ApiContext) {
     }
     const helaConfig = await resolveHelaConfig(ctx.db);
     const spaceCtx = withRequestSpace(ctx, c);
-    const spacePolicy = await resolveSpaceIngestPolicy(spaceCtx.db);
+    const [spacePolicy, archiveDefaultSyncPolicy] = await Promise.all([
+      resolveSpaceIngestPolicy(spaceCtx.db),
+      resolveSpaceArchiveDefaultSyncPolicy(spaceCtx.db),
+    ]);
     const value = (key: string) => all[key] ?? "";
     let globalReviewMode = "manual";
     try {
@@ -291,6 +299,7 @@ export function settingsApi(ctx: ApiContext) {
         spacePolicy.openAutoFolderDomains === "*" ? ["*"] : spacePolicy.openAutoFolderDomains,
       open_auto_folder_domains_own: spacePolicy.openAutoFolderDomainsOwn,
       space_ingest_review_mode: spacePolicy.ingestReviewModeOwn,
+      archive_default_sync_policy: archiveDefaultSyncPolicy,
       ingest_review_mode: globalReviewMode,
       auto_review_instance_id: value(CONFIG_AUTO_REVIEW_INSTANCE_ID),
       auto_review_model: value(CONFIG_AUTO_REVIEW_MODEL),
@@ -472,6 +481,7 @@ export function settingsApi(ctx: ApiContext) {
         structure_policy_mode?: string;
         open_auto_folder_domains?: string[] | null;
         ingest_review_mode?: string;
+        archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
       } = {};
       if ("open_auto_folder_domains" in req) {
         const rawDomains = req.open_auto_folder_domains;
@@ -491,6 +501,16 @@ export function settingsApi(ctx: ApiContext) {
         try {
           spacePatch.ingest_review_mode = parseIngestReviewMode(
             parseSettingsValue(req.space_ingest_review_mode),
+            { allowEmpty: true },
+          );
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
+      if ("archive_default_sync_policy" in req) {
+        try {
+          spacePatch.archive_default_sync_policy = parseArchiveDefaultSyncPolicy(
+            parseSettingsValue(req.archive_default_sync_policy),
             { allowEmpty: true },
           );
         } catch (error) {

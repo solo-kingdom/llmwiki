@@ -728,13 +728,7 @@ export function ingestJobsApi(ctx: ApiContext) {
         if (cancelled) {
           const updated = await ctx.db.getIngestJob(id);
           if (updated) logIngestJob(ctx.db, updated, "cancelled", "api");
-          if (job.archive_file_id && typeof ctx.db.listArchiveFileDocuments === "function") {
-            const linked = await ctx.db.listArchiveFileDocuments(job.archive_file_id).catch(() => []);
-            const file = await ctx.db.getArchiveFile(job.archive_file_id).catch(() => null);
-            if (linked.length === 0 && file && file.ingest_job_id === job.id) {
-              await new ArchiveStorageService(ctx.db, ctx.workspace).deleteFile(file.id).catch(() => undefined);
-            }
-          }
+          // Archives are owned by the user/external agents; cancelling a job must not delete its source archive file.
           return writeJson(c, 200, { status: "cancelled" });
         }
         const message =

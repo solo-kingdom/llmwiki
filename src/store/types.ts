@@ -41,6 +41,7 @@ export interface Space {
   structure_policy_mode: string;
   open_auto_folder_domains?: string[] | null;
   ingest_review_mode?: "" | IngestReviewMode;
+  archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
   storage_config: SpaceStorageConfig;
   redaction_terms: string[];
   notify_policy: SpaceNotifyPolicy;
@@ -640,12 +641,33 @@ export type ArchiveFileOrigin =
   | "ingest_conversation"
   | "ingest_session";
 
+export type ArchiveDefaultSyncPolicy = "auto" | "manual" | "ignore";
+
+export type ArchiveNodeSyncPolicy = "inherit" | ArchiveDefaultSyncPolicy;
+
+export type ArchiveSyncStatus =
+  | "untracked"
+  | "pending"
+  | "review_pending"
+  | "synced"
+  | "dirty"
+  | "failed"
+  | "ignored";
+
+export type ArchiveSyncTriggerMode = "auto" | "now" | "skip";
+
+export type ArchiveNodeMetadata = Record<string, unknown> & {
+  wiki_folder_hint?: string;
+  page_type_hint?: string;
+};
+
 export interface ArchiveFolder {
   space_id?: string;
   path: string;
   display_name: string;
   description: string;
   sort_order: number;
+  sync_policy?: ArchiveNodeSyncPolicy;
   created_at: string;
   updated_at: string;
 }
@@ -671,6 +693,14 @@ export interface ArchiveFile {
   origin: ArchiveFileOrigin;
   source_ref: string;
   ingest_job_id: string;
+  tags?: string[];
+  metadata?: ArchiveNodeMetadata;
+  sync_policy?: ArchiveNodeSyncPolicy;
+  sync_status?: ArchiveSyncStatus;
+  ingested_sha256?: string;
+  last_synced_at?: string;
+  last_review_id?: string;
+  deleted_at?: string;
   created_at: string;
   updated_at: string;
 }

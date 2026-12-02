@@ -68,6 +68,7 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "batch_write",
       "archive_mkdir",
       "archive_upload",
+      "archive_update",
       "archive_patch",
       "archive_move",
       "archive_delete",

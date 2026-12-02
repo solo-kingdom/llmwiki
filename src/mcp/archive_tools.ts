@@ -2,6 +2,15 @@ import path from "node:path";
 import { logIngestJob } from "../activity/index.js";
 import { SUPPORTED_INGEST_EXTENSIONS } from "../api/ingest_jobs.js";
 import { ArchiveStorageService, isTextEditableKind } from "../archive/storage.js";
+import {
+  buildFolderPolicyMap,
+  normalizeArchiveMetadata,
+  normalizeArchiveTags,
+  parseArchiveNodeSyncPolicy,
+  resolveArchiveEffectiveSyncPolicyFromStore,
+  resolveEffectiveArchiveSyncPolicy,
+  resolveSpaceArchiveDefaultSyncPolicy,
+} from "../archive/sync_policy.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import { buildArchiveRelativePath, normalizeArchiveFolderPath, validateArchiveFilename } from "../store/postgres/archives.js";
@@ -71,21 +80,33 @@ export function registerArchiveTools(
       const folder = typeof args["folder"] === "string" ? args["folder"] : "";
       const kind = typeof args["kind"] === "string" ? args["kind"] : "";
       const q = typeof args["query"] === "string" ? args["query"] : "";
-      const [folders, files] = await Promise.all([
+      const [folders, files, spaceDefaultPolicy] = await Promise.all([
         db.listArchiveFolders(),
         db.listArchiveFiles({ folder_path: folder, kind, q }),
+        resolveSpaceArchiveDefaultSyncPolicy(db),
       ]);
+      const folderPolicies = buildFolderPolicyMap(folders);
       const folderLines =
         folders.length === 0
           ? ["(none)"]
-          : folders.map((f) => `- ${f.path}/ (${f.total_count} files)`);
+          : folders.map((f) => {
+              const policyNote = f.sync_policy && f.sync_policy !== "inherit" ? `, sync_policy=${f.sync_policy}` : "";
+              return `- ${f.path}/ (${f.total_count} files${policyNote})`;
+            });
       const fileLines =
         files.length === 0
           ? ["(none)"]
-          : files.map(
-              (f) =>
-                `- [${f.id}] ${f.relative_path} (${f.kind}, ${f.size} bytes, backend=${f.storage_backend})`,
-            );
+          : files.map((f) => {
+              const eff = resolveEffectiveArchiveSyncPolicy({
+                filePolicy: f.sync_policy,
+                folderPath: f.folder_path,
+                folderPolicies,
+                spaceDefaultPolicy,
+              });
+              const status = f.sync_status ?? "untracked";
+              const policy = f.sync_policy ?? "inherit";
+              return `- [${f.id}] ${f.relative_path} (${f.kind}, ${f.size} bytes, backend=${f.storage_backend}, sync=${status}, policy=${policy}→${eff})`;
+            });
       return [
         `## Archive Folders (${folders.length})`,
         ...folderLines,
@@ -189,10 +210,12 @@ export function registerArchiveTools(
       const file = id ? await db.getArchiveFile(id) : await db.getArchiveFileByRelativePath(relPath);
       if (!file) return `Archive file not found: ${id || relPath}`;
 
-      const linkedDocs =
+      const [linkedDocs, effectiveSyncPolicy] = await Promise.all([
         typeof db.listArchiveFileDocuments === "function"
-          ? await db.listArchiveFileDocuments(file.id)
-          : [];
+          ? db.listArchiveFileDocuments(file.id)
+          : Promise.resolve([]),
+        resolveArchiveEffectiveSyncPolicyFromStore(db, file),
+      ]);
       const header = [
         `# ${file.relative_path}`,
         `- id: ${file.id}`,
@@ -201,6 +224,13 @@ export function registerArchiveTools(
         `- size: ${file.size} bytes`,
         `- storage_backend: ${file.storage_backend}`,
         `- origin: ${file.origin}`,
+        `- tags: ${file.tags?.length ? file.tags.join(", ") : "none"}`,
+        `- metadata: ${JSON.stringify(file.metadata ?? {})}`,
+        `- sync_policy: ${file.sync_policy ?? "inherit"} (effective: ${effectiveSyncPolicy})`,
+        `- sync_status: ${file.sync_status ?? "untracked"}`,
+        ...(file.last_review_id ? [`- last_review_id: ${file.last_review_id}`] : []),
+        ...(file.ingested_sha256 ? [`- ingested_sha256: ${file.ingested_sha256}`] : []),
+        ...(file.last_synced_at ? [`- last_synced_at: ${file.last_synced_at}`] : []),
         `- raw_url: /api/v1/archives/files/${file.id}/raw`,
         `- linked_wiki_documents: ${
           linkedDocs.length === 0
@@ -228,6 +258,7 @@ export function registerArchiveTools(
           path: { type: "string", description: "Folder path (e.g. projects/specs)" },
           display_name: { type: "string" },
           description: { type: "string" },
+          sync_policy: { type: "string", enum: ["inherit", "auto", "manual", "ignore"] },
         },
         required: ["path"],
       },
@@ -236,10 +267,15 @@ export function registerArchiveTools(
       if (!db) return "Error: database not connected";
       const folderPath = typeof args["path"] === "string" ? args["path"] : "";
       if (!folderPath.trim()) return "Error: path is required";
+      const syncPolicy =
+        typeof args["sync_policy"] === "string"
+          ? parseArchiveNodeSyncPolicy(args["sync_policy"])
+          : undefined;
       const folder = await db.createArchiveFolder({
         path: folderPath,
         display_name: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
         description: typeof args["description"] === "string" ? args["description"] : undefined,
+        sync_policy: syncPolicy,
       });
       return `Created archive folder: ${folder.path}`;
     },
@@ -255,6 +291,11 @@ export function registerArchiveTools(
         properties: {
           filename: { type: "string", description: "Filename (e.g. demo.html)" },
           folder_path: { type: "string", description: "Target folder path (default root)" },
+          title: { type: "string" },
+          source_ref: { type: "string" },
+          tags: { type: "array", items: { type: "string" } },
+          metadata: { type: "object", description: "Optional metadata (e.g. wiki_folder_hint, page_type_hint)" },
+          sync_policy: { type: "string", enum: ["inherit", "auto", "manual", "ignore"] },
           content: { type: "string", description: "UTF-8 text content" },
           content_base64: { type: "string", description: "Base64 encoded binary content" },
           media_type: { type: "string" },
@@ -277,15 +318,96 @@ export function registerArchiveTools(
         contentBase64 !== undefined
           ? new Uint8Array(Buffer.from(contentBase64, "base64"))
           : new Uint8Array(Buffer.from(content ?? "", "utf8"));
+      const tags = args["tags"] !== undefined ? normalizeArchiveTags(args["tags"]) : undefined;
+      const metadata = args["metadata"] !== undefined ? normalizeArchiveMetadata(args["metadata"]) : undefined;
+      const syncPolicy =
+        typeof args["sync_policy"] === "string"
+          ? parseArchiveNodeSyncPolicy(args["sync_policy"])
+          : undefined;
       const saved = await storage().storeNewFile({
         folderPath,
         filename,
+        title: typeof args["title"] === "string" ? args["title"] : undefined,
+        sourceRef: typeof args["source_ref"] === "string" ? args["source_ref"] : undefined,
+        tags,
+        metadata,
+        syncPolicy,
         bytes,
         mediaType: typeof args["media_type"] === "string" ? args["media_type"] : undefined,
         origin: "upload",
         overwrite: Boolean(args["overwrite"]),
       });
       return `Uploaded archive file [${saved.id}] ${saved.relative_path} (${saved.size} bytes, backend=${saved.storage_backend})`;
+    },
+  );
+
+  reg(
+    {
+      name: "archive_update",
+      description:
+        "Update lightweight node metadata (title, source_ref, tags, metadata, sync_policy) for an archive file or folder.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          target_type: { type: "string", enum: ["file", "folder"], default: "file" },
+          id: { type: "string", description: "Archive file ID (when target_type=file)" },
+          path: { type: "string", description: "Archive file relative_path or folder path" },
+          title: { type: "string" },
+          source_ref: { type: "string" },
+          tags: { type: "array", items: { type: "string" } },
+          metadata: { type: "object" },
+          display_name: { type: "string", description: "Folder display name (when target_type=folder)" },
+          description: { type: "string", description: "Folder description (when target_type=folder)" },
+          sort_order: { type: "integer", description: "Folder sort order (when target_type=folder)" },
+          sync_policy: { type: "string", enum: ["inherit", "auto", "manual", "ignore"] },
+        },
+        required: [],
+      },
+    },
+    async (args, db) => {
+      if (!db) return "Error: database not connected";
+      const targetType = typeof args["target_type"] === "string" ? args["target_type"].trim() : "file";
+      const syncPolicy =
+        typeof args["sync_policy"] === "string"
+          ? parseArchiveNodeSyncPolicy(args["sync_policy"])
+          : undefined;
+
+      if (targetType === "folder") {
+        const folderPath = typeof args["path"] === "string" ? args["path"].trim() : "";
+        if (!folderPath) return "Error: path is required for folder update";
+        const updated = await db.updateArchiveFolder(folderPath, {
+          display_name: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
+          description: typeof args["description"] === "string" ? args["description"] : undefined,
+          sort_order: typeof args["sort_order"] === "number" ? args["sort_order"] : undefined,
+          sync_policy: syncPolicy,
+        });
+        if (!updated) return `Archive folder not found: ${folderPath}`;
+        return `Updated archive folder ${updated.path} (sync_policy=${updated.sync_policy ?? "inherit"})`;
+      }
+
+      if (targetType === "file") {
+        const id = typeof args["id"] === "string" ? args["id"].trim() : "";
+        const relPath = typeof args["path"] === "string" ? args["path"].trim().replace(/^\/+/, "") : "";
+        if (!id && !relPath) return "Error: id or path is required for file update";
+        const existing = id ? await db.getArchiveFile(id) : await db.getArchiveFileByRelativePath(relPath);
+        if (!existing) return `Archive file not found: ${id || relPath}`;
+        if (typeof db.updateArchiveFileMeta !== "function") {
+          return "Error: updateArchiveFileMeta is not supported by this store";
+        }
+        const tags = args["tags"] !== undefined ? normalizeArchiveTags(args["tags"]) : undefined;
+        const metadata = args["metadata"] !== undefined ? normalizeArchiveMetadata(args["metadata"]) : undefined;
+        const updated = await db.updateArchiveFileMeta(existing.id, {
+          title: typeof args["title"] === "string" ? args["title"] : undefined,
+          source_ref: typeof args["source_ref"] === "string" ? args["source_ref"] : undefined,
+          tags,
+          metadata,
+          sync_policy: syncPolicy,
+        });
+        if (!updated) return `Archive file not found: ${id || relPath}`;
+        return `Updated archive file [${updated.id}] ${updated.relative_path} (sync_policy=${updated.sync_policy ?? "inherit"})`;
+      }
+
+      return "Error: target_type must be file or folder";
     },
   );
 

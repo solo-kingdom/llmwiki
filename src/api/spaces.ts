@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
+import { parseArchiveDefaultSyncPolicy } from "../archive/sync_policy.js";
 import {
   normalizeOpenAutoFolderDomains,
   parseIngestReviewMode,
@@ -13,6 +14,7 @@ import {
   SpaceValidationError,
 } from "../store/postgres/spaces.js";
 import type {
+  ArchiveDefaultSyncPolicy,
   SpaceKind,
   SpaceNotifyPolicy,
   SpaceRole,
@@ -204,6 +206,20 @@ export function spacesApi(ctx: ApiContext) {
         }
       }
 
+      let archiveDefaultSyncPolicy: ArchiveDefaultSyncPolicy = "manual";
+      if (body.archive_default_sync_policy !== undefined) {
+        if (typeof body.archive_default_sync_policy !== "string") {
+          return writeError(c, 400, "archive_default_sync_policy must be a string");
+        }
+        try {
+          archiveDefaultSyncPolicy = parseArchiveDefaultSyncPolicy(body.archive_default_sync_policy, {
+            allowEmpty: true,
+          });
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
+
       try {
         const created = await ctx.db.createSpace({
           id,
@@ -222,6 +238,7 @@ export function spacesApi(ctx: ApiContext) {
             ? { open_auto_folder_domains: openAutoFolderDomains }
             : {}),
           ingest_review_mode: ingestReviewMode,
+          archive_default_sync_policy: archiveDefaultSyncPolicy,
           storage_config: (body.storage_config as SpaceStorageConfig | undefined) ?? {},
           redaction_terms: (body.redaction_terms as string[] | undefined) ?? [],
           notify_policy: notifyPolicy,
@@ -335,6 +352,19 @@ export function spacesApi(ctx: ApiContext) {
         }
         try {
           patch.ingest_review_mode = parseIngestReviewMode(body.ingest_review_mode, { allowEmpty: true });
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
+      if (body.archive_default_sync_policy !== undefined) {
+        if (typeof body.archive_default_sync_policy !== "string") {
+          return writeError(c, 400, "archive_default_sync_policy must be a string");
+        }
+        try {
+          patch.archive_default_sync_policy = parseArchiveDefaultSyncPolicy(
+            body.archive_default_sync_policy,
+            { allowEmpty: true },
+          );
         } catch (error) {
           return writeError(c, 400, errorMessage(error));
         }

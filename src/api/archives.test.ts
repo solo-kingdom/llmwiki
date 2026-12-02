@@ -81,7 +81,7 @@ function makeInMemoryArchiveStore(initialConfig: Record<string, string> = {}) {
         }
       }
     }),
-    createArchiveFolder: vi.fn(async (input: { path: string; display_name?: string; description?: string; sort_order?: number }) => {
+    createArchiveFolder: vi.fn(async (input: { path: string; display_name?: string; description?: string; sort_order?: number; sync_policy?: ArchiveFolder["sync_policy"] }) => {
       const norm = normalizeArchiveFolderPath(input.path);
       if (!norm) throw new Error("empty");
       if (folders.has(norm)) throw new ArchiveConflictError(`exists: ${norm}`);
@@ -91,13 +91,14 @@ function makeInMemoryArchiveStore(initialConfig: Record<string, string> = {}) {
         display_name: input.display_name || path.posix.basename(norm),
         description: input.description || "",
         sort_order: input.sort_order ?? 0,
+        sync_policy: input.sync_policy ?? "inherit",
         created_at: "2026-11-25 00:00:00",
         updated_at: "2026-11-25 00:00:00",
       };
       folders.set(norm, folder);
       return folder;
     }),
-    updateArchiveFolder: vi.fn(async (p: string, patch: { display_name?: string; description?: string; sort_order?: number }) => {
+    updateArchiveFolder: vi.fn(async (p: string, patch: { display_name?: string; description?: string; sort_order?: number; sync_policy?: ArchiveFolder["sync_policy"] }) => {
       const norm = normalizeArchiveFolderPath(p);
       const cur = folders.get(norm);
       if (!cur) return null;
@@ -204,6 +205,22 @@ function makeInMemoryArchiveStore(initialConfig: Record<string, string> = {}) {
       cur.folder_path = normFolder;
       cur.filename = validFile;
       cur.relative_path = buildArchiveRelativePath(normFolder, validFile);
+      return cur;
+    }),
+    updateArchiveFileMeta: vi.fn(async (id: string, patch: {
+      title?: string;
+      source_ref?: string;
+      tags?: string[];
+      metadata?: Record<string, unknown>;
+      sync_policy?: ArchiveFile["sync_policy"];
+    }) => {
+      const cur = files.get(id);
+      if (!cur) return null;
+      if (patch.title !== undefined) cur.title = patch.title;
+      if (patch.source_ref !== undefined) cur.source_ref = patch.source_ref;
+      if (patch.tags !== undefined) cur.tags = patch.tags;
+      if (patch.metadata !== undefined) cur.metadata = patch.metadata;
+      if (patch.sync_policy !== undefined) cur.sync_policy = patch.sync_policy;
       return cur;
     }),
     updateArchiveFileContentMeta: vi.fn(async (id: string, patch: {
@@ -589,5 +606,50 @@ describe("Archives HTTP API & storage settings", () => {
     const updatedBody = (await updatedRes.json()) as { results: ArchiveSearchHit[] };
     expect(updatedBody.results).toHaveLength(1);
     expect(updatedBody.results[0]!.snippet).toContain("maxBackoffMs");
+  });
+
+  it("supports lightweight node metadata, tags, sync_policy inheritance, and PATCH updates", async () => {
+    const { app } = await makeTestApp();
+
+    const folderRes = await app.request("/api/v1/archives/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: "notes/auto-zone", sync_policy: "auto" }),
+    });
+    expect(folderRes.status).toBe(201);
+
+    const uploadRes = await app.request("/api/v1/archives/files", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        folder_path: "notes/auto-zone",
+        filename: "spec.md",
+        content: "# Spec",
+        tags: ["architecture", "v18"],
+        metadata: { wiki_folder_hint: "/git-operations/branch-audit/", page_type_hint: "Experience" },
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const { file } = (await uploadRes.json()) as { file: ArchiveFile };
+    expect(file.tags).toEqual(["architecture", "v18"]);
+    expect(file.metadata).toEqual({
+      wiki_folder_hint: "git-operations/branch-audit",
+      page_type_hint: "experience",
+    });
+
+    const getRes = await app.request(`/api/v1/archives/files/${file.id}`);
+    expect(getRes.status).toBe(200);
+    const got = (await getRes.json()) as ArchiveFile & { effective_sync_policy: string };
+    expect(got.effective_sync_policy).toBe("auto");
+
+    const patchRes = await app.request(`/api/v1/archives/files/${file.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sync_policy: "manual", tags: ["pinned"] }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as ArchiveFile;
+    expect(patched.sync_policy).toBe("manual");
+    expect(patched.tags).toEqual(["pinned"]);
   });
 });

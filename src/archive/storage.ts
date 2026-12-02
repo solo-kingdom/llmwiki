@@ -34,7 +34,10 @@ import {
   type ArchiveFile,
   type ArchiveFileKind,
   type ArchiveFileOrigin,
+  type ArchiveNodeMetadata,
+  type ArchiveNodeSyncPolicy,
   type ArchiveStorageBackend,
+  type ArchiveSyncStatus,
   type FolderDeleteMode,
 } from "../store/types.js";
 
@@ -543,6 +546,10 @@ export class ArchiveStorageService {
     overwrite?: boolean;
     autoRename?: boolean;
     dedup?: "none" | "reuse";
+    tags?: string[];
+    metadata?: ArchiveNodeMetadata;
+    syncPolicy?: ArchiveNodeSyncPolicy;
+    syncStatus?: ArchiveSyncStatus;
   }): Promise<ArchiveFile> {
     const cfg = await this.getConfig();
     const folderPath = normalizeArchiveFolderPath(input.folderPath);
@@ -605,6 +612,14 @@ export class ArchiveStorageService {
       origin: input.origin ?? "upload",
       source_ref: input.sourceRef ?? "",
       ingest_job_id: input.ingestJobId ?? "",
+      tags: input.tags ?? [],
+      metadata: input.metadata ?? {},
+      sync_policy: input.syncPolicy ?? "inherit",
+      sync_status: input.syncStatus ?? "untracked",
+      ingested_sha256: "",
+      last_synced_at: "",
+      last_review_id: "",
+      deleted_at: "",
       created_at: "",
       updated_at: "",
     };

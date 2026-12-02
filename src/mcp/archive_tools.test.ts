@@ -48,11 +48,20 @@ function createMcpTestStore() {
         display_name: input.display_name || norm,
         description: input.description || "",
         sort_order: 0,
+        sync_policy: input.sync_policy ?? "inherit",
         created_at: "2026-11-25",
         updated_at: "2026-11-25",
       };
       folders.set(norm, folder);
       return folder;
+    }),
+    updateArchiveFolder: vi.fn(async (p: string, patch: { display_name?: string; description?: string; sort_order?: number; sync_policy?: ArchiveFolder["sync_policy"] }) => {
+      const norm = normalizeArchiveFolderPath(p);
+      const cur = folders.get(norm);
+      if (!cur) return null;
+      const next = { ...cur, ...patch };
+      folders.set(norm, next);
+      return next;
     }),
     moveArchiveFolder: vi.fn(async (fromPath: string, toPath: string) => ({
       from_path: fromPath,
@@ -92,6 +101,22 @@ function createMcpTestStore() {
       f.folder_path = normalizeArchiveFolderPath(folderPath);
       f.filename = filename;
       f.relative_path = buildArchiveRelativePath(f.folder_path, filename);
+      return f;
+    }),
+    updateArchiveFileMeta: vi.fn(async (id: string, patch: {
+      title?: string;
+      source_ref?: string;
+      tags?: string[];
+      metadata?: Record<string, unknown>;
+      sync_policy?: ArchiveFile["sync_policy"];
+    }) => {
+      const f = files.get(id);
+      if (!f) return null;
+      if (patch.title !== undefined) f.title = patch.title;
+      if (patch.source_ref !== undefined) f.source_ref = patch.source_ref;
+      if (patch.tags !== undefined) f.tags = patch.tags;
+      if (patch.metadata !== undefined) f.metadata = patch.metadata;
+      if (patch.sync_policy !== undefined) f.sync_policy = patch.sync_policy;
       return f;
     }),
     deleteArchiveFile: vi.fn(async (id: string) => {
@@ -148,6 +173,7 @@ describe("MCP Archive Tools", () => {
     expect(tools).toContain("archive_list");
     expect(tools).toContain("archive_read");
     expect(tools).not.toContain("archive_upload");
+    expect(tools).not.toContain("archive_update");
     expect(tools).not.toContain("archive_mkdir");
     expect(tools).not.toContain("archive_link");
     expect(tools).not.toContain("archive_ingest");
@@ -212,6 +238,33 @@ describe("MCP Archive Tools", () => {
     });
     const readText = (readRes?.result as { content: Array<{ text: string }> }).content[0]!.text;
     expect(readText).toContain("# Hello Archive");
+    expect(readText).toContain("sync_policy: inherit");
+
+    const updRes = await rpc(server, "tools/call", {
+      name: "archive_update",
+      arguments: {
+        target_type: "file",
+        id: uploaded.id,
+        title: "Design Doc",
+        tags: ["spec", "v18"],
+        metadata: { wiki_folder_hint: "dev-tools/grepom" },
+        sync_policy: "auto",
+      },
+    });
+    expect(updRes?.error).toBeUndefined();
+    expect(uploaded.title).toBe("Design Doc");
+    expect(uploaded.tags).toEqual(["spec", "v18"]);
+    expect(uploaded.sync_policy).toBe("auto");
+
+    const updFolderRes = await rpc(server, "tools/call", {
+      name: "archive_update",
+      arguments: {
+        target_type: "folder",
+        path: "specs",
+        sync_policy: "auto",
+      },
+    });
+    expect(updFolderRes?.error).toBeUndefined();
 
     await rpc(server, "tools/call", {
       name: "archive_move",

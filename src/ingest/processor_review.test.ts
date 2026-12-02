@@ -63,7 +63,7 @@ describe("JobProcessor review & archive alignment helpers", () => {
     );
   });
 
-  it("aligns archive file folder from ingest/ to target topic folder on finalizeWikiApply", async () => {
+  it("preserves archive file location and folder metadata on finalizeWikiApply", async () => {
     const updateArchiveFileLocation = vi.fn(async () => undefined);
     const updateArchiveFolder = vi.fn(async () => undefined);
     const folders = new Map([
@@ -117,18 +117,7 @@ describe("JobProcessor review & archive alignment helpers", () => {
       }
     ).finalizeWikiApply("job-2", "", "", { written: ["wiki/system-network/proxy-dns/dns.md"], deleted: [] });
 
-    expect(updateArchiveFileLocation).toHaveBeenCalledWith(
-      "arch-2",
-      "system-network/proxy-dns",
-      "dns.md",
-    );
-    expect(updateArchiveFolder).toHaveBeenCalledWith(
-      "system-network",
-      expect.objectContaining({ display_name: "系统与网络", description: "系统网络根" }),
-    );
-    expect(updateArchiveFolder).toHaveBeenCalledWith(
-      "system-network/proxy-dns",
-      expect.objectContaining({ display_name: "代理与 DNS", description: "DNS 解析" }),
-    );
+    expect(updateArchiveFileLocation).not.toHaveBeenCalled();
+    expect(updateArchiveFolder).not.toHaveBeenCalled();
   });
 });

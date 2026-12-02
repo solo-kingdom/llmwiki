@@ -2,6 +2,15 @@ import path from "node:path";
 import type { Context } from "hono";
 import { logIngestJob, record } from "../activity/index.js";
 import { ArchiveStorageService, isTextEditableKind } from "../archive/storage.js";
+import {
+  buildFolderPolicyMap,
+  normalizeArchiveMetadata,
+  normalizeArchiveTags,
+  parseArchiveNodeSyncPolicy,
+  resolveArchiveEffectiveSyncPolicyFromStore,
+  resolveEffectiveArchiveSyncPolicy,
+  resolveSpaceArchiveDefaultSyncPolicy,
+} from "../archive/sync_policy.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import {
@@ -17,7 +26,14 @@ const MAX_ARCHIVE_BATCH = 100;
 const MAX_ARCHIVE_BULK_INGEST = 50;
 const MAX_BATCH_TEXT_BYTES = 256 * 1024;
 import { SearchValidationError, validateSearchRegex } from "../store/postgres/chunks.js";
-import type { ArchiveFile, FolderDeleteMode, IngestJob, SearchMatchMode } from "../store/types.js";
+import type {
+  ArchiveFile,
+  ArchiveNodeMetadata,
+  ArchiveNodeSyncPolicy,
+  FolderDeleteMode,
+  IngestJob,
+  SearchMatchMode,
+} from "../store/types.js";
 import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 import { SUPPORTED_INGEST_EXTENSIONS } from "./ingest_jobs.js";
 
@@ -134,14 +150,29 @@ export function archivesApi(ctx: ApiContext) {
       const q = (c.req.query("q") ?? "").trim();
       try {
         const normFolder = folder ? normalizeArchiveFolderPath(folder) : "";
-        const [allFolders, files] = await Promise.all([
+        const [allFolders, files, spaceDefaultSyncPolicy] = await Promise.all([
           ctx.db.listArchiveFolders(),
           ctx.db.listArchiveFiles({ folder_path: normFolder, kind, q }),
+          resolveSpaceArchiveDefaultSyncPolicy(ctx.db),
         ]);
+        const folderPolicies = buildFolderPolicyMap(allFolders);
         const folders = normFolder
           ? allFolders.filter((f) => f.path === normFolder || f.path.startsWith(`${normFolder}/`))
           : allFolders;
-        return writeJson(c, 200, { folders, files });
+        const enrichedFiles = files.map((file) => ({
+          ...file,
+          effective_sync_policy: resolveEffectiveArchiveSyncPolicy({
+            filePolicy: file.sync_policy,
+            folderPath: file.folder_path,
+            folderPolicies,
+            spaceDefaultPolicy: spaceDefaultSyncPolicy,
+          }),
+        }));
+        return writeJson(c, 200, {
+          folders,
+          files: enrichedFiles,
+          space_default_sync_policy: spaceDefaultSyncPolicy,
+        });
       } catch (error) {
         return mapArchiveError(c, error);
       }
@@ -210,15 +241,21 @@ export function archivesApi(ctx: ApiContext) {
         display_name?: string;
         description?: string;
         sort_order?: number;
+        sync_policy?: string;
         exist_ok?: boolean;
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
+        const syncPolicy =
+          req.sync_policy !== undefined
+            ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
+            : undefined;
         const folder = await ctx.db.createArchiveFolder({
           path: req.path,
           display_name: req.display_name,
           description: req.description,
           sort_order: req.sort_order,
+          sync_policy: syncPolicy,
         });
         record(ctx.db, {
           level: "info",
@@ -245,13 +282,19 @@ export function archivesApi(ctx: ApiContext) {
         display_name?: string;
         description?: string;
         sort_order?: number;
+        sync_policy?: string;
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
+        const syncPolicy =
+          req.sync_policy !== undefined
+            ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
+            : undefined;
         const updated = await ctx.db.updateArchiveFolder(req.path, {
           display_name: req.display_name,
           description: req.description,
           sort_order: req.sort_order,
+          sync_policy: syncPolicy,
         });
         if (!updated) return writeError(c, 404, "archive folder not found");
         return writeJson(c, 200, updated);
@@ -328,6 +371,9 @@ export function archivesApi(ctx: ApiContext) {
           title?: string;
           media_type?: string;
           source_ref?: string;
+          tags?: string[];
+          metadata?: ArchiveNodeMetadata;
+          sync_policy?: string;
           overwrite?: boolean;
         }>(c);
         if (!req) return writeError(c, 400, "invalid request body");
@@ -341,6 +387,12 @@ export function archivesApi(ctx: ApiContext) {
             ? new Uint8Array(Buffer.from(req.content_base64, "base64"))
             : new Uint8Array(Buffer.from(req.content ?? "", "utf8"));
         try {
+          const tags = req.tags !== undefined ? normalizeArchiveTags(req.tags) : undefined;
+          const metadata = req.metadata !== undefined ? normalizeArchiveMetadata(req.metadata) : undefined;
+          const syncPolicy =
+            req.sync_policy !== undefined
+              ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
+              : undefined;
           const saved = await storage().storeNewFile({
             folderPath: (req.folder_path ?? "").trim(),
             filename,
@@ -349,6 +401,9 @@ export function archivesApi(ctx: ApiContext) {
             mediaType: req.media_type,
             origin: "upload",
             sourceRef: req.source_ref,
+            tags,
+            metadata,
+            syncPolicy,
             overwrite: Boolean(req.overwrite),
             autoRename: false,
           });
@@ -380,6 +435,30 @@ export function archivesApi(ctx: ApiContext) {
       const folderPath = String(form.get("folder_path") ?? "").trim();
       const rawOverwrite = String(form.get("overwrite") ?? "").trim().toLowerCase();
       const overwrite = rawOverwrite === "true" || rawOverwrite === "1";
+      const rawSyncPolicy = String(form.get("sync_policy") ?? "").trim();
+      const rawTags = form.get("tags");
+      const rawMetadata = form.get("metadata");
+
+      let multipartSyncPolicy: ArchiveNodeSyncPolicy | undefined;
+      let multipartTags: string[] | undefined;
+      let multipartMetadata: ArchiveNodeMetadata | undefined;
+      try {
+        if (rawSyncPolicy) {
+          multipartSyncPolicy = parseArchiveNodeSyncPolicy(rawSyncPolicy);
+        }
+        if (typeof rawTags === "string" && rawTags.trim()) {
+          multipartTags = normalizeArchiveTags(JSON.parse(rawTags));
+        }
+        if (typeof rawMetadata === "string" && rawMetadata.trim()) {
+          multipartMetadata = normalizeArchiveMetadata(JSON.parse(rawMetadata));
+        }
+      } catch (error) {
+        return writeError(
+          c,
+          400,
+          error instanceof Error ? error.message : "invalid tags, metadata, or sync_policy",
+        );
+      }
 
       // Parse optional relative_paths (repeated form field or single JSON array string)
       const relPathEntries = form.getAll("relative_paths").map((v) => String(v).trim());
@@ -452,6 +531,9 @@ export function archivesApi(ctx: ApiContext) {
             bytes,
             mediaType: p.item.type || undefined,
             origin: "upload",
+            tags: multipartTags,
+            metadata: multipartMetadata,
+            syncPolicy: multipartSyncPolicy,
             overwrite,
             autoRename: false,
           });
@@ -478,11 +560,17 @@ export function archivesApi(ctx: ApiContext) {
       try {
         const file = await ctx.db.getArchiveFile(id);
         if (!file) return writeError(c, 404, "archive file not found");
-        const wikiDocuments =
+        const [wikiDocuments, effectiveSyncPolicy] = await Promise.all([
           typeof ctx.db.listArchiveFileDocuments === "function"
-            ? await ctx.db.listArchiveFileDocuments(file.id)
-            : [];
-        return writeJson(c, 200, { ...file, wiki_documents: wikiDocuments });
+            ? ctx.db.listArchiveFileDocuments(file.id)
+            : Promise.resolve([]),
+          resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, file),
+        ]);
+        return writeJson(c, 200, {
+          ...file,
+          effective_sync_policy: effectiveSyncPolicy,
+          wiki_documents: wikiDocuments,
+        });
       } catch (error) {
         return mapArchiveError(c, error);
       }
@@ -506,11 +594,17 @@ export function archivesApi(ctx: ApiContext) {
       try {
         const file = await ctx.db.getArchiveFileByRelativePath(rawPath);
         if (!file) return writeError(c, 404, "archive file not found");
-        const wikiDocuments =
+        const [wikiDocuments, effectiveSyncPolicy] = await Promise.all([
           typeof ctx.db.listArchiveFileDocuments === "function"
-            ? await ctx.db.listArchiveFileDocuments(file.id)
-            : [];
-        return writeJson(c, 200, { ...file, wiki_documents: wikiDocuments });
+            ? ctx.db.listArchiveFileDocuments(file.id)
+            : Promise.resolve([]),
+          resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, file),
+        ]);
+        return writeJson(c, 200, {
+          ...file,
+          effective_sync_policy: effectiveSyncPolicy,
+          wiki_documents: wikiDocuments,
+        });
       } catch (error) {
         return mapArchiveError(c, error);
       }
@@ -627,30 +721,60 @@ export function archivesApi(ctx: ApiContext) {
         filename?: string;
         title?: string;
         source_ref?: string;
+        tags?: string[];
+        metadata?: ArchiveNodeMetadata;
+        sync_policy?: string;
+        expected_sha256?: string;
       }>(c);
       if (
         !req ||
         (req.folder_path === undefined &&
           req.filename === undefined &&
           req.title === undefined &&
-          req.source_ref === undefined)
+          req.source_ref === undefined &&
+          req.tags === undefined &&
+          req.metadata === undefined &&
+          req.sync_policy === undefined)
       ) {
-        return writeError(c, 400, "folder_path, filename, title, or source_ref is required");
+        return writeError(
+          c,
+          400,
+          "folder_path, filename, title, source_ref, tags, metadata, or sync_policy is required",
+        );
       }
       try {
         const existing = await ctx.db.getArchiveFile(id);
         if (!existing) return writeError(c, 404, "archive file not found");
+        const conflict = checkArchiveConcurrency(c, existing, req.expected_sha256);
+        if (conflict) return conflict;
+
+        const tags = req.tags !== undefined ? normalizeArchiveTags(req.tags) : undefined;
+        const metadata = req.metadata !== undefined ? normalizeArchiveMetadata(req.metadata) : undefined;
+        const syncPolicy: ArchiveNodeSyncPolicy | undefined =
+          req.sync_policy !== undefined
+            ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
+            : undefined;
+
         let updated = existing;
         if (req.folder_path !== undefined || req.filename !== undefined) {
           const nextFolder = req.folder_path !== undefined ? req.folder_path : existing.folder_path;
           const nextFilename = req.filename !== undefined ? req.filename : existing.filename;
           updated = await ctx.db.updateArchiveFileLocation(id, nextFolder, nextFilename);
         }
-        if (req.title !== undefined || req.source_ref !== undefined) {
+        if (
+          req.title !== undefined ||
+          req.source_ref !== undefined ||
+          tags !== undefined ||
+          metadata !== undefined ||
+          syncPolicy !== undefined
+        ) {
           if (typeof ctx.db.updateArchiveFileMeta === "function") {
             const metaUpdated = await ctx.db.updateArchiveFileMeta(id, {
               title: req.title,
               source_ref: req.source_ref,
+              tags,
+              metadata,
+              sync_policy: syncPolicy,
             });
             if (metaUpdated) updated = metaUpdated;
           } else if (req.title !== undefined && typeof ctx.db.updateArchiveFileTitle === "function") {

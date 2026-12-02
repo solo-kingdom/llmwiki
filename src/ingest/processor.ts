@@ -674,40 +674,7 @@ export class JobProcessor {
         logger.warn({ error, jobId }, "processor: refresh folder overviews failed");
       });
     }
-    if (
-      affectedFolders.length > 0 &&
-      typeof this.db.getIngestJob === "function" &&
-      typeof this.db.getArchiveFile === "function" &&
-      typeof this.db.updateArchiveFileLocation === "function"
-    ) {
-      try {
-        const job = await this.db.getIngestJob(jobId);
-        if (job?.archive_file_id) {
-          const af = await this.db.getArchiveFile(job.archive_file_id);
-          const targetFolder = affectedFolders[0]!;
-          if (af && (!af.folder_path || af.folder_path === "ingest" || af.folder_path.startsWith("ingest/"))) {
-            await this.db.updateArchiveFileLocation(af.id, targetFolder, af.filename);
-            if (typeof this.db.getFolder === "function" && typeof this.db.updateArchiveFolder === "function") {
-              const parts = targetFolder.split("/").filter(Boolean);
-              let prefix = "";
-              for (const part of parts) {
-                prefix = prefix === "" ? part : `${prefix}/${part}`;
-                const wf = await this.db.getFolder(prefix);
-                if (wf && (wf.display_name || wf.description)) {
-                  await this.db.updateArchiveFolder(prefix, {
-                    display_name: wf.display_name || undefined,
-                    description: wf.description || undefined,
-                    sort_order: wf.sort_order,
-                  });
-                }
-              }
-            }
-          }
-        }
-      } catch (error) {
-        logger.warn({ error, jobId }, "processor: align archive folder failed");
-      }
-    }
+    // Archives are owned by the user/external agents; background wiki apply must not relocate archive files or folders.
     const recorder = new StoreJobRecorder(this.db, jobId, DEFAULT_JOB_EVENTS_MAX_COUNT);
     recorder.record(
       "post_apply",

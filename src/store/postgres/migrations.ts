@@ -818,6 +818,23 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE ingest_reviews ADD COLUMN IF NOT EXISTS review_mode TEXT NOT NULL DEFAULT 'manual'`,
     ],
   },
+  {
+    version: 18,
+    statements: [
+      `ALTER TABLE spaces ADD COLUMN IF NOT EXISTS archive_default_sync_policy TEXT NOT NULL DEFAULT 'manual'`,
+      `ALTER TABLE archive_folders ADD COLUMN IF NOT EXISTS sync_policy TEXT NOT NULL DEFAULT 'inherit'`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS tags_json TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS metadata_json TEXT NOT NULL DEFAULT '{}'`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS sync_policy TEXT NOT NULL DEFAULT 'inherit'`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS sync_status TEXT NOT NULL DEFAULT 'untracked'`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS ingested_sha256 TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS last_synced_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS last_review_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_archive_files_sync_status ON archive_files(space_id, sync_status)`,
+      `CREATE INDEX IF NOT EXISTS idx_archive_files_deleted_at ON archive_files(space_id, deleted_at)`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

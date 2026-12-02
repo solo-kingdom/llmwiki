@@ -1421,9 +1421,28 @@ export interface DashboardArchiveItem {
   updated_at: string
 }
 
+export interface DashboardSpaceOverview {
+  id: string
+  name: string
+  description: string
+  kind: SpaceKind
+  role: SpaceRole
+  wiki_active: number
+  archive_files: number
+  recent_created_pages: number
+  recent_updated_pages: number
+  jobs_running: number
+  jobs_failed: number
+  reviews_pending: number
+  review_overdue: number
+  last_updated: string
+}
+
 export interface DashboardResponse {
+  space_id?: string
   window_days: number
   summary: DashboardSummary
+  spaces?: DashboardSpaceOverview[]
   page_types: Record<string, number>
   daily_activity: DashboardDailyPoint[]
   recent_created: DashboardPageItem[]

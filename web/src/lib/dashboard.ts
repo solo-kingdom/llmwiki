@@ -1,6 +1,12 @@
 import { formatFolderPathLabel, resolveUiLang } from "@/lib/folder-labels"
 import { statusEntry } from "@/lib/vocab"
-import type { DashboardChangeItem, DashboardJobItem, DashboardPageItem } from "@/types"
+import type {
+  DashboardChangeItem,
+  DashboardJobItem,
+  DashboardPageItem,
+  DashboardSpaceOverview,
+  SpaceSummary,
+} from "@/types"
 
 export function dashboardPageTitle(page: Pick<DashboardPageItem, "title" | "filename">): string {
   const title = page.title.trim()
@@ -53,4 +59,63 @@ export function nonZeroPageTypes(pageTypes: Record<string, number> | undefined):
   return Object.entries(pageTypes)
     .filter(([, count]) => count > 0)
     .sort((a, b) => b[1] - a[1])
+}
+
+export interface DashboardSpaceAlert {
+  key: "running" | "pending" | "failed" | "overdue"
+  label: string
+  tone: "primary" | "warning" | "danger"
+}
+
+export function resolveDashboardSpaces(
+  apiSpaces: DashboardSpaceOverview[] | undefined,
+  visibleSpaces: SpaceSummary[],
+): DashboardSpaceOverview[] {
+  if (apiSpaces && apiSpaces.length > 0) return apiSpaces
+  return visibleSpaces.map((s) => ({
+    id: s.id,
+    name: s.name,
+    description: s.description,
+    kind: s.kind,
+    role: s.role,
+    wiki_active: 0,
+    archive_files: 0,
+    recent_created_pages: 0,
+    recent_updated_pages: 0,
+    jobs_running: 0,
+    jobs_failed: 0,
+    reviews_pending: 0,
+    review_overdue: 0,
+    last_updated: "",
+  }))
+}
+
+export function dashboardSpaceRecentLabel(
+  space: Pick<DashboardSpaceOverview, "recent_created_pages" | "recent_updated_pages">,
+  windowDays: number,
+): string {
+  const parts: string[] = []
+  if (space.recent_created_pages > 0) parts.push(`+${space.recent_created_pages} 新建`)
+  if (space.recent_updated_pages > 0) parts.push(`${space.recent_updated_pages} 更新`)
+  if (parts.length === 0) return ""
+  return `近 ${windowDays} 天 ${parts.join(" · ")}`
+}
+
+export function dashboardSpaceAlerts(
+  space: Pick<DashboardSpaceOverview, "jobs_running" | "reviews_pending" | "jobs_failed" | "review_overdue">,
+): DashboardSpaceAlert[] {
+  const out: DashboardSpaceAlert[] = []
+  if (space.jobs_running > 0) {
+    out.push({ key: "running", label: `摄入中 ${space.jobs_running}`, tone: "primary" })
+  }
+  if (space.reviews_pending > 0) {
+    out.push({ key: "pending", label: `待评审 ${space.reviews_pending}`, tone: "warning" })
+  }
+  if (space.jobs_failed > 0) {
+    out.push({ key: "failed", label: `失败 ${space.jobs_failed}`, tone: "danger" })
+  }
+  if (space.review_overdue > 0) {
+    out.push({ key: "overdue", label: `逾期 ${space.review_overdue}`, tone: "warning" })
+  }
+  return out
 }

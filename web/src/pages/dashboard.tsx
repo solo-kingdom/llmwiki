@@ -1,9 +1,10 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import {
   BookOpenIcon,
   FolderArchiveIcon,
   HistoryIcon,
+  LayersIcon,
   ListChecksIcon,
   MessageSquarePlusIcon,
   NetworkIcon,
@@ -15,21 +16,27 @@ import { RowLink } from "@/components/blocks/row-link"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { Grid, Inline, Page, Panel, Rows, Stack, Toolbar } from "@/components/blocks/surfaces"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useApp } from "@/context/app-context"
+import { useAuth } from "@/context/auth-context"
 import { getDashboard } from "@/lib/api"
 import {
   dashboardChangeTitle,
   dashboardFolderLabel,
   dashboardJobTitle,
   dashboardPageTitle,
+  dashboardSpaceAlerts,
+  dashboardSpaceRecentLabel,
   formatActivityDateLabel,
   nonZeroPageTypes,
+  resolveDashboardSpaces,
 } from "@/lib/dashboard"
 import { WikiFileIcon } from "@/lib/file-icons"
 import { statusEntry } from "@/lib/vocab"
-import type { DashboardDailyPoint, DashboardPageItem } from "@/types"
+import "@/styles/dashboard-spaces.css"
+import type { DashboardDailyPoint, DashboardPageItem, DashboardSpaceOverview } from "@/types"
 
 const WINDOW_OPTIONS = [
   { value: 7, label: "近 7 天" },
@@ -164,20 +171,112 @@ function PageListRows({
   )
 }
 
+function SpaceOverviewSection({
+  spaces,
+  activeSpaceId,
+  windowDays,
+  isGlobalAdmin,
+  onSelectSpace,
+}: {
+  spaces: DashboardSpaceOverview[]
+  activeSpaceId: string
+  windowDays: number
+  isGlobalAdmin: boolean
+  onSelectSpace: (spaceId: string) => void
+}) {
+  if (spaces.length === 0) return null
+
+  return (
+    <section className="llmwiki-dash-spaces" aria-label="知识空间总览">
+      <div className="llmwiki-dash-spaces-head">
+        <div className="llmwiki-dash-spaces-title">
+          <LayersIcon aria-hidden="true" />
+          <span>知识空间</span>
+          <span className="llmwiki-dash-spaces-count">
+            <Num value={spaces.length} unit="个空间" />
+          </span>
+        </div>
+        {isGlobalAdmin ? (
+          <Button variant="ghost" size="sm" asChild>
+            <AppLink to="/settings/spaces">管理空间</AppLink>
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="llmwiki-dash-space-grid">
+        {spaces.map((space) => {
+          const isActive = space.id === activeSpaceId
+          const recentLabel = dashboardSpaceRecentLabel(space, windowDays)
+          const alerts = dashboardSpaceAlerts(space)
+          return (
+            <button
+              key={space.id}
+              type="button"
+              className="llmwiki-dash-space-card"
+              data-space-id={space.id}
+              data-active={isActive ? "true" : "false"}
+              aria-pressed={isActive}
+              title={space.description || undefined}
+              onClick={() => onSelectSpace(space.id)}
+            >
+              <div className="llmwiki-dash-space-top">
+                <span className="llmwiki-dash-space-name">{space.name}</span>
+                <span className="llmwiki-dash-space-tags">
+                  {isActive ? <Badge variant="default">当前</Badge> : null}
+                  {space.kind === "shared" ? <Badge variant="secondary">共享</Badge> : null}
+                  {space.role === "r" ? <Badge variant="outline">只读</Badge> : null}
+                </span>
+              </div>
+
+              <div className="llmwiki-dash-space-metrics">
+                <span><Num value={space.wiki_active} unit="页" /></span>
+                <span>·</span>
+                <span><Num value={space.archive_files} unit="档案" /></span>
+                {recentLabel ? <span className="llmwiki-dash-space-recent">{recentLabel}</span> : null}
+              </div>
+
+              <div className="llmwiki-dash-space-foot">
+                <span>
+                  {space.last_updated ? <Time value={space.last_updated} /> : "暂无动态"}
+                </span>
+                {alerts.length > 0 ? (
+                  <span className="llmwiki-dash-space-alerts">
+                    {alerts.map((alert) => (
+                      <span key={alert.key} className="llmwiki-dash-space-alert" data-tone={alert.tone}>
+                        {alert.label}
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
+              </div>
+            </button>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 export function DashboardPage() {
   const navigate = useAppNavigate()
   const { settings } = useApp()
+  const { visibleSpaces, activeSpaceId, isGlobalAdmin, switchSpace } = useAuth()
   const [days, setDays] = React.useState<7 | 30>(7)
   const [opsTab, setOpsTab] = React.useState<"jobs" | "archives" | "overdue">("jobs")
 
   const dashboardQuery = useQuery({
-    queryKey: ["dashboard", days],
-    queryFn: () => getDashboard({ limit: 8, days }),
+    queryKey: ["dashboard", activeSpaceId, days],
+    queryFn: () => getDashboard({ limit: 8, days, ...(activeSpaceId ? { spaceId: activeSpaceId } : {}) }),
+    placeholderData: keepPreviousData,
   })
 
   const data = dashboardQuery.data
   const uiLanguage = settings?.ui_language
   const typeEntries = React.useMemo(() => nonZeroPageTypes(data?.page_types), [data?.page_types])
+  const spaces = React.useMemo(
+    () => resolveDashboardSpaces(data?.spaces, visibleSpaces),
+    [data?.spaces, visibleSpaces],
+  )
 
   return (
     <Page
@@ -248,6 +347,13 @@ export function DashboardPage() {
         <ErrorState error={dashboardQuery.error as Error} onRetry={() => void dashboardQuery.refetch()} />
       ) : data ? (
         <Stack gap="lg">
+          <SpaceOverviewSection
+            spaces={spaces}
+            activeSpaceId={activeSpaceId}
+            windowDays={data.window_days}
+            isGlobalAdmin={isGlobalAdmin}
+            onSelectSpace={switchSpace}
+          />
           <Grid columns={3} gap="md">
             <Panel
               title="Wiki 页面"

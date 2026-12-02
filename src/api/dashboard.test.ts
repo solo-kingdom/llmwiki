@@ -1,8 +1,9 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.js";
 import type { Store } from "../store/interfaces.js";
-import type { ArchiveFile, Document, IngestJob, IngestReview, WikiFolderWithCounts } from "../store/types.js";
+import type { ArchiveFile, Document, IngestJob, IngestReview, Space, WikiFolderWithCounts } from "../store/types.js";
+import { hashApiKey } from "./api_keys.js";
 import type { DashboardResponse } from "./dashboard.js";
 
 function makeDoc(overrides: Partial<Document> = {}): Document {
@@ -265,5 +266,203 @@ describe("GET /api/v1/dashboard", () => {
     const bodyMax = (await resMax.json()) as DashboardResponse;
     expect(bodyMax.window_days).toBe(90);
     expect(bodyMax.daily_activity).toHaveLength(90);
+  });
+
+  it("aggregates visible space overviews, reuses current space stats, and filters by space permission", async () => {
+    const now = new Date();
+    const todayIso = now.toISOString();
+    const oldIso = new Date(now.getTime() - 40 * 86_400_000).toISOString();
+
+    const makeSpace = (id: string, name: string, kind: "private" | "shared", sortOrder: number): Space => ({
+      id,
+      name,
+      description: `${name} 描述`,
+      kind,
+      visibility: "private",
+      allow_public: false,
+      owner_user_id: null,
+      purpose: "",
+      rules: "",
+      prompts_step_appends: "",
+      rules_supplement: "",
+      structure_policy_mode: "",
+      storage_config: {},
+      redaction_terms: [],
+      notify_policy: "full",
+      sort_order: sortOrder,
+      archived_at: "",
+      created_at: oldIso,
+      updated_at: oldIso,
+    });
+
+    const spaces: Space[] = [
+      makeSpace("default", "个人空间", "private", 1),
+      makeSpace("work", "工作空间", "private", 2),
+      makeSpace("common", "通用开发", "shared", 3),
+    ];
+
+    const docsBySpace: Record<string, Document[]> = {
+      default: [
+        makeDoc({ id: "def-1", created_at: todayIso, updated_at: todayIso, review_after: "2020-01-01" }),
+        makeDoc({ id: "def-tpl", relative_path: "wiki/templates/t.md", created_at: todayIso, updated_at: todayIso }),
+      ],
+      work: [
+        makeDoc({ id: "work-1", created_at: todayIso, updated_at: todayIso }),
+        makeDoc({ id: "work-2", created_at: oldIso, updated_at: todayIso }),
+      ],
+      common: [
+        makeDoc({ id: "com-1", created_at: oldIso, updated_at: oldIso }),
+      ],
+    };
+
+    const archivesBySpace: Record<string, ArchiveFile[]> = {
+      default: [],
+      work: [
+        {
+          id: "arch-w1",
+          folder_path: "",
+          filename: "w.pdf",
+          title: "W",
+          relative_path: "w.pdf",
+          media_type: "application/pdf",
+          kind: "pdf",
+          size: 128,
+          sha256: "h1",
+          storage_backend: "local",
+          storage_key: "k1",
+          origin: "upload",
+          source_ref: "",
+          ingest_job_id: "",
+          created_at: todayIso,
+          updated_at: todayIso,
+        },
+      ],
+      common: [],
+    };
+
+    const jobsCountsBySpace: Record<string, Record<string, number>> = {
+      default: { queued: 0, running: 1, succeeded: 0, failed: 0, cancelled: 0 },
+      work: { queued: 1, running: 1, succeeded: 0, failed: 2, cancelled: 0 },
+      common: { queued: 0, running: 0, succeeded: 3, failed: 0, cancelled: 0 },
+    };
+
+    const reviewsBySpace: Record<string, IngestReview[]> = {
+      default: [],
+      work: [
+        {
+          id: "rev-w1",
+          session_id: "s1",
+          job_id: "j1",
+          status: "ready_for_review",
+          summary: "待审",
+          plan_json: "{}",
+          error_message: "",
+          created_at: todayIso,
+          updated_at: todayIso,
+        },
+      ],
+      common: [],
+    };
+
+    const scopedKeyRaw = "llmwiki_sk_test_dashboard_scoped_key_001";
+    const scopedKeyHash = hashApiKey(scopedKeyRaw);
+
+    const forSpaceCalls: string[] = [];
+    const buildSpaceStore = (sid: string): Store =>
+      ({
+        spaceId: sid,
+        listSpaces: async () => spaces,
+        listDocumentsFiltered: async () => docsBySpace[sid] ?? [],
+        listArchiveFiles: async () => archivesBySpace[sid] ?? [],
+        listIngestJobs: async () => ({
+          jobs: [],
+          total: 0,
+          counts: jobsCountsBySpace[sid] ?? { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 },
+        }),
+        listIngestReviews: async () => reviewsBySpace[sid] ?? [],
+        findApiKeyByHash: async (hash: string) =>
+          hash === scopedKeyHash
+            ? {
+                id: "key-work",
+                name: "Work Key",
+                prefix: "test",
+                key_hash: scopedKeyHash,
+                role: "rw",
+                scopes: { spaces: { work: "rw", common: "r" } },
+                default_space_id: "work",
+                created_at: oldIso,
+                last_used_at: null,
+              }
+            : null,
+        touchApiKey: async () => undefined,
+        forSpace: (nextId: string) => {
+          forSpaceCalls.push(nextId);
+          return buildSpaceStore(nextId);
+        },
+      }) as unknown as Store;
+
+    const rootStore = buildSpaceStore("default");
+
+    // 1. Admin / anonymous publicWiki mode: sees all 3 spaces, skips re-querying current space ("default")
+    const adminApp = makeApp(rootStore);
+    const adminRes = await adminApp.request("/api/v1/dashboard?days=7");
+    expect(adminRes.status).toBe(200);
+    const adminBody = (await adminRes.json()) as DashboardResponse;
+
+    expect(adminBody.space_id).toBe("default");
+    expect(adminBody.spaces.map((s) => s.id)).toEqual(["default", "work", "common"]);
+    expect(adminBody.spaces[0]).toMatchObject({
+      id: "default",
+      name: "个人空间",
+      kind: "private",
+      role: "admin",
+      wiki_active: 1,
+      review_overdue: 1,
+      jobs_running: 1,
+    });
+    expect(adminBody.spaces[1]).toMatchObject({
+      id: "work",
+      name: "工作空间",
+      wiki_active: 2,
+      archive_files: 1,
+      recent_created_pages: 1,
+      recent_updated_pages: 2,
+      jobs_running: 2,
+      jobs_failed: 2,
+      reviews_pending: 1,
+    });
+    expect(adminBody.spaces[2]).toMatchObject({
+      id: "common",
+      kind: "shared",
+      wiki_active: 1,
+      archive_files: 0,
+    });
+    // withRequestSpace calls forSpace("default") once; overview must reuse current space without calling forSpace("default") again
+    expect(forSpaceCalls.filter((id) => id === "default")).toHaveLength(1);
+    expect(forSpaceCalls.filter((id) => id === "work")).toHaveLength(1);
+    expect(forSpaceCalls.filter((id) => id === "common")).toHaveLength(1);
+
+    // 2. Scoped API key: only sees "work" (rw) and "common" (r), never "default"
+    const scopedApp = createApp({
+      db: rootStore,
+      token: "admin-secret-token-for-test",
+      publicWiki: false,
+      noMcp: true,
+      mcpAllowWrite: false,
+      workspace: "",
+      webRoot: "/tmp/nonexistent-web",
+      skillsRoot: path.resolve(process.cwd(), "skills"),
+    });
+    const scopedRes = await scopedApp.request("/api/v1/dashboard?days=7", {
+      headers: { Authorization: `Bearer ${scopedKeyRaw}` },
+    });
+    expect(scopedRes.status).toBe(200);
+    const scopedBody = (await scopedRes.json()) as DashboardResponse;
+    expect(scopedBody.space_id).toBe("work");
+    expect(scopedBody.spaces.map((s) => ({ id: s.id, role: s.role }))).toEqual([
+      { id: "work", role: "rw" },
+      { id: "common", role: "r" },
+    ]);
+    vi.restoreAllMocks();
   });
 });

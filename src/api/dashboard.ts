@@ -5,10 +5,21 @@ import {
   PAGE_TYPE_TO_WIKI_SUBDIR,
   wikiPageType,
 } from "../engine/wiki_org.js";
+import { getAuthContext, getEffectiveSpaceRole, hasSpaceRole } from "../server/auth.js";
 import type { ChangeSetListResult } from "../store/history_list.js";
+import { scopedStore } from "../store/interfaces.js";
 import type { IngestJobListResult } from "../store/job_list.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
-import type { ArchiveFile, Document, IngestReview, WikiFolderWithCounts } from "../store/types.js";
+import {
+  DEFAULT_SPACE_ID,
+  type ArchiveFile,
+  type Document,
+  type IngestReview,
+  type Space,
+  type SpaceKind,
+  type SpaceRole,
+  type WikiFolderWithCounts,
+} from "../store/types.js";
 import { parseQueryInt, writeError, writeJson, type ApiContext } from "./context.js";
 
 const DEFAULT_DASHBOARD_LIMIT = 8;
@@ -88,9 +99,28 @@ export interface DashboardArchiveItem {
   updated_at: string;
 }
 
+export interface DashboardSpaceOverview {
+  id: string;
+  name: string;
+  description: string;
+  kind: SpaceKind;
+  role: SpaceRole;
+  wiki_active: number;
+  archive_files: number;
+  recent_created_pages: number;
+  recent_updated_pages: number;
+  jobs_running: number;
+  jobs_failed: number;
+  reviews_pending: number;
+  review_overdue: number;
+  last_updated: string;
+}
+
 export interface DashboardResponse {
+  space_id: string;
   window_days: number;
   summary: DashboardSummary;
+  spaces: DashboardSpaceOverview[];
   page_types: Record<string, number>;
   daily_activity: DashboardDailyPoint[];
   recent_created: DashboardPageItem[];
@@ -172,6 +202,102 @@ function compareTimeDesc(a: string, b: string): number {
   return b.localeCompare(a);
 }
 
+async function buildSpaceOverview(
+  space: Space,
+  role: SpaceRole,
+  rootDb: ApiContext["db"],
+  sinceMs: number,
+  today: string,
+): Promise<DashboardSpaceOverview> {
+  const base: DashboardSpaceOverview = {
+    id: space.id,
+    name: space.name,
+    description: space.description ?? "",
+    kind: space.kind,
+    role,
+    wiki_active: 0,
+    archive_files: 0,
+    recent_created_pages: 0,
+    recent_updated_pages: 0,
+    jobs_running: 0,
+    jobs_failed: 0,
+    reviews_pending: 0,
+    review_overdue: 0,
+    last_updated: "",
+  };
+  if (typeof rootDb.forSpace !== "function") {
+    return base;
+  }
+
+  const spaceDb = scopedStore(rootDb, space.id);
+  const emptyJobResult: IngestJobListResult = {
+    jobs: [],
+    total: 0,
+    counts: { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 },
+  };
+  const [docs, archiveFiles, jobResult, reviews] = await Promise.all([
+    typeof spaceDb.listDocumentsFiltered === "function"
+      ? spaceDb.listDocumentsFiltered({ source_kind: "wiki", archived: "exclude" }).catch(() => [] as Document[])
+      : Promise.resolve([] as Document[]),
+    typeof spaceDb.listArchiveFiles === "function"
+      ? spaceDb.listArchiveFiles().catch(() => [] as ArchiveFile[])
+      : Promise.resolve([] as ArchiveFile[]),
+    typeof spaceDb.listIngestJobs === "function"
+      ? spaceDb
+          .listIngestJobs({ statuses: [], inputType: "", query: "", limit: 1, offset: 0 })
+          .catch(() => emptyJobResult)
+      : Promise.resolve(emptyJobResult),
+    typeof spaceDb.listIngestReviews === "function"
+      ? spaceDb.listIngestReviews(50).catch(() => [] as IngestReview[])
+      : Promise.resolve([] as IngestReview[]),
+  ]);
+
+  let wikiActive = 0;
+  let reviewOverdue = 0;
+  let recentCreatedPages = 0;
+  let recentUpdatedPages = 0;
+  let lastUpdated = "";
+
+  for (const doc of docs) {
+    if (doc.updated_at && doc.updated_at > lastUpdated) {
+      lastUpdated = doc.updated_at;
+    }
+    if (doc.source_kind !== "wiki" || isWikiSystemPath(doc.relative_path) || doc.archived_at) {
+      continue;
+    }
+    wikiActive += 1;
+    if (doc.review_after && doc.review_after < today) {
+      reviewOverdue += 1;
+    }
+    const createdMs = parseTimestampMs(doc.created_at || doc.updated_at);
+    if (createdMs >= sinceMs) {
+      recentCreatedPages += 1;
+    }
+    const updatedMs = parseTimestampMs(doc.updated_at || doc.created_at);
+    if (updatedMs >= sinceMs) {
+      recentUpdatedPages += 1;
+    }
+  }
+
+  for (const file of archiveFiles) {
+    const ts = file.updated_at || file.created_at;
+    if (ts && ts > lastUpdated) lastUpdated = ts;
+  }
+
+  return {
+    ...base,
+    wiki_active: wikiActive,
+    archive_files: archiveFiles.length,
+    recent_created_pages: recentCreatedPages,
+    recent_updated_pages: recentUpdatedPages,
+    jobs_running: (jobResult.counts.queued ?? 0) + (jobResult.counts.running ?? 0),
+    jobs_failed: jobResult.counts.failed ?? 0,
+    reviews_pending: reviews.filter((r) => r.status === "ready_for_review").length,
+    review_overdue: reviewOverdue,
+    last_updated: lastUpdated,
+  };
+}
+
 export function dashboardApi(ctx: ApiContext) {
   return {
     async getDashboard(c: Context): Promise<Response> {
@@ -180,6 +306,9 @@ export function dashboardApi(ctx: ApiContext) {
       const now = new Date();
       const today = todayIsoDate();
       const window = buildDailyWindow(days, now);
+      const currentSpaceId = ctx.spaceId || DEFAULT_SPACE_ID;
+      const rootDb = ctx.globalDb ?? ctx.db;
+      const auth = getAuthContext(c);
 
       try {
         const emptyChangeResult: ChangeSetListResult = {
@@ -359,7 +488,41 @@ export function dashboardApi(ctx: ApiContext) {
 
         const reviewsPending = reviews.filter((r) => r.status === "ready_for_review").length;
 
+        const jobsRunning = (jobResult.counts.queued ?? 0) + (jobResult.counts.running ?? 0);
+        const jobsFailed = jobResult.counts.failed ?? 0;
+
+        let spaces: DashboardSpaceOverview[] = [];
+        if (typeof rootDb.listSpaces === "function") {
+          const allSpaces = await rootDb.listSpaces(false).catch(() => [] as Space[]);
+          const visibleSpaces = allSpaces.filter((s) => hasSpaceRole(auth, s.id, "r"));
+          spaces = await Promise.all(
+            visibleSpaces.map((space): Promise<DashboardSpaceOverview> => {
+              const role = getEffectiveSpaceRole(auth, space.id) ?? "r";
+              if (space.id === currentSpaceId) {
+                return Promise.resolve({
+                  id: space.id,
+                  name: space.name,
+                  description: space.description ?? "",
+                  kind: space.kind,
+                  role,
+                  wiki_active: activePages.length,
+                  archive_files: archiveFiles.length,
+                  recent_created_pages: recentCreatedPages,
+                  recent_updated_pages: recentUpdatedPages,
+                  jobs_running: jobsRunning,
+                  jobs_failed: jobsFailed,
+                  reviews_pending: reviewsPending,
+                  review_overdue: overdueDocs.length,
+                  last_updated: lastUpdated,
+                });
+              }
+              return buildSpaceOverview(space, role, rootDb, window.sinceMs, today);
+            }),
+          );
+        }
+
         const payload: DashboardResponse = {
+          space_id: currentSpaceId,
           window_days: days,
           summary: {
             wiki_active: activePages.length,
@@ -372,11 +535,12 @@ export function dashboardApi(ctx: ApiContext) {
             recent_created_pages: recentCreatedPages,
             recent_updated_pages: recentUpdatedPages,
             recent_changes: windowChangeResult.total,
-            jobs_running: (jobResult.counts.queued ?? 0) + (jobResult.counts.running ?? 0),
-            jobs_failed: jobResult.counts.failed ?? 0,
+            jobs_running: jobsRunning,
+            jobs_failed: jobsFailed,
             reviews_pending: reviewsPending,
             last_updated: lastUpdated,
           },
+          spaces,
           page_types: pageTypes,
           daily_activity: window.keys.map((key) => window.map.get(key)!),
           recent_created: recentCreated,

@@ -213,4 +213,25 @@ describe("wiki placement policy", () => {
     expect(strictDevPolicy.openAutoFolderDomains).toEqual([]);
     expect(strictDevPolicy.ingestReviewMode).toBe("manual");
   });
+
+  it("blocks Chinese or mixed paths for manual writes under both report and enforce modes", () => {
+    for (const mode of ["report", "enforce"] as const) {
+      expect(() =>
+        evaluateWikiPlacement("wiki/AI工程/Agent/page.md", {
+          mode,
+          origin: "manual",
+          existing: false,
+          folders,
+        }),
+      ).toThrow("kebab-case");
+    }
+    expect(() =>
+      evaluateWikiPlacement("wiki/AI工程/Agent/page.md", {
+        mode: "report",
+        origin: "manual",
+        existing: true,
+        folders,
+      }),
+    ).not.toThrow();
+  });
 });

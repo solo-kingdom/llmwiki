@@ -10,9 +10,15 @@ import {
   MAX_BATCH_GET,
   type BatchDocOp,
 } from "../engine/wiki_batch.js";
-import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import {
+  assertCanonicalWikiFolderPath,
+  assertCanonicalWikiWritePath,
+  resolveEffectiveDocLanguage,
+  resolveSpaceIngestPolicy,
+} from "../engine/placement_policy.js";
 import {
   folderPathFromWikiRelPath,
+  isCanonicalSlugSegment,
   isWikiSystemPath,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
   validateWikiWritePath,
@@ -326,7 +332,7 @@ export function registerTools(
         properties: {
           space: { type: "string", description: "Optional target space ID" },
           id: { type: "string", description: "Document ID or relative_path" },
-          target_folder: { type: "string", description: "Target folder relative to wiki/ (e.g. AI工程/Agent)" },
+          target_folder: { type: "string", description: "Target folder relative to wiki/ (e.g. ai-agent/agent-runtime)" },
           filename: { type: "string", description: "Optional new filename (e.g. new-name.md)" },
         },
         required: ["id", "target_folder"],
@@ -851,6 +857,15 @@ async function promoteToolHandler(
   const cleanContent = stripPrivateSourceReferences(finalContentRaw);
   const targetDb = scopedStore(rootDb, targetSpaceId);
   const existing = await targetDb.getDocumentByRelativePath(suggestedPath);
+  try {
+    validateWikiWritePath(suggestedPath);
+    await assertCanonicalWikiWritePath(targetDb, suggestedPath, {
+      existing: Boolean(existing),
+      origin: "manual",
+    });
+  } catch (error) {
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
+  }
   const lastSlash = suggestedPath.lastIndexOf("/");
   const filename = lastSlash >= 0 ? suggestedPath.slice(lastSlash + 1) : suggestedPath;
   const dirPath = lastSlash >= 0 ? `/${suggestedPath.slice(0, lastSlash)}/` : "/";
@@ -1023,7 +1038,15 @@ async function writeToolHandler(
       if (!normalized.endsWith("/")) normalized = `${normalized}/`;
       dirPath = normalized;
     }
-    const filename = `${title.toLowerCase().replace(/ /g, "-")}.md`;
+    const asciiStem = title
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (!asciiStem || !isCanonicalSlugSegment(asciiStem)) {
+      return "Error: non-ASCII title cannot derive a canonical English kebab-case filename; pass explicit `path` or `filename` using lowercase English kebab-case (e.g. wiki/domain/group/my-page.md)";
+    }
+    const filename = `${asciiStem}.md`;
     relPath = `${dirPath.replace(/^\/+/, "")}${filename}`;
     try {
       validateWikiWritePath(relPath);
@@ -1031,6 +1054,14 @@ async function writeToolHandler(
       return `Error: ${error instanceof Error ? error.message : String(error)}`;
     }
     existing = (await db.getDocumentByRelativePath(relPath)) ?? (await db.getDocumentByPath(filename, dirPath));
+    try {
+      await assertCanonicalWikiWritePath(db, relPath, {
+        existing: Boolean(existing),
+        origin: "manual",
+      });
+    } catch (error) {
+      return `Error: ${error instanceof Error ? error.message : String(error)}`;
+    }
     if (existing) {
       if (expectedVersion !== undefined && existing.version !== expectedVersion) {
         return `Error: VERSION_CONFLICT (expected ${expectedVersion}, current ${existing.version})`;
@@ -1125,6 +1156,19 @@ async function moveToolHandler(
   if (!doc) return `Document not found: ${idOrPath}`;
 
   try {
+    const policy = await resolveSpaceIngestPolicy(db);
+    const cleanTargetFolder = targetFolder.replace(/^\/+|\/+$/g, "").replace(/^wiki\//, "");
+    if (policy.structurePolicyMode !== "legacy" && !cleanTargetFolder) {
+      return "Error: business page cannot move to wiki root; specify a topic folder";
+    }
+    const nextFilename = (filename || doc.filename).toLowerCase().endsWith(".md")
+      ? filename || doc.filename
+      : `${filename || doc.filename}.md`;
+    const nextRel = cleanTargetFolder ? `wiki/${cleanTargetFolder}/${nextFilename}` : `wiki/${nextFilename}`;
+    await assertCanonicalWikiWritePath(db, nextRel, {
+      existing: nextRel === doc.relative_path,
+      origin: "manual",
+    });
     const result = await db.moveDocument(doc.id, targetFolder, filename, "mcp");
     const toRebuild = [...new Set([result.document.relative_path, ...result.updated_link_paths])].filter(Boolean);
     if (toRebuild.length > 0) {
@@ -1164,8 +1208,9 @@ async function folderToolHandler(
       }
       case "create": {
         if (!folderPath) return "Error: path is required";
+        const canonicalPath = await assertCanonicalWikiFolderPath(db, folderPath);
         const created = await db.createFolder({
-          path: folderPath,
+          path: canonicalPath,
           display_name: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
           description: typeof args["description"] === "string" ? args["description"] : undefined,
           sort_order: typeof args["sort_order"] === "number" ? args["sort_order"] : undefined,
@@ -1185,11 +1230,12 @@ async function folderToolHandler(
       case "move": {
         const toPath = typeof args["to_path"] === "string" ? args["to_path"].trim() : "";
         if (!folderPath || !toPath) return "Error: path and to_path are required";
+        const canonicalToPath = await assertCanonicalWikiFolderPath(db, toPath);
         const rawConflict = typeof args["on_conflict"] === "string" ? args["on_conflict"].trim().toLowerCase() : "fail";
         if (rawConflict !== "fail" && rawConflict !== "merge") {
           return "Error: on_conflict must be fail or merge";
         }
-        const result = await db.moveFolder(folderPath, toPath, "mcp", {
+        const result = await db.moveFolder(folderPath, canonicalToPath, "mcp", {
           onConflict: rawConflict as "fail" | "merge",
         });
         const toRebuild = [...new Set([...result.moved_doc_paths, ...result.updated_link_paths])].filter(Boolean);
@@ -1203,7 +1249,10 @@ async function folderToolHandler(
         if (!folderPath) return "Error: path is required";
         const mode = (typeof args["mode"] === "string" ? args["mode"] : "empty") as "empty" | "move_to_parent" | "cascade";
         const targetFolder = typeof args["target_folder"] === "string" ? args["target_folder"] : "";
-        const result = await db.deleteFolder(folderPath, mode, targetFolder, "mcp");
+        const canonicalTarget = targetFolder.trim()
+          ? await assertCanonicalWikiFolderPath(db, targetFolder, { allowEmpty: true })
+          : "";
+        const result = await db.deleteFolder(folderPath, mode, canonicalTarget, "mcp");
         if (mode === "move_to_parent") {
           const fallbackTarget = targetFolder.trim() || (folderPath.includes("/") ? folderPath.slice(0, folderPath.lastIndexOf("/")) : "");
           if (fallbackTarget) {

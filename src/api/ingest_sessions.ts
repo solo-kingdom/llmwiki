@@ -5,6 +5,10 @@ import { streamSSE } from "hono/streaming";
 import { lookPath } from "harnix";
 import { logSession, record } from "../activity/index.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
+import {
+  defaultSessionAttachmentsFolder,
+  evaluateArchiveFolderPlacement,
+} from "../archive/path_policy.js";
 import { ArchiveStorageService, ingestAutoFolder } from "../archive/storage.js";
 import {
   KIND_ACP,
@@ -735,7 +739,7 @@ export function ingestSessionsApi(ctx: ApiContext) {
         const storage = new ArchiveStorageService(ctx.db, ctx.workspace);
         const filename = path.basename(file.name.trim()) || `file-${randomUUID()}`;
         const archiveFile = await storage.storeNewFile({
-          folderPath: `ingest/sessions/${session.id}/attachments`,
+          folderPath: defaultSessionAttachmentsFolder(new Date()),
           filename,
           bytes: data,
           mediaType: file.type || undefined,
@@ -820,8 +824,10 @@ export function ingestSessionsApi(ctx: ApiContext) {
           now,
         );
         const storage = new ArchiveStorageService(ctx.db, ctx.workspace);
-        const archiveFolder =
-          (req.archive_folder ?? "").trim() || ingestAutoFolder("ingest_session", now);
+        const rawArchiveFolder = (req.archive_folder ?? "").trim();
+        const archiveFolder = rawArchiveFolder
+          ? await evaluateArchiveFolderPlacement(ctx.db, rawArchiveFolder, { origin: "ingest" })
+          : ingestAutoFolder("ingest_session", now);
         const archiveFile = await storage.storeNewFile({
           folderPath: archiveFolder,
           filename: normalized.originalName,

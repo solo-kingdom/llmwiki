@@ -1,6 +1,11 @@
 import path from "node:path";
 import { logIngestJob } from "../activity/index.js";
 import { SUPPORTED_INGEST_EXTENSIONS } from "../api/ingest_jobs.js";
+import {
+  defaultDirectUploadFolder,
+  evaluateArchiveFolderPlacement,
+  validateCanonicalArchiveFolderPath,
+} from "../archive/path_policy.js";
 import { ArchiveStorageService, isTextEditableKind } from "../archive/storage.js";
 import {
   buildFolderPolicyMap,
@@ -22,7 +27,7 @@ import { recordRulesSnapshot } from "../ingest/processor.js";
 import { buildArchiveRelativePath, normalizeArchiveFolderPath, validateArchiveFilename } from "../store/postgres/archives.js";
 import { SearchValidationError, validateSearchRegex } from "../store/postgres/chunks.js";
 import type { Store } from "../store/interfaces.js";
-import type { FolderDeleteMode, IngestJob, SearchMatchMode, SpaceRole } from "../store/types.js";
+import type { ArchiveFile, FolderDeleteMode, IngestJob, SearchMatchMode, SpaceRole } from "../store/types.js";
 import { resolveMcpSpace } from "./tools.js";
 import type { McpCallContext, Tool, ToolHandler } from "./types.js";
 
@@ -273,12 +278,13 @@ export function registerArchiveTools(
       if (!db) return "Error: database not connected";
       const folderPath = typeof args["path"] === "string" ? args["path"] : "";
       if (!folderPath.trim()) return "Error: path is required";
+      const canonicalPath = validateCanonicalArchiveFolderPath(folderPath);
       const syncPolicy =
         typeof args["sync_policy"] === "string"
           ? parseArchiveNodeSyncPolicy(args["sync_policy"])
           : undefined;
       const folder = await db.createArchiveFolder({
-        path: folderPath,
+        path: canonicalPath,
         display_name: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
         description: typeof args["description"] === "string" ? args["description"] : undefined,
         sync_policy: syncPolicy,
@@ -315,7 +321,10 @@ export function registerArchiveTools(
       if (!db) return "Error: database not connected";
       const filename = typeof args["filename"] === "string" ? args["filename"].trim() : "";
       if (!filename) return "Error: filename is required";
-      const folderPath = typeof args["folder_path"] === "string" ? args["folder_path"] : "";
+      const rawFolderPath = typeof args["folder_path"] === "string" ? args["folder_path"].trim() : "";
+      const folderPath = rawFolderPath
+        ? await evaluateArchiveFolderPlacement(db, rawFolderPath, { origin: "upload" })
+        : defaultDirectUploadFolder();
       const content = typeof args["content"] === "string" ? args["content"] : undefined;
       const contentBase64 = typeof args["content_base64"] === "string" ? args["content_base64"] : undefined;
       if (content === undefined && contentBase64 === undefined) {
@@ -530,6 +539,7 @@ export function registerArchiveTools(
         const fromPath = typeof args["from_path"] === "string" ? args["from_path"] : "";
         const toPath = typeof args["to_path"] === "string" ? args["to_path"] : "";
         if (!fromPath || !toPath) return "Error: from_path and to_path are required";
+        const canonicalToPath = validateCanonicalArchiveFolderPath(toPath);
         const rawConflict = typeof args["on_conflict"] === "string" ? args["on_conflict"].trim().toLowerCase() : "fail";
         if (rawConflict !== "fail" && rawConflict !== "merge") {
           return "Error: on_conflict must be fail or merge";
@@ -546,7 +556,7 @@ export function registerArchiveTools(
         for (const f of filesBefore) {
           policyBeforeById.set(f.id, await resolveArchiveEffectiveSyncPolicyFromStore(db, f));
         }
-        const res = await db.moveArchiveFolder(fromPath, toPath, {
+        const res = await db.moveArchiveFolder(fromPath, canonicalToPath, {
           onConflict: rawConflict as "fail" | "merge",
         });
         for (const beforeFile of filesBefore) {
@@ -567,7 +577,9 @@ export function registerArchiveTools(
         if (!existing || existing.deleted_at) return `Archive file not found: ${id}`;
         const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, existing);
         const toFolder =
-          typeof args["to_folder"] === "string" ? args["to_folder"] : existing.folder_path;
+          typeof args["to_folder"] === "string"
+            ? validateCanonicalArchiveFolderPath(args["to_folder"], { allowEmpty: true })
+            : existing.folder_path;
         const newFilename =
           typeof args["new_filename"] === "string" ? args["new_filename"] : existing.filename;
         const updated = await db.updateArchiveFileLocation(id, toFolder, newFilename);
@@ -795,18 +807,25 @@ export function registerArchiveTools(
         case "move": {
           if (items.length === 0) return "Error: items is required for move";
           const dryRun = args["dry_run"] === true;
-          const planned: Array<{ id: string; nextFolder: string; nextFilename: string; nextRel: string }> = [];
+          const planned: Array<{
+            file: ArchiveFile;
+            nextFolder: string;
+            nextFilename: string;
+            nextRel: string;
+          }> = [];
           for (const item of items) {
             const id = typeof item["id"] === "string" ? item["id"].trim() : "";
             const rel = typeof item["path"] === "string" ? item["path"].trim().replace(/^\/+/, "") : "";
             const f = id ? await db.getArchiveFile(id) : rel ? await db.getArchiveFileByRelativePath(rel) : null;
             if (!f) return `Error: archive file not found (${id || rel})`;
             const nextFolder =
-              typeof item["folder_path"] === "string" ? normalizeArchiveFolderPath(item["folder_path"]) : f.folder_path;
+              typeof item["folder_path"] === "string"
+                ? validateCanonicalArchiveFolderPath(item["folder_path"], { allowEmpty: true })
+                : f.folder_path;
             const nextFilename =
               typeof item["filename"] === "string" ? validateArchiveFilename(item["filename"]) : f.filename;
             planned.push({
-              id: f.id,
+              file: f,
               nextFolder,
               nextFilename,
               nextRel: buildArchiveRelativePath(nextFolder, nextFilename),
@@ -814,7 +833,12 @@ export function registerArchiveTools(
           }
           if (dryRun) return `Dry-run OK: ${planned.length} file(s) ready to move`;
           for (const p of planned) {
-            await db.updateArchiveFileLocation(p.id, p.nextFolder, p.nextFilename);
+            const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, p.file);
+            const updated = await db.updateArchiveFileLocation(p.file.id, p.nextFolder, p.nextFilename);
+            await handleArchiveMoveOrPolicyChange(db, workspace, p.file, updated, {
+              beforeEffectivePolicy,
+              actor: "mcp",
+            }).catch(() => undefined);
           }
           return `Moved ${planned.length} archive file(s)`;
         }

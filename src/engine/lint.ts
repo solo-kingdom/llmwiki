@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { isCanonicalArchiveFolderPath } from "../archive/path_policy.js";
 import type { Store } from "../store/interfaces.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import type { ReferenceEntryView, WikiFolderWithCounts } from "../store/types.js";
@@ -60,6 +61,7 @@ import { ReferenceParser, WIKI_DOUBLE_BRACKET_RE, WIKI_LINK_RE } from "./referen
 import type { EngineStore } from "./store_iface.js";
 import {
   classifyWikiPath,
+  isCanonicalSlugSegment,
   isCanonicalWikiSlugPath,
   isFolderOverviewPath,
   isValidConfidence,
@@ -188,7 +190,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
             path: page.relPath,
             message: "文件名应保留可读规范名，连续空白统一为 -，不使用 _ 分词",
           });
-        } else if (options.structurePolicyMode === "enforce" && !isCanonicalWikiSlugPath(page.relPath)) {
+        } else if (options.structurePolicyMode !== "legacy" && !isCanonicalWikiSlugPath(page.relPath)) {
           issues.push({
             severity: LINT_SEVERITY_WARNING,
             code: LINT_CODE_FILENAME_NONCANONICAL,
@@ -632,10 +634,11 @@ export async function lintDocuments(
   store: Store,
   options: { workspace?: string; today?: string } = {},
 ): Promise<LintReport> {
-  const [docs, folders, spacePolicy] = await Promise.all([
+  const [docs, folders, spacePolicy, archiveFolders] = await Promise.all([
     store.listDocumentsWithContent(),
     typeof store.listFolders === "function" ? store.listFolders(true, true).catch(() => []) : Promise.resolve([]),
     resolveSpaceIngestPolicy(store),
+    typeof store.listArchiveFolders === "function" ? store.listArchiveFolders().catch(() => []) : Promise.resolve([]),
   ]);
   const storedPolicyMode = spacePolicy.structurePolicyMode;
   const rawSources = new Set<string>();
@@ -675,7 +678,7 @@ export async function lintDocuments(
     }
   }
 
-  return lintPages(pages, {
+  const report = lintPages(pages, {
     today: options.today,
     rawSources,
     workspaceRoot: options.workspace,
@@ -683,6 +686,19 @@ export async function lintDocuments(
     folders,
     structurePolicyMode: parseStructurePolicyMode(storedPolicyMode),
   });
+  if (storedPolicyMode !== "legacy" && archiveFolders.length > 0) {
+    for (const af of archiveFolders) {
+      if (!isCanonicalArchiveFolderPath(af.path)) {
+        report.issues.push({
+          severity: LINT_SEVERITY_WARNING,
+          code: LINT_CODE_FILENAME_NONCANONICAL,
+          path: `archives/${af.path}`,
+          message: "档案目录路径应使用全英文小写 kebab-case（最多 4 级），中文名称请写入 display_name",
+        });
+      }
+    }
+  }
+  return report;
 }
 
 export async function lintWorkspace(workspace: string): Promise<LintReport> {
@@ -722,6 +738,7 @@ export async function lintWorkspace(workspace: string): Promise<LintReport> {
     workspaceRoot: resolvedWorkspace,
     logContent,
     sourceCount,
+    structurePolicyMode: "report",
   });
 
   // Disk-only check: verify source content_hash against actual raw file bytes.
@@ -1036,8 +1053,16 @@ function lintPyramidFolders(parsedPages: ParsedLintPage[], options: LintOptions)
   }
 
   const issues: LintIssue[] = [];
-  for (const folder of [...allFolders].sort()) {
+    for (const folder of [...allFolders].sort()) {
     const depth = folder.split("/").length;
+    if (options.structurePolicyMode !== "legacy" && !folder.split("/").every((seg) => isCanonicalSlugSegment(seg))) {
+      issues.push({
+        severity: LINT_SEVERITY_WARNING,
+        code: LINT_CODE_FILENAME_NONCANONICAL,
+        path: `wiki/${folder}`,
+        message: "Wiki 目录段应使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$）",
+      });
+    }
     const meta = folderMeta.get(folder);
     if (options.folders && (!meta?.display_name.trim() || !meta.description.trim())) {
       issues.push({

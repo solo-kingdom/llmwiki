@@ -11,6 +11,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { validateCanonicalArchiveFolderPath } from "./path_policy.js";
 import { logger } from "../logger.js";
 import type { Store } from "../store/interfaces.js";
 import {
@@ -552,7 +553,7 @@ export class ArchiveStorageService {
     syncStatus?: ArchiveSyncStatus;
   }): Promise<ArchiveFile> {
     const cfg = await this.getConfig();
-    const folderPath = normalizeArchiveFolderPath(input.folderPath);
+    const folderPath = validateCanonicalArchiveFolderPath(input.folderPath, { allowEmpty: true });
     let filename = validateArchiveFilename(input.filename);
     const sha256 = createHash("sha256").update(input.bytes).digest("hex");
     const mediaType = detectMediaType(filename, input.mediaType);
@@ -561,7 +562,7 @@ export class ArchiveStorageService {
 
     if (input.dedup === "reuse" && typeof this.db.findArchiveFileBySha256 === "function") {
       const existingBySha = await this.db.findArchiveFileBySha256(sha256);
-      if (existingBySha) {
+      if (existingBySha && existingBySha.folder_path === folderPath) {
         if (!existingBySha.title && extractedTitle && typeof this.db.updateArchiveFileTitle === "function") {
           const updated = await this.db.updateArchiveFileTitle(existingBySha.id, extractedTitle);
           if (updated) return updated;

@@ -3,6 +3,7 @@ import path from "node:path";
 import { buildArchivedDocument, buildReopenedDocument } from "./archive.js";
 import { CanonicalPageConflictError, findCanonicalPageConflict } from "./canonical.js";
 import { refreshFolderOverviews } from "./folder_overview.js";
+import { assertCanonicalWikiWritePath, resolveSpaceIngestPolicy } from "./placement_policy.js";
 import {
   isValidIsoDate,
   parseFrontmatter,
@@ -284,6 +285,16 @@ export async function executeWikiBatch(
         if (conflictDoc && !deletedPaths.has(relPath)) {
           throw new BatchOperationError(409, "PATH_CONFLICT", `op[${i}] target path already exists: ${relPath}`, i);
         }
+        if (sourceKind === "wiki") {
+          try {
+            await assertCanonicalWikiWritePath(db, relPath, {
+              existing: false,
+              origin: "manual",
+            });
+          } catch (err) {
+            throw new BatchOperationError(400, "INVALID_PATH", err instanceof Error ? err.message : String(err), i);
+          }
+        }
         let dir = path.posix.dirname(`/${relPath}`);
         if (!dir.endsWith("/")) dir += "/";
         const fm = parseFrontmatter(item.content ?? "");
@@ -483,6 +494,23 @@ export async function executeWikiBatch(
         }
         const oldRelPath = doc.relative_path;
         if (newRelPath !== oldRelPath) {
+          const policy = await resolveSpaceIngestPolicy(db);
+          if (policy.structurePolicyMode !== "legacy" && !targetFolder) {
+            throw new BatchOperationError(
+              400,
+              "INVALID_FOLDER",
+              `op[${i}] business page cannot move to wiki root`,
+              i,
+            );
+          }
+          try {
+            await assertCanonicalWikiWritePath(db, newRelPath, {
+              existing: false,
+              origin: "manual",
+            });
+          } catch (err) {
+            throw new BatchOperationError(400, "INVALID_PATH", err instanceof Error ? err.message : String(err), i);
+          }
           const existingAtTarget = snapshotByPath.get(newRelPath) ?? (await db.getDocumentByRelativePath(newRelPath));
           if (existingAtTarget && existingAtTarget.id !== doc.id && !deletedPaths.has(newRelPath)) {
             throw new BatchOperationError(409, "PATH_CONFLICT", `op[${i}] target path exists: ${newRelPath}`, i);

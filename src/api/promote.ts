@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
-import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import { assertCanonicalWikiWritePath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import { validateWikiWritePath } from "../engine/wiki_org.js";
 import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
 import {
   sanitizeForPromote,
@@ -23,7 +24,8 @@ function normalizePromoteTargetPath(raw: unknown, fallbackPath: string): string 
   const candidate = typeof raw === "string" && raw.trim() ? raw.trim() : fallbackPath;
   const clean = candidate.replace(/^\/+/, "");
   if (!clean) return "wiki/promoted-page.md";
-  return clean.endsWith(".md") ? clean : `${clean}.md`;
+  const withExt = clean.endsWith(".md") ? clean : `${clean}.md`;
+  return withExt.startsWith("wiki/") ? withExt : `wiki/${withExt}`;
 }
 
 function splitDirAndFilename(relPath: string): { path: string; filename: string } {
@@ -163,6 +165,15 @@ export function promoteApi(ctx: ApiContext) {
         const cleanContent = stripPrivateSourceReferences(finalContentRaw);
         const targetDb = scopedStore(rootDb, targetSpaceId);
         const existing = await targetDb.getDocumentByRelativePath(suggestedPath);
+        try {
+          validateWikiWritePath(suggestedPath);
+          await assertCanonicalWikiWritePath(targetDb, suggestedPath, {
+            existing: Boolean(existing),
+            origin: "manual",
+          });
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
         const { path: dirPath, filename } = splitDirAndFilename(suggestedPath);
 
         const targetDoc: Document = {

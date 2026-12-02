@@ -7,6 +7,7 @@ import type { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
 import type { ArchiveLinkedDocument, ArchiveNodeMetadata, IngestJobHints } from "../store/types.js";
 import {
+  assertCanonicalWikiWritePath,
   isDomainOpenForAutoFolder,
   resolveSpaceIngestPolicy,
 } from "../engine/placement_policy.js";
@@ -847,6 +848,10 @@ ${content}
           const existing = await this.db.getDocumentByRelativePath(fromRel);
           const targetFolder = folderPathFromWikiRelPath(toRel);
           if (existing && targetFolder) {
+            await assertCanonicalWikiWritePath(this.db, toRel, {
+              existing: false,
+              origin: "manual",
+            });
             await this.db.moveDocument(existing.id, targetFolder, path.posix.basename(toRel), "review");
             movedSources.add(fromRel);
           }

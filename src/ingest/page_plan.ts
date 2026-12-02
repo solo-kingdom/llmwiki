@@ -1,8 +1,9 @@
 import { parseFrontmatter } from "../engine/frontmatter.js";
-import { LEGACY_TYPE_ROOTS } from "../engine/placement_policy.js";
+import { LEGACY_TYPE_ROOTS, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import {
   folderPathFromWikiRelPath,
   isCanonicalSlugSegment,
+  isCanonicalWikiSlugPath,
   isValidPageType,
   normalizeWikiRelPath,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
@@ -118,6 +119,7 @@ export async function validateAnalysisPagePlanAgainstStore(
   db: Store | null,
 ): Promise<void> {
   if (!db) return;
+  const policy = await resolveSpaceIngestPolicy(db);
   for (const page of plan.pages) {
     const existing = await db.getDocumentByRelativePath(page.path);
     if (page.action === "create" && existing) {
@@ -128,6 +130,17 @@ export async function validateAnalysisPagePlanAgainstStore(
     }
     if (existing && page.document_id && existing.id !== page.document_id) {
       throw new Error(`page plan document_id 与 path 不匹配: ${page.path}`);
+    }
+    if (policy.structurePolicyMode !== "legacy" && page.action === "create") {
+      const firstSeg = page.path.replace(/^wiki\//, "").split("/")[0]?.toLowerCase() ?? "";
+      if (policy.structurePolicyMode === "enforce" && LEGACY_TYPE_ROOTS.has(firstSeg)) {
+        throw new Error(`page plan 新业务页禁止写入 legacy 类型根: ${page.path}`);
+      }
+      if (!isCanonicalWikiSlugPath(page.path)) {
+        throw new Error(
+          `page plan pages[].path 必须使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$），中文标题放 title: ${page.path}`,
+        );
+      }
     }
   }
 }
@@ -230,9 +243,14 @@ function parseProposedFolders(value: unknown): PagePlanProposedFolder[] {
     if (!rawPath || !displayName || !description) {
       throw new Error(`page plan proposed_folders[${index}] requires path, display_name, and description`);
     }
-    const depth = rawPath.split("/").length;
-    if (depth !== 2) {
+    const parts = rawPath.split("/");
+    if (parts.length !== 2) {
       throw new Error(`page plan proposed_folders[${index}] must be a 2-level topic group: ${rawPath}`);
+    }
+    if (!parts.every((seg) => isCanonicalSlugSegment(seg))) {
+      throw new Error(
+        `page plan proposed_folders[${index}] path must use lowercase English kebab-case slugs: ${rawPath}`,
+      );
     }
     if (seen.has(rawPath)) {
       throw new Error(`page plan proposed_folders contains duplicate path: ${rawPath}`);

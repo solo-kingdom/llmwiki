@@ -2,8 +2,11 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Context } from "hono";
 import { logDocument, logIngestJob } from "../activity/index.js";
+import { evaluateArchiveFolderPlacement } from "../archive/path_policy.js";
 import { ArchiveStorageService, ingestAutoFolder } from "../archive/storage.js";
+import { ArchiveValidationError } from "../store/postgres/archives.js";
 import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
+import { assertCanonicalWikiFolderPath, assertCanonicalWikiWritePath } from "../engine/placement_policy.js";
 import {
   isValidExperienceKind,
   isValidPageType,
@@ -278,11 +281,33 @@ export async function submitTextIngestItem(
         error_message: `document already exists: ${directRelPath}`,
       };
     }
+    try {
+      await assertCanonicalWikiWritePath(itemCtx.db, directRelPath, {
+        existing: Boolean(existingDoc),
+        origin: "manual",
+      });
+    } catch (error) {
+      const msg = errorMessage(error);
+      return { status: 400, body: { error: msg }, error_code: "invalid_target_path", error_message: msg };
+    }
+  } else {
+    const hints = buildFullIngestHints(req);
+    if (hints?.target_folder) {
+      try {
+        await assertCanonicalWikiFolderPath(itemCtx.db, hints.target_folder);
+      } catch (error) {
+        const msg = errorMessage(error);
+        return { status: 400, body: { error: msg }, error_code: "invalid_target_folder", error_message: msg };
+      }
+    }
   }
 
   try {
     const svc = new ArchiveStorageService(itemCtx.db, itemCtx.workspace);
-    const folderPath = (req.archive_folder ?? "").trim() || ingestAutoFolder("ingest_text", new Date());
+    const rawFolder = (req.archive_folder ?? "").trim();
+    const folderPath = rawFolder
+      ? await evaluateArchiveFolderPlacement(itemCtx.db, rawFolder, { origin: "ingest" })
+      : ingestAutoFolder("ingest_text", new Date());
     const archiveFile = await svc.storeNewFile({
       folderPath,
       filename: normalized.originalName,
@@ -429,6 +454,10 @@ export async function submitTextIngestItem(
     }
     return { status: 201, body: { job, archive_file: archiveFile } };
   } catch (error) {
+    if (error instanceof ArchiveValidationError) {
+      const msg = errorMessage(error);
+      return { status: 400, body: { error: msg }, error_code: "invalid_archive_folder", error_message: msg };
+    }
     const msg = `persist source failed: ${errorMessage(error)}`;
     return { status: 500, body: { error: msg }, error_code: "persist_failed", error_message: msg };
   }
@@ -445,7 +474,10 @@ export function ingestJobsApi(ctx: ApiContext) {
     title?: string,
   ) {
     const svc = new ArchiveStorageService(ctx.db, ctx.workspace);
-    const folderPath = (archiveFolder ?? "").trim() || ingestAutoFolder(origin, new Date());
+    const rawFolder = (archiveFolder ?? "").trim();
+    const folderPath = rawFolder
+      ? await evaluateArchiveFolderPlacement(ctx.db, rawFolder, { origin: "ingest" })
+      : ingestAutoFolder(origin, new Date());
     return svc.storeNewFile({
       folderPath,
       filename,

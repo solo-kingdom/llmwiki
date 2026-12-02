@@ -14,6 +14,8 @@ import {
   type FrontmatterMergePatch,
 } from "../engine/frontmatter.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
+import { isOverviewPseudoPath } from "../engine/folder_overview.js";
+import { assertCanonicalWikiWritePath, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import {
   BatchOperationError,
@@ -327,8 +329,19 @@ export function documentsApi(ctx: ApiContext) {
       const relPath = path.posix.join("/", req.path ?? "", req.filename).replace(/^\/+/, "");
       const sourceKind = relPath.startsWith("wiki/") ? "wiki" : "source";
       if (sourceKind === "wiki") {
+        if (isOverviewPseudoPath(relPath)) {
+          return writeError(c, 400, `overview pages (${relPath}) are dynamically computed from DB`);
+        }
         try {
           validateWikiWritePath(relPath);
+          const existingByPath =
+            typeof ctx.db.getDocumentByRelativePath === "function"
+              ? await ctx.db.getDocumentByRelativePath(relPath)
+              : null;
+          await assertCanonicalWikiWritePath(ctx.db, relPath, {
+            existing: Boolean(existingByPath),
+            origin: "manual",
+          });
         } catch (error) {
           return writeError(c, 400, errorMessage(error));
         }
@@ -712,6 +725,21 @@ export function documentsApi(ctx: ApiContext) {
         return writeError(c, 400, "target_folder is required (empty string for the wiki root)");
       }
       try {
+        const existing = typeof ctx.db.getDocument === "function" ? await ctx.db.getDocument(id) : null;
+        if (existing) {
+          const policy = await resolveSpaceIngestPolicy(ctx.db);
+          const nextFolder = req.target_folder.trim().replace(/^\/+|\/+$/g, "").replace(/^wiki\//, "");
+          const nextFile = (req.filename ?? existing.filename ?? "").trim() || existing.filename;
+          const nextFilename = nextFile.toLowerCase().endsWith(".md") ? nextFile : `${nextFile}.md`;
+          const nextRel = nextFolder ? `wiki/${nextFolder}/${nextFilename}` : `wiki/${nextFilename}`;
+          if (policy.structurePolicyMode !== "legacy" && !nextFolder) {
+            return writeError(c, 400, "业务页面不允许移动到 wiki/ 根目录，请指定主题目录");
+          }
+          await assertCanonicalWikiWritePath(ctx.db, nextRel, {
+            existing: nextRel === existing.relative_path,
+            origin: "manual",
+          });
+        }
         const result = await ctx.db.moveDocument(id, req.target_folder, req.filename, "api");
         const toRebuild = [
           result.document.relative_path,

@@ -70,10 +70,10 @@ curl -fsS "$APP_API_BASE/skills/<name>.zh.md" # 各阶段中文文档（英文�
 ## 知识库模型
 
 ```
-wiki/overview.md      顶层金字塔总览页
-wiki/<主题>/…         多级主题目录（页面类型由 frontmatter \`type:\` 标注：entity|concept|synthesis|comparison|query|experience|ledger|page）
-archives/             原始档案库（DB inline / local / S3）
-PostgreSQL            页面、目录树、版本、规则、搜索、图谱、lint — 唯一真源
+/wiki、/wiki/folder/*  基于 PostgreSQL 实时计算的总览视图（GET /api/v1/folders/overview；不再落库 overview.md/_overview.md 文件）
+wiki/<主题>/…          多级英文 kebab-case 主题目录（页面类型由 frontmatter `type:` 标注：entity|concept|synthesis|comparison|query|experience|ledger|page）
+archives/              原始档案库（DB inline / local / S3）
+PostgreSQL             页面、目录树、版本、规则、搜索、图谱、lint — 唯一真源
 ```
 
 - **写操作走 API**；所有变更直接写入 PostgreSQL 并自动记录 `change_sets` 与版本历史。

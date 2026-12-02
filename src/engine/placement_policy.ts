@@ -1,17 +1,22 @@
+import { FolderValidationError } from "../store/postgres/folders.js";
 import {
   folderPathFromWikiRelPath,
   isCanonicalSlugSegment,
   isCanonicalWikiSlugPath,
   isFolderOverviewPath,
+  normalizeFolderPath,
   normalizeWikiRelPath,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
+  validateFolderPath,
   validateWikiWritePath,
   wikiSubdirFromPath,
 } from "./wiki_org.js";
 import type { Store } from "../store/interfaces.js";
 import {
+  CONFIG_DOC_LANGUAGE,
   CONFIG_INGEST_REVIEW_MODE,
   DEFAULT_SPACE_ID,
+  type DocLanguage,
   type IngestReviewMode,
 } from "../store/types.js";
 
@@ -71,6 +76,51 @@ export function parseIngestReviewMode(
   }
   if (value === "skip" || value === "manual" || value === "auto") return value;
   throw new Error(`ingest_review_mode must be skip, manual, or auto; got "${raw}"`);
+}
+
+export function parseDocLanguage(
+  raw: string,
+  options: { allowEmpty?: boolean } = {},
+): "" | DocLanguage {
+  const value = raw.trim().toLowerCase();
+  if (!value) {
+    return options.allowEmpty ? "" : "zh";
+  }
+  if (value === "zh" || value === "en") return value;
+  throw new Error(`doc_language must be 'zh' or 'en'; got "${raw}"`);
+}
+
+export interface ResolvedSpaceDocLanguage {
+  effective: DocLanguage;
+  own: "" | DocLanguage;
+  global: DocLanguage;
+}
+
+export async function resolveSpaceDocLanguage(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">> | null | undefined,
+): Promise<ResolvedSpaceDocLanguage> {
+  if (!db) {
+    return { effective: "zh", own: "", global: "zh" };
+  }
+  const spaceId = (db.spaceId ?? "").trim() || DEFAULT_SPACE_ID;
+  const [space, rawGlobal] = await Promise.all([
+    typeof db.getSpace === "function" ? db.getSpace(spaceId).catch(() => null) : Promise.resolve(null),
+    typeof db.getConfig === "function" ? db.getConfig(CONFIG_DOC_LANGUAGE).catch(() => "") : Promise.resolve(""),
+  ]);
+  const globalLang: DocLanguage = rawGlobal.trim().toLowerCase() === "en" ? "en" : "zh";
+  const ownRaw = (space?.doc_language ?? "").trim().toLowerCase();
+  const own: "" | DocLanguage = ownRaw === "zh" || ownRaw === "en" ? ownRaw : "";
+  return {
+    effective: own || globalLang,
+    own,
+    global: globalLang,
+  };
+}
+
+export async function resolveEffectiveDocLanguage(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">> | null | undefined,
+): Promise<DocLanguage> {
+  return (await resolveSpaceDocLanguage(db)).effective;
 }
 
 export function normalizeOpenAutoFolderDomains(domains: readonly string[]): string[] {
@@ -227,26 +277,27 @@ export function evaluateWikiPlacement(
 
   decision.legacy = LEGACY_TYPE_ROOTS.has(wikiSubdirFromPath(normalized).toLowerCase());
   if (decision.legacy) {
-    if (context.origin === "auto_ingest" && context.existing) {
+    if (context.existing) {
       decision.warnings.push(`旧页面原地更新，允许保留 legacy 路径直至迁移: ${normalized}`);
       return decision;
     }
     if (context.mode === "enforce" && context.origin === "auto_ingest") {
       throw new Error(`新自动业务页禁止写入 legacy 类型根: ${normalized}`);
     }
+    if (context.origin === "manual") {
+      throw new Error(`新业务页禁止写入 legacy 类型根，请放入英文小写 kebab-case 主题目录: ${normalized}`);
+    }
     decision.warnings.push(`legacy 类型根仅用于兼容，请迁移到主题域/主题组: ${normalized}`);
     return decision;
   }
 
+  if (!context.existing && !isFolderOverviewPath(normalized) && !isCanonicalWikiSlugPath(normalized)) {
+    throw new Error(
+      `Wiki 路径必须使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$），中文标题请写入 title/display_name: ${normalized}`,
+    );
+  }
+
   if (context.mode !== "enforce" || context.origin !== "auto_ingest" || context.existing) {
-    if (
-      context.mode === "report" &&
-      context.origin === "auto_ingest" &&
-      !context.existing &&
-      !isCanonicalWikiSlugPath(normalized)
-    ) {
-      decision.warnings.push(`路径不符合 A1 英文 kebab-case slug 规范: ${normalized}`);
-    }
     return decision;
   }
   const folder = folderPathFromWikiRelPath(normalized);
@@ -257,8 +308,54 @@ export function evaluateWikiPlacement(
   if (!context.folders.has(folder)) {
     throw new Error(`目标主题组未登记，自动 job 不得直接创建新主题目录: ${folder}`);
   }
-  if (!isFolderOverviewPath(normalized) && !isCanonicalWikiSlugPath(normalized)) {
-    throw new Error(`新自动业务页路径必须符合全英文小写 kebab-case slug 规范: ${normalized}`);
-  }
   return decision;
+}
+
+export async function assertCanonicalWikiFolderPath(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">> | null | undefined,
+  rawFolderPath: string,
+  options: { allowEmpty?: boolean } = {},
+): Promise<string> {
+  const clean = normalizeFolderPath(rawFolderPath);
+  if (!clean) {
+    if (options.allowEmpty) return "";
+    throw new FolderValidationError("folder path is required");
+  }
+  let validated: string;
+  try {
+    validated = validateFolderPath(clean);
+  } catch (error) {
+    throw new FolderValidationError(error instanceof Error ? error.message : String(error));
+  }
+  const policy = await resolveSpaceIngestPolicy(db);
+  if (policy.structurePolicyMode === "legacy") return validated;
+  const parts = validated.split("/");
+  for (const seg of parts) {
+    if (!isCanonicalSlugSegment(seg)) {
+      throw new FolderValidationError(
+        `Wiki 目录段 "${seg}" 必须使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$），中文名称请写入 display_name`,
+      );
+    }
+  }
+  return validated;
+}
+
+export async function assertCanonicalWikiWritePath(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace" | "listFolders">> | null | undefined,
+  relPath: string,
+  options: { existing?: boolean; origin?: WikiWriteOrigin } = {},
+): Promise<WikiPlacementDecision> {
+  const normalized = normalizeWikiRelPath(relPath);
+  validateWikiWritePath(normalized);
+  const policy = await resolveSpaceIngestPolicy(db);
+  const folders =
+    typeof db?.listFolders === "function"
+      ? new Set((await db.listFolders(true).catch(() => [])).map((f) => f.path))
+      : new Set<string>();
+  return evaluateWikiPlacement(normalized, {
+    mode: policy.structurePolicyMode,
+    origin: options.origin ?? "manual",
+    existing: Boolean(options.existing),
+    folders,
+  });
 }

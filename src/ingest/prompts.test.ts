@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composeSystemPrompt } from "./prompts.js";
+import { composeSystemPrompt, computeRulesHash } from "./prompts.js";
 
 describe("ingest prompts A1 folder & path consistency", () => {
   const baseContext = {
@@ -38,5 +38,20 @@ describe("ingest prompts A1 folder & path consistency", () => {
     const zhPlan = composeSystemPrompt("plan", baseContext);
     expect(zhPlan).toContain("proposed_folders");
     expect(zhPlan).toContain("两级 domain/group");
+  });
+
+  it("localizes format contract and invalidates rulesHash when docLang changes", () => {
+    const enGen = composeSystemPrompt("generation", { ...baseContext, docLang: "en" });
+    expect(enGen).toContain("[Format Contract");
+    expect(enGen).toContain("lowercase English kebab-case slug");
+    expect(enGen).not.toContain("【格式契约");
+
+    const enAnalysis = composeSystemPrompt("analysis", { ...baseContext, docLang: "en" });
+    expect(enAnalysis).toContain("[Format Contract");
+    expect(enAnalysis).not.toContain('"title":"中文标题"');
+
+    const hZh = computeRulesHash({ purpose: "p", rules: "r" }, "", "zh");
+    const hEn = computeRulesHash({ purpose: "p", rules: "r" }, "", "en");
+    expect(hZh).not.toBe(hEn);
   });
 });

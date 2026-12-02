@@ -20,6 +20,8 @@ export type SpaceKind = "private" | "shared";
 export type SpaceVisibility = "private" | "public_readonly";
 export type SpaceNotifyPolicy = "full" | "redacted" | "mute";
 export type SpaceRole = "r" | "rw" | "admin";
+export type DocLanguage = "zh" | "en";
+export const CONFIG_DOC_LANGUAGE = "doc_language";
 
 export interface SpaceStorageConfig {
   local_dir?: string;
@@ -42,6 +44,7 @@ export interface Space {
   open_auto_folder_domains?: string[] | null;
   ingest_review_mode?: "" | IngestReviewMode;
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+  doc_language?: "" | DocLanguage;
   storage_config: SpaceStorageConfig;
   redaction_terms: string[];
   notify_policy: SpaceNotifyPolicy;

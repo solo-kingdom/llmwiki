@@ -1,6 +1,14 @@
 import type { ApiContext } from "../api/context.js";
 import { hybridSearchDetailed } from "../api/search.js";
+import {
+  formatFolderOverviewMarkdown,
+  formatRootOverviewMarkdown,
+  isOverviewPseudoPath,
+  queryFolderOverview,
+  queryRootOverview,
+} from "../engine/folder_overview.js";
 import { lintDocuments } from "../engine/lint.js";
+import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import {
   LINT_SEVERITY_ERROR,
   LINT_SEVERITY_INFO,
@@ -522,6 +530,18 @@ export async function executeLocalRead(
 ): Promise<string> {
   const requested = typeof args["path"] === "string" ? args["path"] : "";
   if (!requested.trim()) return "Error: path is required";
+  const cleanRequested = requested.trim().replace(/^\/+/, "");
+  if (isOverviewPseudoPath(cleanRequested)) {
+    const docLang = await resolveEffectiveDocLanguage(db).catch(() => "zh" as const);
+    if (cleanRequested === "wiki/overview.md") {
+      const data = await queryRootOverview(db, docLang);
+      return formatRootOverviewMarkdown(data);
+    }
+    const folder = cleanRequested.replace(/^wiki\//, "").replace(/\/_overview\.md$/, "");
+    const data = await queryFolderOverview(db, folder, docLang);
+    if (data) return formatFolderOverviewMarkdown(data);
+    return `Document not found: ${requested}`;
+  }
   let doc = await resolveDocumentByIdOrPath(db, requested);
   if (!doc && options?.mountedSpaceIds?.length) {
     const rootDb = options.rootDb ?? db;

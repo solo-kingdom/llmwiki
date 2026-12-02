@@ -69,10 +69,10 @@ If a file-based `llm-wiki` skill is also installed, the two cover different targ
 ## Vault model
 
 ```
-wiki/overview.md      top-level pyramid navigation page
-wiki/<topic>/...      nested topic folders (page `type` in frontmatter: entity|concept|synthesis|comparison|query|experience|ledger|page)
-archives/             raw source files (DB inline / local / S3)
-PostgreSQL            pages, folders, revisions, rules, search, graph, lint — the only source of truth
+/wiki, /wiki/folder/*  DB-computed dynamic overview views (via GET /api/v1/folders/overview; no stored overview.md/_overview.md files)
+wiki/<topic>/...       nested kebab-case topic folders (page `type` in frontmatter: entity|concept|synthesis|comparison|query|experience|ledger|page)
+archives/              raw source files (DB inline / local / S3)
+PostgreSQL             pages, folders, revisions, rules, search, graph, lint — the only source of truth
 ```
 
 - **Write through the API.** Changes are stored in PostgreSQL with full revision history (`change_sets`).

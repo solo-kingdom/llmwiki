@@ -150,7 +150,7 @@ describe("DB-native stateless smoke (no workspace dir)", () => {
     expect(uploadRes.status).toBe(201);
     const uploadJson = (await uploadRes.json()) as { attachment_id: string; path: string };
     expect(archives.has(uploadJson.attachment_id)).toBe(true);
-    expect(uploadJson.path).toContain(`ingest/sessions/${sessJson.session.id}/attachments/notes.txt`);
+    expect(uploadJson.path).toMatch(/^ingest\/sessions\/\d{4}-\d{2}\/attachments\/notes\.txt$/);
   });
 
   it("runs MCP diagnostics and rebuildDerived cleanly without workspace dir or wiki/index.md", async () => {

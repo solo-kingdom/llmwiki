@@ -3,6 +3,7 @@ import { record } from "../activity/index.js";
 import { parseArchiveDefaultSyncPolicy } from "../archive/sync_policy.js";
 import {
   normalizeOpenAutoFolderDomains,
+  parseDocLanguage,
   parseIngestReviewMode,
   parseStructurePolicyMode,
 } from "../engine/placement_policy.js";
@@ -15,6 +16,7 @@ import {
 } from "../store/postgres/spaces.js";
 import type {
   ArchiveDefaultSyncPolicy,
+  DocLanguage,
   SpaceKind,
   SpaceNotifyPolicy,
   SpaceRole,
@@ -220,6 +222,18 @@ export function spacesApi(ctx: ApiContext) {
         }
       }
 
+      let docLanguage: "" | DocLanguage = "";
+      if (body.doc_language !== undefined) {
+        if (typeof body.doc_language !== "string") {
+          return writeError(c, 400, "doc_language must be a string");
+        }
+        try {
+          docLanguage = parseDocLanguage(body.doc_language, { allowEmpty: true });
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
+
       try {
         const created = await ctx.db.createSpace({
           id,
@@ -239,6 +253,7 @@ export function spacesApi(ctx: ApiContext) {
             : {}),
           ingest_review_mode: ingestReviewMode,
           archive_default_sync_policy: archiveDefaultSyncPolicy,
+          doc_language: docLanguage,
           storage_config: (body.storage_config as SpaceStorageConfig | undefined) ?? {},
           redaction_terms: (body.redaction_terms as string[] | undefined) ?? [],
           notify_policy: notifyPolicy,
@@ -365,6 +380,16 @@ export function spacesApi(ctx: ApiContext) {
             body.archive_default_sync_policy,
             { allowEmpty: true },
           );
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
+      if (body.doc_language !== undefined) {
+        if (typeof body.doc_language !== "string") {
+          return writeError(c, 400, "doc_language must be a string");
+        }
+        try {
+          patch.doc_language = parseDocLanguage(body.doc_language, { allowEmpty: true });
         } catch (error) {
           return writeError(c, 400, errorMessage(error));
         }

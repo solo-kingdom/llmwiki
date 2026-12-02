@@ -102,10 +102,10 @@ SSE 事件：`user_message`、`assistant_start`、`token`、`thought`、`tool_st
 ```bash
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/sessions/{id}/archive" \
   -H 'Content-Type: application/json' -d '{"title":"季报要点","deep_organize":false}'
-# → 201 {"review_id":"…","status":"planning","source_path":"raw/sources/…","plan_job_id":"…"}
+# → 201 {"review_id":"…","status":"planning","source_path":"ingest/sessions/…","plan_job_id":"…"}
 ```
 
-会话记录会变成 `raw/sources/` 下的一个来源文件，审核再规划怎么合进 wiki。`deep_organize: true` 允许规划器改动已有页面，而不只是新增。
+会话记录会变成档案库 `ingest/sessions/YYYY-MM` 下的一个来源文件，审核再按空间 `doc_language`（未设置时回退全局 `doc_language`）规划怎么合进 wiki。`deep_organize: true` 允许规划器改动已有页面，而不只是新增。
 
 审核状态：`planning → ready_for_review → (revising ⇄) → approved → applying → succeeded | failed | cancelled`。看计划、提修改：
 

@@ -98,6 +98,23 @@ export function WikiTreeDialogs({
   )
 }
 
+const WIKI_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+function isCanonicalWikiFolderInput(raw: string): boolean {
+  const clean = raw.trim().replace(/^\/+|\/+$/g, "")
+  if (!clean) return false
+  return clean.split("/").filter(Boolean).every((seg) => WIKI_SLUG_RE.test(seg))
+}
+
+function deriveAsciiSlug(title: string): string {
+  const slug = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return WIKI_SLUG_RE.test(slug) ? slug : ""
+}
+
 function CreateFolderDialog({
   parentPath,
   folders,
@@ -117,6 +134,9 @@ function CreateFolderDialog({
     mutationFn: () => {
       const cleanSeg = segment.trim().replace(/^\/+|\/+$/g, "")
       const fullPath = parent === "__root__" ? cleanSeg : `${parent}/${cleanSeg}`
+      if (!isCanonicalWikiFolderInput(fullPath)) {
+        throw new Error("目录路径必须使用全英文小写 kebab-case slug（例如 ai-agent/agent-runtime），中文请填显示名称")
+      }
       const trimmedDisplay = displayName.trim()
       const trimmedDesc = description.trim()
       return createFolder({
@@ -156,19 +176,19 @@ function CreateFolderDialog({
             </Select>
           </Stack>
           <Stack gap="xs">
-            <Label htmlFor="create-folder-name">目录名（路径段）</Label>
+            <Label htmlFor="create-folder-name">目录路径（英文小写 kebab-case）</Label>
             <Input
               id="create-folder-name"
-              placeholder="例如：AI工程 或 Agent/Memory"
+              placeholder="例如：ai-agent 或 agent-runtime"
               value={segment}
               onChange={(e) => setSegment(e.target.value)}
             />
           </Stack>
           <Stack gap="xs">
-            <Label htmlFor="create-folder-display">显示名称（可选）</Label>
+            <Label htmlFor="create-folder-display">显示名称（中文，可选）</Label>
             <Input
               id="create-folder-display"
-              placeholder="留空则显示路径末段名"
+              placeholder="例如：Agent 运行时（留空则显示路径末段名）"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
             />
@@ -270,6 +290,9 @@ function MoveFolderDialog({
     mutationFn: () => {
       const cleanName = name.trim().replace(/^\/+|\/+$/g, "")
       const toPath = parent === "__root__" ? cleanName : `${parent}/${cleanName}`
+      if (!isCanonicalWikiFolderInput(toPath)) {
+        throw new Error("目标目录路径必须使用全英文小写 kebab-case slug")
+      }
       return moveFolder({ from_path: folder.path, to_path: toPath })
     },
     onSuccess: async (res) => {
@@ -426,8 +449,19 @@ function CreatePageDialog({
   const mutation = useMutation({
     mutationFn: () => {
       const cleanTitle = title.trim()
-      let file = filename.trim() || `${cleanTitle.replace(/\s+/g, "-")}.md`
-      if (!file.toLowerCase().endsWith(".md")) file += ".md"
+      const cleanFolder = folder.trim().replace(/^\/+|\/+$/g, "")
+      if (!isCanonicalWikiFolderInput(cleanFolder)) {
+        throw new Error("所属目录必须使用全英文小写 kebab-case（例如 ai-agent/agent-runtime）")
+      }
+      const rawFile = filename.trim() || deriveAsciiSlug(cleanTitle)
+      if (!rawFile) {
+        throw new Error("请填写英文小写 kebab-case 文件名（如 attention-mechanism.md）")
+      }
+      const stem = rawFile.replace(/\.md$/i, "")
+      if (!WIKI_SLUG_RE.test(stem)) {
+        throw new Error("文件名必须使用全英文小写 kebab-case slug（例如 attention-mechanism.md）")
+      }
+      const file = `${stem}.md`
       const today = new Date().toISOString().slice(0, 10)
       let content = `---\ntitle: ${cleanTitle}\ntype: ${pageType}\ndate: ${today}\ntags: []\n---\n\n# ${cleanTitle}\n\n`
       if (pageType === "experience") {
@@ -481,8 +515,8 @@ function CreatePageDialog({
             <Input id="create-page-title" placeholder="例如：Attention Mechanism" value={title} onChange={(e) => setTitle(e.target.value)} />
           </Stack>
           <Stack gap="xs">
-            <Label htmlFor="create-page-file">文件名（可选）</Label>
-            <Input id="create-page-file" placeholder="留空则按标题生成 .md 文件名" value={filename} onChange={(e) => setFilename(e.target.value)} />
+            <Label htmlFor="create-page-file">文件名（英文小写 kebab-case）</Label>
+            <Input id="create-page-file" placeholder="例如：attention-mechanism.md（英文标题可留空自动生成）" value={filename} onChange={(e) => setFilename(e.target.value)} />
           </Stack>
           <Stack gap="xs">
             <Label htmlFor="create-page-type">页面类型</Label>
@@ -551,11 +585,23 @@ function MoveDocumentDialog({
   const [filename, setFilename] = React.useState(doc.filename)
 
   const mutation = useMutation({
-    mutationFn: () =>
-      moveDocument(doc.id, {
-        target_folder: targetFolder.trim(),
-        ...(filename.trim() ? { filename: filename.trim() } : {}),
-      }),
+    mutationFn: () => {
+      const cleanFolder = targetFolder.trim()
+      if (!cleanFolder) {
+        throw new Error("请选择目标主题目录（不允许移至根目录）")
+      }
+      const nextFile = filename.trim()
+      if (nextFile) {
+        const stem = nextFile.replace(/\.md$/i, "")
+        if (!WIKI_SLUG_RE.test(stem)) {
+          throw new Error("文件名必须使用全英文小写 kebab-case slug")
+        }
+      }
+      return moveDocument(doc.id, {
+        target_folder: cleanFolder,
+        ...(nextFile ? { filename: nextFile.endsWith(".md") ? nextFile : `${nextFile}.md` } : {}),
+      })
+    },
     onSuccess: async (res) => {
       notify.success(
         res.updated_link_count > 0
@@ -578,10 +624,9 @@ function MoveDocumentDialog({
         <Stack gap="md">
           <Stack gap="xs">
             <Label htmlFor="move-doc-folder">目标目录</Label>
-            <Select value={targetFolder || "__root__"} onValueChange={(value) => setTargetFolder(value === "__root__" ? "" : value)}>
-              <SelectTrigger id="move-doc-folder"><SelectValue /></SelectTrigger>
+            <Select value={targetFolder} onValueChange={setTargetFolder}>
+              <SelectTrigger id="move-doc-folder"><SelectValue placeholder="选择目标目录" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="__root__">（根目录）</SelectItem>
                 {folders.map((f) => (
                   <SelectItem key={f.path} value={f.path}>
                     {f.display_name ? `${f.path} (${f.display_name})` : f.path}

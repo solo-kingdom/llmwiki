@@ -2,7 +2,7 @@
 
 知识页按 **主题域 → 主题组 → 页面** 组织（全英文小写 kebab-case slug 路径），通过 frontmatter `type` 标识页面职责（`entity` / `concept` / `synthesis` / `comparison` / `query` / `experience` / `ledger`）。
 
-保留的导航页：`wiki/overview.md`（全局总览）与各主题目录的 `_overview.md`（金字塔导览）。历史与操作记录由 PostgreSQL `change_sets`（时间线）与 `activity_logs`（日志）自动维护。
+全局总览（`/wiki`）与各主题目录总览（`/wiki/folder/*`）通过 `GET /api/v1/folders/overview` 由 PostgreSQL 实时计算渲染，不再落库物理 `overview.md` / `_overview.md` 文件。历史与操作记录由 PostgreSQL `change_sets`（时间线）与 `activity_logs`（日志）自动维护。
 
 ### 常见错误布局
 

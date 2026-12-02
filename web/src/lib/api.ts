@@ -2,6 +2,8 @@ import type {
   ArchiveFilter,
   Document,
   DocumentListItem,
+  FolderOverviewData,
+  RootOverviewData,
   SearchResponse,
   Settings,
   WorkspaceRuleFilesPreview,
@@ -538,6 +540,13 @@ export function getSourceUrl(id: string): string {
 
 export function getCapabilities(): Promise<CapabilitiesResponse> {
   return request<CapabilitiesResponse>("/api/v1/capabilities")
+}
+
+export function getFolderOverview(): Promise<RootOverviewData>
+export function getFolderOverview(folderPath: string): Promise<FolderOverviewData>
+export function getFolderOverview(folderPath?: string): Promise<RootOverviewData | FolderOverviewData> {
+  const qs = folderPath ? `?path=${encodeURIComponent(folderPath)}` : ""
+  return request<RootOverviewData | FolderOverviewData>(`/api/v1/folders/overview${qs}`)
 }
 
 export function createIngestSession(title?: string, mode?: string, agentKind?: AgentKind, acpAgentId?: string): Promise<{ session: IngestSession }> {
@@ -1552,6 +1561,7 @@ export function createSpace(payload: {
   open_auto_folder_domains?: string[] | null
   ingest_review_mode?: string
   archive_default_sync_policy?: string
+  doc_language?: string
 }): Promise<SpaceSummary> {
   return request<SpaceSummary>("/api/v1/spaces", {
     method: "POST",
@@ -1571,6 +1581,7 @@ export function updateSpace(
     open_auto_folder_domains: string[] | null
     ingest_review_mode: string
     archive_default_sync_policy: string
+    doc_language: string
     redaction_terms: string[]
     storage_config: { local_dir?: string; s3_prefix?: string }
   }>,

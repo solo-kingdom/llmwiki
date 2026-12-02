@@ -188,18 +188,33 @@ describe("MCP hardening & read alignment", () => {
     expect(archiveDocuments).not.toHaveBeenCalled();
   });
 
-  it("rebuilds references and refreshes overviews on MCP move and folder move", async () => {
+  it("rebuilds references without writing _overview.md rows, dynamically renders overview on read, and blocks overview writes", async () => {
     const { store, replaceReferencesInTx, applyChangeSet } = makeStore([makeDoc()]);
     const server = new McpServer("LLM Wiki", "");
     registerTools(server, "", store);
     server.setToolPolicy(defaultToolPolicy(true));
 
-    await rpc(server, "tools/call", { name: "move", arguments: { id: "doc-1", target_folder: "NewDir" } });
+    await rpc(server, "tools/call", { name: "move", arguments: { id: "doc-1", target_folder: "new-dir" } });
     expect(replaceReferencesInTx).toHaveBeenCalled();
-    expect(applyChangeSet).toHaveBeenCalled();
+    const writtenPaths = applyChangeSet.mock.calls.flatMap((call) =>
+      ((call[1] as Array<{ relative_path: string }>) ?? []).map((w) => w.relative_path),
+    );
+    expect(writtenPaths.some((p) => p.endsWith("/_overview.md") || p === "wiki/overview.md")).toBe(false);
 
     replaceReferencesInTx.mockClear();
-    await rpc(server, "tools/call", { name: "folder", arguments: { action: "move", path: "AI/Agent", to_path: "NewDir" } });
+    await rpc(server, "tools/call", { name: "folder", arguments: { action: "move", path: "AI/Agent", to_path: "new-dir" } });
     expect(replaceReferencesInTx).toHaveBeenCalled();
+
+    const readRoot = await rpc(server, "tools/call", { name: "read", arguments: { path: "wiki/overview.md" } });
+    const rootText = (readRoot?.result as { content: Array<{ text: string }> }).content[0]!.text;
+    expect(rootText).not.toContain("AUTO_OVERVIEW");
+    expect(rootText).toContain("# 全局总览");
+
+    const writeOv = await rpc(server, "tools/call", {
+      name: "write",
+      arguments: { path: "wiki/new-dir/_overview.md", content: "# Overview" },
+    });
+    const writeOvText = (writeOv?.result as { content: Array<{ text: string }> }).content[0]!.text;
+    expect(writeOvText).toContain("Error:");
   });
 });

@@ -14,7 +14,8 @@ Archives store raw files and media independently from the Wiki abstraction layer
 ## Folder Organization Rules
 
 - **Inspect before upload**: Always call `GET /api/v1/archives/tree` first and reuse existing folders (e.g. `experience`, `knowledge`) instead of inventing duplicate folders or copying `wiki/` topic-domain paths into `archives/`.
-- **Single taxonomy & noun phrases**: Keep a single classification axis across live archive folders; folder slugs must be concise lowercase kebab-case noun phrases (never verb/action phrases).
+- **Canonical kebab-case paths**: Folder paths must be lowercase English kebab-case (`^[a-z0-9]+(?:-[a-z0-9]+)*$`, max depth 4); put Chinese or human-readable labels in `display_name`. Under `enforce` mode, unapproved ad-hoc folders are rejected, while system auto-ingest buckets (`inbox/YYYY-MM`, `ingest/{texts,uploads,conversations,sessions}/YYYY-MM`, `ingest/sessions/YYYY-MM/attachments`) are allowed automatically.
+- **Preserve original filenames**: Uploaded binary files and attachments keep their original filenames rather than being renamed to slugs.
 - **Document boundaries**: When creating a folder with `POST /api/v1/archives/folders`, always fill `description` stating what belongs there and what does not.
 - **Archive sovereignty**: Agents own the archive folder tree and files. Background wiki sync never relocates or deletes user/agent archive files.
 - **Lightweight node attributes**: Files support `tags` (`string[]`), `metadata` (including optional `wiki_folder_hint` and `page_type_hint` to guide wiki organization without polluting source text), `sync_policy` (`inherit|auto|manual|ignore`), `sync_status` (`untracked|pending|review_pending|synced|dirty|failed|ignored`), and `last_review_id`. Folders support `sync_policy` (`inherit|auto|manual|ignore`), inherited from file → nearest ancestor folder → space `archive_default_sync_policy` (default `manual`).

@@ -170,10 +170,11 @@ program
 
 program
   .command("cleanup-legacy")
-  .description("Find and delete legacy system pages (wiki/log.md, wiki/index.md, wiki/templates/*) from PostgreSQL")
+  .description("Find and delete legacy system pages (wiki/log.md, wiki/index.md, wiki/templates/*, and optionally --overviews) from PostgreSQL")
   .option("--dry-run", "Report matching legacy pages without deleting (default)", false)
   .option("--apply", "Delete matching legacy pages via change_sets", false)
-  .action(async (opts: { dryRun?: boolean; apply?: boolean }) => {
+  .option("--overviews", "Also clean up legacy overview pseudo-pages (wiki/overview.md, */_overview.md) without manual prose", false)
+  .action(async (opts: { dryRun?: boolean; apply?: boolean; overviews?: boolean }) => {
     await runCleanupLegacy(opts, databaseUrl());
   });
 

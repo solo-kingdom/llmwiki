@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
+import { assertCanonicalWikiWritePath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import { validateWikiWritePath } from "../engine/wiki_org.js";
 import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
 import {
   sanitizeForPromote,
@@ -22,7 +24,8 @@ function normalizePromoteTargetPath(raw: unknown, fallbackPath: string): string 
   const candidate = typeof raw === "string" && raw.trim() ? raw.trim() : fallbackPath;
   const clean = candidate.replace(/^\/+/, "");
   if (!clean) return "wiki/promoted-page.md";
-  return clean.endsWith(".md") ? clean : `${clean}.md`;
+  const withExt = clean.endsWith(".md") ? clean : `${clean}.md`;
+  return withExt.startsWith("wiki/") ? withExt : `wiki/${withExt}`;
 }
 
 function splitDirAndFilename(relPath: string): { path: string; filename: string } {
@@ -104,12 +107,20 @@ export function promoteApi(ctx: ApiContext) {
               const instanceId = (await rootDb.getConfig("last_instance_id")).trim();
               const model = (await rootDb.getConfig("last_model")).trim();
               if (instanceId && model) {
+                const targetDbForLang = scopedStore(rootDb, targetSpaceId);
+                const targetDocLang = await resolveEffectiveDocLanguage(targetDbForLang).catch(
+                  () => "zh" as const,
+                );
+                const langRule =
+                  targetDocLang === "en"
+                    ? "Write the output in English."
+                    : "使用简体中文输出正文。";
                 const runner = await createIngestRunnerFromInstance(rootDb, instanceId, model);
                 const resp = await runner.runTextTurn({
                   step: "promote_sanitize",
                   purpose: "promote",
                   systemPrompt:
-                    "Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. Output only the Markdown body.",
+                    `Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. ${langRule} Output only the Markdown body.`,
                   userPrompt: sanitizedContent,
                   temperature: 0.2,
                 });
@@ -154,6 +165,15 @@ export function promoteApi(ctx: ApiContext) {
         const cleanContent = stripPrivateSourceReferences(finalContentRaw);
         const targetDb = scopedStore(rootDb, targetSpaceId);
         const existing = await targetDb.getDocumentByRelativePath(suggestedPath);
+        try {
+          validateWikiWritePath(suggestedPath);
+          await assertCanonicalWikiWritePath(targetDb, suggestedPath, {
+            existing: Boolean(existing),
+            origin: "manual",
+          });
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
         const { path: dirPath, filename } = splitDirAndFilename(suggestedPath);
 
         const targetDoc: Document = {

@@ -4,9 +4,8 @@ import path from "node:path";
 import { logIngestJob, logSession, record } from "../activity/index.js";
 import { buildArchivedDocument } from "../engine/archive.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
-import { refreshFolderOverviews } from "../engine/folder_overview.js";
 import { upsertFrontmatterFields } from "../engine/frontmatter.js";
-import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
+import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { ArchiveStorageService } from "../archive/storage.js";
 import { formatUtcTimestamp } from "../archive/sync_scheduler.js";
 import { createIngestRunnerFromInstance, type IngestRunner } from "../harness/ingest_runner.js";
@@ -698,18 +697,6 @@ export class JobProcessor {
   ): Promise<void> {
     void archivePath;
     void planJson;
-    const affectedFolders = [
-      ...new Set(
-        [...result.written, ...result.deleted]
-          .map((p) => folderPathFromWikiRelPath(p))
-          .filter(Boolean),
-      ),
-    ];
-    if (affectedFolders.length > 0 && typeof this.db.listFolders === "function") {
-      await refreshFolderOverviews(this.db, affectedFolders).catch((error) => {
-        logger.warn({ error, jobId }, "processor: refresh folder overviews failed");
-      });
-    }
     // Archives are owned by the user/external agents; background wiki apply must not relocate archive files or folders.
     const recorder = new StoreJobRecorder(this.db, jobId, DEFAULT_JOB_EVENTS_MAX_COUNT);
     recorder.record(
@@ -1269,8 +1256,7 @@ async function queuedRulesHash(db: Store, jobId: string): Promise<string> {
 }
 
 export async function resolveDocLang(db: Store): Promise<string> {
-  const value = await db.getConfig("doc_language");
-  return value === "zh" || value === "en" ? value : "zh";
+  return resolveEffectiveDocLanguage(db);
 }
 
 export function classifyPipelineError(error: unknown): string {

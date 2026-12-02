@@ -54,6 +54,8 @@ export function graphRepo(
            AND d.source_kind = 'wiki' AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
            AND COALESCE(d.archived_at, '') = ''
            AND d.relative_path != ''
+           AND d.relative_path != 'wiki/overview.md'
+           AND d.filename != '_overview.md'
            ${hiddenExclude}
            ${folderFilter}
          GROUP BY d.relative_path
@@ -103,6 +105,8 @@ export function graphRepo(
            AND COALESCE(src.archived_at, '') = '' AND COALESCE(tgt.archived_at, '') = ''
            AND src.source_kind = 'wiki' AND tgt.source_kind = 'wiki'
            AND src.relative_path != '' AND tgt.relative_path != ''
+           AND src.relative_path != 'wiki/overview.md' AND tgt.relative_path != 'wiki/overview.md'
+           AND src.filename != '_overview.md' AND tgt.filename != '_overview.md'
            AND NOT (${hiddenSubdirsWhere("src.relative_path")})
            AND NOT (${hiddenSubdirsWhere("tgt.relative_path")})
          ORDER BY src.relative_path, tgt.relative_path`,

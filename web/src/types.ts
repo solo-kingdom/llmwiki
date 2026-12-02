@@ -142,6 +142,57 @@ export interface PublicWikiDocument {
   archive_sources?: ArchiveSourceSummary[]
 }
 
+export interface OverviewPageItem {
+  id: string
+  relative_path: string
+  filename: string
+  title: string
+  description: string
+  page_type: string
+  confidence: string
+  status: string
+  updated_at: string
+}
+
+export interface OverviewTypeGroup {
+  type: string
+  label: string
+  pages: OverviewPageItem[]
+}
+
+export interface OverviewFolderSummary {
+  path: string
+  display_name: string
+  description: string
+  sort_order: number
+  direct_count: number
+  total_count: number
+}
+
+export interface OverviewDomainItem extends OverviewFolderSummary {
+  children: OverviewFolderSummary[]
+}
+
+export interface RootOverviewData {
+  kind: "root"
+  doc_language: "zh" | "en"
+  total_pages: number
+  total_folders: number
+  domains: OverviewDomainItem[]
+  recent_pages: OverviewPageItem[]
+}
+
+export interface FolderOverviewData {
+  kind: "folder"
+  doc_language: "zh" | "en"
+  folder: OverviewFolderSummary
+  ancestors: Array<{ path: string; display_name: string }>
+  child_folders: OverviewFolderSummary[]
+  groups: OverviewTypeGroup[]
+  direct_count: number
+  total_count: number
+}
+
 export interface SearchChunk {
   document_id: string
   space_id?: string
@@ -406,6 +457,8 @@ export interface Settings {
   mcp_servers_json?: string
   ui_language: string
   doc_language: string
+  space_doc_language?: "" | "zh" | "en"
+  effective_doc_language?: "zh" | "en"
   rules_supplement?: string
   structure_policy_mode?: "legacy" | "report" | "enforce"
   open_auto_folder_domains?: string[] | null
@@ -643,6 +696,7 @@ export interface SpaceRecord extends SpaceSummary {
   open_auto_folder_domains?: string[] | null | null
   ingest_review_mode?: "" | "skip" | "manual" | "auto"
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy
+  doc_language?: "" | "zh" | "en"
   storage_config: {
     local_dir?: string
     s3_prefix?: string

@@ -123,4 +123,31 @@ describe("runAutoReview", () => {
     });
     expect(missingRevisedRes.decision).toBe("escalate");
   });
+
+  it("uses English system and user prompts when docLang is en", async () => {
+    let capturedSystem = "";
+    let capturedUser = "";
+    const runner = {
+      runTextTurn: async (req: { systemPrompt: string; userPrompt: string }) => {
+        capturedSystem = req.systemPrompt;
+        capturedUser = req.userPrompt;
+        return { text: '{"decision":"approve","reason":"ok"}' };
+      },
+    } as never;
+
+    const res = await runAutoReview({
+      runner,
+      sourceName: "guide.md",
+      sourceContent: "hello",
+      folderTreeContext: "",
+      plan: samplePlan,
+      triggerCode: "folder_review",
+      triggerReason: "new folder",
+      docLang: "en",
+    });
+    expect(res.decision).toBe("approve");
+    expect(capturedSystem).toContain("English conclusion");
+    expect(capturedSystem).not.toContain("中文结论");
+    expect(capturedUser).toContain("Source file: **guide.md**");
+  });
 });

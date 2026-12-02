@@ -227,7 +227,9 @@ export function formatFolderTreeForPrompt(
   docs: Document[],
   maxFolders = 80,
   policyMode: StructurePolicyMode = "legacy",
+  docLang = "zh",
 ): string {
+  const isEn = docLang === "en";
   const folderMeta = new Map(folders.map((f) => [f.path, f]));
   const childrenMap = new Map<string, string[]>();
   const allPaths = new Set<string>(folders.map((f) => f.path));
@@ -272,16 +274,24 @@ export function formatFolderTreeForPrompt(
       const seg = child.includes("/") ? child.slice(child.lastIndexOf("/") + 1) : child;
       const label = meta?.display_name ? `${seg}/ (${meta.display_name})` : `${seg}/`;
       const legacy = policyMode !== "legacy" && LEGACY_TYPE_ROOTS.has(wikiSubdirFromPath(`wiki/${child}/x.md`));
-      const legacyLabel = legacy ? " [legacy：仅用于存量更新，新页面勿选]" : "";
-      const counts = meta ? ` [${meta.total_count} 页]` : "";
+      const legacyLabel = legacy
+        ? isEn
+          ? " [legacy: existing updates only, do not select for new pages]"
+          : " [legacy：仅用于存量更新，新页面勿选]"
+        : "";
+      const counts = meta ? (isEn ? ` [${meta.total_count} pages]` : ` [${meta.total_count} 页]`) : "";
       const desc = meta?.description ? ` — ${meta.description}` : "";
       lines.push(`${indent}- wiki/${child}/ (${label})${legacyLabel}${counts}${desc}`);
       walk(child, `${indent}  `);
     }
   }
   walk("", "");
-  if (lines.length === 0) return "（尚无主题目录，可按内容主题在 wiki/<主题>/ 下创建）";
-  if (count >= maxFolders) lines.push("  …（更多目录已省略）");
+  if (lines.length === 0) {
+    return isEn
+      ? "(no topic folders yet; create a two-level lowercase kebab-case domain/group folder under wiki/)"
+      : "（尚无主题目录，可按内容主题在 wiki/<domain>/<group>/ 下创建）";
+  }
+  if (count >= maxFolders) lines.push(isEn ? "  …(more folders omitted)" : "  …（更多目录已省略）");
   return lines.join("\n");
 }
 
@@ -294,7 +304,9 @@ export async function executeLocalStructure(
     db.listDocuments(),
     typeof db.listFolders === "function" ? db.listFolders(false).catch(() => []) : Promise.resolve([]),
   ]);
-  const wikiDocs = filterBySourceKind(docs, "wiki");
+  const wikiDocs = filterBySourceKind(docs, "wiki").filter(
+    (doc) => doc.relative_path !== "wiki/overview.md" && !doc.relative_path.endsWith("/_overview.md"),
+  );
   const contentCount = wikiDocs.filter((doc) => !isWikiSystemPath(doc.relative_path)).length;
 
   const dirPages = new Map<string, Document[]>();

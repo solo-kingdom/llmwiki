@@ -36,8 +36,9 @@ Severities: `error` (breaks navigation, indexing or the page contract), `warning
 | `missing_frontmatter` | error | `title`, `date` or `type` absent in a typed page | `PUT /documents/{id}/content` with a complete frontmatter block |
 | `type_dir_mismatch` | error | `type` disagrees with the directory | decide which is right; usually move the page into the correct dir (create + delete), otherwise fix `type` |
 | `dead_link` | error | `[[target]]` resolves to nothing | create the target page, or repoint the link to the page that exists |
-| `misplaced_wiki_page` | warning | business page sits at `wiki/*.md` | move it into a topic folder; only `wiki/overview.md` belongs at the wiki root |
-| `orphan_page` | warning | no other active wiki page links here | link it from a related page or folder `_overview.md` |
+| `misplaced_wiki_page` | warning | business page sits at `wiki/*.md` | move it into a topic folder; business pages belong under `wiki/<topic>/...` |
+| `orphan_page` | warning | no other active wiki page links here | link it from a related page in the same topic folder |
+| `non_canonical_path` | warning/error | archive or wiki path violates lowercase kebab-case slug rules | rename/move to lowercase English kebab-case (`display_name` holds localized titles) |
 | `duplicate_page` | warning | two pages in one dir share a normalized filename | merge into one, repoint inbound links, delete the loser |
 | `entity_concept_coupling` | warning | a concept page's title is bound to one entity | rename/generalize the concept and link the entity case as `[[entities/…]]` |
 | `confidence_invalid` / `confidence_missing` | error / warning | invalid or missing `confidence` on active page | set `high`/`medium`/`low` |

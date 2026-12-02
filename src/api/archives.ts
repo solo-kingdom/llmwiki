@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { Context } from "hono";
 import { logIngestJob, record } from "../activity/index.js";
+import {
+  defaultDirectUploadFolder,
+  evaluateArchiveFolderPlacement,
+  validateCanonicalArchiveFolderPath,
+} from "../archive/path_policy.js";
 import { ArchiveStorageService, isTextEditableKind } from "../archive/storage.js";
 import {
   buildFolderPolicyMap,
@@ -253,12 +258,13 @@ export function archivesApi(ctx: ApiContext) {
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
+        const canonicalPath = validateCanonicalArchiveFolderPath(req.path);
         const syncPolicy =
           req.sync_policy !== undefined
             ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
             : undefined;
         const folder = await ctx.db.createArchiveFolder({
-          path: req.path,
+          path: canonicalPath,
           display_name: req.display_name,
           description: req.description,
           sort_order: req.sort_order,
@@ -321,6 +327,7 @@ export function archivesApi(ctx: ApiContext) {
       }
       try {
         const fromNorm = normalizeArchiveFolderPath(req.from_path);
+        const toCanonical = validateCanonicalArchiveFolderPath(req.to_path);
         const allFilesBefore =
           typeof ctx.db.listArchiveFiles === "function"
             ? await ctx.db.listArchiveFiles().catch(() => [])
@@ -333,7 +340,7 @@ export function archivesApi(ctx: ApiContext) {
           policyBeforeById.set(f.id, await resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, f));
         }
 
-        const result = await ctx.db.moveArchiveFolder(req.from_path, req.to_path, {
+        const result = await ctx.db.moveArchiveFolder(req.from_path, toCanonical, {
           onConflict: rawConflict as "fail" | "merge",
         });
         for (const beforeFile of filesBefore) {
@@ -369,10 +376,14 @@ export function archivesApi(ctx: ApiContext) {
       }
       const targetFolder = c.req.query("target_folder");
       try {
+        const validatedTarget =
+          targetFolder !== undefined && targetFolder !== ""
+            ? validateCanonicalArchiveFolderPath(targetFolder, { allowEmpty: true })
+            : targetFolder;
         const result = await storage().deleteFolder(
           folderPath,
           rawMode as FolderDeleteMode,
-          targetFolder,
+          validatedTarget,
         );
         record(ctx.db, {
           level: "info",
@@ -424,7 +435,10 @@ export function archivesApi(ctx: ApiContext) {
             req.sync_policy !== undefined
               ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
               : undefined;
-          const folderPath = (req.folder_path ?? "").trim();
+          const rawFolder = (req.folder_path ?? "").trim();
+          const folderPath = rawFolder
+            ? await evaluateArchiveFolderPlacement(ctx.db, rawFolder, { origin: "upload" })
+            : defaultDirectUploadFolder();
           const relPath = buildArchiveRelativePath(normalizeArchiveFolderPath(folderPath), validateArchiveFilename(filename));
           const existedBefore = Boolean(req.overwrite) && Boolean(await ctx.db.getArchiveFileByRelativePath(relPath));
           const saved = await storage().storeNewFile({
@@ -474,7 +488,21 @@ export function archivesApi(ctx: ApiContext) {
         (entry): entry is File => typeof entry !== "string",
       );
       if (entries.length === 0) return writeError(c, 400, "no files provided");
-      const folderPath = String(form.get("folder_path") ?? "").trim();
+      const relPathEntries = form.getAll("relative_paths").map((v) => String(v).trim());
+      let parsedRelPaths: string[] = [];
+      if (relPathEntries.length === 1 && relPathEntries[0]?.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(relPathEntries[0]);
+          if (Array.isArray(parsed)) parsedRelPaths = parsed.map((v) => String(v).trim());
+        } catch {
+          parsedRelPaths = relPathEntries;
+        }
+      } else {
+        parsedRelPaths = relPathEntries;
+      }
+
+      const rawFolderPath = String(form.get("folder_path") ?? "").trim();
+      const folderPath = rawFolderPath || (parsedRelPaths.some(Boolean) ? "" : defaultDirectUploadFolder());
       const rawOverwrite = String(form.get("overwrite") ?? "").trim().toLowerCase();
       const overwrite = rawOverwrite === "true" || rawOverwrite === "1";
       const rawSyncPolicy = String(form.get("sync_policy") ?? "").trim();
@@ -505,20 +533,6 @@ export function archivesApi(ctx: ApiContext) {
         );
       }
 
-      // Parse optional relative_paths (repeated form field or single JSON array string)
-      const relPathEntries = form.getAll("relative_paths").map((v) => String(v).trim());
-      let parsedRelPaths: string[] = [];
-      if (relPathEntries.length === 1 && relPathEntries[0]?.startsWith("[")) {
-        try {
-          const parsed = JSON.parse(relPathEntries[0]);
-          if (Array.isArray(parsed)) parsedRelPaths = parsed.map((v) => String(v).trim());
-        } catch {
-          parsedRelPaths = relPathEntries;
-        }
-      } else {
-        parsedRelPaths = relPathEntries;
-      }
-
       const svc = storage();
       const planned: Array<{
         item: File;
@@ -541,7 +555,9 @@ export function archivesApi(ctx: ApiContext) {
               targetFolder = targetFolder ? `${normalizeArchiveFolderPath(targetFolder)}/${dir}` : dir;
             }
           }
-          targetFolder = normalizeArchiveFolderPath(targetFolder);
+          targetFolder = targetFolder
+            ? await evaluateArchiveFolderPlacement(ctx.db, targetFolder, { origin: "upload" })
+            : defaultDirectUploadFolder();
           filename = validateArchiveFilename(filename);
           const relPath = buildArchiveRelativePath(targetFolder, filename);
           planned.push({ item, targetFolder, filename, relPath });
@@ -814,7 +830,10 @@ export function archivesApi(ctx: ApiContext) {
 
         let updated = existing;
         if (req.folder_path !== undefined || req.filename !== undefined) {
-          const nextFolder = req.folder_path !== undefined ? req.folder_path : existing.folder_path;
+          const nextFolder =
+            req.folder_path !== undefined
+              ? validateCanonicalArchiveFolderPath(req.folder_path, { allowEmpty: true })
+              : existing.folder_path;
           const nextFilename = req.filename !== undefined ? req.filename : existing.filename;
           updated = await ctx.db.updateArchiveFileLocation(id, nextFolder, nextFilename);
         }
@@ -1067,7 +1086,9 @@ export function archivesApi(ctx: ApiContext) {
             return writeError(c, 400, `item[${i}] requires folder_path or filename`);
           }
           const nextFolder =
-            item.folder_path !== undefined ? normalizeArchiveFolderPath(item.folder_path) : file.folder_path;
+            item.folder_path !== undefined
+              ? validateCanonicalArchiveFolderPath(item.folder_path, { allowEmpty: true })
+              : file.folder_path;
           const nextFilename =
             item.filename !== undefined ? validateArchiveFilename(item.filename) : file.filename;
           const nextRel = buildArchiveRelativePath(nextFolder, nextFilename);

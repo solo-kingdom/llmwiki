@@ -164,6 +164,7 @@ export function createApp(deps: AppDeps): Hono {
   // Public wiki (read-only)
   app.get("/api/public/wiki/status", api.publicWikiStatus);
   app.get("/api/public/wiki/tree", api.getPublicWikiTree);
+  app.get("/api/public/wiki/overview", api.getPublicWikiOverview);
   app.get("/api/public/wiki/documents", api.listPublicWikiDocuments);
   app.get("/api/public/wiki/documents/:id", api.getPublicWikiDocument);
   app.get("/api/public/wiki/search", api.searchPublicWiki);
@@ -258,6 +259,7 @@ export function createApp(deps: AppDeps): Hono {
   // Documents & tree folders
   app.get("/api/v1/tree", api.getTree);
   app.get("/api/v1/folders", api.listFolders);
+  app.get("/api/v1/folders/overview", api.getOverview);
   app.post("/api/v1/folders", api.createFolder);
   app.patch("/api/v1/folders", api.updateFolder);
   app.post("/api/v1/folders/move", api.moveFolder);

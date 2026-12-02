@@ -46,6 +46,15 @@ export function ArchiveTreeDialogs({
   return <ArchiveTreeDialogInner key={dialogKey} state={state} folders={folders} lang={lang} onClose={onClose} />
 }
 
+const ARCHIVE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+function isCanonicalArchivePathInput(raw: string): boolean {
+  const clean = raw.trim().replace(/^\/+|\/+$/g, "")
+  if (!clean) return false
+  const parts = clean.split("/").filter(Boolean)
+  return parts.length <= 4 && parts.every((seg) => ARCHIVE_SLUG_RE.test(seg))
+}
+
 function ArchiveTreeDialogInner({
   state,
   folders,
@@ -74,6 +83,8 @@ function ArchiveTreeDialogInner({
     return ""
   })
   const [deleteMode, setDeleteMode] = React.useState<FolderDeleteMode>("empty")
+  const [displayName, setDisplayName] = React.useState("")
+  const [description, setDescription] = React.useState("")
   const [syncPolicy, setSyncPolicy] = React.useState<string>(() => {
     if (state.kind === "rename-folder") return state.folder.sync_policy ?? "inherit"
     return "inherit"
@@ -85,7 +96,15 @@ function ArchiveTreeDialogInner({
     mutationFn: () => {
       const clean = name.trim().replace(/^\/+|\/+$/g, "")
       const fullPath = targetFolder ? `${targetFolder}/${clean}` : clean
-      return createArchiveFolder({ path: fullPath, sync_policy: syncPolicy })
+      if (!isCanonicalArchivePathInput(fullPath)) {
+        throw new Error("目录路径须为全英文小写 kebab-case（最多 4 级），中文请填显示名称")
+      }
+      return createArchiveFolder({
+        path: fullPath,
+        ...(displayName.trim() ? { display_name: displayName.trim() } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        sync_policy: syncPolicy,
+      })
     },
     onSuccess: async () => {
       notify.success("目录已创建")
@@ -115,7 +134,11 @@ function ArchiveTreeDialogInner({
   const moveFolderMut = useMutation({
     mutationFn: () => {
       if (state?.kind !== "move-folder") throw new Error("invalid state")
-      return moveArchiveFolder(state.folder.path, targetFolder.trim())
+      const next = targetFolder.trim().replace(/^\/+|\/+$/g, "")
+      if (!isCanonicalArchivePathInput(next)) {
+        throw new Error("目标路径须为全英文小写 kebab-case（最多 4 级）")
+      }
+      return moveArchiveFolder(state.folder.path, next)
     },
     onSuccess: async () => {
       notify.success("目录已移动")
@@ -168,11 +191,11 @@ function ArchiveTreeDialogInner({
               </DialogDescription>
             </DialogHeader>
             <Stack gap="xs">
-              <Label htmlFor="archive-new-folder-name">目录名称（必填）</Label>
+              <Label htmlFor="archive-new-folder-name">目录路径（必填，英文 kebab-case）</Label>
               <Input
                 id="archive-new-folder-name"
                 autoFocus
-                placeholder="输入目录名称（支持多级如 a/b）"
+                placeholder="例如：docs/specs 或 experience"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => {
@@ -180,8 +203,26 @@ function ArchiveTreeDialogInner({
                 }}
               />
               <p className="text-xs text-muted-foreground">
-                支持用 / 一次创建多级子目录，例如 docs/2026。
+                仅允许英文小写字母、数字与连字符，支持 / 多级（最多 4 级），例如 docs/2026。
               </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="archive-new-folder-display">显示名称（可选，中文）</Label>
+              <Input
+                id="archive-new-folder-display"
+                placeholder="例如：架构规格"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+              />
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="archive-new-folder-desc">目录说明（可选）</Label>
+              <Input
+                id="archive-new-folder-desc"
+                placeholder="例如：存放设计文档与接口规范"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
             </Stack>
             <Stack gap="xs">
               <Label htmlFor="archive-new-folder-sync">同步策略</Label>

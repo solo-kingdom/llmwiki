@@ -1,6 +1,11 @@
 import type { Context } from "hono";
 import { logDocument, record } from "../activity/index.js";
-import { refreshFolderOverviews } from "../engine/folder_overview.js";
+import {
+  isOverviewPseudoPath,
+  queryFolderOverview,
+  queryRootOverview,
+} from "../engine/folder_overview.js";
+import { assertCanonicalWikiFolderPath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { rebuildReferences } from "../ingest/dbapply.js";
 import {
   FolderConflictError,
@@ -54,7 +59,26 @@ export function foldersApi(ctx: ApiContext) {
             review_overdue: reviewOverdue,
           }),
         ]);
-        return writeJson(c, 200, { folders, documents });
+        return writeJson(c, 200, {
+          folders,
+          documents: documents.filter((d) => !isOverviewPseudoPath(d.relative_path)),
+        });
+      } catch (error) {
+        return mapFolderError(c, error);
+      }
+    },
+
+    async getOverview(c: Context): Promise<Response> {
+      const folderPath = (c.req.query("path") ?? "").trim();
+      try {
+        const docLang = await resolveEffectiveDocLanguage(ctx.db);
+        if (!folderPath) {
+          const overview = await queryRootOverview(ctx.db, docLang);
+          return writeJson(c, 200, overview);
+        }
+        const overview = await queryFolderOverview(ctx.db, folderPath, docLang);
+        if (!overview) return writeError(c, 404, `folder not found: ${folderPath}`);
+        return writeJson(c, 200, overview);
       } catch (error) {
         return mapFolderError(c, error);
       }
@@ -80,8 +104,9 @@ export function foldersApi(ctx: ApiContext) {
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
+        const canonicalPath = await assertCanonicalWikiFolderPath(ctx.db, req.path);
         const folder = await ctx.db.createFolder({
-          path: req.path,
+          path: canonicalPath,
           display_name: req.display_name,
           description: req.description,
           sort_order: req.sort_order,
@@ -136,14 +161,14 @@ export function foldersApi(ctx: ApiContext) {
         return writeError(c, 400, "on_conflict must be fail or merge");
       }
       try {
-        const result = await ctx.db.moveFolder(req.from_path, req.to_path, "api", {
+        const canonicalToPath = await assertCanonicalWikiFolderPath(ctx.db, req.to_path);
+        const result = await ctx.db.moveFolder(req.from_path, canonicalToPath, "api", {
           onConflict: rawConflict as "fail" | "merge",
         });
         const toRebuild = [...new Set([...result.moved_doc_paths, ...result.updated_link_paths])];
         if (toRebuild.length > 0) {
           await rebuildReferences(ctx.db, toRebuild).catch(() => undefined);
         }
-        await refreshFolderOverviews(ctx.db, [result.to_path]).catch(() => undefined);
         record(ctx.db, {
           level: "info",
           category: "folder",
@@ -173,10 +198,13 @@ export function foldersApi(ctx: ApiContext) {
       }
       const targetFolder = (c.req.query("target_folder") ?? "").trim();
       try {
+        const canonicalTarget = targetFolder
+          ? await assertCanonicalWikiFolderPath(ctx.db, targetFolder, { allowEmpty: true })
+          : "";
         const result = await ctx.db.deleteFolder(
           folderPath,
           rawMode as FolderDeleteMode,
-          targetFolder,
+          canonicalTarget,
           "api",
         );
         logDocument(ctx.db, "folder_deleted", folderPath, `wiki/${result.path}`, "api");

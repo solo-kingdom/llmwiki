@@ -127,6 +127,41 @@ export function IngestSection() {
             onSave={(value) => save.mutate({ archive_sync_debounce_seconds: value })}
           />
           <SettingRow
+            label="内容生成语言覆盖（当前空间）"
+            description="覆写当前空间生成 Wiki 页面、摘要与评审说明的主语言；选择继承时使用下方全局默认"
+            control={
+              <Select
+                value={settings.space_doc_language || "__inherit__"}
+                onValueChange={(value) =>
+                  save.mutate({ space_doc_language: value === "__inherit__" ? "" : (value as "zh" | "en") })
+                }
+              >
+                <SelectTrigger aria-label="空间内容生成语言覆盖" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__inherit__">继承全局默认</SelectItem>
+                  <SelectItem value="zh">简体中文</SelectItem>
+                  <SelectItem value="en">English</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <SettingRow
+            label="内容生成语言（全局默认）"
+            description="未单独覆写时，所有空间生成 Wiki 内容使用的默认主语言"
+            control={
+              <Select
+                value={settings.doc_language}
+                onValueChange={(value) => save.mutate({ doc_language: value })}
+              >
+                <SelectTrigger aria-label="全局内容生成语言" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="zh">简体中文</SelectItem>
+                  <SelectItem value="en">English</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <SettingRow
             label="自动摄入审阅模式（全局默认）"
             description="命中页数/concept 阈值或新建非开放域目录时的默认处理方式；auto 异常时安全降级人工，评审模型在「模型与 Harness」中配置"
             control={

@@ -69,8 +69,9 @@ steps:
 `;
 
 export function composeSystemPrompt(step: PromptStep, context: PromptContext): string {
+  const isEn = context.docLang === "en";
   const parts: string[] = [];
-  parts.push(lockedFormatInstruction(step));
+  parts.push(lockedFormatInstruction(step, context.docLang));
   parts.push(fidelityInstruction(context.docLang));
   parts.push(workflowPrinciplesInstruction(context.docLang));
   parts.push(defaultTaskInstruction(step, context.docLang));
@@ -79,18 +80,20 @@ export function composeSystemPrompt(step: PromptStep, context: PromptContext): s
 
   const rawPurpose = (context.workspacePurpose ?? "").trim();
   const purpose = rawPurpose ? truncateUtf8(rawPurpose, MAX_WORKSPACE_RULE_FILE_LEN) : "";
-  if (purpose) parts.push(`## 知识库研究目标\n\n${purpose}`);
+  if (purpose) parts.push(`${isEn ? "## Workspace Research Purpose" : "## 知识库研究目标"}\n\n${purpose}`);
 
   const rawRules = (context.workspaceRules ?? "").trim();
   const rules = rawRules ? truncateUtf8(rawRules, MAX_WORKSPACE_RULE_FILE_LEN) : "";
-  if (rules) parts.push(`## 知识库规则\n\n${rules}`);
+  if (rules) parts.push(`${isEn ? "## Workspace Rules" : "## 知识库规则"}\n\n${rules}`);
 
   const append = (context.stepAppends?.[step] ?? "").trim();
-  if (append) parts.push(`## 步骤补充\n\n${append}`);
+  if (append) parts.push(`${isEn ? "## Step Supplement" : "## 步骤补充"}\n\n${append}`);
 
   const supplement = context.rulesSupplement.trim();
   if (supplement) {
-    parts.push(`## 设置补充规则 (rules_supplement)\n\n${truncateUtf8(supplement, MAX_RULES_SUPPLEMENT_LEN)}`);
+    parts.push(
+      `${isEn ? "## Supplement Rules (rules_supplement)" : "## 设置补充规则 (rules_supplement)"}\n\n${truncateUtf8(supplement, MAX_RULES_SUPPLEMENT_LEN)}`,
+    );
   }
 
   const language = languageInstructionForPipeline(context.docLang);
@@ -99,7 +102,40 @@ export function composeSystemPrompt(step: PromptStep, context: PromptContext): s
   return parts.join("\n\n");
 }
 
-function lockedFormatInstruction(step: PromptStep): string {
+function lockedFormatInstruction(step: PromptStep, docLang = "zh"): string {
+  if (docLang === "en") {
+    switch (step) {
+      case "generation":
+        return `[Format Contract — Non-negotiable]
+- Output wiki files using FILE blocks: ---FILE: relative/path.md
+(markdown body)
+---END FILE---
+- FILE paths MUST start with wiki/, and every folder segment and filename stem MUST be lowercase English kebab-case slug (e.g. wiki/products/llmwiki/provider-protocol-mismatch-401.md; no Chinese, spaces, underscores, or shorthand like entity/Page.md)
+- Start your reply directly with ---FILE: with no preamble, explanation, or outer markdown code fence
+- To delete a file: ---FILE: path
+---DELETE---
+---END FILE---`;
+      case "analysis":
+        return `[Format Contract — Non-negotiable]
+- Output a brief analysis followed by a fenced \`\`\`json block as the page plan, without FILE blocks; the first line inside the fence MUST start directly with \`{\`
+- JSON schema: {"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"What belongs / excludes / boundaries"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"Page Title","document_id":"required for update","reuse_reason":"required for create (<=60 chars); omit for update","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
+- Keep summary to 1-2 sentences (<=120 chars); emit only the schema fields above without extra frontmatter fields; escape any literal ASCII double quotes inside JSON strings as \\" so the fence is valid RFC 8259 JSON
+- Include at least one entry in pages; relations are structured references only and do not create relation pages; fill proposed_folders only when no existing topic group fits, using strictly 2-level domain/group paths`;
+      case "plan":
+        return `[Format Contract — Non-negotiable]
+- Planning only: output a concise human-readable Markdown plan plus one valid RFC 8259 fenced \`\`\`json block starting directly with \`{\` (keep summary <=120 chars and rationale concise)
+- Do NOT output FILE blocks or write files directly`;
+      case "session_chat":
+      case "session_qa":
+      case "session_organize":
+        return `[Format Contract — Non-negotiable]
+- Reply as a conversational message; do NOT output FILE blocks
+- Do not fabricate facts not provided by the user or tools; explicitly state uncertainty`;
+      default:
+        return `[Format Contract — Non-negotiable]
+- Output structured analysis text without FILE blocks`;
+    }
+  }
   switch (step) {
     case "generation":
       return `【格式契约 — 不可违反】
@@ -135,7 +171,7 @@ function lockedFormatInstruction(step: PromptStep): string {
 
 export function fidelityInstruction(docLang: string): string {
   if (docLang === "en") {
-    return `【内容忠实性 — 不可违反】
+    return `[Content Fidelity — Non-negotiable]
 - Ground all factual statements in the provided source content or existing wiki pages
 - Do not add unsupported facts, generic background essays, or model knowledge expansions
 - Put unsupported inferences in Open Questions, not as established facts
@@ -155,14 +191,14 @@ function workflowPrinciplesInstruction(docLang: string): string {
 - Keep raw sources in archives and wiki/ as the structured, persistent knowledge product
 - Search and read existing pages before planning updates; preserve old information when merging
 - Use wikilinks and structured references so claims remain traceable
-- Keep pyramid navigation pages (wiki/overview.md and folder _overview.md) accurate`;
+- Keep directory navigation accurate via folder display_name and description (overviews are computed dynamically from PostgreSQL)`;
   }
   return `【LLM Wiki 工作流原则】
 - PostgreSQL 是 wiki 页面、目录、变更历史（change_sets）与原始档案（archives）的唯一真源
 - 原始来源由 archives 承载，wiki/ 是结构化持久知识产物
 - 规划更新前先搜索并读取已有页面；合并时保留旧信息
 - 使用 wikilink 与结构化引用保证论断可追溯
-- 审慎维护金字塔导航页（wiki/overview.md 与各组 _overview.md）`;
+- 目录概览由 PostgreSQL 实时动态聚合，无需创建或维护 overview.md / _overview.md 伪文件`;
 }
 
 function defaultTaskInstruction(step: PromptStep, docLang: string): string {
@@ -270,7 +306,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
         "- 对 lint 报告中的 entity_concept_coupling 警告：将实体绑定型概念标题拆为中性概念页，并通过 wikilink 链接实体案例\n" +
         "- 若存在 ≥2 个共享相同触发信号或最短判别的活跃 pitfall，建议归纳为 kind: pattern 经验页；对 review_overdue 建议复审或通过归档（archive）隔离过时页面\n" +
         "- 优先处理影响最大的问题，给出优先级排序\n" +
-        "- 不要建议删除 overview.md 或各组 _overview.md；合并/移动前必须保留所有独特信息并考虑链接更新\n" +
+        "- 目录概览由数据库实时生成，不要建议创建或删除 overview.md / _overview.md；合并/移动前必须保留所有独特信息并考虑链接更新\n" +
         "- 用户满意后会点击「归档」将重组方案写入 wiki"
       );
     case "merge_body":
@@ -287,6 +323,7 @@ function defaultTaskInstructionEN(step: PromptStep): string {
   switch (step) {
     case "analysis":
       return `You are a knowledge analyst. Produce an executable page plan from the source and verified existing pages:
+- Path rule (A1): All folder segments and filename stems MUST use lowercase English kebab-case slugs (^[a-z0-9]+(?:-[a-z0-9]+)*$); put human-readable titles in title/H1 and legacy names/abbreviations in aliases
 - entity requires a uniquely identifiable object with independently reusable facts; concept requires a neutral, reusable term, mechanism, or method
 - Default to one main experience per experience source, covering symptoms, diagnosis, resolution, verification, and boundaries; do not split every diagnostic phrase into a page
 - Put ordinary relationships in relations, never relation FILE pages; use synthesis/comparison only when the analysis itself has independent reading value
@@ -294,16 +331,16 @@ function defaultTaskInstructionEN(step: PromptStep): string {
 - Folder naming (proposed_folders): path must be strictly two levels \`domain/group\` (never a 1-level path, even in an empty wiki); folder slugs and display_name must use stable noun phrases (never verb/action phrases); keep sibling groups at a consistent abstraction level and include a clear "covers / excludes" description
 - Raw sources live in archives; do not plan or generate wiki/sources/ summary pages
 - create requires a concise reuse_reason (<=60 chars); update requires a tool-verified existing path with document_id (omit reuse_reason). Prefer updates over duplicate pages
-- More than 3 business pages or 2 concepts requires review. Filenames are stable readable canonical names without underscore word splitting
+- More than 3 business pages or 2 concepts requires review. Filenames must follow lowercase English kebab-case slugs without spaces or underscores
 
 Use search and read tools to verify existing pages. Batch searches for core entities in parallel and only read the 2-5 most relevant candidate pages (pass the full path or document_id returned by search). Keep tool exploration focused — do not exhaustively look up every incidental term; once you have enough context, stop calling tools and output a fenced \`\`\`json block starting directly with \`{\` (keep summary <=120 chars, omit extra frontmatter fields, and never leave unescaped ASCII double quotes inside JSON strings). Never invent existing-page results after tool failure. Ground the plan in the source and mark uncertainty explicitly.`;
     case "generation":
       return `You are a wiki generator. Follow the verified page plan exactly: do not add/remove pages or change path, action, type, or title.
 - The source is authoritative. Generation has no read/search tools; use only existing-page results verified and supplied by analysis
-- Business pages live under topic domain/group folders; page_type does not determine the directory. Never create new pages under legacy type roots such as concepts/entities/devices
+- Business pages live under lowercase English kebab-case topic domain/group folders; page_type does not determine the directory. Never create new pages under wiki/ root or legacy type roots such as concepts/entities/devices
 - Set frontmatter type and confidence. Experience requires kind/status and pitfall/pattern symptoms; ledger requires status
 - Use pyramid writing: conclusion and applicability first, key points next, evidence and details last. Keep each conclusion in one main page and link related pages instead of copying it
-- Put planned source pages under wiki/sources/. Redact credentials, secrets, personal contacts, and internal hostnames as <REDACTED>
+- Raw sources are stored in archives (do not create wiki/sources/ pages). Redact credentials, secrets, personal contacts, and internal hostnames as <REDACTED>
 - Preserve important existing content on updates. Keep conflicting claims and uncertainty instead of silently overwriting`;
     case "plan":
       return `You are a wiki ingest planner. Output a human-readable Markdown plan and a fenced JSON block with summary, optional proposed_folders (2-level domain/group), and changes. Planning only — no FILE blocks. The plan should mention source summaries, entity/concept pages, cross-links, and potential conflicts.
@@ -350,7 +387,7 @@ You can use search, read, and references to find existing wiki pages. Keep tool 
         "- Provide actionable reorganization plans (move/merge/split/add tags/add links)\n" +
         "- For entity_concept_coupling lint warnings: split entity-bound concept titles into neutral concepts and link entity cases via wikilinks\n" +
         "- Prioritize issues by impact and provide a priority ranking\n" +
-        "- Do not propose deleting overview.md or folder _overview.md; preserve all unique information when merging/moving pages and consider link updates\n" +
+        "- Directory overviews are dynamically computed from PostgreSQL; do not propose creating or deleting overview.md or _overview.md files; preserve all unique information when merging/moving pages\n" +
         `- The user will click "Archive" when satisfied to write the reorganization plan to the wiki`
       );
     case "merge_body":
@@ -443,7 +480,11 @@ export function validateRulesSupplement(value: string): void {
   }
 }
 
-export function computeRulesHash(input: Partial<WorkspaceRulesBundle> | string, legacySupplement = ""): string {
+export function computeRulesHash(
+  input: Partial<WorkspaceRulesBundle> | string,
+  legacySupplement = "",
+  docLang = "",
+): string {
   const bundle: WorkspaceRulesBundle =
     typeof input === "string"
       ? { purpose: "", rules: "", stepAppends: {}, supplement: legacySupplement }
@@ -462,6 +503,10 @@ export function computeRulesHash(input: Partial<WorkspaceRulesBundle> | string, 
   hash.update(JSON.stringify(Object.entries(bundle.stepAppends).sort(([a], [b]) => a.localeCompare(b))));
   hash.update("supplement:");
   hash.update(bundle.supplement);
+  if (docLang.trim()) {
+    hash.update("docLang:");
+    hash.update(docLang.trim());
+  }
   return hash.digest("hex");
 }
 

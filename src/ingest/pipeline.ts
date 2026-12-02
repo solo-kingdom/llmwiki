@@ -7,6 +7,7 @@ import type { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
 import type { ArchiveLinkedDocument, ArchiveNodeMetadata, IngestJobHints } from "../store/types.js";
 import {
+  assertCanonicalWikiWritePath,
   isDomainOpenForAutoFolder,
   resolveSpaceIngestPolicy,
 } from "../engine/placement_policy.js";
@@ -70,56 +71,92 @@ export interface ArchiveSyncContext {
   linkedDocuments?: ArchiveLinkedDocument[];
 }
 
-function buildArchiveContextPrompt(ctx: ArchiveSyncContext | null): string {
+function buildArchiveContextPrompt(ctx: ArchiveSyncContext | null, docLang = "zh"): string {
   if (!ctx) return "";
+  const isEn = docLang === "en";
   const sections: string[] = [];
   const hints: string[] = [];
   if (ctx.metadata?.wiki_folder_hint) {
-    hints.push(`- 建议目标两级主题目录：\`wiki/${ctx.metadata.wiki_folder_hint}/\`（若合规请优先使用）`);
+    hints.push(
+      isEn
+        ? `- Suggested two-level topic folder: \`wiki/${ctx.metadata.wiki_folder_hint}/\` (prefer if valid)`
+        : `- 建议目标两级主题目录：\`wiki/${ctx.metadata.wiki_folder_hint}/\`（若合规请优先使用）`,
+    );
   }
   if (ctx.metadata?.page_type_hint) {
-    hints.push(`- 建议页面类型（\`type\`）：\`${ctx.metadata.page_type_hint}\``);
+    hints.push(
+      isEn
+        ? `- Suggested page type (\`type\`): \`${ctx.metadata.page_type_hint}\``
+        : `- 建议页面类型（\`type\`）：\`${ctx.metadata.page_type_hint}\``,
+    );
   }
   if (ctx.tags && ctx.tags.length > 0) {
-    hints.push(`- 档案标签：${ctx.tags.join(", ")}`);
+    hints.push(isEn ? `- Archive tags: ${ctx.tags.join(", ")}` : `- 档案标签：${ctx.tags.join(", ")}`);
   }
   if (hints.length > 0) {
-    sections.push(`## 档案节点元信息提示\n\n${hints.join("\n")}`);
+    sections.push(
+      `${isEn ? "## Archive Metadata Hints" : "## 档案节点元信息提示"}\n\n${hints.join("\n")}`,
+    );
   }
   if (ctx.eventType === "archive_update" && ctx.linkedDocuments && ctx.linkedDocuments.length > 0) {
     const docLines = ctx.linkedDocuments.map(
       (d) => `- \`${d.relative_path}\` (document_id: \`${d.document_id}\`, title: ${d.title || "-"})`,
     );
     sections.push(
-      `## 档案更新同步上下文（既有已关联 Wiki 页面）\n\n` +
-        `该档案已关联以下 Wiki 页面，请优先在计划中使用 \`action: "update"\`（填写对应 \`document_id\`）增量融合新事实并保留无关人工修订，避免重复新建同类页面：\n` +
-        docLines.join("\n"),
+      isEn
+        ? `## Archive Sync Context (Linked Wiki Pages)\n\n` +
+            `This archive is already linked to the following wiki pages. Prefer \`action: "update"\` (with \`document_id\`) to incrementally merge new facts and preserve unrelated manual edits:\n` +
+            docLines.join("\n")
+        : `## 档案更新同步上下文（既有已关联 Wiki 页面）\n\n` +
+            `该档案已关联以下 Wiki 页面，请优先在计划中使用 \`action: "update"\`（填写对应 \`document_id\`）增量融合新事实并保留无关人工修订，避免重复新建同类页面：\n` +
+            docLines.join("\n"),
     );
   }
   return sections.join("\n\n");
 }
 
-function formatIngestHintsPrompt(hints: IngestJobHints | null): string {
+function formatIngestHintsPrompt(hints: IngestJobHints | null, docLang = "zh"): string {
   if (!hints) return "";
+  const isEn = docLang === "en";
   const lines: string[] = [];
   const folder = (hints.target_folder ?? "").trim().replace(/^\/+/, "").replace(/^wiki\//, "").replace(/\/+$/, "");
   if (folder) {
-    lines.push(`- 建议目标目录：\`wiki/${folder}/\`（若合规请优先使用）`);
+    lines.push(
+      isEn
+        ? `- Suggested target folder: \`wiki/${folder}/\` (prefer if valid)`
+        : `- 建议目标目录：\`wiki/${folder}/\`（若合规请优先使用）`,
+    );
   }
   if (hints.page_type?.trim()) {
-    lines.push(`- 建议页面类型（\`type\`）：\`${hints.page_type.trim().toLowerCase()}\``);
+    lines.push(
+      isEn
+        ? `- Suggested page type (\`type\`): \`${hints.page_type.trim().toLowerCase()}\``
+        : `- 建议页面类型（\`type\`）：\`${hints.page_type.trim().toLowerCase()}\``,
+    );
   }
   if (hints.experience_kind?.trim()) {
-    lines.push(`- 建议经验分类（\`kind\`）：\`${hints.experience_kind.trim().toLowerCase()}\``);
+    lines.push(
+      isEn
+        ? `- Suggested experience kind (\`kind\`): \`${hints.experience_kind.trim().toLowerCase()}\``
+        : `- 建议经验分类（\`kind\`）：\`${hints.experience_kind.trim().toLowerCase()}\``,
+    );
   }
   if (hints.tags && hints.tags.length > 0) {
-    lines.push(`- 建议标签（\`tags\`）：${hints.tags.join(", ")}`);
+    lines.push(isEn ? `- Suggested tags (\`tags\`): ${hints.tags.join(", ")}` : `- 建议标签（\`tags\`）：${hints.tags.join(", ")}`);
   }
   if (hints.symptoms && hints.symptoms.length > 0) {
-    lines.push(`- 建议症状关键词（\`symptoms\`）：${hints.symptoms.join(", ")}`);
+    lines.push(
+      isEn
+        ? `- Suggested symptoms (\`symptoms\`): ${hints.symptoms.join(", ")}`
+        : `- 建议症状关键词（\`symptoms\`）：${hints.symptoms.join(", ")}`,
+    );
   }
   if (lines.length === 0) return "";
-  return `## 写入提示（Caller Hints，仅作优先参考，仍需遵守目录与格式规则）\n\n${lines.join("\n")}`;
+  return `${
+    isEn
+      ? "## Caller Hints (advisory only; must still obey folder & format rules)"
+      : "## 写入提示（Caller Hints，仅作优先参考，仍需遵守目录与格式规则）"
+  }\n\n${lines.join("\n")}`;
 }
 
 export class Pipeline {
@@ -296,12 +333,16 @@ export class Pipeline {
       input_type: source.kind,
     });
 
-    const rulesHash = computeRulesHash({
-      purpose: this.workspacePurpose,
-      rules: this.workspaceRules,
-      stepAppends: this.stepAppends,
-      supplement: this.rulesSupplement,
-    });
+    const rulesHash = computeRulesHash(
+      {
+        purpose: this.workspacePurpose,
+        rules: this.workspaceRules,
+        stepAppends: this.stepAppends,
+        supplement: this.rulesSupplement,
+      },
+      "",
+      this.docLang,
+    );
     const cached = await this.cache.lookupForSource(source, legacyKeys, rulesHash);
     if (cached) {
       this.recorder?.record("cache", "hit", "cache hit", {
@@ -389,11 +430,16 @@ export class Pipeline {
         resolveSpaceIngestPolicy(this.db),
       ]);
       const mode = policy.structurePolicyMode;
-      const summary = formatFolderTreeForPrompt(folders, docs, 80, mode);
-      const guidance = mode === "legacy"
-        ? "当前目录树（请优先复用已有匹配目录）"
-        : "当前目录树（legacy 仅供存量 update；新页面只能选择非 legacy 的已登记主题域/主题组）";
-      return summary ? `${guidance}：\n${summary}` : "";
+      const isEn = this.docLang === "en";
+      const summary = formatFolderTreeForPrompt(folders, docs, 80, mode, this.docLang);
+      const guidance = isEn
+        ? mode === "legacy"
+          ? "Current folder tree (prefer matching existing folders)"
+          : "Current folder tree (legacy is for existing-page updates only; new pages must use non-legacy registered topic folders)"
+        : mode === "legacy"
+          ? "当前目录树（请优先复用已有匹配目录）"
+          : "当前目录树（legacy 仅供存量 update；新页面只能选择非 legacy 的已登记主题域/主题组）";
+      return summary ? `${guidance}${isEn ? ":" : "："}\n${summary}` : "";
     } catch {
       return "";
     }
@@ -402,9 +448,10 @@ export class Pipeline {
   private async analyze(name: string, content: string): Promise<string> {
     const system = composeSystemPrompt("analysis", this.promptContext());
     const treeCtx = await this.folderTreeContext();
-    const archiveCtxPrompt = buildArchiveContextPrompt(this.archiveContext);
-    const hintsPrompt = formatIngestHintsPrompt(this.ingestHints);
-    let userBody = `源文件：**${name}**\n\n---\n\n${content}`;
+    const archiveCtxPrompt = buildArchiveContextPrompt(this.archiveContext, this.docLang);
+    const hintsPrompt = formatIngestHintsPrompt(this.ingestHints, this.docLang);
+    const isEn = this.docLang === "en";
+    let userBody = `${isEn ? "Source file" : "源文件"}：**${name}**\n\n---\n\n${content}`;
     if (hintsPrompt) userBody = `${hintsPrompt}\n\n---\n\n${userBody}`;
     if (archiveCtxPrompt) userBody = `${archiveCtxPrompt}\n\n---\n\n${userBody}`;
     if (treeCtx) userBody = `${treeCtx}\n\n---\n\n${userBody}`;
@@ -462,14 +509,17 @@ export class Pipeline {
     parseError: string,
   ): Promise<string> {
     const truncated = analysis.length > 12000 ? `${analysis.slice(0, 12000)}\n...(truncated)` : analysis;
-    const system =
-      "你是 JSON 格式修复器。请将给定的 analysis 文本修复并只输出一个合法 RFC 8259 围栏 ```json 代码块（围栏首行直接以 `{` 开头，不要写 `page plan` 等标题或解释，不要调用工具，不要输出 FILE 块）。" +
-      "若原输出中途截断，请补全并闭合被截断的最后一个对象；若报错指出 create 目标已存在，请将该项改为 action: \"update\" 并填入提示中的 document_id；若报错指出 proposed_folders 必须为 2-level topic group，请将单级目录补全为严格两级 `domain/group`。" +
-      "确保 summary <= 120 字、create 的 reuse_reason <= 60 字、update 省略 reuse_reason，不要附加 schema 外的 frontmatter 字段，字符串内不要有未转义半角双引号或裸换行。";
-    const user =
-      `源文件：**${name}**\n\n` +
-      `上次解析失败原因：${parseError}\n\n` +
-      `请修复以下 analysis 输出中的 JSON page plan：\n\n${truncated}`;
+    const isEn = this.docLang === "en";
+    const system = isEn
+      ? "You are a JSON format repairer. Repair the given analysis text and output ONLY one valid RFC 8259 fenced ```json block (first line inside fence must start with `{`; no headers, no explanation, no tool calls, no FILE blocks)." +
+        'If truncated, complete and close the last object; if the error states a create target already exists, switch that item to action: "update" with its document_id; if proposed_folders requires 2-level topic groups, expand to `domain/group`.' +
+        "Keep summary <= 120 chars, create reuse_reason <= 60 chars, omit reuse_reason on update, omit extra frontmatter fields, and escape any literal double quotes or newlines."
+      : "你是 JSON 格式修复器。请将给定的 analysis 文本修复并只输出一个合法 RFC 8259 围栏 ```json 代码块（围栏首行直接以 `{` 开头，不要写 `page plan` 等标题或解释，不要调用工具，不要输出 FILE 块）。" +
+        "若原输出中途截断，请补全并闭合被截断的最后一个对象；若报错指出 create 目标已存在，请将该项改为 action: \"update\" 并填入提示中的 document_id；若报错指出 proposed_folders 必须为 2-level topic group，请将单级目录补全为严格两级 `domain/group`。" +
+        "确保 summary <= 120 字、create 的 reuse_reason <= 60 字、update 省略 reuse_reason，不要附加 schema 外的 frontmatter 字段，字符串内不要有未转义半角双引号或裸换行。";
+    const user = isEn
+      ? `Source file: **${name}**\n\nPrevious parse error: ${parseError}\n\nRepair the JSON page plan in this analysis output:\n\n${truncated}`
+      : `源文件：**${name}**\n\n上次解析失败原因：${parseError}\n\n请修复以下 analysis 输出中的 JSON page plan：\n\n${truncated}`;
     return this.streamRepairStep("analysis_repair", system, user);
   }
 
@@ -479,13 +529,14 @@ export class Pipeline {
     parseError: string,
   ): Promise<string> {
     const truncated = planRaw.length > 12000 ? `${planRaw.slice(0, 12000)}\n...(truncated)` : planRaw;
-    const system =
-      "你是 JSON 格式修复器。请修复给定 review plan 中的 JSON，只输出简洁 Markdown 说明 + 一个以 `{` 开头的合法 RFC 8259 围栏 ```json 代码块（不要写额外标题，不要调用工具，不要输出 FILE 块）。" +
-      "若原输出中途截断，请补全并闭合被截断的最后一个 change 对象；保持 summary 与 rationale 简洁，字符串内不要有未转义半角双引号或裸换行。";
-    const user =
-      `源文件：**${name}**\n\n` +
-      `上次解析失败原因：${parseError}\n\n` +
-      `请修复以下 review plan：\n\n${truncated}`;
+    const isEn = this.docLang === "en";
+    const system = isEn
+      ? "You are a JSON format repairer. Repair the JSON in the given review plan and output a concise Markdown summary plus one valid RFC 8259 fenced ```json block starting directly with `{` (no extra headers, no tool calls, no FILE blocks)."
+      : "你是 JSON 格式修复器。请修复给定 review plan 中的 JSON，只输出简洁 Markdown 说明 + 一个以 `{` 开头的合法 RFC 8259 围栏 ```json 代码块（不要写额外标题，不要调用工具，不要输出 FILE 块）。" +
+        "若原输出中途截断，请补全并闭合被截断的最后一个 change 对象；保持 summary 与 rationale 简洁，字符串内不要有未转义半角双引号或裸换行。";
+    const user = isEn
+      ? `Source file: **${name}**\n\nPrevious parse error: ${parseError}\n\nRepair the following review plan:\n\n${truncated}`
+      : `源文件：**${name}**\n\n上次解析失败原因：${parseError}\n\n请修复以下 review plan：\n\n${truncated}`;
     return this.streamRepairStep("plan_repair", system, user);
   }
 
@@ -585,6 +636,7 @@ export class Pipeline {
           plan: pagePlan,
           triggerCode,
           triggerReason,
+          docLang: this.docLang,
           recorder: this.recorder,
         });
         if (reviewResult.decision === "approve") {
@@ -654,8 +706,22 @@ export class Pipeline {
     pagePlan: AnalysisPagePlan,
   ): Promise<string[]> {
     const treeCtx = await this.folderTreeContext();
-    const hintsPrompt = formatIngestHintsPrompt(this.ingestHints);
-    const prompt = `源文件：**${name}**
+    const hintsPrompt = formatIngestHintsPrompt(this.ingestHints, this.docLang);
+    const isEn = this.docLang === "en";
+    const prompt = isEn
+      ? `Source file: **${name}**
+
+${treeCtx ? `${treeCtx}\n\n` : ""}${hintsPrompt ? `${hintsPrompt}\n\n` : ""}Verified page plan (follow every entry strictly; do not add/remove pages or change path/type):
+${JSON.stringify(pagePlan)}
+
+Analysis (grounding reference):
+${analysis}
+
+Original source content:
+${content}
+
+Generate the wiki pages using FILE blocks.`
+      : `源文件：**${name}**
 
 ${treeCtx ? `${treeCtx}\n\n` : ""}${hintsPrompt ? `${hintsPrompt}\n\n` : ""}已验证 page plan（必须逐页遵循，不得增删页面、修改路径或类型）：
 ${JSON.stringify(pagePlan)}
@@ -704,7 +770,12 @@ ${content}
     }
     const system = composeSystemPrompt(planStep, this.promptContext());
     const treeCtx = await this.folderTreeContext();
-    const parts = [`源文件：**${name}**\n\n${treeCtx ? `${treeCtx}\n\n` : ""}分析：\n${analysis}\n\n原始内容：\n${content}`];
+    const isEn = this.docLang === "en";
+    const parts = [
+      isEn
+        ? `Source file: **${name}**\n\n${treeCtx ? `${treeCtx}\n\n` : ""}Analysis:\n${analysis}\n\nOriginal source content:\n${content}`
+        : `源文件：**${name}**\n\n${treeCtx ? `${treeCtx}\n\n` : ""}分析：\n${analysis}\n\n原始内容：\n${content}`,
+    ];
     if (feedback.trim()) parts.push(feedback);
     return this.runLLMStep(
       "plan",
@@ -721,7 +792,21 @@ ${content}
     analysis: string,
     planJson: string,
   ): Promise<ApplyWikiResult> {
-    const prompt = `源文件：**${name}**
+    const isEn = this.docLang === "en";
+    const prompt = isEn
+      ? `Source file: **${name}**
+
+Approved plan (follow strictly — regenerate FILE blocks only from this plan):
+${planJson}
+
+Analysis (reference):
+${analysis}
+
+Original source content:
+${content}
+
+Generate the wiki pages using FILE blocks.`
+      : `源文件：**${name}**
 
 已批准计划（必须遵循 — 仅据此重新生成 FILE 块）：
 ${planJson}
@@ -763,6 +848,10 @@ ${content}
           const existing = await this.db.getDocumentByRelativePath(fromRel);
           const targetFolder = folderPathFromWikiRelPath(toRel);
           if (existing && targetFolder) {
+            await assertCanonicalWikiWritePath(this.db, toRel, {
+              existing: false,
+              origin: "manual",
+            });
             await this.db.moveDocument(existing.id, targetFolder, path.posix.basename(toRel), "review");
             movedSources.add(fromRel);
           }
@@ -921,10 +1010,15 @@ ${content}
       char_count: result.length,
     });
     const strictPrompt =
-      `${userPrompt}\n\n` +
-      "上一条回复没有可用的 FILE 块。现在只输出 wiki 文件，严格使用如下格式：\n" +
-      "---FILE: wiki/<目录>/<页面>.md\n（markdown 正文）\n---END FILE---\n" +
-      "路径必须以 wiki/ 开头，至少一个 FILE 块；不要输出分析、解释或任何额外文字。";
+      this.docLang === "en"
+        ? `${userPrompt}\n\n` +
+          "Your previous reply contained no valid FILE blocks. Output ONLY wiki files using this exact format:\n" +
+          "---FILE: wiki/<domain>/<group>/<slug>.md\n(markdown body)\n---END FILE---\n" +
+          "Paths must start with wiki/ using lowercase English kebab-case; emit at least one FILE block with no extra commentary."
+        : `${userPrompt}\n\n` +
+          "上一条回复没有可用的 FILE 块。现在只输出 wiki 文件，严格使用如下格式：\n" +
+          "---FILE: wiki/<domain>/<group>/<slug>.md\n（markdown 正文）\n---END FILE---\n" +
+          "路径必须以 wiki/ 开头且使用全英文小写 kebab-case，至少一个 FILE 块；不要输出分析、解释或任何额外文字。";
     const retry = await this.runner.runTextTurn({
       step,
       purpose: "generation",

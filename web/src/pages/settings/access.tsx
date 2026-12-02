@@ -731,19 +731,6 @@ export function AccessSection() {
               }
             />
             <SettingRow
-              label="文档语言"
-              description="生成 wiki 页面使用的主语言"
-              control={
-                <Select value={settings.doc_language} onValueChange={(value) => save.mutate({ doc_language: value })}>
-                  <SelectTrigger aria-label="文档语言" className="w-40"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="zh">简体中文</SelectItem>
-                    <SelectItem value="en">English</SelectItem>
-                  </SelectContent>
-                </Select>
-              }
-            />
-            <SettingRow
               label="API Token（兼容全局令牌）"
               description={settings.api_token_set ? `当前：${settings.api_token_masked}（${settings.api_token_source}）` : "当前未设置"}
               control={

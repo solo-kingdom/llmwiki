@@ -76,7 +76,10 @@ PostgreSQL            pages, folders, revisions, rules, search, graph, lint — 
 ```
 
 - **Write through the API.** Changes are stored in PostgreSQL with full revision history (`change_sets`).
-- `archives/` holds raw sources; agents cite them, never edit them directly as wiki pages.
+- `archives/` holds raw sources & working artifacts under full agent/user autonomy; Wiki sync never relocates or deletes them.
+- **Two recommended knowledge paths**:
+  1. **Raw sources, notes, drafts, media → Archives (`llmwiki-archive`)**: Upload/patch/move/delete freely in `archives/`; set `sync_policy` (`auto`/`manual`/`ignore`) and optional `metadata.wiki_folder_hint`/`page_type_hint` (or `sync=auto|now|skip`) so background jobs (`archive_create`/`update`/`delete`/`move`) keep Wiki converged automatically.
+  2. **Already-curated structured knowledge → Direct Wiki (`llmwiki-organize` or `POST /api/v1/ingest/jobs/text` with `mode: "direct"`)**: Write/patch Wiki pages directly without waiting for LLM compilation.
 - Every path in a response is workspace-relative (`wiki/products/llmwiki/page.md`). Quote those paths when reporting.
 
 ## Route the task

@@ -249,6 +249,21 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
       return row ? scanJob(row) : null;
     },
 
+    async cancelQueuedArchiveSyncJobs(archiveFileId: string): Promise<number> {
+      const afId = archiveFileId.trim();
+      if (!afId) return 0;
+      return exec(
+        pool,
+        `UPDATE ingest_jobs
+         SET status = 'cancelled', updated_at = ${NOW_TEXT}
+         WHERE space_id = $1
+           AND archive_file_id = $2
+           AND status = 'queued'
+           AND input_type IN ('archive_create', 'archive_update', 'upload')`,
+        [spaceId, afId],
+      );
+    },
+
     async getIngestJob(id: string): Promise<IngestJob | null> {
       const row = await queryOne(
         pool,

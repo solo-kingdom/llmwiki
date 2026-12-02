@@ -170,6 +170,7 @@ export interface JobStore {
     jobId: string,
     patch: { input_type?: string; source_path?: string; source_ref?: string; run_after: string },
   ): Promise<IngestJob | null>;
+  cancelQueuedArchiveSyncJobs?(archiveFileId: string): Promise<number>;
   listIngestJobs(filter: IngestJobListFilter): Promise<IngestJobListResult>;
   updateIngestJobStatus(id: string, status: string): Promise<void>;
   updateIngestJobFailure(
@@ -466,6 +467,7 @@ export interface ArchiveStore {
     query: string,
     options?: ArchiveSearchOptions,
   ): Promise<ArchiveSearchHit[]>;
+  softDeleteArchiveFile?(id: string): Promise<ArchiveFile | null>;
   deleteArchiveFile(id: string): Promise<ArchiveFile | null>;
 
   linkDocumentArchiveSource(

@@ -285,7 +285,7 @@ describe("MCP Archive Tools", () => {
       arguments: { id: uploaded.id },
     });
     expect(ingestRes?.error).toBeUndefined();
-    expect(jobs.size).toBe(1);
+    expect(jobs.size).toBe(2);
 
     await rpc(server, "tools/call", {
       name: "archive_link",

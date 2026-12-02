@@ -1,17 +1,21 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { logIngestJob } from "../activity/index.js";
 import { SUPPORTED_INGEST_EXTENSIONS } from "../api/ingest_jobs.js";
+import { buildPageChunks } from "../ingest/dbapply.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import type { Store } from "../store/interfaces.js";
 import { ArchiveValidationError } from "../store/postgres/archives.js";
 import {
   CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
   DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
+  type ArchiveDefaultSyncPolicy,
   type ArchiveFile,
   type ArchiveSyncStatus,
   type ArchiveSyncTriggerMode,
   type IngestJob,
 } from "../store/types.js";
+import type { ArchiveStorageService } from "./storage.js";
 import { resolveArchiveEffectiveSyncPolicyFromStore } from "./sync_policy.js";
 
 const VALID_TRIGGER_MODES = new Set<ArchiveSyncTriggerMode>(["auto", "now", "skip"]);
@@ -204,5 +208,173 @@ export async function scheduleArchiveSync(
     sync_status: "pending",
     job_id: job.id,
     run_after: runAfter,
+  };
+}
+
+export interface ScheduleArchiveDeleteResult {
+  deleted: boolean;
+  mode: "hard" | "soft_queued";
+  job_id?: string;
+  linked_documents: number;
+}
+
+/**
+ * Cancel pending sync jobs for a deleted archive file and either hard-delete immediately
+ * (when unlinked, `manual`/`ignore` under `sync=auto`, or `sync=skip`) or soft-delete and
+ * enqueue an `archive_delete` convergence job.
+ */
+export async function scheduleArchiveDelete(
+  db: Store,
+  storage: Pick<ArchiveStorageService, "deleteFile">,
+  workspace: string,
+  file: ArchiveFile,
+  options: { sync?: ArchiveSyncTriggerMode; actor?: string } = {},
+): Promise<ScheduleArchiveDeleteResult> {
+  const syncMode = options.sync ?? "auto";
+  const actor = options.actor ?? "api";
+  const linkedDocs =
+    typeof db.listArchiveFileDocuments === "function"
+      ? await db.listArchiveFileDocuments(file.id).catch(() => [])
+      : [];
+  const effectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, file);
+
+  if (typeof db.cancelQueuedArchiveSyncJobs === "function") {
+    await db.cancelQueuedArchiveSyncJobs(file.id).catch(() => 0);
+  }
+
+  const shouldHardDeleteImmediately =
+    syncMode === "skip" ||
+    linkedDocs.length === 0 ||
+    (syncMode !== "now" && effectivePolicy !== "auto");
+
+  if (shouldHardDeleteImmediately || typeof db.softDeleteArchiveFile !== "function") {
+    await storage.deleteFile(file.id);
+    return {
+      deleted: true,
+      mode: "hard",
+      linked_documents: linkedDocs.length,
+    };
+  }
+
+  await db.softDeleteArchiveFile(file.id);
+  const job: IngestJob = {
+    id: "",
+    parent_job_id: "",
+    input_type: "archive_delete",
+    source_path: file.relative_path,
+    source_ref: `archive-delete:${file.id}`,
+    archive_file_id: file.id,
+    status: "queued",
+    retries: 0,
+    max_retries: 3,
+    error: "",
+    error_code: "",
+    error_message: "",
+    missing_dependency: "",
+    remediation: "",
+    result_summary: "",
+    run_after: "",
+    created_at: "",
+    updated_at: "",
+  };
+  await db.createIngestJob(job);
+  if (typeof db.getConfig === "function") {
+    await recordRulesSnapshot(db, job.id, workspace).catch(() => undefined);
+  }
+  if (typeof db.createActivityLog === "function") {
+    logIngestJob(db, job, "queued", actor);
+  }
+  await setSyncStatus(db, file.id, "pending", job.id);
+
+  return {
+    deleted: true,
+    mode: "soft_queued",
+    job_id: job.id,
+    linked_documents: linkedDocs.length,
+  };
+}
+
+export interface ArchiveMoveResult {
+  refreshed_documents: string[];
+  sync_result?: ScheduleArchiveSyncResult;
+}
+
+/**
+ * Zero-LLM handler for archive moves or sync_policy updates: refreshes literal archive
+ * paths in linked Wiki pages and triggers `archive_create` if an unsynced file enters
+ * an effective `auto` policy.
+ */
+export async function handleArchiveMoveOrPolicyChange(
+  db: Store,
+  workspace: string,
+  beforeFile: ArchiveFile,
+  afterFile: ArchiveFile,
+  options: {
+    beforeEffectivePolicy: ArchiveDefaultSyncPolicy;
+    sync?: ArchiveSyncTriggerMode;
+    actor?: string;
+  },
+): Promise<ArchiveMoveResult> {
+  const refreshedDocuments: string[] = [];
+
+  if (
+    beforeFile.relative_path !== afterFile.relative_path &&
+    typeof db.listArchiveFileDocuments === "function" &&
+    typeof db.getDocument === "function" &&
+    typeof db.applyChangeSet === "function"
+  ) {
+    const linkedDocs = await db.listArchiveFileDocuments(afterFile.id).catch(() => []);
+    for (const linked of linkedDocs) {
+      const doc = await db.getDocument(linked.document_id).catch(() => null);
+      if (!doc || doc.deleted_at || doc.archived_at) continue;
+      if (!doc.content.includes(beforeFile.relative_path)) continue;
+
+      const updatedContent = doc.content.split(beforeFile.relative_path).join(afterFile.relative_path);
+      if (updatedContent === doc.content) continue;
+      const nextDoc = { ...doc, content: updatedContent };
+      await db.applyChangeSet(
+        {
+          id: randomUUID(),
+          kind: "ingest",
+          summary: `archive_move: refresh archive path ${beforeFile.relative_path} -> ${afterFile.relative_path}`,
+          page_count: 1,
+          created_at: "",
+          archive_file_id: afterFile.id,
+        },
+        [
+          {
+            relative_path: doc.relative_path,
+            document: nextDoc,
+            operation: "update",
+            chunks: buildPageChunks(nextDoc.id, updatedContent),
+            refs: [],
+          },
+        ],
+      );
+      refreshedDocuments.push(doc.relative_path);
+    }
+  }
+
+  const afterEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, afterFile);
+  let syncResult: ScheduleArchiveSyncResult | undefined;
+
+  if (
+    options.beforeEffectivePolicy !== "auto" &&
+    afterEffectivePolicy === "auto" &&
+    !afterFile.ingested_sha256 &&
+    afterFile.sync_status !== "pending" &&
+    afterFile.sync_status !== "review_pending"
+  ) {
+    syncResult = await scheduleArchiveSync(db, workspace, afterFile, "archive_create", {
+      sync: options.sync ?? "auto",
+      actor: options.actor ?? "api",
+    });
+  } else if (afterEffectivePolicy === "ignore" && afterFile.sync_status !== "ignored") {
+    await setSyncStatus(db, afterFile.id, "ignored");
+  }
+
+  return {
+    refreshed_documents: refreshedDocuments,
+    ...(syncResult ? { sync_result: syncResult } : {}),
   };
 }

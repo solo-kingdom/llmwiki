@@ -11,7 +11,12 @@ import {
   resolveEffectiveArchiveSyncPolicy,
   resolveSpaceArchiveDefaultSyncPolicy,
 } from "../archive/sync_policy.js";
-import { parseArchiveSyncTriggerMode, scheduleArchiveSync } from "../archive/sync_scheduler.js";
+import {
+  handleArchiveMoveOrPolicyChange,
+  parseArchiveSyncTriggerMode,
+  scheduleArchiveDelete,
+  scheduleArchiveSync,
+} from "../archive/sync_scheduler.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import { buildArchiveRelativePath, normalizeArchiveFolderPath, validateArchiveFilename } from "../store/postgres/archives.js";
@@ -209,7 +214,7 @@ export function registerArchiveTools(
       if (!id && !relPath) return "Error: id or path is required";
 
       const file = id ? await db.getArchiveFile(id) : await db.getArchiveFileByRelativePath(relPath);
-      if (!file) return `Archive file not found: ${id || relPath}`;
+      if (!file || file.deleted_at) return `Archive file not found: ${id || relPath}`;
 
       const [linkedDocs, effectiveSyncPolicy] = await Promise.all([
         typeof db.listArchiveFileDocuments === "function"
@@ -403,10 +408,11 @@ export function registerArchiveTools(
         const relPath = typeof args["path"] === "string" ? args["path"].trim().replace(/^\/+/, "") : "";
         if (!id && !relPath) return "Error: id or path is required for file update";
         const existing = id ? await db.getArchiveFile(id) : await db.getArchiveFileByRelativePath(relPath);
-        if (!existing) return `Archive file not found: ${id || relPath}`;
+        if (!existing || existing.deleted_at) return `Archive file not found: ${id || relPath}`;
         if (typeof db.updateArchiveFileMeta !== "function") {
           return "Error: updateArchiveFileMeta is not supported by this store";
         }
+        const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, existing);
         const tags = args["tags"] !== undefined ? normalizeArchiveTags(args["tags"]) : undefined;
         const metadata = args["metadata"] !== undefined ? normalizeArchiveMetadata(args["metadata"]) : undefined;
         const updated = await db.updateArchiveFileMeta(existing.id, {
@@ -417,7 +423,12 @@ export function registerArchiveTools(
           sync_policy: syncPolicy,
         });
         if (!updated) return `Archive file not found: ${id || relPath}`;
-        return `Updated archive file [${updated.id}] ${updated.relative_path} (sync_policy=${updated.sync_policy ?? "inherit"})`;
+        const moveRes = await handleArchiveMoveOrPolicyChange(db, workspace, existing, updated, {
+          beforeEffectivePolicy,
+          actor: "mcp",
+        }).catch(() => ({ refreshed_documents: [], sync_result: undefined }));
+        const syncSuffix = moveRes.sync_result ? `, sync=${moveRes.sync_result.action}` : "";
+        return `Updated archive file [${updated.id}] ${updated.relative_path} (sync_policy=${updated.sync_policy ?? "inherit"}${syncSuffix})`;
       }
 
       return "Error: target_type must be file or folder";
@@ -453,7 +464,7 @@ export function registerArchiveTools(
       if (!id && !relPath) return "Error: id or path is required";
       const syncMode = parseArchiveSyncTriggerMode(args["sync"]);
       const file = id ? await db.getArchiveFile(id) : await db.getArchiveFileByRelativePath(relPath);
-      if (!file) return `Archive file not found: ${id || relPath}`;
+      if (!file || file.deleted_at) return `Archive file not found: ${id || relPath}`;
       if (!isTextEditableKind(file.kind)) {
         return `Error: archive file kind "${file.kind}" is not text-patchable`;
       }
@@ -523,22 +534,56 @@ export function registerArchiveTools(
         if (rawConflict !== "fail" && rawConflict !== "merge") {
           return "Error: on_conflict must be fail or merge";
         }
+        const fromNorm = normalizeArchiveFolderPath(fromPath);
+        const allFilesBefore =
+          typeof db.listArchiveFiles === "function"
+            ? await db.listArchiveFiles().catch(() => [])
+            : [];
+        const filesBefore = allFilesBefore.filter(
+          (f) => f.folder_path === fromNorm || f.folder_path.startsWith(`${fromNorm}/`),
+        );
+        const policyBeforeById = new Map<string, Awaited<ReturnType<typeof resolveArchiveEffectiveSyncPolicyFromStore>>>();
+        for (const f of filesBefore) {
+          policyBeforeById.set(f.id, await resolveArchiveEffectiveSyncPolicyFromStore(db, f));
+        }
         const res = await db.moveArchiveFolder(fromPath, toPath, {
           onConflict: rawConflict as "fail" | "merge",
         });
+        for (const beforeFile of filesBefore) {
+          const afterFile = await db.getArchiveFile(beforeFile.id).catch(() => null);
+          if (!afterFile || afterFile.deleted_at) continue;
+          const beforeEffectivePolicy = policyBeforeById.get(beforeFile.id) ?? "manual";
+          await handleArchiveMoveOrPolicyChange(db, workspace, beforeFile, afterFile, {
+            beforeEffectivePolicy,
+            actor: "mcp",
+          }).catch(() => undefined);
+        }
         return `Moved folder ${res.from_path} -> ${res.to_path} (${res.moved_files} files)`;
       }
       if (targetType === "file") {
         const id = typeof args["id"] === "string" ? args["id"] : "";
         if (!id) return "Error: id is required for file move";
         const existing = await db.getArchiveFile(id);
-        if (!existing) return `Archive file not found: ${id}`;
+        if (!existing || existing.deleted_at) return `Archive file not found: ${id}`;
+        const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, existing);
         const toFolder =
           typeof args["to_folder"] === "string" ? args["to_folder"] : existing.folder_path;
         const newFilename =
           typeof args["new_filename"] === "string" ? args["new_filename"] : existing.filename;
         const updated = await db.updateArchiveFileLocation(id, toFolder, newFilename);
-        return `Moved file [${updated.id}] to ${updated.relative_path}`;
+        const moveRes = await handleArchiveMoveOrPolicyChange(db, workspace, existing, updated, {
+          beforeEffectivePolicy,
+          actor: "mcp",
+        }).catch(() => ({ refreshed_documents: [], sync_result: undefined }));
+        const suffixParts: string[] = [];
+        if (moveRes.refreshed_documents.length > 0) {
+          suffixParts.push(`refreshed_docs=${moveRes.refreshed_documents.length}`);
+        }
+        if (moveRes.sync_result) {
+          suffixParts.push(`sync=${moveRes.sync_result.action}`);
+        }
+        const suffix = suffixParts.length > 0 ? ` (${suffixParts.join(", ")})` : "";
+        return `Moved file [${updated.id}] to ${updated.relative_path}${suffix}`;
       }
       return "Error: target_type must be file or folder";
     },
@@ -559,6 +604,11 @@ export function registerArchiveTools(
             enum: ["empty", "move_to_parent", "cascade"],
             default: "empty",
           },
+          sync: {
+            type: "string",
+            enum: ["auto", "now", "skip"],
+            description: "Wiki delete convergence mode (file delete only)",
+          },
         },
         required: ["target_type"],
       },
@@ -569,9 +619,17 @@ export function registerArchiveTools(
       if (targetType === "file") {
         const id = typeof args["id"] === "string" ? args["id"] : "";
         if (!id) return "Error: id is required";
-        const deleted = await storage().deleteFile(id);
-        if (!deleted) return `Archive file not found: ${id}`;
-        return `Deleted archive file [${deleted.id}] ${deleted.relative_path}`;
+        const existing = await db.getArchiveFile(id);
+        if (!existing || existing.deleted_at) return `Archive file not found: ${id}`;
+        const syncMode = parseArchiveSyncTriggerMode(args["sync"]);
+        const delRes = await scheduleArchiveDelete(db, storage(), workspace, existing, {
+          sync: syncMode,
+          actor: "mcp",
+        });
+        if (delRes.mode === "soft_queued") {
+          return `Scheduled archive_delete [${existing.id}] ${existing.relative_path} (job=${delRes.job_id}, linked_documents=${delRes.linked_documents})`;
+        }
+        return `Deleted archive file [${existing.id}] ${existing.relative_path}`;
       }
       if (targetType === "folder") {
         const folderPath = typeof args["path"] === "string" ? args["path"] : "";
@@ -654,7 +712,7 @@ export function registerArchiveTools(
       const relPath = typeof args["path"] === "string" ? args["path"].trim().replace(/^\/+/, "") : "";
       if (!id && !relPath) return "Error: id or path is required";
       const file = id ? await db.getArchiveFile(id) : await db.getArchiveFileByRelativePath(relPath);
-      if (!file) return `Archive file not found: ${id || relPath}`;
+      if (!file || file.deleted_at) return `Archive file not found: ${id || relPath}`;
       const ext = path.extname(file.filename).toLowerCase();
       if (!SUPPORTED_INGEST_EXTENSIONS.has(ext)) {
         return `Error: unsupported file extension for ingest: ${ext || "(none)"}`;

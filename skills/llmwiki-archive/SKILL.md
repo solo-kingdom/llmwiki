@@ -35,28 +35,28 @@ Archives store raw files and media independently from the Wiki abstraction layer
 | `GET /api/v1/archives/tree` | `?folder=&kind=&q=` | Returns `{ folders, files }` filtered by optional `folder` subtree |
 | `GET /api/v1/archives/search` | `?q=&kind=&folder=&match=&origin=&media_type=&unlinked_only=&limit=&offset=` | Searches `filename`, `title`, `relative_path`, and `searchable_text` (`fuzzy\|all_terms\|phrase\|regex`); returns `{ query, results, total, limit, offset, has_more }` |
 | `POST /api/v1/archives/folders` | `{ path, display_name?, description?, sort_order?, exist_ok? }` | Auto-creates missing parent folders (`exist_ok: true` returns existing folder idempotently) |
-| `PATCH /api/v1/archives/folders` | `{ path, display_name?, description?, sort_order? }` | Updates folder metadata |
-| `POST /api/v1/archives/folders/move` | `{ from_path, to_path, on_conflict?: "fail" \| "merge" }` | Moves/merges folder tree (`merge` rolls back with `409 conflicts[]` on filename collision) |
+| `PATCH /api/v1/archives/folders` | `{ path, display_name?, description?, sort_order?, sync_policy? }` | Updates folder metadata & sync policy |
+| `POST /api/v1/archives/folders/move` | `{ from_path, to_path, on_conflict?: "fail" \| "merge" }` | Moves/merges folder tree (`merge` rolls back with `409 conflicts[]` on filename collision) and refreshes linked Wiki refs |
 | `DELETE /api/v1/archives/folders` | `?path=&mode=empty\|move_to_parent\|cascade&target_folder=` | `move_to_parent` preserves subfolder hierarchy; `cascade` deletes external blobs |
 
 ### Files (by ID or relative path)
 
 | Method & Path | Body / Query | Notes |
 |---|---|---|
-| `POST /api/v1/archives/files` | `multipart/form-data` (`files`, `folder_path?`, `relative_paths?`, `overwrite?`) or `application/json` (`{ filename, folder_path?, content? \| content_base64?, title?, source_ref?, overwrite? }`) | Supports subtree `relative_paths` (`!overwrite` conflicts pre-checked atomically) and JSON creation |
-| `GET /api/v1/archives/files/:id` | — | Returns file metadata + `wiki_documents` |
-| `GET /api/v1/archives/files/by-path` | `?path=<relative_path>` | Lookup file metadata + `wiki_documents` by path |
+| `POST /api/v1/archives/files` | `multipart/form-data` (`files`, `folder_path?`, `relative_paths?`, `overwrite?`, `sync?`) or `application/json` (`{ filename, folder_path?, content? \| content_base64?, title?, source_ref?, tags?, metadata?, sync_policy?, sync?, overwrite? }`) | Supports subtree `relative_paths`, lightweight node attrs, and debounced `archive_create` (`sync=auto\|now\|skip`) |
+| `GET /api/v1/archives/files/:id` | — | Returns file metadata + `effective_sync_policy` + `wiki_documents` |
+| `GET /api/v1/archives/files/by-path` | `?path=<relative_path>` | Lookup file metadata + `effective_sync_policy` + `wiki_documents` by path |
 | `GET /api/v1/archives/files/:id/raw` | `Range` header, `?download=1` | Streams raw bytes (`200` / `206 Partial Content`) |
 | `GET /api/v1/archives/files/by-path/raw` | `?path=<relative_path>&download=1` | Streams raw bytes by path |
-| `PATCH /api/v1/archives/files/:id` | `{ folder_path?, filename?, title?, source_ref?, expected_sha256? }` | Move/rename or update `title`/`source_ref` with optional `expected_sha256` / `If-Match` |
-| `PUT /api/v1/archives/files/:id/content` | `{ content, expected_sha256? }` | Replace UTF-8 text content (`409` on sha256 mismatch); returns `{ file, promoted, previous_backend }` |
-| `PATCH /api/v1/archives/files/:id/content` | `{ edits, expected_sha256?, dry_run? }` | Atomic text patch (`replace`/`replace_lines`/`append`/`prepend`/`insert_after`) on text-editable files |
+| `PATCH /api/v1/archives/files/:id` | `{ folder_path?, filename?, title?, source_ref?, tags?, metadata?, sync_policy?, expected_sha256? }` | Move/rename (zero-LLM Wiki ref refresh) or update metadata/policy (triggers `archive_create` if unsynced enters `auto`) |
+| `PUT /api/v1/archives/files/:id/content` | `{ content, expected_sha256?, sync? }` | Replace UTF-8 text content (`409` on sha256 mismatch); schedules debounced `archive_update`; returns `{ file, promoted, previous_backend, sync_result? }` |
+| `PATCH /api/v1/archives/files/:id/content` | `{ edits, expected_sha256?, dry_run?, sync? }` | Atomic text patch (`replace`/`replace_lines`/`append`/`prepend`/`insert_after`) and debounced `archive_update` |
 | `POST /api/v1/archives/files/batch-get` | `{ ids?, paths?, include_text? }` | Batch read metadata and optional UTF-8 text |
-| `POST /api/v1/archives/files/bulk-move` | `{ items: [{ id?\|path?, folder_path?, filename? }], dry_run? }` | Pre-checks conflicts and moves multiple files |
-| `POST /api/v1/archives/files/bulk-delete` | `{ ids?, paths? }` | Deletes multiple archive files & external blobs |
+| `POST /api/v1/archives/files/bulk-move` | `{ items: [{ id?\|path?, folder_path?, filename? }], dry_run? }` | Pre-checks conflicts, moves files, and refreshes linked Wiki refs |
+| `POST /api/v1/archives/files/bulk-delete` | `{ ids?, paths?, sync? }` | Deletes multiple archive files (hard or soft-queued `archive_delete`) |
 | `POST /api/v1/archives/files/bulk-ingest` | `{ ids?, paths? }` | Queues ingest jobs for multiple archive files |
 | `POST /api/v1/archives/files/bulk-link` | `{ action: "link"\|"unlink", items }` | Links/unlinks multiple archive files to Wiki documents |
-| `DELETE /api/v1/archives/files/:id` | `?expected_sha256=` | Deletes DB row and external blob |
+| `DELETE /api/v1/archives/files/:id` | `?expected_sha256=&sync=auto\|now\|skip` | Hard-deletes unlinked/`manual`/`skip` files, or soft-deletes & queues `archive_delete` (archives sole-source pages, marks multi-source/manual-edited pages `stale`, then purges) |
 
 ### Wiki integration & ingest
 

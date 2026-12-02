@@ -12,7 +12,9 @@ import {
   resolveSpaceArchiveDefaultSyncPolicy,
 } from "../archive/sync_policy.js";
 import {
+  handleArchiveMoveOrPolicyChange,
   parseArchiveSyncTriggerMode,
+  scheduleArchiveDelete,
   scheduleArchiveSync,
   type ScheduleArchiveSyncResult,
 } from "../archive/sync_scheduler.js";
@@ -318,9 +320,31 @@ export function archivesApi(ctx: ApiContext) {
         return writeError(c, 400, "on_conflict must be fail or merge");
       }
       try {
+        const fromNorm = normalizeArchiveFolderPath(req.from_path);
+        const allFilesBefore =
+          typeof ctx.db.listArchiveFiles === "function"
+            ? await ctx.db.listArchiveFiles().catch(() => [])
+            : [];
+        const filesBefore = allFilesBefore.filter(
+          (f) => f.folder_path === fromNorm || f.folder_path.startsWith(`${fromNorm}/`),
+        );
+        const policyBeforeById = new Map<string, Awaited<ReturnType<typeof resolveArchiveEffectiveSyncPolicyFromStore>>>();
+        for (const f of filesBefore) {
+          policyBeforeById.set(f.id, await resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, f));
+        }
+
         const result = await ctx.db.moveArchiveFolder(req.from_path, req.to_path, {
           onConflict: rawConflict as "fail" | "merge",
         });
+        for (const beforeFile of filesBefore) {
+          const afterFile = await ctx.db.getArchiveFile(beforeFile.id).catch(() => null);
+          if (!afterFile || afterFile.deleted_at) continue;
+          const beforeEffectivePolicy = policyBeforeById.get(beforeFile.id) ?? "manual";
+          await handleArchiveMoveOrPolicyChange(ctx.db, ctx.workspace, beforeFile, afterFile, {
+            beforeEffectivePolicy,
+            actor: "api",
+          }).catch(() => undefined);
+        }
         record(ctx.db, {
           level: "info",
           category: "archive",
@@ -591,7 +615,7 @@ export function archivesApi(ctx: ApiContext) {
       if (!id) return writeError(c, 400, "missing archive file id");
       try {
         const file = await ctx.db.getArchiveFile(id);
-        if (!file) return writeError(c, 404, "archive file not found");
+        if (!file || file.deleted_at) return writeError(c, 404, "archive file not found");
         const [wikiDocuments, effectiveSyncPolicy] = await Promise.all([
           typeof ctx.db.listArchiveFileDocuments === "function"
             ? ctx.db.listArchiveFileDocuments(file.id)
@@ -613,7 +637,7 @@ export function archivesApi(ctx: ApiContext) {
       if (!id) return writeError(c, 400, "missing archive file id");
       try {
         const file = await ctx.db.getArchiveFile(id);
-        if (!file) return writeError(c, 404, "archive file not found");
+        if (!file || file.deleted_at) return writeError(c, 404, "archive file not found");
         return await serveArchiveRaw(c, file);
       } catch (error) {
         return mapArchiveError(c, error);
@@ -660,7 +684,7 @@ export function archivesApi(ctx: ApiContext) {
       const req = (await readJsonBody<{ source_ref?: string }>(c)) ?? {};
       try {
         const file = await ctx.db.getArchiveFile(id);
-        if (!file) return writeError(c, 404, "archive file not found");
+        if (!file || file.deleted_at) return writeError(c, 404, "archive file not found");
         const ext = path.extname(file.filename).toLowerCase();
         if (!SUPPORTED_INGEST_EXTENSIONS.has(ext)) {
           return writeError(c, 400, `unsupported file extension for ingest: ${ext || "(none)"}`);
@@ -776,9 +800,10 @@ export function archivesApi(ctx: ApiContext) {
       }
       try {
         const existing = await ctx.db.getArchiveFile(id);
-        if (!existing) return writeError(c, 404, "archive file not found");
+        if (!existing || existing.deleted_at) return writeError(c, 404, "archive file not found");
         const conflict = checkArchiveConcurrency(c, existing, req.expected_sha256);
         if (conflict) return conflict;
+        const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, existing);
 
         const tags = req.tags !== undefined ? normalizeArchiveTags(req.tags) : undefined;
         const metadata = req.metadata !== undefined ? normalizeArchiveMetadata(req.metadata) : undefined;
@@ -814,7 +839,16 @@ export function archivesApi(ctx: ApiContext) {
             if (titleUpdated) updated = titleUpdated;
           }
         }
-        return writeJson(c, 200, updated);
+        const moveRes = await handleArchiveMoveOrPolicyChange(ctx.db, ctx.workspace, existing, updated, {
+          beforeEffectivePolicy,
+          actor: "api",
+        });
+        const latest = (await ctx.db.getArchiveFile(updated.id).catch(() => null)) ?? updated;
+        return writeJson(c, 200, {
+          ...latest,
+          ...(moveRes.refreshed_documents.length > 0 ? { refreshed_documents: moveRes.refreshed_documents } : {}),
+          ...(moveRes.sync_result ? { sync_result: moveRes.sync_result } : {}),
+        });
       } catch (error) {
         return mapArchiveError(c, error);
       }
@@ -830,7 +864,7 @@ export function archivesApi(ctx: ApiContext) {
       try {
         const syncMode = parseArchiveSyncTriggerMode(req.sync);
         const existing = await ctx.db.getArchiveFile(id);
-        if (!existing) return writeError(c, 404, "archive file not found");
+        if (!existing || existing.deleted_at) return writeError(c, 404, "archive file not found");
         const conflict = checkArchiveConcurrency(c, existing, req.expected_sha256);
         if (conflict) return conflict;
         const bytes = Buffer.from(req.content, "utf8");
@@ -868,7 +902,7 @@ export function archivesApi(ctx: ApiContext) {
       try {
         const syncMode = parseArchiveSyncTriggerMode(req.sync);
         const existing = await ctx.db.getArchiveFile(id);
-        if (!existing) return writeError(c, 404, "archive file not found");
+        if (!existing || existing.deleted_at) return writeError(c, 404, "archive file not found");
         if (!isTextEditableKind(existing.kind)) {
           return writeError(c, 400, `archive file kind "${existing.kind}" is not text-patchable`);
         }
@@ -925,18 +959,29 @@ export function archivesApi(ctx: ApiContext) {
       const id = getID(c);
       if (!id) return writeError(c, 400, "missing archive file id");
       try {
-        const deleted = await storage().deleteFile(id);
-        if (!deleted) return writeError(c, 404, "archive file not found");
+        const syncMode = parseArchiveSyncTriggerMode(c.req.query("sync"));
+        const existing = await ctx.db.getArchiveFile(id);
+        if (!existing || existing.deleted_at) return writeError(c, 404, "archive file not found");
+        const delRes = await scheduleArchiveDelete(ctx.db, storage(), ctx.workspace, existing, {
+          sync: syncMode,
+          actor: "api",
+        });
         record(ctx.db, {
           level: "info",
           category: "archive",
           action: "file_deleted",
-          message: `删除档案文件 ${deleted.relative_path}`,
+          message: `删除档案文件 ${existing.relative_path} (${delRes.mode})`,
           resourceType: "archive_file",
-          resourceId: deleted.id,
+          resourceId: existing.id,
           source: "api",
         });
-        return writeJson(c, 200, { deleted: true, id: deleted.id });
+        return writeJson(c, 200, {
+          deleted: true,
+          id: existing.id,
+          mode: delRes.mode,
+          linked_documents: delRes.linked_documents,
+          ...(delRes.job_id ? { job_id: delRes.job_id } : {}),
+        });
       } catch (error) {
         return mapArchiveError(c, error);
       }
@@ -1063,8 +1108,14 @@ export function archivesApi(ctx: ApiContext) {
 
         const updatedFiles: ArchiveFile[] = [];
         for (const r of resolved) {
+          const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, r.file);
           const updated = await ctx.db.updateArchiveFileLocation(r.file.id, r.nextFolder, r.nextFilename);
-          updatedFiles.push(updated);
+          await handleArchiveMoveOrPolicyChange(ctx.db, ctx.workspace, r.file, updated, {
+            beforeEffectivePolicy,
+            actor: "api",
+          }).catch(() => undefined);
+          const latest = (await ctx.db.getArchiveFile(updated.id).catch(() => null)) ?? updated;
+          updatedFiles.push(latest);
         }
         return writeJson(c, 200, { ok: true, moved: updatedFiles.length, files: updatedFiles });
       } catch (error) {
@@ -1073,7 +1124,7 @@ export function archivesApi(ctx: ApiContext) {
     },
 
     async bulkDeleteArchiveFiles(c: Context): Promise<Response> {
-      const req = await readJsonBody<{ ids?: string[]; paths?: string[] }>(c);
+      const req = await readJsonBody<{ ids?: string[]; paths?: string[]; sync?: string }>(c);
       if (!req) return writeError(c, 400, "invalid request body");
       const ids = Array.isArray(req.ids) ? req.ids.map((s) => String(s).trim()).filter(Boolean) : [];
       const paths = Array.isArray(req.paths) ? req.paths.map((s) => String(s).trim()).filter(Boolean) : [];
@@ -1084,6 +1135,7 @@ export function archivesApi(ctx: ApiContext) {
         return writeError(c, 400, `bulk-delete total items exceeds maximum ${MAX_ARCHIVE_BATCH}`);
       }
       try {
+        const syncMode = parseArchiveSyncTriggerMode(req.sync);
         const svc = storage();
         const deletedIds: string[] = [];
         const notFound: string[] = [];
@@ -1091,25 +1143,25 @@ export function archivesApi(ctx: ApiContext) {
 
         for (const id of ids) {
           if (seen.has(id)) continue;
-          const deleted = await svc.deleteFile(id);
-          if (!deleted) notFound.push(id);
-          else {
-            seen.add(deleted.id);
-            deletedIds.push(deleted.id);
+          const found = await ctx.db.getArchiveFile(id);
+          if (!found || found.deleted_at) {
+            notFound.push(id);
+            continue;
           }
+          await scheduleArchiveDelete(ctx.db, svc, ctx.workspace, found, { sync: syncMode, actor: "api" });
+          seen.add(found.id);
+          deletedIds.push(found.id);
         }
         for (const rawPath of paths) {
           const found = await ctx.db.getArchiveFileByRelativePath(rawPath.replace(/^\/+/, ""));
-          if (!found) {
+          if (!found || found.deleted_at) {
             notFound.push(rawPath);
             continue;
           }
           if (seen.has(found.id)) continue;
-          const deleted = await svc.deleteFile(found.id);
-          if (deleted) {
-            seen.add(deleted.id);
-            deletedIds.push(deleted.id);
-          }
+          await scheduleArchiveDelete(ctx.db, svc, ctx.workspace, found, { sync: syncMode, actor: "api" });
+          seen.add(found.id);
+          deletedIds.push(found.id);
         }
         return writeJson(c, 200, { deleted: deletedIds.length, deleted_ids: deletedIds, not_found: notFound });
       } catch (error) {

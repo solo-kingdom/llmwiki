@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import path from "node:path";
 import { logIngestJob, logSession, record } from "../activity/index.js";
+import { buildArchivedDocument } from "../engine/archive.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
 import { refreshFolderOverviews } from "../engine/folder_overview.js";
+import { upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
 import { ArchiveStorageService } from "../archive/storage.js";
+import { formatUtcTimestamp } from "../archive/sync_scheduler.js";
 import { createIngestRunnerFromInstance, type IngestRunner } from "../harness/ingest_runner.js";
 import { logger } from "../logger.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
@@ -29,6 +32,7 @@ import { PageLockManager } from "./lock.js";
 import { Pipeline, type AutoReviewAudit } from "./pipeline.js";
 import { formatFeedbackForPlan, parseReviewIdFromRef, reviewSourceRef } from "./review.js";
 import { createJobRecorder, StoreJobRecorder } from "./job_events.js";
+import { buildPageChunks } from "./dbapply.js";
 import { rebuildDerived } from "./rebuild.js";
 import type { ApplyWikiResult } from "./types.js";
 
@@ -189,6 +193,10 @@ export class JobProcessor {
       }
       if (job.input_type === "review_apply") {
         await this.processReviewApplyJob(pipeline, job);
+        return;
+      }
+      if (job.input_type === "archive_delete") {
+        await this.processArchiveDeleteJob(job);
         return;
       }
 
@@ -754,6 +762,124 @@ export class JobProcessor {
         pages: rollback.page_count,
       },
     });
+  }
+
+  private async processArchiveDeleteJob(job: IngestJob): Promise<void> {
+    const archiveRecord = job.archive_file_id
+      ? await this.db.getArchiveFile(job.archive_file_id).catch(() => null)
+      : null;
+    if (!archiveRecord) {
+      await this.db.markIngestJobSucceeded(job.id, "archive already removed");
+      const updated = await this.db.getIngestJob(job.id).catch(() => null);
+      if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
+      return;
+    }
+
+    const linkedDocs =
+      typeof this.db.listArchiveFileDocuments === "function"
+        ? await this.db.listArchiveFileDocuments(archiveRecord.id).catch(() => [])
+        : [];
+    const archivedPaths: string[] = [];
+    const stalePaths: string[] = [];
+
+    for (const linked of linkedDocs) {
+      const doc = await this.db.getDocument(linked.document_id).catch(() => null);
+      if (!doc || doc.deleted_at || doc.archived_at) continue;
+
+      const otherSources =
+        typeof this.db.listDocumentArchiveSources === "function"
+          ? (await this.db.listDocumentArchiveSources(doc.id).catch(() => [])).filter(
+              (s) => s.id !== archiveRecord.id,
+            )
+          : [];
+
+      let hasManualRevision = false;
+      if (
+        typeof this.db.listPageRevisions === "function" &&
+        typeof this.db.getChangeSet === "function"
+      ) {
+        const revisions = await this.db.listPageRevisions(doc.relative_path, 20).catch(() => []);
+        const seenCs = new Set<string>();
+        for (const rev of revisions) {
+          if (!rev.change_set_id || seenCs.has(rev.change_set_id)) continue;
+          seenCs.add(rev.change_set_id);
+          const cs = await this.db.getChangeSet(rev.change_set_id).catch(() => null);
+          if (cs?.kind === "manual") {
+            hasManualRevision = true;
+            break;
+          }
+        }
+      }
+
+      if (otherSources.length === 0 && !hasManualRevision) {
+        const archived = buildArchivedDocument(doc, {
+          reason: `源档案已删除：${archiveRecord.relative_path}`,
+        });
+        await this.db.applyChangeSet(
+          {
+            id: randomUUID(),
+            kind: "ingest",
+            summary: `archive_delete: 归档唯一来源已删除页面 ${doc.relative_path}`,
+            page_count: 1,
+            created_at: "",
+            archive_file_id: archiveRecord.id,
+          },
+          [
+            {
+              relative_path: archived.relative_path,
+              document: archived,
+              operation: "archive",
+              chunks: buildPageChunks(archived.id, archived.content),
+              refs: [],
+            },
+          ],
+        );
+        archivedPaths.push(doc.relative_path);
+      } else {
+        if (typeof this.db.unlinkDocumentArchiveSource === "function") {
+          await this.db.unlinkDocumentArchiveSource(doc.id, archiveRecord.id).catch(() => false);
+        }
+        const staleContent = upsertFrontmatterFields(doc.content ?? "", { status: "stale" });
+        const staleDoc = {
+          ...doc,
+          content: staleContent,
+          page_status: "stale",
+          stale_since: formatUtcTimestamp(new Date()),
+        };
+        await this.db.applyChangeSet(
+          {
+            id: randomUUID(),
+            kind: "ingest",
+            summary: `archive_delete: 标记关联页面 stale（${archiveRecord.relative_path} 已删除，保留多来源或人工修订）`,
+            page_count: 1,
+            created_at: "",
+            archive_file_id: archiveRecord.id,
+          },
+          [
+            {
+              relative_path: doc.relative_path,
+              document: staleDoc,
+              operation: "update",
+              chunks: buildPageChunks(staleDoc.id, staleDoc.content),
+              refs: [],
+            },
+          ],
+        );
+        if (typeof this.db.propagateStaleness === "function") {
+          await this.db.propagateStaleness(doc.id).catch(() => undefined);
+        }
+        stalePaths.push(doc.relative_path);
+      }
+    }
+
+    if (typeof this.db.deleteArchiveFile === "function") {
+      await new ArchiveStorageService(this.db, this.workspace).deleteFile(archiveRecord.id).catch(() => null);
+    }
+
+    const summary = `archive_delete completed: archived ${archivedPaths.length}, stale ${stalePaths.length}, purged ${archiveRecord.relative_path}`;
+    await this.db.markIngestJobSucceeded(job.id, summary);
+    const updated = await this.db.getIngestJob(job.id).catch(() => null);
+    if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
   }
 
   private async processReviewPlanJob(pipeline: Pipeline, job: IngestJob): Promise<void> {

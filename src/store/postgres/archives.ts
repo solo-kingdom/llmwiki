@@ -404,7 +404,7 @@ export function archivesRepo(
         const files = await queryRows<[string, string, string]>(
           client,
           `SELECT id, folder_path, filename FROM archive_files
-           WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) FOR UPDATE`,
+           WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
           [spaceId, fromPath, `${fromPath}/%`],
         );
 
@@ -415,7 +415,7 @@ export function archivesRepo(
           });
           const conflictRows = await queryRows<[string]>(
             client,
-            `SELECT relative_path FROM archive_files WHERE space_id = $1 AND relative_path = ANY($2::text[])`,
+            `SELECT relative_path FROM archive_files WHERE space_id = $1 AND relative_path = ANY($2::text[]) AND COALESCE(deleted_at, '') = ''`,
             [spaceId, nextRels],
           );
           if (conflictRows.length > 0) {
@@ -497,7 +497,7 @@ export function archivesRepo(
         const files = await queryRows<[string, string, string, string, string]>(
           client,
           `SELECT id, folder_path, filename, storage_backend, storage_key FROM archive_files
-           WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) FOR UPDATE`,
+           WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
           [spaceId, folderPath, `${folderPath}/%`],
         );
 
@@ -536,7 +536,7 @@ export function archivesRepo(
           if (nextMoves.length > 0) {
             const conflictRows = await queryRows<[string]>(
               client,
-              `SELECT relative_path FROM archive_files WHERE space_id = $1 AND relative_path = ANY($2::text[])`,
+              `SELECT relative_path FROM archive_files WHERE space_id = $1 AND relative_path = ANY($2::text[]) AND COALESCE(deleted_at, '') = ''`,
               [spaceId, nextMoves.map((m) => m.nextRel)],
             );
             if (conflictRows.length > 0) {
@@ -781,7 +781,7 @@ export function archivesRepo(
       return withTransaction(pool, async (client) => {
         const existing = await queryOne(
           client,
-          `SELECT id FROM archive_files WHERE id = $1 AND space_id = $2 FOR UPDATE`,
+          `SELECT id FROM archive_files WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
           [id, spaceId],
         );
         if (!existing) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
@@ -1218,6 +1218,18 @@ export function archivesRepo(
       });
     },
 
+    async softDeleteArchiveFile(id: string): Promise<ArchiveFile | null> {
+      const row = await queryOne(
+        pool,
+        `UPDATE archive_files
+         SET deleted_at = ${NOW_TEXT}, sync_status = 'pending', updated_at = ${NOW_TEXT}
+         WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = ''
+         RETURNING ${ARCHIVE_FILE_COLUMNS}`,
+        [id, spaceId],
+      );
+      return row ? scanArchiveFile(row) : null;
+    },
+
     async deleteArchiveFile(id: string): Promise<ArchiveFile | null> {
       const existing = await this.getArchiveFile(id);
       if (!existing) return null;
@@ -1270,7 +1282,7 @@ export function archivesRepo(
          FROM document_archive_sources das
          JOIN documents d ON d.id = das.document_id AND d.space_id = $2
          JOIN archive_files af ON af.id = das.archive_file_id AND af.space_id = $2
-         WHERE das.document_id = $1
+         WHERE das.document_id = $1 AND COALESCE(af.deleted_at, '') = ''
          ORDER BY das.created_at DESC, af.filename ASC`,
         [documentId, spaceId],
       );

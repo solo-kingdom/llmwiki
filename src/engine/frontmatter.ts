@@ -257,6 +257,52 @@ export function upsertFrontmatterFields(
   return `---\n${yamlText}\n---\n${rest}`;
 }
 
+export interface FrontmatterMergePatch {
+  tags?: string[];
+  aliases?: string[];
+  symptoms?: string[];
+  related?: string[];
+  last_verified?: string;
+  review_after?: string;
+  confidence?: string;
+  page_status?: string;
+  date?: string;
+}
+
+function unionStringArray(existing: string[] | undefined, incoming: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of [existing ?? [], incoming]) {
+    for (const raw of list) {
+      const value = raw.trim();
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      out.push(value);
+    }
+  }
+  return out;
+}
+
+/** Atomically union array fields and update scalar metadata fields in YAML frontmatter. */
+export function mergeFrontmatterPatch(content: string, patch: FrontmatterMergePatch): string {
+  const current = parseFrontmatter(content);
+  const updates: Record<string, string | string[] | undefined> = {};
+
+  if (patch.tags !== undefined) updates.tags = unionStringArray(current.tags, patch.tags);
+  if (patch.aliases !== undefined) updates.aliases = unionStringArray(current.aliases, patch.aliases);
+  if (patch.symptoms !== undefined) updates.symptoms = unionStringArray(current.symptoms, patch.symptoms);
+  if (patch.related !== undefined) updates.related = unionStringArray(current.related, patch.related);
+
+  if (patch.last_verified !== undefined) updates.last_verified = patch.last_verified.trim();
+  if (patch.review_after !== undefined) updates.review_after = patch.review_after.trim();
+  if (patch.confidence !== undefined) updates.confidence = patch.confidence.trim().toLowerCase();
+  if (patch.page_status !== undefined) updates.status = patch.page_status.trim().toLowerCase();
+  if (patch.date !== undefined) updates.date = patch.date.trim();
+
+  if (Object.keys(updates).length === 0) return content;
+  return upsertFrontmatterFields(content, updates);
+}
+
 /** Append an entry line under `## 归档与重开记录` (creating the section at EOF if missing). */
 export function appendArchiveHistoryEntry(content: string, entryLine: string): string {
   const cleanLine = entryLine.trim();

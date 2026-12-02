@@ -22,6 +22,7 @@ import {
   DEFAULT_JOB_EVENTS_MAX_COUNT,
   DEFAULT_SPACE_ID,
   type IngestJob,
+  type IngestJobHints,
   type IngestReview,
 } from "../store/types.js";
 import { NoWikiFilesWrittenError } from "./fileblocks.js";
@@ -229,6 +230,7 @@ export class JobProcessor {
             }
           : null,
       );
+      pipeline.setIngestHints?.(parseJobHints(job.hints_json));
       pipeline.setChangeSetMeta(
         "ingest",
         job.id,
@@ -1331,6 +1333,17 @@ export function remediationForCode(code: string): string {
 }
 
 export { formatFeedbackForPlan };
+
+function parseJobHints(raw: string | undefined): IngestJobHints | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed as IngestJobHints;
+  } catch {
+    return null;
+  }
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

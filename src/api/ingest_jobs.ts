@@ -5,6 +5,7 @@ import { logDocument, logIngestJob } from "../activity/index.js";
 import { ArchiveStorageService, ingestAutoFolder } from "../archive/storage.js";
 import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
 import {
+  isValidExperienceKind,
   isValidPageType,
   PAGE_TYPE_TO_WIKI_SUBDIR,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
@@ -22,7 +23,13 @@ import {
   parseJobStatusFilter,
   type IngestJobListFilter,
 } from "../store/job_list.js";
-import { DEFAULT_SPACE_ID, type ArchiveFileOrigin, type Document, type IngestJob } from "../store/types.js";
+import {
+  DEFAULT_SPACE_ID,
+  type ArchiveFileOrigin,
+  type Document,
+  type IngestJob,
+  type IngestJobHints,
+} from "../store/types.js";
 import {
   applyPageWrite,
   contentHash,
@@ -150,6 +157,49 @@ export interface TextIngestItemInput {
   page_type?: string;
   tags?: string[];
   on_conflict?: "fail" | "update";
+  hints?: IngestJobHints;
+}
+
+function normalizeHintStrings(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeHintTargetFolder(rawFolder: string | undefined, fallbackTargetPath: string | undefined): string | undefined {
+  const fromHint = (rawFolder ?? "").trim().replace(/^\/+/, "").replace(/^wiki\//, "").replace(/\/+$/, "");
+  if (fromHint) return fromHint;
+  const fromTarget = (fallbackTargetPath ?? "").trim().replace(/^\/+/, "").replace(/^wiki\//, "").replace(/\/+$/, "");
+  if (!fromTarget) return undefined;
+  if (fromTarget.endsWith(".md")) {
+    const dir = path.posix.dirname(fromTarget);
+    return dir === "." ? undefined : dir;
+  }
+  return fromTarget;
+}
+
+function buildFullIngestHints(req: TextIngestItemInput): IngestJobHints | null {
+  const pageType = req.hints?.page_type?.trim().toLowerCase() || req.page_type?.trim().toLowerCase() || undefined;
+  const experienceKind = req.hints?.experience_kind?.trim().toLowerCase() || undefined;
+  const targetFolder = normalizeHintTargetFolder(req.hints?.target_folder, req.target_path);
+  const tags = normalizeHintStrings(req.hints?.tags) ?? normalizeHintStrings(req.tags);
+  const symptoms = normalizeHintStrings(req.hints?.symptoms);
+
+  const merged: IngestJobHints = {};
+  if (pageType) merged.page_type = pageType;
+  if (experienceKind) merged.experience_kind = experienceKind;
+  if (targetFolder) merged.target_folder = targetFolder;
+  if (tags) merged.tags = tags;
+  if (symptoms) merged.symptoms = symptoms;
+  return Object.keys(merged).length > 0 ? merged : null;
 }
 
 export interface TextIngestItemResult {
@@ -185,6 +235,14 @@ export async function submitTextIngestItem(
   }
   if (req.page_type && !isValidPageType(req.page_type)) {
     return { status: 400, body: { error: `invalid page_type: ${req.page_type}` }, error_code: "invalid_page_type", error_message: `invalid page_type: ${req.page_type}` };
+  }
+  const hintPageType = req.hints?.page_type?.trim();
+  if (hintPageType && !isValidPageType(hintPageType)) {
+    return { status: 400, body: { error: `invalid hints.page_type: ${req.hints?.page_type}` }, error_code: "invalid_page_type", error_message: `invalid hints.page_type: ${req.hints?.page_type}` };
+  }
+  const hintExpKind = req.hints?.experience_kind?.trim();
+  if (hintExpKind && !isValidExperienceKind(hintExpKind)) {
+    return { status: 400, body: { error: `invalid hints.experience_kind: ${req.hints?.experience_kind}` }, error_code: "invalid_experience_kind", error_message: `invalid hints.experience_kind: ${req.hints?.experience_kind}` };
   }
 
   const normalized = normalizeText(
@@ -237,6 +295,12 @@ export async function submitTextIngestItem(
     });
 
     const job = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id);
+    if (mode === "full") {
+      const mergedHints = buildFullIngestHints(req);
+      if (mergedHints) {
+        job.hints_json = JSON.stringify(mergedHints);
+      }
+    }
     await itemCtx.db.createIngestJob(job);
     if (archiveFile.id && typeof itemCtx.db.setArchiveFileIngestJobId === "function") {
       await itemCtx.db.setArchiveFileIngestJobId(archiveFile.id, job.id).catch(() => undefined);

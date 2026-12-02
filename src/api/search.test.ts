@@ -44,6 +44,8 @@ describe("GET /api/v1/search snippet", () => {
       path: "wiki/experience/conn-pool.md",
       file_type: "md",
       page_type: "experience",
+      description: "上游连接池耗尽排查与参数建议",
+      version: 5,
       score: 0.92,
     };
     const searchChunks = vi.fn(async () => [chunk]);
@@ -63,6 +65,8 @@ describe("GET /api/v1/search snippet", () => {
     const body = (await res.json()) as { results: SearchChunk[] };
     expect(body.results).toHaveLength(1);
     expect(body.results[0]?.content).toBe(longBody);
+    expect(body.results[0]?.description).toBe("上游连接池耗尽排查与参数建议");
+    expect(body.results[0]?.version).toBe(5);
     expect(body.results[0]?.snippet).toContain("ECONNREFUSED");
     expect((body.results[0]?.snippet ?? "").length).toBeLessThan(longBody.length);
   });

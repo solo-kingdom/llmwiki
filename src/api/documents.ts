@@ -8,8 +8,10 @@ import {
 } from "../engine/archive.js";
 import {
   isValidIsoDate,
+  mergeFrontmatterPatch,
   parseFrontmatter,
   upsertFrontmatterFields,
+  type FrontmatterMergePatch,
 } from "../engine/frontmatter.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
@@ -69,6 +71,7 @@ interface UpdateContentRequest {
 
 interface PatchContentRequest {
   edits?: TextEdit[];
+  frontmatter_merge?: FrontmatterMergePatch;
   expected_version?: number;
   expected_content_hash?: string;
   dry_run?: boolean;
@@ -430,28 +433,82 @@ export function documentsApi(ctx: ApiContext) {
         const conflict = checkDocumentConcurrency(c, doc, req.expected_version, req.expected_content_hash);
         if (conflict) return conflict;
 
-        const patched = applyTextEdits(doc.content ?? "", req.edits ?? []);
+        const edits = Array.isArray(req.edits) ? req.edits : [];
+        const hasEdits = edits.length > 0;
+        const mergePatch = req.frontmatter_merge;
+        const hasMerge = Boolean(
+          mergePatch && typeof mergePatch === "object" && !Array.isArray(mergePatch) && Object.keys(mergePatch).length > 0,
+        );
+        if (!hasEdits && !hasMerge) {
+          throw new TextPatchError("PATCH_VALIDATION_ERROR", 400, "edits or frontmatter_merge must be provided");
+        }
+
+        if (hasMerge && mergePatch) {
+          if (mergePatch.confidence !== undefined) {
+            const conf = mergePatch.confidence.trim().toLowerCase();
+            if (conf && !isValidConfidence(conf)) {
+              return writeError(c, 400, `invalid confidence: ${mergePatch.confidence}`);
+            }
+          }
+          if (mergePatch.page_status !== undefined) {
+            const st = mergePatch.page_status.trim().toLowerCase();
+            if (doc.page_type === "experience" && st && !isValidExperienceStatus(st)) {
+              return writeError(c, 400, `invalid experience status: ${mergePatch.page_status}`);
+            }
+          }
+          if (mergePatch.last_verified !== undefined) {
+            const lv = mergePatch.last_verified.trim();
+            if (lv && !isValidIsoDate(lv)) {
+              return writeError(c, 400, `invalid last_verified date: ${mergePatch.last_verified}`);
+            }
+          }
+          if (mergePatch.review_after !== undefined) {
+            const ra = mergePatch.review_after.trim();
+            if (ra && !isValidIsoDate(ra)) {
+              return writeError(c, 400, `invalid review_after date: ${mergePatch.review_after}`);
+            }
+          }
+          if (mergePatch.date !== undefined) {
+            const dt = mergePatch.date.trim();
+            if (dt && !isValidIsoDate(dt)) {
+              return writeError(c, 400, `invalid date: ${mergePatch.date}`);
+            }
+          }
+        }
+
+        const origContent = doc.content ?? "";
+        const patched = hasEdits
+          ? applyTextEdits(origContent, edits)
+          : { content: origContent, applied_edits: 0, changed: false, line_delta: 0 };
+
+        const finalContent = hasMerge && mergePatch
+          ? mergeFrontmatterPatch(patched.content, mergePatch)
+          : patched.content;
+        const finalChanged = finalContent !== origContent;
+        const finalLineDelta = (finalContent ? finalContent.split("\n").length : 0) - (origContent ? origContent.split("\n").length : 0);
+
         if (req.dry_run) {
           return writeJson(c, 200, {
             dry_run: true,
             document_id: doc.id,
             relative_path: doc.relative_path,
             applied_edits: patched.applied_edits,
-            changed: patched.changed,
-            line_delta: patched.line_delta,
+            changed: finalChanged,
+            line_delta: finalLineDelta,
             current_version: doc.version,
-            content_hash: contentHash(patched.content),
-            preview_content: patched.content,
+            content_hash: contentHash(finalContent),
+            preview_content: finalContent,
           });
         }
 
-        doc.content = patched.content;
+        doc.content = finalContent;
         doc.content_hash = contentHash(doc.content);
         if (doc.source_kind === "wiki") {
           const fm = parseFrontmatter(doc.content);
           if (fm.type) {
             doc.page_type = resolvePageType(fm.type, doc.page_type ?? "", doc.relative_path);
           }
+          syncDocumentMetaFromContent(doc);
         }
         await withPageLock(ctx, doc.relative_path, () =>
           applyPageWrite(ctx, "manual", "patch page content", doc, "update"),
@@ -461,8 +518,8 @@ export function documentsApi(ctx: ApiContext) {
         return writeJson(c, 200, {
           ...(updated ?? doc),
           applied_edits: patched.applied_edits,
-          changed: patched.changed,
-          line_delta: patched.line_delta,
+          changed: finalChanged,
+          line_delta: finalLineDelta,
         });
       } catch (error) {
         if (error instanceof TextPatchError) {

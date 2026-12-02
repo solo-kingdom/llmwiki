@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tokenizeSearchQuery } from "./chunks.js";
+import { extractMetadataDescription, scanSearchChunk, tokenizeSearchQuery } from "./chunks.js";
 
 describe("tokenizeSearchQuery", () => {
   it("expands CJK sequences into bigrams alongside ASCII terms", () => {
@@ -16,5 +16,46 @@ describe("tokenizeSearchQuery", () => {
   it("caps total tokens at 12", () => {
     const tokens = tokenizeSearchQuery("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi");
     expect(tokens.flatTerms.length).toBeLessThanOrEqual(12);
+  });
+});
+
+describe("extractMetadataDescription & scanSearchChunk", () => {
+  it("extracts trimmed description safely from metadata JSON", () => {
+    expect(extractMetadataDescription('{"description": "  TLS strict curl guide  "}')).toBe("TLS strict curl guide");
+    expect(extractMetadataDescription("{}")).toBe("");
+    expect(extractMetadataDescription("not-json")).toBe("");
+    expect(extractMetadataDescription('{"description": 123}')).toBe("");
+  });
+
+  it("maps description and version from row columns 22 and 23", () => {
+    const chunk = scanSearchChunk([
+      "doc-1",
+      "body content",
+      1,
+      "Overview",
+      0,
+      "guide.md",
+      "Guide",
+      "/wiki/ops/",
+      "md",
+      0.88,
+      "experience",
+      "high",
+      "active",
+      "pitfall",
+      "2026-12-02",
+      "",
+      "",
+      '["timeout"]',
+      "wiki/ops/guide.md",
+      '["ops"]',
+      "2026-12-02 10:00:00",
+      "work",
+      '{"description":"TLS strict guide","extra":1}',
+      7,
+    ]);
+    expect(chunk.description).toBe("TLS strict guide");
+    expect(chunk.version).toBe(7);
+    expect(chunk.space_id).toBe("work");
   });
 });

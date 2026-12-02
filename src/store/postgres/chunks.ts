@@ -246,9 +246,22 @@ const SEARCH_DOC_META_COLS = `
   COALESCE(d.experience_kind, ''), COALESCE(d.last_verified, ''), COALESCE(d.review_after, ''),
   COALESCE(d.archived_at, ''), COALESCE(d.symptoms, '[]'),
   COALESCE(d.relative_path, ''), COALESCE(d.tags, '[]'), COALESCE(d.updated_at, ''),
-  COALESCE(d.space_id, 'default')`;
+  COALESCE(d.space_id, 'default'), COALESCE(d.metadata, '{}'), COALESCE(d.version, 0)`;
 
-function scanSearchChunk(row: unknown[]): SearchChunk {
+export function extractMetadataDescription(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "{}") return "";
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "";
+    const desc = (parsed as Record<string, unknown>).description;
+    return typeof desc === "string" ? desc.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+export function scanSearchChunk(row: unknown[]): SearchChunk {
   const pathVal = asString(row[7]);
   const filename = asString(row[5]);
   const storedPageType = asString(row[10]);
@@ -278,6 +291,8 @@ function scanSearchChunk(row: unknown[]): SearchChunk {
     tags: parseStringArrayJson(asString(row[19])),
     updated_at: asUtcTimestamp(row[20]),
     space_id: asString(row[21]) || DEFAULT_SPACE_ID,
+    description: extractMetadataDescription(asString(row[22])),
+    version: asNumber(row[23]),
   };
 }
 
@@ -368,7 +383,8 @@ export function chunksRepo(
         COALESCE(d.last_verified, '') AS last_verified, COALESCE(d.review_after, '') AS review_after,
         COALESCE(d.archived_at, '') AS archived_at, COALESCE(d.symptoms, '[]') AS symptoms,
         COALESCE(d.relative_path, '') AS relative_path, COALESCE(d.tags, '[]') AS tags,
-        COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id`;
+        COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id,
+        COALESCE(d.metadata, '{}') AS metadata, COALESCE(d.version, 0) AS version`;
 
     const whereBody = `
       FROM document_chunks dc
@@ -393,7 +409,7 @@ export function chunksRepo(
              filename, title, path, file_type, score,
              page_type, confidence, page_status, experience_kind,
              last_verified, review_after, archived_at, symptoms,
-             relative_path, tags, updated_at, space_id
+             relative_path, tags, updated_at, space_id, metadata, version
            FROM ranked
            WHERE rn = 1
            ORDER BY ${orderSql}
@@ -438,6 +454,7 @@ export function chunksRepo(
       "COALESCE(d.aliases, '[]')",
       "COALESCE(d.symptoms, '[]')",
       "COALESCE(d.tags, '[]')",
+      "COALESCE(d.metadata, '{}')",
     ];
     const tokenMatch = buildTokenGroupMatchSql(tokens.groups, metaCols, args, requireAll);
     const groupScore = tokenMatch.whereSql ? `(${tokenMatch.groupHitExpr}) * 0.3` : "0.0";
@@ -450,6 +467,7 @@ export function chunksRepo(
              OR COALESCE(d.aliases, '[]') ILIKE '%' || $1 || '%'
              OR COALESCE(d.symptoms, '[]') ILIKE '%' || $1 || '%'
              OR COALESCE(d.tags, '[]') ILIKE '%' || $1 || '%'
+             OR COALESCE(d.metadata, '{}') ILIKE '%' || $1 || '%'
              ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
     let sql = `
       SELECT d.id, COALESCE(SUBSTR(d.content, 1, 300), ''), 0, '', 0,
@@ -756,7 +774,8 @@ export function chunksRepo(
           COALESCE(d.last_verified, '') AS last_verified, COALESCE(d.review_after, '') AS review_after,
           COALESCE(d.archived_at, '') AS archived_at, COALESCE(d.symptoms, '[]') AS symptoms,
           COALESCE(d.relative_path, '') AS relative_path, COALESCE(d.tags, '[]') AS tags,
-          COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id`;
+          COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id,
+          COALESCE(d.metadata, '{}') AS metadata, COALESCE(d.version, 0) AS version`;
 
       const whereBody = `
         FROM chunk_embeddings ce
@@ -779,7 +798,7 @@ export function chunksRepo(
                filename, title, path, file_type, score,
                page_type, confidence, page_status, experience_kind,
                last_verified, review_after, archived_at, symptoms,
-               relative_path, tags, updated_at, space_id
+               relative_path, tags, updated_at, space_id, metadata, version
              FROM ranked
              WHERE rn = 1
              ORDER BY ${orderSql}

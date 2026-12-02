@@ -5,7 +5,7 @@ import type { TurnPurpose } from "../llm/model_limits.js";
 import type { ToolLoopConfig } from "../llm/types.js";
 import type { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
-import type { ArchiveLinkedDocument, ArchiveNodeMetadata } from "../store/types.js";
+import type { ArchiveLinkedDocument, ArchiveNodeMetadata, IngestJobHints } from "../store/types.js";
 import {
   isDomainOpenForAutoFolder,
   resolveSpaceIngestPolicy,
@@ -99,12 +99,36 @@ function buildArchiveContextPrompt(ctx: ArchiveSyncContext | null): string {
   return sections.join("\n\n");
 }
 
+function formatIngestHintsPrompt(hints: IngestJobHints | null): string {
+  if (!hints) return "";
+  const lines: string[] = [];
+  const folder = (hints.target_folder ?? "").trim().replace(/^\/+/, "").replace(/^wiki\//, "").replace(/\/+$/, "");
+  if (folder) {
+    lines.push(`- 建议目标目录：\`wiki/${folder}/\`（若合规请优先使用）`);
+  }
+  if (hints.page_type?.trim()) {
+    lines.push(`- 建议页面类型（\`type\`）：\`${hints.page_type.trim().toLowerCase()}\``);
+  }
+  if (hints.experience_kind?.trim()) {
+    lines.push(`- 建议经验分类（\`kind\`）：\`${hints.experience_kind.trim().toLowerCase()}\``);
+  }
+  if (hints.tags && hints.tags.length > 0) {
+    lines.push(`- 建议标签（\`tags\`）：${hints.tags.join(", ")}`);
+  }
+  if (hints.symptoms && hints.symptoms.length > 0) {
+    lines.push(`- 建议症状关键词（\`symptoms\`）：${hints.symptoms.join(", ")}`);
+  }
+  if (lines.length === 0) return "";
+  return `## 写入提示（Caller Hints，仅作优先参考，仍需遵守目录与格式规则）\n\n${lines.join("\n")}`;
+}
+
 export class Pipeline {
   private db: Store | null;
   private runner: IngestRunner | null;
   private autoReviewRunner: IngestRunner | null = null;
   private lastAutoReviewAudit: AutoReviewAudit | null = null;
   private archiveContext: ArchiveSyncContext | null = null;
+  private ingestHints: IngestJobHints | null = null;
   private readonly lockMgr: PageLockManager;
   private recorder: JobRecorder | null = null;
   private mcpExecutor: PipelineMcpExecutor | null = null;
@@ -218,6 +242,10 @@ export class Pipeline {
 
   setArchiveContext(ctx: ArchiveSyncContext | null): void {
     this.archiveContext = ctx;
+  }
+
+  setIngestHints(hints: IngestJobHints | null): void {
+    this.ingestHints = hints;
   }
 
   lockManager(): PageLockManager {
@@ -375,7 +403,9 @@ export class Pipeline {
     const system = composeSystemPrompt("analysis", this.promptContext());
     const treeCtx = await this.folderTreeContext();
     const archiveCtxPrompt = buildArchiveContextPrompt(this.archiveContext);
+    const hintsPrompt = formatIngestHintsPrompt(this.ingestHints);
     let userBody = `源文件：**${name}**\n\n---\n\n${content}`;
+    if (hintsPrompt) userBody = `${hintsPrompt}\n\n---\n\n${userBody}`;
     if (archiveCtxPrompt) userBody = `${archiveCtxPrompt}\n\n---\n\n${userBody}`;
     if (treeCtx) userBody = `${treeCtx}\n\n---\n\n${userBody}`;
     const refs = parseReferencedWikiPagesFromArchive(content);
@@ -624,9 +654,10 @@ export class Pipeline {
     pagePlan: AnalysisPagePlan,
   ): Promise<string[]> {
     const treeCtx = await this.folderTreeContext();
+    const hintsPrompt = formatIngestHintsPrompt(this.ingestHints);
     const prompt = `源文件：**${name}**
 
-${treeCtx ? `${treeCtx}\n\n` : ""}已验证 page plan（必须逐页遵循，不得增删页面、修改路径或类型）：
+${treeCtx ? `${treeCtx}\n\n` : ""}${hintsPrompt ? `${hintsPrompt}\n\n` : ""}已验证 page plan（必须逐页遵循，不得增删页面、修改路径或类型）：
 ${JSON.stringify(pagePlan)}
 
 分析（用于理解依据）：

@@ -30,7 +30,7 @@ curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
 - `match` (`fuzzy|all_terms|phrase|regex`, default `fuzzy`) and `case_sensitive=true|false`: exact `phrase` and `regex` (invalid regex returns `400`) return `matched_lines: [{line, text}]`.
 - Rich filters: `types`, `kinds`, `statuses`, `confidences`, `tags` + `tag_mode=any|all`, `updated_after`, `updated_before`, `archived` (`exclude|include|only`, default `exclude`), `review_overdue=true`, `sort` (`relevance|updated_desc|updated_asc`), `group_by` (`document|chunk`, default `document`).
 - Pagination & mode observability: `limit` (1–100), `offset`, `total`, `has_more`, plus `effective_mode` and `degraded_reason` when hybrid falls back to keyword.
-- Search also matches `aliases`, `symptoms`, and `tags`. Each chunk carries `relative_path`, `tags`, `updated_at`, `snippet`, and optional `matched_lines`.
+- Search also matches `aliases`, `symptoms`, `tags`, and metadata `description`. Each chunk carries `relative_path`, `tags`, `updated_at`, `snippet`, `description`, `version`, and optional `matched_lines`.
 
 Search behaviour that matters:
 

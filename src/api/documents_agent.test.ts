@@ -24,7 +24,7 @@ function makeStore() {
         document_number: 1,
         status: "ready",
         page_count: 1,
-        content: "# Doc A\n\nBody",
+        content: "---\ntitle: Doc A\ntype: concept\ntags:\n  - api\n  - agent\naliases:\n  - DocAlpha\nconfidence: medium\n---\n\n# Doc A\n\n## Notes\n\nBody\n",
         tags: ["api", "agent"],
         date: "2026-11-28",
         metadata: "{}",
@@ -137,6 +137,16 @@ function makeStore() {
     }),
     listReferenceEntries: vi.fn().mockResolvedValue([]),
     listDocumentArchiveSources: vi.fn().mockResolvedValue([]),
+    applyChangeSet: vi.fn(async (_cs, writes: Array<{ document?: Document }>) => {
+      for (const w of writes) {
+        if (w.document) {
+          docs.set(w.document.id, { ...w.document, version: (w.document.version ?? 0) + 1 });
+        }
+      }
+    }),
+    replaceReferenceEntriesInTx: vi.fn().mockResolvedValue(undefined),
+    mergeReferenceEntriesInTx: vi.fn().mockResolvedValue(undefined),
+    replaceReferencesInTx: vi.fn().mockResolvedValue(undefined),
     createFolder: vi.fn(async (input: { path: string }) => {
       if (wikiFolders.has(input.path)) throw new FolderConflictError(`exists: ${input.path}`);
       const f: WikiFolder = { path: input.path, display_name: input.path, description: "", sort_order: 0, created_at: "", updated_at: "" };
@@ -264,5 +274,70 @@ describe("s1 HTTP API agent parity", () => {
     expect(jsonUpload.status).toBe(201);
     const uploaded = (await jsonUpload.json()) as { file: ArchiveFile };
     expect(uploaded.file.relative_path).toBe("specs/hello.txt");
+  });
+
+  it("supports PATCH /api/v1/documents/:id/content with append_section and frontmatter_merge", async () => {
+    const app = makeStore();
+
+    const dryRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dry_run: true,
+        frontmatter_merge: {
+          tags: ["agent", "patch"],
+          aliases: ["DocA"],
+          confidence: "high",
+          last_verified: "2026-12-02",
+        },
+      }),
+    });
+    expect(dryRes.status).toBe(200);
+    const dryBody = (await dryRes.json()) as {
+      dry_run: boolean;
+      applied_edits: number;
+      changed: boolean;
+      preview_content: string;
+    };
+    expect(dryBody.dry_run).toBe(true);
+    expect(dryBody.applied_edits).toBe(0);
+    expect(dryBody.changed).toBe(true);
+    expect(dryBody.preview_content).toContain("- patch");
+    expect(dryBody.preview_content).toContain("confidence: high");
+    expect(dryBody.preview_content).toContain("last_verified: 2026-12-02");
+
+    const badRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        frontmatter_merge: { confidence: "bogus" },
+      }),
+    });
+    expect(badRes.status).toBe(400);
+
+    const applyRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        edits: [
+          { op: "append_section", heading: "Notes", text: "- appended fact" },
+          { op: "replace_section", heading: "Summary", text: "Added summary", create_if_missing: true },
+        ],
+        frontmatter_merge: {
+          tags: ["agent", "merged"],
+          confidence: "high",
+          last_verified: "2026-12-02",
+        },
+      }),
+    });
+    expect(applyRes.status).toBe(200);
+    const updated = (await applyRes.json()) as Document & { applied_edits: number; changed: boolean };
+    expect(updated.applied_edits).toBe(2);
+    expect(updated.changed).toBe(true);
+    expect(updated.tags).toEqual(["api", "agent", "merged"]);
+    expect(updated.confidence).toBe("high");
+    expect(updated.last_verified).toBe("2026-12-02");
+    expect(updated.content).toContain("- appended fact");
+    expect(updated.content).toContain("## Summary\n\nAdded summary");
   });
 });

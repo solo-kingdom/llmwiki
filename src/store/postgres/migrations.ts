@@ -840,6 +840,12 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS run_after TEXT NOT NULL DEFAULT ''`,
     ],
   },
+  {
+    version: 19,
+    statements: [
+      `ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS hints_json TEXT NOT NULL DEFAULT ''`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

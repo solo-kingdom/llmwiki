@@ -30,7 +30,7 @@ const JOB_COLUMNS = `
   COALESCE(result_summary, ''), COALESCE(runner_id, ''), COALESCE(heartbeat_at, ''),
   COALESCE(archive_file_id, ''),
   COALESCE(created_at, ''), COALESCE(updated_at, ''), COALESCE(space_id, 'default'),
-  COALESCE(run_after, '')`;
+  COALESCE(run_after, ''), COALESCE(hints_json, '')`;
 
 const STALE_CUTOFF = `to_char((now() AT TIME ZONE 'utc') - interval '${STALE_HEARTBEAT_SECONDS} seconds', 'YYYY-MM-DD HH24:MI:SS')`;
 
@@ -92,6 +92,7 @@ function scanJob(row: unknown[]): IngestJob {
     updated_at: asUtcTimestamp(row[18]),
     space_id: asString(row[19]) || DEFAULT_SPACE_ID,
     run_after: asUtcTimestamp(row[20]),
+    hints_json: asString(row[21]),
   };
 }
 
@@ -164,8 +165,8 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
         `INSERT INTO ingest_jobs (
           id, space_id, parent_job_id, input_type, source_path, source_ref, status,
           retries, max_retries, error, error_code, error_message,
-          missing_dependency, remediation, result_summary, archive_file_id, run_after, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, ${NOW_TEXT}, ${NOW_TEXT})
+          missing_dependency, remediation, result_summary, archive_file_id, run_after, hints_json, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, ${NOW_TEXT}, ${NOW_TEXT})
         RETURNING ${JOB_COLUMNS}`,
         [
           randomUUID(),
@@ -185,6 +186,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
           job.result_summary,
           (job.archive_file_id ?? "").trim(),
           (job.run_after ?? "").trim(),
+          (job.hints_json ?? "").trim(),
         ],
       );
       if (!row) throw new Error("create ingest job: no row returned");

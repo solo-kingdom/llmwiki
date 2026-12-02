@@ -204,6 +204,8 @@ export interface SearchChunk {
   tags?: string[];
   updated_at?: string;
   symptoms?: string[];
+  description?: string;
+  version?: number;
   matched_lines?: MatchedLine[];
 }
 
@@ -283,6 +285,14 @@ export interface GraphData {
   truncated: boolean;
 }
 
+export interface IngestJobHints {
+  page_type?: string;
+  experience_kind?: string;
+  target_folder?: string;
+  tags?: string[];
+  symptoms?: string[];
+}
+
 export interface IngestJob {
   id: string;
   space_id?: string;
@@ -303,6 +313,7 @@ export interface IngestJob {
   heartbeat_at?: string;
   archive_file_id?: string;
   run_after?: string;
+  hints_json?: string;
   created_at: string;
   updated_at: string;
 }

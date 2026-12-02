@@ -31,7 +31,7 @@ curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
 - `match`（`fuzzy|all_terms|phrase|regex`，默认 `fuzzy`）与 `case_sensitive=true|false`：`phrase` 与 `regex`（非法正则返回 `400`）会返回 `matched_lines: [{line, text}]`。
 - 富筛选与排序：`types`、`kinds`、`statuses`、`confidences`、`tags` + `tag_mode=any|all`、`updated_after`、`updated_before`、`archived`（`exclude|include|only`）、`review_overdue=true`、`sort`（`relevance|updated_desc|updated_asc`）、`group_by`（`document|chunk`，默认按文档去重）。
 - 分页与可观测降级：`limit`（1–100）、`offset`、`total`、`has_more`，以及 `effective_mode` 与 `degraded_reason`（hybrid 降级为 keyword 时透出原因）。
-- 检索会匹配 `aliases`、`symptoms` 与 `tags`，结果直接附带 `relative_path`、`tags`、`updated_at`、`snippet` 及可选 `matched_lines`。
+- 检索会匹配 `aliases`、`symptoms`、`tags` 与元数据 `description`，结果直接附带 `relative_path`、`tags`、`updated_at`、`snippet`、`description`、`version` 及可选 `matched_lines`。
 
 会影响结论的检索特性：
 

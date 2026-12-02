@@ -62,4 +62,89 @@ describe("applyTextEdits", () => {
       expect((err as TextPatchError).code).toBe("PATCH_RANGE_ERROR");
     }
   });
+
+  it("supports append_section and replace_section with subheadings, fenced code, and create_if_missing", () => {
+    const src = [
+      "# Title",
+      "",
+      "## Overview",
+      "",
+      "```md",
+      "## Overview",
+      "```",
+      "",
+      "Existing line.",
+      "",
+      "### Subpoint",
+      "",
+      "Sub body.",
+      "",
+      "## Next",
+      "",
+      "Keep me.",
+    ].join("\n");
+
+    const appended = applyTextEdits(src, [
+      { op: "append_section", heading: "Overview", text: "- Added point" },
+    ]);
+    expect(appended.content).toBe(
+      [
+        "# Title",
+        "",
+        "## Overview",
+        "",
+        "```md",
+        "## Overview",
+        "```",
+        "",
+        "Existing line.",
+        "",
+        "### Subpoint",
+        "",
+        "Sub body.",
+        "- Added point",
+        "",
+        "## Next",
+        "",
+        "Keep me.",
+      ].join("\n"),
+    );
+
+    const replaced = applyTextEdits(appended.content, [
+      { op: "replace_section", heading: "## Overview", text: "Brand new body." },
+    ]);
+    expect(replaced.content).toBe(
+      ["# Title", "", "## Overview", "", "Brand new body.", "", "## Next", "", "Keep me."].join("\n"),
+    );
+
+    const created = applyTextEdits("# Title\n\nBody\n", [
+      { op: "append_section", heading: "Changelog", text: "- 2026-12-02 init", create_if_missing: true },
+    ]);
+    expect(created.content).toBe("# Title\n\nBody\n\n## Changelog\n\n- 2026-12-02 init\n");
+  });
+
+  it("throws 422 and 409 for missing or ambiguous sections unless handled", () => {
+    try {
+      applyTextEdits("# A\n\n## Only", [{ op: "append_section", heading: "Missing", text: "x" }]);
+      expect.unreachable("should throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(TextPatchError);
+      expect((err as TextPatchError).status).toBe(422);
+      expect((err as TextPatchError).code).toBe("PATCH_TARGET_NOT_FOUND");
+    }
+
+    try {
+      applyTextEdits("## Notes\n\na\n\n## Notes\n\nb", [
+        { op: "replace_section", heading: "Notes", text: "c" },
+      ]);
+      expect.unreachable("should throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(TextPatchError);
+      const e = err as TextPatchError;
+      expect(e.status).toBe(409);
+      expect(e.code).toBe("PATCH_TARGET_AMBIGUOUS");
+      expect(e.details?.match_count).toBe(2);
+      expect(e.details?.match_lines).toEqual([1, 5]);
+    }
+  });
 });

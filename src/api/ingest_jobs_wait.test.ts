@@ -161,4 +161,55 @@ describe("POST /api/v1/ingest/jobs/text ?wait=", () => {
     expect(body.waited).toBe(true);
     expect(body.timed_out).toBe(true);
   });
+
+  it("persists normalized hints_json in full mode and validates invalid hints", async () => {
+    const app = makeTextIngestApp(vi.fn(async () => null));
+
+    const badType = await app.request("/api/v1/ingest/jobs/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: "# Note\nhints",
+        mode: "full",
+        hints: { page_type: "invalid_type" },
+      }),
+    });
+    expect(badType.status).toBe(400);
+
+    const badKind = await app.request("/api/v1/ingest/jobs/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: "# Note\nhints",
+        mode: "full",
+        hints: { experience_kind: "invalid_kind" },
+      }),
+    });
+    expect(badKind.status).toBe(400);
+
+    const ok = await app.request("/api/v1/ingest/jobs/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: "# Note\nhints body",
+        mode: "full",
+        page_type: "experience",
+        tags: ["ops", "cache"],
+        hints: {
+          experience_kind: "pitfall",
+          target_folder: "wiki/研发与架构/缓存/",
+          symptoms: ["cache miss", "timeout"],
+        },
+      }),
+    });
+    expect(ok.status).toBe(201);
+    const body = (await ok.json()) as { job: IngestJob };
+    expect(JSON.parse(body.job.hints_json ?? "{}")).toEqual({
+      page_type: "experience",
+      experience_kind: "pitfall",
+      target_folder: "研发与架构/缓存",
+      tags: ["ops", "cache"],
+      symptoms: ["cache miss", "timeout"],
+    });
+  });
 });

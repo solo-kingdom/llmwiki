@@ -143,4 +143,7 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/rollback" \
 - 一个会话只装一件事。一个会话归档成一个来源文件，混装的材料会让计划无法合并。
 - 用户没看过的计划不许批准，也不许重复批准——第二次返回 `409`。
 - 作业因缺依赖或模型不可用失败时，停下报告；重试解决不了配置问题。
-- 摄取自己会写 `raw/` 和 `wiki/`。作业运行期间不要手改这些文件。
+- 摄取自己会写 `archives` 和 `wiki/`。作业运行期间不要手改这些文件。
+- `mode: "full"` 支持传入可选 `"hints": {"page_type":"experience","experience_kind":"pitfall","target_folder":"<domain>/<group>","tags":["..."],"symptoms":["..."]}`（未传时也可从顶层 `page_type`、`tags`、`target_path` 回落），写入作业并透传至 analysis 与 generation prompt。
+- 对已结构化且目标路径明确的 Markdown，可通过 `POST /api/v1/ingest/jobs/text` 或 `POST /api/v1/ingest/jobs/text/batch` 传入 `"mode": "direct"`（配合 `"target_path"`、`"page_type"`、`"on_conflict": "fail"|"update"`），直接原子落盘 archive、wiki 页面与检索分块；批量作业状态查询用 `POST /api/v1/ingest/jobs/batch-get`。
+- 对既有页面做增量章节修改时，调用 `PATCH /api/v1/documents/{id}/content`：支持 `edits`（含按 Markdown 标题定位的 `append_section` / `replace_section`，可配 `create_if_missing: true`，以及 `replace` / `replace_lines` / `insert_after` / `prepend` / `append`）与同一锁内的 `frontmatter_merge`（数组字段按去重并集、`confidence` / `page_status` / 日期等标量覆盖），并支持 `expected_version` / `expected_content_hash` 乐观并发检查与 `dry_run: true` 预览。

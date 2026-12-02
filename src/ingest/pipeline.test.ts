@@ -511,4 +511,35 @@ describe("Pipeline page plan gate", () => {
     expect(capturedPrompts[0]).toContain("doc-99");
     expect(capturedPrompts[0]).toContain("档案更新同步上下文");
   });
+
+  it("injects caller hints into both analysis and generation prompts", async () => {
+    const promptsByPurpose = new Map<string, string>();
+    const pipeline = new Pipeline(
+      "",
+      mockStore(),
+      makeRunner((input) => {
+        promptsByPurpose.set(input.purpose, input.userPrompt);
+        return input.purpose === "generation" ? file : plan;
+      }),
+    );
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    pipeline.setIngestHints({
+      page_type: "experience",
+      experience_kind: "pitfall",
+      target_folder: "产品与项目/llmwiki",
+      tags: ["api", "oauth"],
+      symptoms: ["401 invalid_token"],
+    });
+
+    await expect(pipeline.ingestNormalized(source)).resolves.toEqual([pagePath]);
+    for (const purpose of ["analysis", "generation"]) {
+      const p = promptsByPurpose.get(purpose) ?? "";
+      expect(p).toContain("Caller Hints");
+      expect(p).toContain("wiki/产品与项目/llmwiki/");
+      expect(p).toContain("`experience`");
+      expect(p).toContain("`pitfall`");
+      expect(p).toContain("api, oauth");
+      expect(p).toContain("401 invalid_token");
+    }
+  });
 });

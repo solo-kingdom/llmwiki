@@ -51,9 +51,9 @@ import {
   type LintStats,
 } from "./lint_types.js";
 import {
-  CONFIG_STRUCTURE_POLICY_MODE,
   LEGACY_TYPE_ROOTS,
   parseStructurePolicyMode,
+  resolveSpaceIngestPolicy,
   type StructurePolicyMode,
 } from "./placement_policy.js";
 import { ReferenceParser, WIKI_DOUBLE_BRACKET_RE, WIKI_LINK_RE } from "./references.js";
@@ -632,13 +632,12 @@ export async function lintDocuments(
   store: Store,
   options: { workspace?: string; today?: string } = {},
 ): Promise<LintReport> {
-  const [docs, folders, storedPolicyMode] = await Promise.all([
+  const [docs, folders, spacePolicy] = await Promise.all([
     store.listDocumentsWithContent(),
     typeof store.listFolders === "function" ? store.listFolders(true, true).catch(() => []) : Promise.resolve([]),
-    typeof store.getConfig === "function"
-      ? store.getConfig(CONFIG_STRUCTURE_POLICY_MODE).catch(() => "")
-      : Promise.resolve(""),
+    resolveSpaceIngestPolicy(store),
   ]);
+  const storedPolicyMode = spacePolicy.structurePolicyMode;
   const rawSources = new Set<string>();
   const pages: LintPageInput[] = [];
   let sourceCount = 0;

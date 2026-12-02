@@ -76,6 +76,14 @@ function JobSourceIcon({ inputType }: { inputType: string }) {
   return <span className="llmwiki-icon-chip llmwiki-icon-chip--amber" aria-hidden="true"><FileTextIcon /></span>
 }
 
+function extractReviewId(job: Pick<IngestJob, "error_message" | "remediation">): string {
+  const m =
+    /review_id=([a-f0-9-]+)/i.exec(job.error_message || "") ??
+    /\/reviews\/([a-f0-9-]+)/i.exec(job.remediation || "") ??
+    /review=([a-f0-9-]+)/i.exec(job.remediation || "")
+  return m?.[1] ?? ""
+}
+
 const columns: ColumnDef<IngestJob, unknown>[] = [
   {
     accessorKey: "source_path",
@@ -88,7 +96,16 @@ const columns: ColumnDef<IngestJob, unknown>[] = [
       </span>
     ),
   },
-  { accessorKey: "status", header: "状态", meta: { kind: "status" }, cell: ({ getValue }) => <StatusBadge status={getValue<string>()} /> },
+  {
+    accessorKey: "status",
+    header: "状态",
+    meta: { kind: "status" },
+    cell: ({ getValue, row }) => (
+      <Inline gap="xs">
+        <StatusBadge status={row.original.error_code === "review_required" ? "ready_for_review" : getValue<string>()} />
+      </Inline>
+    ),
+  },
   { accessorKey: "id", header: "Job", meta: { kind: "id", priority: 3 }, cell: ({ getValue }) => <Id value={getValue<string>()} /> },
   { accessorKey: "input_type", header: "类型", meta: { kind: "text", priority: 2 } },
   { accessorKey: "retries", header: "重试", meta: { kind: "number", priority: 2 }, cell: ({ getValue }) => <Num value={getValue<number>()} /> },
@@ -127,6 +144,7 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
   const job = jobQuery.data?.job
   const events = eventsQuery.data?.events ?? []
   const running = job?.status === "running" || job?.status === "queued"
+  const reviewId = job && job.error_code === "review_required" ? extractReviewId(job) : ""
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
@@ -141,7 +159,7 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
             <>
               <Properties
                 items={[
-                  { label: "状态", value: <StatusBadge status={job.status} /> },
+                  { label: "状态", value: <StatusBadge status={job.error_code === "review_required" ? "ready_for_review" : job.status} /> },
                   { label: "Job ID", value: job.id, mono: true },
                   { label: "来源", value: job.source_path || "—", mono: true },
                   { label: "类型", value: job.input_type },
@@ -153,6 +171,11 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
                 ]}
               />
               <Inline gap="sm">
+                {reviewId ? (
+                  <Button size="sm" asChild>
+                    <AppLink to={`/timeline?review=${encodeURIComponent(reviewId)}`}>前往审阅</AppLink>
+                  </Button>
+                ) : null}
                 <Button size="sm" variant="outline" disabled={!running && job.status !== "failed" || retry.isPending} onClick={() => retry.mutate()}>
                   <RotateCcwIcon />重试
                 </Button>

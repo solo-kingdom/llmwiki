@@ -20,6 +20,7 @@ import type {
   WikiRefPayload,
   SessionWikiReference,
   IngestReview,
+  IngestReviewMessage,
   IngestReviewPlan,
   Provider,
   ProviderInstance,
@@ -765,6 +766,24 @@ export function getIngestReview(id: string): Promise<IngestReview> {
   return request<{ review: IngestReview }>(
     `/api/v1/ingest/reviews/${encodeURIComponent(id)}`,
   ).then((r) => r.review)
+}
+
+export function getIngestReviewDetail(
+  id: string,
+): Promise<{ review: IngestReview; messages: IngestReviewMessage[] }> {
+  return request<{ review: IngestReview; messages?: IngestReviewMessage[] }>(
+    `/api/v1/ingest/reviews/${encodeURIComponent(id)}`,
+  ).then((r) => ({ review: r.review, messages: r.messages ?? [] }))
+}
+
+export function rejectIngestReview(reviewId: string, reason?: string): Promise<void> {
+  return request(
+    `/api/v1/ingest/reviews/${encodeURIComponent(reviewId)}/reject`,
+    {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    },
+  )
 }
 
 export function listIngestReviewPlans(
@@ -1516,6 +1535,9 @@ export function createSpace(payload: {
   visibility?: "private" | "public_readonly"
   allow_public?: boolean
   notify_policy?: "full" | "redacted" | "mute"
+  structure_policy_mode?: string
+  open_auto_folder_domains?: string[] | null
+  ingest_review_mode?: string
 }): Promise<SpaceSummary> {
   return request<SpaceSummary>("/api/v1/spaces", {
     method: "POST",
@@ -1531,6 +1553,9 @@ export function updateSpace(
     visibility: "private" | "public_readonly"
     allow_public: boolean
     notify_policy: "full" | "redacted" | "mute"
+    structure_policy_mode: string
+    open_auto_folder_domains: string[] | null
+    ingest_review_mode: string
     redaction_terms: string[]
     storage_config: { local_dir?: string; s3_prefix?: string }
   }>,

@@ -1,8 +1,17 @@
 import { parseFrontmatter } from "../engine/frontmatter.js";
-import { isValidPageType, normalizeWikiRelPath, validateWikiWritePath } from "../engine/wiki_org.js";
+import { LEGACY_TYPE_ROOTS } from "../engine/placement_policy.js";
+import {
+  folderPathFromWikiRelPath,
+  isCanonicalSlugSegment,
+  isValidPageType,
+  normalizeWikiRelPath,
+  RESERVED_TOP_LEVEL_WIKI_PAGES,
+  validateWikiWritePath,
+} from "../engine/wiki_org.js";
 import type { Store } from "../store/interfaces.js";
 import { normalizeWikiFilePath } from "./fileblocks.js";
 import { extractJsonCandidates, parseJsonWithRepair } from "./json_repair.js";
+import type { JobRecorder } from "./types.js";
 
 export interface PagePlanRelation {
   target: string;
@@ -31,13 +40,33 @@ export interface AnalysisPagePlan {
   proposed_folders?: PagePlanProposedFolder[];
 }
 
+export type ReviewTriggerCode =
+  | "page_threshold"
+  | "concept_threshold"
+  | "folder_review"
+  | "auto_review_escalated";
+
+export interface PagePlanReviewMeta {
+  reasonCode?: ReviewTriggerCode;
+  reasonDetail?: string;
+  autoReviewNote?: string;
+}
+
 export class PagePlanReviewRequiredError extends Error {
+  readonly reasonCode?: ReviewTriggerCode;
+  readonly reasonDetail?: string;
+  readonly autoReviewNote?: string;
+
   constructor(
     message: string,
     readonly plan?: AnalysisPagePlan,
+    meta: PagePlanReviewMeta = {},
   ) {
     super(message);
     this.name = "PagePlanReviewRequiredError";
+    this.reasonCode = meta.reasonCode;
+    this.reasonDetail = meta.reasonDetail;
+    this.autoReviewNote = meta.autoReviewNote;
   }
 }
 
@@ -252,22 +281,154 @@ export function assertBlocksMatchApprovedPlan(
   }
 }
 
-export function assertPagePlanReviewThreshold(plan: AnalysisPagePlan): void {
+export function detectPagePlanThresholdIssue(
+  plan: AnalysisPagePlan,
+): { code: "page_threshold" | "concept_threshold"; message: string } | null {
   const pages = plan.pages;
   const business = pages.filter((page) => page.action === "create" && page.type !== "source");
   if (business.length > 3) {
-    throw new PagePlanReviewRequiredError(
-      `一个 source 计划新增 ${business.length} 个业务页，超过 3 个，必须转入 review 并逐页确认 reuse_reason`,
-      plan,
-    );
+    return {
+      code: "page_threshold",
+      message: `一个 source 计划新增 ${business.length} 个业务页，超过 3 个，必须转入 review 并逐页确认 reuse_reason`,
+    };
   }
   const concepts = business.filter((page) => page.type === "concept").length;
   if (concepts > 2) {
-    throw new PagePlanReviewRequiredError(
-      `一个 source 计划包含 ${concepts} 个 concept，超过 2 个，必须转入 review 并逐页确认 reuse_reason`,
-      plan,
-    );
+    return {
+      code: "concept_threshold",
+      message: `一个 source 计划包含 ${concepts} 个 concept，超过 2 个，必须转入 review 并逐页确认 reuse_reason`,
+    };
   }
+  return null;
+}
+
+export function assertPagePlanReviewThreshold(plan: AnalysisPagePlan): void {
+  const issue = detectPagePlanThresholdIssue(plan);
+  if (issue) {
+    throw new PagePlanReviewRequiredError(issue.message, plan, {
+      reasonCode: issue.code,
+      reasonDetail: issue.message,
+    });
+  }
+}
+
+export async function ensureProposedFolders(
+  db: Store | null,
+  proposedFolders: readonly PagePlanProposedFolder[] | undefined,
+  recorder?: JobRecorder | null,
+): Promise<string[]> {
+  if (!db || !proposedFolders || proposedFolders.length === 0) return [];
+  if (typeof db.createFolder !== "function") return [];
+
+  const existingFolders =
+    typeof db.listFolders === "function" ? await db.listFolders(true).catch(() => []) : [];
+  const folderSet = new Set(existingFolders.map((f) => f.path));
+  const created: string[] = [];
+
+  for (const proposed of proposedFolders) {
+    const cleanPath = proposed.path.replace(/^wiki\//, "").replace(/^\/+|\/+$/g, "");
+    const parts = cleanPath.split("/").filter(Boolean);
+    if (parts.length !== 2) continue;
+    const [domain, group] = parts as [string, string];
+    if (
+      !isCanonicalSlugSegment(domain) ||
+      !isCanonicalSlugSegment(group) ||
+      LEGACY_TYPE_ROOTS.has(domain.toLowerCase())
+    ) {
+      continue;
+    }
+
+    if (!folderSet.has(domain)) {
+      await db.createFolder({ path: domain, display_name: domain, description: "" });
+      folderSet.add(domain);
+      created.push(domain);
+    }
+    const fullPath = `${domain}/${group}`;
+    if (!folderSet.has(fullPath)) {
+      await db.createFolder({
+        path: fullPath,
+        display_name: proposed.display_name || group,
+        description: proposed.description || "",
+      });
+      folderSet.add(fullPath);
+      created.push(fullPath);
+      recorder?.record("analysis", "info", `created folder: ${fullPath}`, proposed as unknown as Record<string, unknown>);
+    }
+  }
+  return created;
+}
+
+export async function ensureApprovedPlanFolders(
+  db: Store | null,
+  planJson: string,
+  recorder?: JobRecorder | null,
+): Promise<string[]> {
+  if (!db || typeof db.createFolder !== "function" || !planJson.trim()) return [];
+  let parsed: {
+    proposed_folders?: unknown;
+    changes?: Array<{ path?: string; to_path?: string }>;
+  };
+  try {
+    parsed = JSON.parse(planJson) as {
+      proposed_folders?: unknown;
+      changes?: Array<{ path?: string; to_path?: string }>;
+    };
+  } catch {
+    return [];
+  }
+
+  const created: string[] = [];
+  if (Array.isArray(parsed.proposed_folders) && parsed.proposed_folders.length > 0) {
+    try {
+      const validFolders = parseProposedFolders(parsed.proposed_folders);
+      created.push(...(await ensureProposedFolders(db, validFolders, recorder)));
+    } catch {
+      // Ignore malformed proposed_folders entries; path-derived fallback below handles valid 2-level targets.
+    }
+  }
+
+  const existingFolders =
+    typeof db.listFolders === "function" ? await db.listFolders(true).catch(() => []) : [];
+  const folderSet = new Set(existingFolders.map((f) => f.path));
+
+  for (const ch of parsed.changes ?? []) {
+    for (const rawTarget of [ch.path, ch.to_path]) {
+      if (typeof rawTarget !== "string" || !rawTarget.trim()) continue;
+      let relPath = "";
+      try {
+        relPath = normalizeWikiRelPath(normalizeWikiFilePath(rawTarget));
+      } catch {
+        continue;
+      }
+      if (RESERVED_TOP_LEVEL_WIKI_PAGES.has(relPath) || relPath.startsWith("wiki/sources/")) {
+        continue;
+      }
+      const folder = folderPathFromWikiRelPath(relPath);
+      const parts = folder ? folder.split("/").filter(Boolean) : [];
+      if (parts.length !== 2) continue;
+      const [domain, group] = parts as [string, string];
+      if (
+        !isCanonicalSlugSegment(domain) ||
+        !isCanonicalSlugSegment(group) ||
+        LEGACY_TYPE_ROOTS.has(domain.toLowerCase())
+      ) {
+        continue;
+      }
+      if (!folderSet.has(domain)) {
+        await db.createFolder({ path: domain, display_name: domain, description: "" });
+        folderSet.add(domain);
+        created.push(domain);
+      }
+      const fullPath = `${domain}/${group}`;
+      if (!folderSet.has(fullPath)) {
+        await db.createFolder({ path: fullPath, display_name: group, description: "" });
+        folderSet.add(fullPath);
+        created.push(fullPath);
+        recorder?.record("apply_files", "info", `auto-registered approved folder: ${fullPath}`, null);
+      }
+    }
+  }
+  return created;
 }
 
 function stringField(value: unknown): string {

@@ -224,4 +224,44 @@ describe("settings: hela notifications", () => {
     expect(body.ok).toBe(true);
     expect(body.message_id).toBe("hela-msg-99");
   });
+
+  it("validates and persists ingest_review_mode and auto_review_* settings", async () => {
+    const { store, config } = makeStore();
+    const app = createApp({
+      db: store,
+      token: "",
+      publicWiki: true,
+      noMcp: true,
+      mcpAllowWrite: false,
+      workspace: "",
+      webRoot: "/tmp/nonexistent-web",
+      skillsRoot: path.resolve(process.cwd(), "skills"),
+    });
+
+    const initial = await app.request("/api/v1/settings");
+    expect(initial.status).toBe(200);
+    const initialBody = (await initial.json()) as Record<string, unknown>;
+    expect(initialBody.ingest_review_mode).toBe("manual");
+
+    const updated = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ingest_review_mode: "auto",
+        auto_review_instance_id: "inst-1",
+        auto_review_model: "model-fast",
+      }),
+    });
+    expect(updated.status).toBe(200);
+    expect(config.get("ingest_review_mode")).toBe("auto");
+    expect(config.get("auto_review_instance_id")).toBe("inst-1");
+    expect(config.get("auto_review_model")).toBe("model-fast");
+
+    const invalid = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ingest_review_mode: "invalid-mode" }),
+    });
+    expect(invalid.status).toBe(400);
+  });
 });

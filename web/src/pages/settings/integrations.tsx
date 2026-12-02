@@ -16,7 +16,7 @@ import { JsonDialog, SettingRow, useSettingsSave } from "./shared"
 
 const HELA_EVENT_OPTIONS = [
   { key: "ingest_failed", label: "摄入失败（ingest_failed）", description: "摄入、回滚或审阅执行失败时通知" },
-  { key: "review_required", label: "转入审阅（review_required）", description: "新增页面超过直写阈值需人工确认时通知" },
+  { key: "review_required", label: "转入审阅（review_required）", description: "自动摄入命中页数/concept 阈值或提议新建非开放域目录需人工确认时通知" },
   { key: "server_error", label: "服务端告警（server_error）", description: "索引重建失败、心跳超时重排或会话流异常时通知" },
 ] as const
 

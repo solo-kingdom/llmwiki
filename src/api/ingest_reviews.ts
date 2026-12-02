@@ -53,7 +53,11 @@ export function ingestReviewsApi(ctx: ApiContext) {
     async getIngestReview(c: Context): Promise<Response> {
       const review = await loadReview(c);
       if (review instanceof Response) return review;
-      return writeJson(c, 200, { review });
+      let messages: IngestReviewMessage[] = [];
+      if (typeof ctx.db.listIngestReviewMessages === "function") {
+        messages = await ctx.db.listIngestReviewMessages(getID(c)).catch(() => []);
+      }
+      return writeJson(c, 200, { review, messages });
     },
 
     async listIngestReviewPlans(c: Context): Promise<Response> {
@@ -134,6 +138,43 @@ export function ingestReviewsApi(ctx: ApiContext) {
           job_id: job.id,
           status: updated.status,
           message: "apply started",
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async rejectIngestReview(c: Context): Promise<Response> {
+      const review = await loadReview(c);
+      if (review instanceof Response) return review;
+      if (
+        review.status !== "planning" &&
+        review.status !== "ready_for_review" &&
+        review.status !== "revising" &&
+        review.status !== "failed"
+      ) {
+        return writeError(c, 409, `cannot reject review in status "${review.status}"`);
+      }
+      const req = await readJsonBody<{ reason?: string }>(c).catch(() => null);
+      const reason = (req?.reason ?? "").trim();
+      try {
+        await ctx.db.updateIngestReviewStatus(getID(c), "cancelled");
+        if (typeof ctx.db.createIngestReviewMessage === "function") {
+          await ctx.db.createIngestReviewMessage({
+            id: "",
+            review_id: getID(c),
+            role: "user",
+            message_type: "rejection",
+            content: reason || "人工拒绝/忽略该审阅计划",
+            created_at: "",
+          });
+        }
+        const updated = (await ctx.db.getIngestReview(getID(c))) ?? { ...review, status: "cancelled" };
+        logReviewLifecycle(getID(c), updated.session_id, "review_rejected", reason || "rejected", "success");
+        return writeJson(c, 200, {
+          review: updated,
+          status: updated.status,
+          message: "review rejected",
         });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));

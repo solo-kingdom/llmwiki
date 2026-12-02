@@ -48,6 +48,9 @@ export function SpacesSection() {
   const [editVisibility, setEditVisibility] = React.useState<SpaceVisibility>("private")
   const [editAllowPublic, setEditAllowPublic] = React.useState(false)
   const [editNotify, setEditNotify] = React.useState<SpaceNotifyPolicy>("full")
+  const [editStructureMode, setEditStructureMode] = React.useState("")
+  const [editOpenDomains, setEditOpenDomains] = React.useState("")
+  const [editReviewMode, setEditReviewMode] = React.useState("")
   const [editTerms, setEditTerms] = React.useState("")
   const [editLocalDir, setEditLocalDir] = React.useState("")
   const [editS3Prefix, setEditS3Prefix] = React.useState("")
@@ -131,12 +134,19 @@ export function SpacesSection() {
       const storage_config: { local_dir?: string; s3_prefix?: string } = {}
       if (editLocalDir.trim()) storage_config.local_dir = editLocalDir.trim()
       if (editS3Prefix.trim()) storage_config.s3_prefix = editS3Prefix.trim()
+      const rawDomains = editOpenDomains.trim()
+      const openDomains = rawDomains
+        ? rawDomains.split(/[,\s]+/).map((item) => item.trim()).filter(Boolean)
+        : null
       return updateSpace(editing.id, {
         name: editName.trim(),
         description: editDesc.trim(),
         visibility: editVisibility,
         allow_public: editing.id === "work" ? false : editAllowPublic,
         notify_policy: editNotify,
+        structure_policy_mode: editStructureMode,
+        open_auto_folder_domains: openDomains,
+        ingest_review_mode: editReviewMode,
         redaction_terms: terms,
         storage_config,
       })
@@ -181,6 +191,9 @@ export function SpacesSection() {
     setEditVisibility(space.visibility)
     setEditAllowPublic(space.allow_public)
     setEditNotify(space.notify_policy)
+    setEditStructureMode(space.structure_policy_mode ?? "")
+    setEditOpenDomains((space.open_auto_folder_domains ?? []).join(", "))
+    setEditReviewMode(space.ingest_review_mode ?? "")
     setEditTerms((space.redaction_terms ?? []).join("\n"))
     setEditLocalDir(space.storage_config?.local_dir ?? "")
     setEditS3Prefix(space.storage_config?.s3_prefix ?? "")
@@ -221,6 +234,12 @@ export function SpacesSection() {
                         ) : null}
                         {space.notify_policy !== "full" ? (
                           <Badge variant="outline">通知: {space.notify_policy}</Badge>
+                        ) : null}
+                        {space.structure_policy_mode ? (
+                          <Badge variant="outline">目录: {space.structure_policy_mode}</Badge>
+                        ) : null}
+                        {space.ingest_review_mode ? (
+                          <Badge variant="outline">审阅: {space.ingest_review_mode}</Badge>
                         ) : null}
                       </Inline>
                       <div className="truncate text-xs text-muted-foreground">
@@ -454,6 +473,53 @@ export function SpacesSection() {
               <p className="text-xs text-muted-foreground">
                 控制该空间推送到 Hela 通知时的内容脱敏级别。
               </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-structure-mode">主题目录写入策略</Label>
+              <Select
+                value={editStructureMode || "__default__"}
+                onValueChange={(v) => setEditStructureMode(v === "__default__" ? "" : v)}
+              >
+                <SelectTrigger id="edit-space-structure-mode" aria-label="空间主题目录策略" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__default__">空间默认（default 继承全局，其余默认 report）</SelectItem>
+                  <SelectItem value="legacy">兼容（legacy）</SelectItem>
+                  <SelectItem value="report">仅告警（report）</SelectItem>
+                  <SelectItem value="enforce">强制主题目录（enforce）</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-open-domains">允许自动建目录的顶层域（可选）</Label>
+              <Input
+                id="edit-space-open-domains"
+                aria-label="允许自动建目录的顶层域"
+                placeholder="逗号分隔或 * 通配，留空按空间模式默认规则"
+                value={editOpenDomains}
+                onChange={(e) => setEditOpenDomains(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                例如：products, dev-tools 或 *；非 default 空间在非 enforce 模式下留空默认放行规范二级目录。
+              </p>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="edit-space-review-mode">自动摄入审阅模式</Label>
+              <Select
+                value={editReviewMode || "__inherit__"}
+                onValueChange={(v) => setEditReviewMode(v === "__inherit__" ? "" : v)}
+              >
+                <SelectTrigger id="edit-space-review-mode" aria-label="空间自动摄入审阅模式" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__inherit__">继承全局默认</SelectItem>
+                  <SelectItem value="skip">可跳过（skip）</SelectItem>
+                  <SelectItem value="manual">人工评审（manual）</SelectItem>
+                  <SelectItem value="auto">自动评审（auto）</SelectItem>
+                </SelectContent>
+              </Select>
             </Stack>
             <Stack gap="xs">
               <Label htmlFor="edit-space-redaction">自定义脱敏词表（可选）</Label>

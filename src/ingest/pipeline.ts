@@ -6,12 +6,12 @@ import type { ToolLoopConfig } from "../llm/types.js";
 import type { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
 import {
-  CONFIG_STRUCTURE_POLICY_MODE,
-  OPEN_AUTO_FOLDER_DOMAINS,
-  parseStructurePolicyMode,
+  isDomainOpenForAutoFolder,
+  resolveSpaceIngestPolicy,
 } from "../engine/placement_policy.js";
-import { folderPathFromWikiRelPath, isCanonicalSlugSegment } from "../engine/wiki_org.js";
+import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
 import { formatFolderTreeForPrompt } from "../mcp/diagnostic_tools.js";
+import { runAutoReview } from "./auto_reviewer.js";
 import { IngestCache } from "./cache.js";
 import { applyBlocksToStore } from "./dbapply.js";
 import { NoWikiFilesWrittenError, normalizeWikiFileBlocks, normalizeWikiFilePath, parseFileBlocks, parseFileBlocksWithContent } from "./fileblocks.js";
@@ -21,10 +21,14 @@ import {
   PagePlanReviewRequiredError,
   assertBlocksMatchApprovedPlan,
   assertGenerationMatchesPagePlan,
-  assertPagePlanReviewThreshold,
+  detectPagePlanThresholdIssue,
+  ensureApprovedPlanFolders,
+  ensureProposedFolders,
   parseAnalysisPagePlan,
   validateAnalysisPagePlanAgainstStore,
   type AnalysisPagePlan,
+  type PagePlanProposedFolder,
+  type ReviewTriggerCode,
 } from "./page_plan.js";
 import { composeSystemPrompt, computeRulesHash } from "./prompts.js";
 import { formatFeedbackForPlan, parsePlanActions, parsePlanResult, sourcePathsToDelete } from "./review.js";
@@ -48,9 +52,19 @@ import type {
 
 const EMPTY_MERGE: MergeContext = { runner: null, docLang: "zh", recorder: null };
 
+export interface AutoReviewAudit {
+  triggerCode: ReviewTriggerCode;
+  triggerReason: string;
+  decision: "approve" | "revise";
+  reason: string;
+  finalPlan: AnalysisPagePlan;
+}
+
 export class Pipeline {
   private db: Store | null;
   private runner: IngestRunner | null;
+  private autoReviewRunner: IngestRunner | null = null;
+  private lastAutoReviewAudit: AutoReviewAudit | null = null;
   private readonly lockMgr: PageLockManager;
   private recorder: JobRecorder | null = null;
   private mcpExecutor: PipelineMcpExecutor | null = null;
@@ -111,6 +125,16 @@ export class Pipeline {
 
   setIngestRunner(runner: IngestRunner | null): void {
     this.runner = runner;
+  }
+
+  setAutoReviewRunner(runner: IngestRunner | null): void {
+    this.autoReviewRunner = runner;
+  }
+
+  consumeLastAutoReviewAudit(): AutoReviewAudit | null {
+    const audit = this.lastAutoReviewAudit;
+    this.lastAutoReviewAudit = null;
+    return audit;
   }
 
   setJobRecorder(recorder: JobRecorder | null): void {
@@ -215,8 +239,9 @@ export class Pipeline {
       return cached.written_files;
     }
 
+    this.lastAutoReviewAudit = null;
     const rawAnalysis = await this.analyze(name, content);
-    const { analysis, pagePlan } = await this.resolveValidatedPagePlan(name, rawAnalysis);
+    const { analysis, pagePlan } = await this.resolveValidatedPagePlan(name, rawAnalysis, true, content);
     const files = await this.generate(name, content, analysis, pagePlan);
     this.recorder?.record("apply_files", "complete", "wiki files applied", { paths_written: files });
     await this.cache.saveForSource(source, files, rulesHash);
@@ -286,12 +311,12 @@ export class Pipeline {
   private async folderTreeContext(): Promise<string> {
     if (!this.db) return "";
     try {
-      const [folders, docs, storedMode] = await Promise.all([
+      const [folders, docs, policy] = await Promise.all([
         typeof this.db.listFolders === "function" ? this.db.listFolders(true) : Promise.resolve([]),
         this.db.listDocumentsFiltered({ source_kind: "wiki", exclude_hidden: true }),
-        typeof this.db.getConfig === "function" ? this.db.getConfig(CONFIG_STRUCTURE_POLICY_MODE) : Promise.resolve(""),
+        resolveSpaceIngestPolicy(this.db),
       ]);
-      const mode = parseStructurePolicyMode(storedMode);
+      const mode = policy.structurePolicyMode;
       const summary = formatFolderTreeForPrompt(folders, docs, 80, mode);
       const guidance = mode === "legacy"
         ? "当前目录树（请优先复用已有匹配目录）"
@@ -325,9 +350,10 @@ export class Pipeline {
     name: string,
     analysis: string,
     enforceReviewThreshold = true,
+    sourceContent = "",
   ): Promise<{ analysis: string; pagePlan: AnalysisPagePlan }> {
     try {
-      const pagePlan = await this.validatedPagePlan(analysis, enforceReviewThreshold);
+      const pagePlan = await this.validatedPagePlan(analysis, enforceReviewThreshold, name, sourceContent);
       return { analysis, pagePlan };
     } catch (error) {
       if (
@@ -349,7 +375,7 @@ export class Pipeline {
       if (!repairedAnalysis.trim()) {
         throw new Error(`analysis page plan repair returned empty output (original error: ${message})`);
       }
-      const pagePlan = await this.validatedPagePlan(repairedAnalysis, enforceReviewThreshold);
+      const pagePlan = await this.validatedPagePlan(repairedAnalysis, enforceReviewThreshold, name, sourceContent);
       return { analysis: repairedAnalysis, pagePlan };
     }
   }
@@ -362,7 +388,7 @@ export class Pipeline {
     const truncated = analysis.length > 12000 ? `${analysis.slice(0, 12000)}\n...(truncated)` : analysis;
     const system =
       "你是 JSON 格式修复器。请将给定的 analysis 文本修复并只输出一个合法 RFC 8259 围栏 ```json 代码块（围栏首行直接以 `{` 开头，不要写 `page plan` 等标题或解释，不要调用工具，不要输出 FILE 块）。" +
-      "若原输出中途截断，请补全并闭合被截断的最后一个对象；若报错指出 create 目标已存在，请将该项改为 action: \"update\" 并填入提示中的 document_id。" +
+      "若原输出中途截断，请补全并闭合被截断的最后一个对象；若报错指出 create 目标已存在，请将该项改为 action: \"update\" 并填入提示中的 document_id；若报错指出 proposed_folders 必须为 2-level topic group，请将单级目录补全为严格两级 `domain/group`。" +
       "确保 summary <= 120 字、create 的 reuse_reason <= 60 字、update 省略 reuse_reason，不要附加 schema 外的 frontmatter 字段，字符串内不要有未转义半角双引号或裸换行。";
     const user =
       `源文件：**${name}**\n\n` +
@@ -405,52 +431,144 @@ export class Pipeline {
     return res.text;
   }
 
-  private async validatedPagePlan(analysis: string, enforceReviewThreshold = true): Promise<AnalysisPagePlan> {
+  private async validatedPagePlan(
+    analysis: string,
+    enforceReviewThreshold = true,
+    sourceName = "",
+    sourceContent = "",
+  ): Promise<AnalysisPagePlan> {
     // Validate store conflicts before enforcing review thresholds so mislabeled
     // creates on existing paths can be repaired into updates instead of auto-reviewing.
     const pagePlan = parseAnalysisPagePlan(analysis, { enforceReviewThreshold: false });
     await validateAnalysisPagePlanAgainstStore(pagePlan, this.db);
-    if (enforceReviewThreshold) assertPagePlanReviewThreshold(pagePlan);
-    if (pagePlan.proposed_folders && pagePlan.proposed_folders.length > 0 && this.db) {
-      const existingFolders =
-        typeof this.db.listFolders === "function" ? await this.db.listFolders(true) : [];
-      const folderSet = new Set(existingFolders.map((f) => f.path));
-      const needsReview: string[] = [];
-      for (const proposed of pagePlan.proposed_folders) {
-        if (folderSet.has(proposed.path)) continue;
-        const [domain, group] = proposed.path.split("/");
-        if (
-          domain &&
-          group &&
-          OPEN_AUTO_FOLDER_DOMAINS.has(domain) &&
-          isCanonicalSlugSegment(domain) &&
-          isCanonicalSlugSegment(group) &&
-          typeof this.db.createFolder === "function"
-        ) {
-          await this.db.createFolder({
-            path: proposed.path,
-            display_name: proposed.display_name,
-            description: proposed.description,
-          });
-          folderSet.add(proposed.path);
-          this.recorder?.record("analysis", "info", `auto-created open-domain folder: ${proposed.path}`, proposed as unknown as Record<string, unknown>);
-        } else {
-          needsReview.push(proposed.path);
-        }
-      }
-      if (needsReview.length > 0 && enforceReviewThreshold) {
-        const { PagePlanReviewRequiredError } = await import("./page_plan.js");
-        throw new PagePlanReviewRequiredError(
-          `提议新建非开放域目录 [${needsReview.join(", ")}]，必须转入 review 确认`,
-          pagePlan,
-        );
+
+    if (!enforceReviewThreshold) {
+      this.recorder?.record("analysis", "complete", "validated analysis page plan", {
+        page_count: pagePlan.pages.length,
+        paths: pagePlan.pages.map((page) => page.path),
+      });
+      return pagePlan;
+    }
+
+    const policy = await resolveSpaceIngestPolicy(this.db);
+    const thresholdIssue = detectPagePlanThresholdIssue(pagePlan);
+
+    const existingFolders =
+      this.db && typeof this.db.listFolders === "function"
+        ? await this.db.listFolders(true).catch(() => [])
+        : [];
+    const folderSet = new Set(existingFolders.map((f) => f.path));
+
+    const openFolders: PagePlanProposedFolder[] = [];
+    const nonOpenFolders: PagePlanProposedFolder[] = [];
+    for (const proposed of pagePlan.proposed_folders ?? []) {
+      if (folderSet.has(proposed.path)) continue;
+      const [domain] = proposed.path.split("/");
+      if (domain && isDomainOpenForAutoFolder(domain, policy.openAutoFolderDomains)) {
+        openFolders.push(proposed);
+      } else {
+        nonOpenFolders.push(proposed);
       }
     }
-    this.recorder?.record("analysis", "complete", "validated analysis page plan", {
-      page_count: pagePlan.pages.length,
-      paths: pagePlan.pages.map((page) => page.path),
+
+    if (!thresholdIssue && nonOpenFolders.length === 0) {
+      await ensureProposedFolders(this.db, openFolders, this.recorder);
+      this.recorder?.record("analysis", "complete", "validated analysis page plan", {
+        page_count: pagePlan.pages.length,
+        paths: pagePlan.pages.map((page) => page.path),
+      });
+      return pagePlan;
+    }
+
+    const triggerCode: ReviewTriggerCode = thresholdIssue ? thresholdIssue.code : "folder_review";
+    const triggerReason = thresholdIssue
+      ? thresholdIssue.message
+      : `提议新建非开放域目录 [${nonOpenFolders.map((f) => f.path).join(", ")}]，需确认目录归属`;
+
+    if (policy.ingestReviewMode === "skip") {
+      this.recorder?.record("analysis", "info", `review gate skipped (ingest_review_mode=skip): ${triggerReason}`, {
+        trigger_code: triggerCode,
+      });
+      await ensureProposedFolders(this.db, pagePlan.proposed_folders, this.recorder);
+      this.recorder?.record("analysis", "complete", "validated analysis page plan", {
+        page_count: pagePlan.pages.length,
+        paths: pagePlan.pages.map((page) => page.path),
+      });
+      return pagePlan;
+    }
+
+    if (policy.ingestReviewMode === "auto") {
+      const reviewRunner = this.autoReviewRunner ?? this.runner;
+      if (reviewRunner) {
+        const treeCtx = await this.folderTreeContext();
+        const reviewResult = await runAutoReview({
+          runner: reviewRunner,
+          sourceName: sourceName || this.sourceFilename || "unknown",
+          sourceContent: sourceContent || this.normalizedContent || "",
+          folderTreeContext: treeCtx,
+          plan: pagePlan,
+          triggerCode,
+          triggerReason,
+          recorder: this.recorder,
+        });
+        if (reviewResult.decision === "approve") {
+          await ensureProposedFolders(this.db, pagePlan.proposed_folders, this.recorder);
+          this.lastAutoReviewAudit = {
+            triggerCode,
+            triggerReason,
+            decision: "approve",
+            reason: reviewResult.reason,
+            finalPlan: pagePlan,
+          };
+          this.recorder?.record("auto_review", "complete", `auto review approved: ${reviewResult.reason}`, {
+            trigger_code: triggerCode,
+          });
+          return pagePlan;
+        }
+        if (reviewResult.decision === "revise" && reviewResult.revisedPlan) {
+          try {
+            await validateAnalysisPagePlanAgainstStore(reviewResult.revisedPlan, this.db);
+            await ensureProposedFolders(this.db, reviewResult.revisedPlan.proposed_folders, this.recorder);
+            this.lastAutoReviewAudit = {
+              triggerCode,
+              triggerReason,
+              decision: "revise",
+              reason: reviewResult.reason,
+              finalPlan: reviewResult.revisedPlan,
+            };
+            this.recorder?.record("auto_review", "complete", `auto review revised: ${reviewResult.reason}`, {
+              trigger_code: triggerCode,
+              page_count: reviewResult.revisedPlan.pages.length,
+            });
+            return reviewResult.revisedPlan;
+          } catch (error) {
+            const msg = `自动评审修订计划未通过校验，已转人工审阅：${errorMessage(error)}`;
+            this.recorder?.record("auto_review", "warn", msg, null);
+            throw new PagePlanReviewRequiredError(triggerReason, pagePlan, {
+              reasonCode: triggerCode,
+              reasonDetail: triggerReason,
+              autoReviewNote: msg,
+            });
+          }
+        }
+        this.recorder?.record("auto_review", "info", `auto review escalated: ${reviewResult.reason}`, {
+          trigger_code: triggerCode,
+        });
+        throw new PagePlanReviewRequiredError(triggerReason, pagePlan, {
+          reasonCode: triggerCode,
+          reasonDetail: triggerReason,
+          autoReviewNote: reviewResult.reason,
+        });
+      }
+    }
+
+    if (!thresholdIssue) {
+      await ensureProposedFolders(this.db, openFolders, this.recorder);
+    }
+    throw new PagePlanReviewRequiredError(triggerReason, pagePlan, {
+      reasonCode: triggerCode,
+      reasonDetail: triggerReason,
     });
-    return pagePlan;
   }
 
   private async generate(
@@ -595,6 +713,7 @@ ${content}
       }
     }
 
+    await ensureApprovedPlanFolders(this.db, planJson, this.recorder);
     return this.applyBlocksLocked(normalized.blocks);
   }
 

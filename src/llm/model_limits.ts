@@ -9,6 +9,7 @@ export type TurnPurpose =
   | "analysis"
   | "plan"
   | "repair"
+  | "review"
   | "generation"
   | "merge"
   | "promote"
@@ -36,6 +37,7 @@ const PURPOSE_LIMITS: Record<
   analysis: { ceiling: 32_768, fallback: 16_384 },
   plan: { ceiling: 32_768, fallback: 16_384 },
   repair: { ceiling: 32_768, fallback: 16_384 },
+  review: { ceiling: 32_768, fallback: 16_384 },
   generation: { ceiling: 65_536, fallback: 32_768 },
   merge: { ceiling: 32_768, fallback: 16_384 },
   promote: { ceiling: 32_768, fallback: 16_384 },

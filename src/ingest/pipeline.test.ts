@@ -336,4 +336,123 @@ describe("Pipeline page plan gate", () => {
       changes: [{ path: "wiki/system-network/proxy-dns/a.md", action: "update", rationale: "ok" }],
     });
   });
+
+  it("auto-creates proposed_folders during applyFromPlan even under enforce mode (P0 fix)", async () => {
+    const folders: Array<{ path: string; display_name?: string; description?: string }> = [];
+    const db = {
+      ...mockStore(),
+      getConfig: async (key: string) => (key === "structure_policy_mode" ? "enforce" : ""),
+      listFolders: async () => folders.map((f) => ({ path: f.path, display_name: f.display_name ?? f.path, description: f.description ?? "", sort_order: 0 })),
+      createFolder: async (f: { path: string; display_name?: string; description?: string }) => {
+        folders.push(f);
+      },
+    } as unknown as Store;
+
+    const approvedPlanJson = JSON.stringify({
+      summary: "新增 grepom 目录与经验页",
+      proposed_folders: [
+        { path: "dev-tools/grepom", display_name: "grepom", description: "grepom docs" },
+      ],
+      changes: [
+        { path: "wiki/dev-tools/grepom/grepom-semantics.md", action: "create", rationale: "new doc" },
+      ],
+    });
+    const customRunner = makeRunner(() =>
+      "---FILE: wiki/dev-tools/grepom/grepom-semantics.md\n---\ntitle: grepom 语义\ntype: experience\nkind: practice\nstatus: draft\n---\n# grepom\n正文\n---END FILE---\n",
+    );
+    const pipeline = new Pipeline("", db, customRunner);
+    pipeline.setChangeSetMeta("review_apply", "job-apply-1", "rev-1", "grepom.md", "body");
+    const res = await pipeline.applyFromPlan(source, approvedPlanJson);
+    expect(res.written).toEqual(["wiki/dev-tools/grepom/grepom-semantics.md"]);
+    expect(folders.some((f) => f.path === "dev-tools/grepom")).toBe(true);
+  });
+
+  it("supports ingest_review_mode=skip and ingest_review_mode=auto (approve & escalate)", async () => {
+    const folderPlan = JSON.stringify({
+      summary: "新建目录与页面",
+      proposed_folders: [
+        { path: "dev-tools/grepom", display_name: "grepom", description: "grepom docs" },
+      ],
+      pages: [
+        {
+          path: "wiki/dev-tools/grepom/grepom-semantics.md",
+          action: "create",
+          type: "experience",
+          title: "grepom 语义",
+          reuse_reason: "独立经验",
+          relations: [],
+        },
+      ],
+    });
+    const genFile =
+      "---FILE: wiki/dev-tools/grepom/grepom-semantics.md\n---\ntitle: grepom 语义\ntype: experience\nkind: practice\nstatus: draft\n---\n# grepom\n正文\n---END FILE---\n";
+
+    // 1. skip mode bypasses non-open folder review gate
+    const skipFolders: string[] = [];
+    const skipDb = {
+      ...mockStore(),
+      getConfig: async (key: string) => (key === "ingest_review_mode" ? "skip" : ""),
+      listFolders: async () => skipFolders.map((p) => ({ path: p, display_name: p, description: "", sort_order: 0 })),
+      createFolder: async (f: { path: string }) => {
+        skipFolders.push(f.path);
+      },
+    } as unknown as Store;
+    const skipPipeline = new Pipeline(
+      "",
+      skipDb,
+      makeRunner((input) => (input.purpose === "generation" ? genFile : `\`\`\`json\n${folderPlan}\n\`\`\``)),
+    );
+    skipPipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    const skipWritten = await skipPipeline.ingestNormalized(source);
+    expect(skipWritten).toEqual(["wiki/dev-tools/grepom/grepom-semantics.md"]);
+    expect(skipFolders).toContain("dev-tools/grepom");
+
+    // 2. auto mode approve writes and exposes autoReviewAudit
+    const autoFolders: string[] = [];
+    const autoDb = {
+      ...mockStore(),
+      getConfig: async (key: string) => (key === "ingest_review_mode" ? "auto" : ""),
+      listFolders: async () => autoFolders.map((p) => ({ path: p, display_name: p, description: "", sort_order: 0 })),
+      createFolder: async (f: { path: string }) => {
+        autoFolders.push(f.path);
+      },
+    } as unknown as Store;
+    const autoPipeline = new Pipeline(
+      "",
+      autoDb,
+      makeRunner((input) => {
+        if (input.purpose === "review") return '```json\n{"decision":"approve","reason":"目录规范"}\n```';
+        if (input.purpose === "generation") return genFile;
+        return `\`\`\`json\n${folderPlan}\n\`\`\``;
+      }),
+    );
+    autoPipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    const autoWritten = await autoPipeline.ingestNormalized(source);
+    expect(autoWritten).toEqual(["wiki/dev-tools/grepom/grepom-semantics.md"]);
+    const audit = autoPipeline.consumeLastAutoReviewAudit();
+    expect(audit?.decision).toBe("approve");
+    expect(audit?.triggerCode).toBe("folder_review");
+
+    // 3. auto mode escalate falls back to PagePlanReviewRequiredError with autoReviewNote
+    const escDb = {
+      ...mockStore(),
+      getConfig: async (key: string) => (key === "ingest_review_mode" ? "auto" : ""),
+      listFolders: async () => [],
+      createFolder: async () => undefined,
+    } as unknown as Store;
+    const escPipeline = new Pipeline(
+      "",
+      escDb,
+      makeRunner((input) => {
+        if (input.purpose === "review") return '```json\n{"decision":"escalate","reason":"需人工确认域归属"}\n```';
+        return `\`\`\`json\n${folderPlan}\n\`\`\``;
+      }),
+    );
+    escPipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    await expect(escPipeline.ingestNormalized(source)).rejects.toMatchObject({
+      name: "PagePlanReviewRequiredError",
+      reasonCode: "folder_review",
+      autoReviewNote: "需人工确认域归属",
+    });
+  });
 });

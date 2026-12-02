@@ -472,6 +472,8 @@ export interface SpaceUpdatePatch {
   prompts_step_appends?: string;
   rules_supplement?: string;
   structure_policy_mode?: string;
+  open_auto_folder_domains?: string[] | null;
+  ingest_review_mode?: string;
   storage_config?: SpaceStorageConfig;
   redaction_terms?: string[];
   notify_policy?: SpaceNotifyPolicy;
@@ -495,6 +497,8 @@ export interface SpaceManagementStore {
     prompts_step_appends?: string;
     rules_supplement?: string;
     structure_policy_mode?: string;
+    open_auto_folder_domains?: string[] | null;
+    ingest_review_mode?: string;
     storage_config?: SpaceStorageConfig;
     redaction_terms?: string[];
     notify_policy?: SpaceNotifyPolicy;

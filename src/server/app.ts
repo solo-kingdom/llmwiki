@@ -400,6 +400,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/ingest/reviews/:id/feedback", api.addIngestReviewFeedback);
   app.post("/api/v1/ingest/reviews/:id/replan", api.replanIngestReview);
   app.post("/api/v1/ingest/reviews/:id/approve", api.approveIngestReview);
+  app.post("/api/v1/ingest/reviews/:id/reject", api.rejectIngestReview);
 
   // MCP RPC
   if (!deps.noMcp && deps.mcpServer) {

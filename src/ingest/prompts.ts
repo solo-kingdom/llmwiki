@@ -116,7 +116,7 @@ function lockedFormatInstruction(step: PromptStep): string {
 - 输出简短分析说明 + 一个围栏 \`\`\`json 代码块作为 page plan，不要输出 FILE 块；围栏内第一行直接以 \`{\` 开头（禁止写 \`page plan\` 等标题行）
 - JSON 格式：{"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"收什么/不收什么/相邻边界"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"中文标题","document_id":"update 时必填","reuse_reason":"create 必填（<=60字）；update 省略","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
 - summary 保持 1–2 句、不超过 120 字；只输出上述 schema 字段，不要附加 frontmatter 字段（如 kind/status/confidence/last_verified/symptoms/aliases）；JSON 字符串值内不要写未转义半角双引号（中文请用「」或“”，必须出现半角引号时严格写成 \\"），确保围栏块为合法 RFC 8259 JSON
-- pages 至少一项；relations 只是结构化引用，不会生成关系页面；proposed_folders 仅在已有主题组确实不匹配时填写`;
+- pages 至少一项；relations 只是结构化引用，不会生成关系页面；proposed_folders 仅在已有主题组确实不匹配时填写，且每项 path 必须为严格两级 domain/group（禁止单级路径如 dev-tools 或 git-operations）`;
     case "plan":
       return `【格式契约 — 不可违反】
 - 仅输出计划：人类可读的 Markdown 说明 + 一个以 \`{\` 开头的合法 RFC 8259 围栏 \`\`\`json 代码块（围栏首行直接写 \`{\`，summary <= 120 字、rationale 保持简短）
@@ -174,7 +174,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
     case "analysis":
       return `你是一名知识分析师。请基于源文档和工具查到的已有页面，产出可执行 page plan：
 - 路径规范（A1）：目录段与文件 stem 必须使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$）；title 与 H1 使用中文（专名保留 canonical 原文），旧中文名/缩写写入 aliases
-- 目录命名与分类约束（proposed_folders）：目录 slug 与中文 display_name 必须使用稳定的**名词或名词短语**（禁止动词、动宾短语或任务动作名）；同一主题域下保持分类维度一致，避免将单个产品/服务零散直挂通用域，新建目录须写明「收什么/不收什么」description
+- 目录命名与分类约束（proposed_folders）：path 必须为严格两级 \`domain/group\`（禁止单级路径，即使知识库为空也要一次给出两级 \`domain/group\`）；目录 slug 与中文 display_name 必须使用稳定的**名词或名词短语**（禁止动词、动宾短语或任务动作名）；同一主题域下保持分类维度一致，避免将单个产品/服务零散直挂通用域，新建目录须写明「收什么/不收什么」description
 - 互斥类型判定：
   - 故障现象、排查步骤、踩坑或实践模式 → 必须用 experience（不要用故障结论句建 concept）
   - 可唯一指代的具象工具、服务、系统、人或组织且有独立事实 → entity（严禁用 <REDACTED> 占位符建 entity，严禁为单次出现的工具/配置文件建存根 entity）
@@ -200,8 +200,8 @@ function defaultTaskInstructionZH(step: PromptStep): string {
     case "plan":
       return `你是 wiki 摄入规划师。请产出：
 1) 人类可读的计划（Markdown：将改什么、为什么）
-2) 围栏代码块中的 JSON：{"summary":"...","changes":[{"path":"wiki/products/llmwiki/example.md","action":"create|update","rationale":"..."}]}
-仅规划，不写文件。计划中应说明目标主题域/主题组页面、实体/概念/经验页、交叉引用和潜在冲突如何处理（原始来源由 archives 承载，不新建 wiki/sources/ 摘要页）。
+2) 围栏代码块中的 JSON：{"summary":"...","proposed_folders":[{"path":"domain/group","display_name":"中文名","description":"收什么/不收什么"}],"changes":[{"path":"wiki/products/llmwiki/example.md","action":"create|update","rationale":"..."}]}
+仅规划，不写文件；proposed_folders 仅在需要新建主题组时填写且 path 必须为两级 domain/group。计划中应说明目标主题域/主题组页面、实体/概念/经验页、交叉引用和潜在冲突如何处理（原始来源由 archives 承载，不新建 wiki/sources/ 摘要页）。
 
 你可以使用 search 工具搜索已有 wiki 页面，使用 read 工具读取页面全文。工具探索应控制在必要范围；信息足够后必须输出 plan，不要无限调用工具。`;
     case "plan_organize":
@@ -209,7 +209,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
 请产出：
 1) 人类可读的计划（Markdown：将改什么、为什么）
 2) 围栏代码块中的 JSON，格式如下：
-{"summary":"...","changes":[
+{"summary":"...","proposed_folders":[{"path":"domain/group","display_name":"中文名","description":"收什么/不收什么"}],"changes":[
   {"path":"wiki/products/llmwiki/example.md","action":"update","rationale":"..."},
   {"path":"wiki/products/llmwiki/new.md","action":"move","from_path":"wiki/concepts/legacy/old.md","to_path":"wiki/products/llmwiki/new.md","rationale":"重命名"},
   {"path":"wiki/products/llmwiki/merged.md","action":"merge","source_paths":["wiki/concepts/a.md","wiki/concepts/b.md"],"to_path":"wiki/products/llmwiki/merged.md","rationale":"合并重复"}
@@ -291,7 +291,7 @@ function defaultTaskInstructionEN(step: PromptStep): string {
 - Default to one main experience per experience source, covering symptoms, diagnosis, resolution, verification, and boundaries; do not split every diagnostic phrase into a page
 - Put ordinary relationships in relations, never relation FILE pages; use synthesis/comparison only when the analysis itself has independent reading value
 - Choose a topic domain/group independently for each page based on the reader's question; do not place every page from one source in the same folder by default
-- Folder naming (proposed_folders): folder slugs and display_name must use stable noun phrases (never verb/action phrases); keep sibling groups at a consistent abstraction level and include a clear "covers / excludes" description
+- Folder naming (proposed_folders): path must be strictly two levels \`domain/group\` (never a 1-level path, even in an empty wiki); folder slugs and display_name must use stable noun phrases (never verb/action phrases); keep sibling groups at a consistent abstraction level and include a clear "covers / excludes" description
 - Raw sources live in archives; do not plan or generate wiki/sources/ summary pages
 - create requires a concise reuse_reason (<=60 chars); update requires a tool-verified existing path with document_id (omit reuse_reason). Prefer updates over duplicate pages
 - More than 3 business pages or 2 concepts requires review. Filenames are stable readable canonical names without underscore word splitting
@@ -306,7 +306,7 @@ Use search and read tools to verify existing pages. Batch searches for core enti
 - Put planned source pages under wiki/sources/. Redact credentials, secrets, personal contacts, and internal hostnames as <REDACTED>
 - Preserve important existing content on updates. Keep conflicting claims and uncertainty instead of silently overwriting`;
     case "plan":
-      return `You are a wiki ingest planner. Output a human-readable Markdown plan and a fenced JSON block with summary and changes. Planning only — no FILE blocks. The plan should mention source summaries, entity/concept pages, cross-links, and potential conflicts.
+      return `You are a wiki ingest planner. Output a human-readable Markdown plan and a fenced JSON block with summary, optional proposed_folders (2-level domain/group), and changes. Planning only — no FILE blocks. The plan should mention source summaries, entity/concept pages, cross-links, and potential conflicts.
 
 You can use search to find existing wiki pages and read to load page content. Keep tool exploration to what is necessary; once you have enough context, output the plan — do not call tools indefinitely.`;
     case "plan_organize":

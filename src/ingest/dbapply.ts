@@ -6,9 +6,8 @@ import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/re
 import { ReferenceParser } from "../engine/references.js";
 import { experienceShapeScore } from "../engine/lint.js";
 import {
-  CONFIG_STRUCTURE_POLICY_MODE,
   evaluateWikiPlacement,
-  parseStructurePolicyMode,
+  resolveSpaceIngestPolicy,
   writeOriginForChangeSet,
 } from "../engine/placement_policy.js";
 import { resolvePageType } from "../engine/wiki_org.js";
@@ -45,11 +44,7 @@ export async function applyBlocksToStore(
     });
   }
 
-  const mode = parseStructurePolicyMode(
-    typeof state.db.getConfig === "function"
-      ? await state.db.getConfig(CONFIG_STRUCTURE_POLICY_MODE)
-      : "",
-  );
+  const { structurePolicyMode: mode } = await resolveSpaceIngestPolicy(state.db);
   const origin = writeOriginForChangeSet(state.changeSetKind);
   const folders = new Set<string>();
   if (mode === "enforce" && origin === "auto_ingest") {

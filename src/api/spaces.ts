@@ -1,5 +1,10 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
+import {
+  normalizeOpenAutoFolderDomains,
+  parseIngestReviewMode,
+  parseStructurePolicyMode,
+} from "../engine/placement_policy.js";
 import { getAuthContext, getEffectiveSpaceRole, hasSpaceRole } from "../server/auth.js";
 import type { SpaceUpdatePatch } from "../store/interfaces.js";
 import {
@@ -154,6 +159,51 @@ export function spacesApi(ctx: ApiContext) {
         return writeError(c, 400, "redaction_terms must be a string array");
       }
 
+      let structurePolicyMode = "";
+      if (body.structure_policy_mode !== undefined) {
+        if (typeof body.structure_policy_mode !== "string") {
+          return writeError(c, 400, "structure_policy_mode must be a string");
+        }
+        const trimmed = body.structure_policy_mode.trim();
+        if (trimmed) {
+          try {
+            structurePolicyMode = parseStructurePolicyMode(trimmed);
+          } catch (error) {
+            return writeError(c, 400, errorMessage(error));
+          }
+        }
+      }
+
+      let openAutoFolderDomains: string[] | null | undefined;
+      if (body.open_auto_folder_domains !== undefined) {
+        if (body.open_auto_folder_domains === null || body.open_auto_folder_domains === "") {
+          openAutoFolderDomains = null;
+        } else if (
+          Array.isArray(body.open_auto_folder_domains) &&
+          body.open_auto_folder_domains.every((item) => typeof item === "string")
+        ) {
+          try {
+            openAutoFolderDomains = normalizeOpenAutoFolderDomains(body.open_auto_folder_domains);
+          } catch (error) {
+            return writeError(c, 400, errorMessage(error));
+          }
+        } else {
+          return writeError(c, 400, "open_auto_folder_domains must be a string array or null");
+        }
+      }
+
+      let ingestReviewMode = "";
+      if (body.ingest_review_mode !== undefined) {
+        if (typeof body.ingest_review_mode !== "string") {
+          return writeError(c, 400, "ingest_review_mode must be a string");
+        }
+        try {
+          ingestReviewMode = parseIngestReviewMode(body.ingest_review_mode, { allowEmpty: true });
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
+
       try {
         const created = await ctx.db.createSpace({
           id,
@@ -167,8 +217,11 @@ export function spacesApi(ctx: ApiContext) {
           prompts_step_appends:
             typeof body.prompts_step_appends === "string" ? body.prompts_step_appends : "",
           rules_supplement: typeof body.rules_supplement === "string" ? body.rules_supplement : "",
-          structure_policy_mode:
-            typeof body.structure_policy_mode === "string" ? body.structure_policy_mode : "",
+          structure_policy_mode: structurePolicyMode,
+          ...(openAutoFolderDomains !== undefined
+            ? { open_auto_folder_domains: openAutoFolderDomains }
+            : {}),
+          ingest_review_mode: ingestReviewMode,
           storage_config: (body.storage_config as SpaceStorageConfig | undefined) ?? {},
           redaction_terms: (body.redaction_terms as string[] | undefined) ?? [],
           notify_policy: notifyPolicy,
@@ -246,7 +299,45 @@ export function spacesApi(ctx: ApiContext) {
         patch.rules_supplement = String(body.rules_supplement);
       }
       if (body.structure_policy_mode !== undefined) {
-        patch.structure_policy_mode = String(body.structure_policy_mode);
+        if (typeof body.structure_policy_mode !== "string") {
+          return writeError(c, 400, "structure_policy_mode must be a string");
+        }
+        const trimmed = body.structure_policy_mode.trim();
+        if (!trimmed) {
+          patch.structure_policy_mode = "";
+        } else {
+          try {
+            patch.structure_policy_mode = parseStructurePolicyMode(trimmed);
+          } catch (error) {
+            return writeError(c, 400, errorMessage(error));
+          }
+        }
+      }
+      if (body.open_auto_folder_domains !== undefined) {
+        if (body.open_auto_folder_domains === null || body.open_auto_folder_domains === "") {
+          patch.open_auto_folder_domains = null;
+        } else if (
+          Array.isArray(body.open_auto_folder_domains) &&
+          body.open_auto_folder_domains.every((item) => typeof item === "string")
+        ) {
+          try {
+            patch.open_auto_folder_domains = normalizeOpenAutoFolderDomains(body.open_auto_folder_domains);
+          } catch (error) {
+            return writeError(c, 400, errorMessage(error));
+          }
+        } else {
+          return writeError(c, 400, "open_auto_folder_domains must be a string array or null");
+        }
+      }
+      if (body.ingest_review_mode !== undefined) {
+        if (typeof body.ingest_review_mode !== "string") {
+          return writeError(c, 400, "ingest_review_mode must be a string");
+        }
+        try {
+          patch.ingest_review_mode = parseIngestReviewMode(body.ingest_review_mode, { allowEmpty: true });
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
       }
       if (body.storage_config !== undefined) {
         if (!isPlainObject(body.storage_config)) {

@@ -14,6 +14,8 @@ import { toolLoopConfigForModeFromStore } from "../mcp/tool_loop_settings.js";
 import { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
 import {
+  CONFIG_AUTO_REVIEW_INSTANCE_ID,
+  CONFIG_AUTO_REVIEW_MODEL,
   DEFAULT_JOB_EVENTS_MAX_COUNT,
   DEFAULT_SPACE_ID,
   type IngestJob,
@@ -22,9 +24,9 @@ import {
 import { NoWikiFilesWrittenError } from "./fileblocks.js";
 import { computeRulesHash, loadWorkspaceRules } from "./prompts.js";
 import { normalizeJobSource } from "./normalize.js";
-import { PagePlanReviewRequiredError } from "./page_plan.js";
+import { PagePlanReviewRequiredError, ensureApprovedPlanFolders } from "./page_plan.js";
 import { PageLockManager } from "./lock.js";
-import { Pipeline } from "./pipeline.js";
+import { Pipeline, type AutoReviewAudit } from "./pipeline.js";
 import { formatFeedbackForPlan, parseReviewIdFromRef, reviewSourceRef } from "./review.js";
 import { createJobRecorder, StoreJobRecorder } from "./job_events.js";
 import { rebuildDerived } from "./rebuild.js";
@@ -212,6 +214,12 @@ export class JobProcessor {
 
       try {
         const files = await pipeline.ingestNormalized(normalized);
+        const autoReviewAudit = pipeline.consumeLastAutoReviewAudit?.() ?? null;
+        if (autoReviewAudit) {
+          await this.createAutoReviewedAuditRecord(job, autoReviewAudit, pipeline.lastChangeSetId()).catch((err) => {
+            logger.warn({ error: err, jobId: job.id }, "processor: failed to record auto review audit");
+          });
+        }
         await this.finalizeWikiApply(job.id, job.source_path, "", { written: files, deleted: [] });
         await this.markJobSucceeded(job.id, files);
       } catch (error) {
@@ -219,9 +227,9 @@ export class JobProcessor {
         let remediation = remediationForCode(code);
         let message = errorMessage(error);
         if (error instanceof PagePlanReviewRequiredError && error.plan) {
-          const reviewId = await this.createAutoReviewFromPlan(job, error.plan).catch(() => "");
+          const reviewId = await this.createAutoReviewFromPlan(job, error.plan, error).catch(() => "");
           if (reviewId) {
-            remediation = `review ${reviewId} created; inspect and approve it via /api/v1/ingest/reviews/${reviewId}`;
+            remediation = `review ${reviewId} created; inspect and approve it via /timeline?review=${reviewId} (API: /api/v1/ingest/reviews/${reviewId})`;
             message = `${message} (review_id=${reviewId})`;
           }
         }
@@ -237,6 +245,7 @@ export class JobProcessor {
   private async createAutoReviewFromPlan(
     job: IngestJob,
     plan: import("./page_plan.js").AnalysisPagePlan,
+    err?: PagePlanReviewRequiredError,
   ): Promise<string> {
     if (
       typeof this.db.createIngestReview !== "function" ||
@@ -244,6 +253,8 @@ export class JobProcessor {
     ) {
       return "";
     }
+    const triggerCode = err?.reasonCode || "folder_review";
+    const triggerReason = err?.reasonDetail || err?.message || "触发审阅门禁";
     const review: IngestReview = {
       id: "",
       session_id: "",
@@ -255,6 +266,10 @@ export class JobProcessor {
       created_at: "",
       updated_at: "",
       deep_organize: false,
+      trigger_code: triggerCode,
+      trigger_reason: triggerReason,
+      source_job_id: job.id,
+      review_mode: "manual",
     };
     await this.db.createIngestReview(review);
     const changes = plan.pages.map((p) => ({
@@ -265,7 +280,7 @@ export class JobProcessor {
     const lines = [
       `# 自动转入审阅：${plan.summary || job.source_path}`,
       "",
-      `来源作业 \`${job.id}\` 因新增页数超过直写阈值自动转为审阅：`,
+      `来源作业 \`${job.id}\`（\`${triggerCode}\`）：${triggerReason}`,
       "",
       ...plan.pages.map(
         (p) => `- **${p.action}** \`${p.path}\` [${p.type}] — ${p.title}${p.reuse_reason ? `（复用理由：${p.reuse_reason}）` : ""}`,
@@ -277,6 +292,9 @@ export class JobProcessor {
         lines.push(`- \`wiki/${f.path}/\` (${f.display_name}) — ${f.description}`);
       }
     }
+    if (err?.autoReviewNote) {
+      lines.push("", "## 自动评审说明", "", err.autoReviewNote);
+    }
     await this.db.createIngestReviewPlan({
       id: "",
       review_id: review.id,
@@ -285,8 +303,91 @@ export class JobProcessor {
       plan_json: JSON.stringify({ summary: plan.summary, changes, proposed_folders: plan.proposed_folders ?? [] }),
       created_at: "",
     });
+    if (err?.autoReviewNote && typeof this.db.createIngestReviewMessage === "function") {
+      await this.db.createIngestReviewMessage({
+        id: "",
+        review_id: review.id,
+        role: "assistant",
+        message_type: "auto_review",
+        content: `自动评审转人工：${err.autoReviewNote}`,
+        created_at: "",
+      });
+    }
     this.logReviewEvent(review.id, "", "review_ready", `auto-created review from job ${job.id}`, "success");
     return review.id;
+  }
+
+  private async createAutoReviewedAuditRecord(
+    job: IngestJob,
+    audit: AutoReviewAudit,
+    changeSetId: string,
+  ): Promise<void> {
+    if (
+      typeof this.db.createIngestReview !== "function" ||
+      typeof this.db.createIngestReviewPlan !== "function"
+    ) {
+      return;
+    }
+    const review: IngestReview = {
+      id: "",
+      session_id: "",
+      archive_source_path: job.source_path,
+      archive_file_id: job.archive_file_id ?? "",
+      status: "succeeded",
+      current_plan_version: 1,
+      approved_plan_version: 1,
+      final_job_id: job.id,
+      change_set_id: changeSetId,
+      created_at: "",
+      updated_at: "",
+      deep_organize: false,
+      trigger_code: audit.triggerCode,
+      trigger_reason: audit.triggerReason,
+      source_job_id: job.id,
+      review_mode: "auto",
+    };
+    await this.db.createIngestReview(review);
+    if (changeSetId && typeof this.db.setIngestReviewChangeSet === "function") {
+      await this.db.setIngestReviewChangeSet(review.id, changeSetId);
+    }
+    const changes = audit.finalPlan.pages.map((p) => ({
+      path: p.path,
+      action: p.action,
+      rationale: p.reuse_reason || `${p.type}: ${p.title}`,
+    }));
+    const lines = [
+      `# 自动评审通过：${audit.finalPlan.summary || job.source_path}`,
+      "",
+      `- 触发原因（\`${audit.triggerCode}\`）：${audit.triggerReason}`,
+      `- 自动评审裁决：**${audit.decision}** — ${audit.reason}`,
+      "",
+      ...audit.finalPlan.pages.map(
+        (p) => `- **${p.action}** \`${p.path}\` [${p.type}] — ${p.title}${p.reuse_reason ? `（复用理由：${p.reuse_reason}）` : ""}`,
+      ),
+    ];
+    await this.db.createIngestReviewPlan({
+      id: "",
+      review_id: review.id,
+      version: 1,
+      plan_markdown: lines.join("\n"),
+      plan_json: JSON.stringify({
+        summary: audit.finalPlan.summary,
+        changes,
+        proposed_folders: audit.finalPlan.proposed_folders ?? [],
+      }),
+      created_at: "",
+    });
+    if (typeof this.db.createIngestReviewMessage === "function") {
+      await this.db.createIngestReviewMessage({
+        id: "",
+        review_id: review.id,
+        role: "assistant",
+        message_type: "auto_review",
+        content: `自动评审（${audit.decision}）：${audit.reason}`,
+        created_at: "",
+      });
+    }
+    this.logReviewEvent(review.id, "", "auto_review_succeeded", `auto-review ${audit.decision} for job ${job.id}`, "success");
   }
 
   private async loadJobSource(
@@ -377,12 +478,16 @@ export class JobProcessor {
     logIngestJob(this.db, failed, "failed", "processor");
     this.logSessionArchiveOutcome(failed, "archive_failed", "failure");
     const isReviewRequired = failed.error_code === "review_required";
+    const reviewMatch = /review_id=([a-f0-9-]+)/i.exec(failed.error_message || "") ??
+      /\/reviews\/([a-f0-9-]+)/i.exec(failed.remediation || "");
+    const reviewId = reviewMatch?.[1] ?? "";
     const summaryLines = [
       `- 任务 ID：\`${failed.id}\``,
       `- 类型：\`${failed.input_type}\``,
       failed.source_path ? `- 来源：\`${failed.source_path}\`` : "",
       failed.error_code ? `- 错误码：\`${failed.error_code}\`` : "",
       failed.error_message ? `- 详情：${failed.error_message}` : "",
+      reviewId ? `- 审阅页面：\`/timeline?review=${reviewId}\`` : "",
       failed.remediation ? `- 建议：${failed.remediation}` : "",
     ].filter(Boolean);
     notifyHelaEventAsync(this.db, {
@@ -435,6 +540,7 @@ export class JobProcessor {
       await this.failJob(job.id, "llm_config_invalid", errorMessage(error), "", remediationForCode("llm_config_invalid"));
       return false;
     }
+    pipeline.setAutoReviewRunner?.(await this.resolveAutoReviewRunner());
     await this.attachMCPRouter(pipeline);
     pipeline.setDocLanguage(await resolveDocLang(this.db));
     pipeline.setWorkspaceRules(await loadWorkspaceRules(this.db));
@@ -513,6 +619,23 @@ export class JobProcessor {
     throw new Error(
       "provider instance and model are not configured; set them in Settings under Provider instances",
     );
+  }
+
+  private async resolveAutoReviewRunner(): Promise<IngestRunner | null> {
+    try {
+      const instanceId = (await this.db.getConfig(CONFIG_AUTO_REVIEW_INSTANCE_ID)).trim();
+      const model = (await this.db.getConfig(CONFIG_AUTO_REVIEW_MODEL)).trim();
+      if (!instanceId) return null;
+      let targetModel = model;
+      if (!targetModel && typeof this.db.getProviderInstance === "function") {
+        const inst = await this.db.getProviderInstance(instanceId);
+        targetModel = inst?.models[0] ?? "";
+      }
+      if (!targetModel) return null;
+      return await createIngestRunnerFromInstance(this.db, instanceId, targetModel);
+    } catch {
+      return null;
+    }
   }
 
   private async resolveJobInstanceAndModel(): Promise<{ instanceId: string; model: string }> {
@@ -664,6 +787,20 @@ export class JobProcessor {
     }
 
     let feedback = await this.collectReviewFeedback(reviewId);
+    if (review.current_plan_version > 0 && typeof this.db.getIngestReviewPlan === "function") {
+      const prevPlan = await this.db.getIngestReviewPlan(reviewId, review.current_plan_version).catch(() => null);
+      if (prevPlan?.plan_json) {
+        try {
+          const parsed = JSON.parse(prevPlan.plan_json) as { proposed_folders?: unknown };
+          if (Array.isArray(parsed.proposed_folders) && parsed.proposed_folders.length > 0) {
+            const hint = `上一版计划包含以下提议新建目录，如仍需新建请在本次 JSON 的 proposed_folders 中保留或修订：\n${JSON.stringify(parsed.proposed_folders)}`;
+            feedback = feedback ? `${feedback}\n\n${hint}` : hint;
+          }
+        } catch {
+          // ignore malformed prev plan
+        }
+      }
+    }
     if (review.deep_organize) {
       const deep = await this.collectDeepOrganizeContext();
       if (deep) feedback = `${feedback}\n\n${deep}`;
@@ -754,6 +891,7 @@ export class JobProcessor {
 
     let result;
     try {
+      await ensureApprovedPlanFolders(this.db, plan.plan_json, pipeline.currentRecorder());
       result = await pipeline.applyFromPlan(normalized, plan.plan_json);
     } catch (error) {
       await this.failReviewApplyFailed(reviewId, job.id, classifyPipelineError(error), error);

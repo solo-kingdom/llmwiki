@@ -1,0 +1,135 @@
+import type { IngestRunner } from "../harness/ingest_runner.js";
+import { parseJsonWithRepair } from "./json_repair.js";
+import {
+  parseAnalysisPagePlan,
+  type AnalysisPagePlan,
+  type ReviewTriggerCode,
+} from "./page_plan.js";
+import type { JobRecorder } from "./types.js";
+
+export type AutoReviewDecision = "approve" | "revise" | "escalate";
+
+export interface AutoReviewInput {
+  runner: IngestRunner;
+  sourceName: string;
+  sourceContent: string;
+  folderTreeContext: string;
+  plan: AnalysisPagePlan;
+  triggerCode: ReviewTriggerCode;
+  triggerReason: string;
+  recorder?: JobRecorder | null;
+}
+
+export interface AutoReviewResult {
+  decision: AutoReviewDecision;
+  reason: string;
+  revisedPlan?: AnalysisPagePlan;
+  rawText: string;
+}
+
+interface RawAutoReviewResponse {
+  decision?: unknown;
+  reason?: unknown;
+  revised_plan?: unknown;
+}
+
+const MAX_SOURCE_CHARS = 8000;
+
+export async function runAutoReview(input: AutoReviewInput): Promise<AutoReviewResult> {
+  const systemPrompt =
+    "你是知识库摄入自动评审员。你只做单轮结构化评审，不调用工具，只输出一个合法 RFC 8259 围栏 ```json 代码块（首行直接以 `{` 开头）。\n" +
+    'JSON 格式：{"decision":"approve|revise|escalate","reason":"<=120字中文结论","revised_plan":{...仅 decision=revise 时必填，结构与输入 page plan 相同}}\n' +
+    "评审准则：\n" +
+    "1. 若因页数/concept 过多触发：检查是否把同一经验或子原因过度拆页；若可合理合并为更紧凑计划，输出 revise 并给出 revised_plan；若源文档确实包含多条独立高复用知识且复用理由充分，输出 approve；若存在高风险冲突或无法判断，输出 escalate。\n" +
+    "2. 若因提议新建目录触发：对照当前目录树检查是否已有合适主题组可复用（有则输出 revise 将页面迁回已有目录）；否则检查 proposed_folders[].path 是否为严格两级全英文小写 kebab-case domain/group 名词短语且边界清晰，合规即输出 approve，小瑕疵可 revise 修正，拿不准或风险高则输出 escalate。\n" +
+    "3. 保守原则：有任何不确定、疑似删除/覆盖风险或 schema 疑问，优先输出 escalate 转交人工。";
+
+  const sourcePreview =
+    input.sourceContent.length > MAX_SOURCE_CHARS
+      ? `${input.sourceContent.slice(0, MAX_SOURCE_CHARS)}\n...(truncated)`
+      : input.sourceContent;
+
+  const userPrompt = [
+    `源文件：**${input.sourceName}**`,
+    `触发类型：\`${input.triggerCode}\``,
+    `触发原因：${input.triggerReason}`,
+    input.folderTreeContext ? input.folderTreeContext : "当前目录树：暂无已登记目录",
+    `待评审 page plan：\n\`\`\`json\n${JSON.stringify(input.plan, null, 2)}\n\`\`\``,
+    `原始内容摘要：\n${sourcePreview}`,
+  ].join("\n\n");
+
+  let rawText = "";
+  try {
+    const res = await input.runner.runTextTurn({
+      step: "auto_review",
+      purpose: "review",
+      systemPrompt,
+      userPrompt,
+      temperature: 0,
+      recorder: input.recorder,
+    });
+    rawText = res.text ?? "";
+  } catch (error) {
+    return {
+      decision: "escalate",
+      reason: `自动评审调用失败，已转人工审阅：${errorMessage(error)}`,
+      rawText,
+    };
+  }
+
+  const parsed = parseJsonWithRepair<RawAutoReviewResponse>(
+    rawText,
+    (val) => val !== null && typeof val === "object" && !Array.isArray(val) && "decision" in val,
+  );
+  if (!parsed) {
+    return {
+      decision: "escalate",
+      reason: "自动评审输出无法解析为有效 JSON，已转人工审阅",
+      rawText,
+    };
+  }
+
+  const rawDecision = typeof parsed.value.decision === "string" ? parsed.value.decision.trim().toLowerCase() : "";
+  const reason =
+    typeof parsed.value.reason === "string" && parsed.value.reason.trim()
+      ? parsed.value.reason.trim()
+      : "自动评审未提供说明";
+
+  if (rawDecision === "approve") {
+    return { decision: "approve", reason, rawText };
+  }
+  if (rawDecision === "escalate") {
+    return { decision: "escalate", reason, rawText };
+  }
+  if (rawDecision === "revise") {
+    if (!parsed.value.revised_plan || typeof parsed.value.revised_plan !== "object") {
+      return {
+        decision: "escalate",
+        reason: `自动评审选择 revise 但缺少 revised_plan，已转人工审阅（原说明：${reason}）`,
+        rawText,
+      };
+    }
+    try {
+      const revisedPlan = parseAnalysisPagePlan(JSON.stringify(parsed.value.revised_plan), {
+        enforceReviewThreshold: false,
+      });
+      return { decision: "revise", reason, revisedPlan, rawText };
+    } catch (error) {
+      return {
+        decision: "escalate",
+        reason: `自动评审修订计划未通过格式校验，已转人工审阅：${errorMessage(error)}`,
+        rawText,
+      };
+    }
+  }
+
+  return {
+    decision: "escalate",
+    reason: `自动评审返回未知裁决 "${rawDecision || "(empty)"}"，已转人工审阅`,
+    rawText,
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -408,6 +408,12 @@ export interface Settings {
   doc_language: string
   rules_supplement?: string
   structure_policy_mode?: "legacy" | "report" | "enforce"
+  open_auto_folder_domains?: string[] | null
+  open_auto_folder_domains_own?: string[] | null
+  space_ingest_review_mode?: "" | "skip" | "manual" | "auto"
+  ingest_review_mode?: "skip" | "manual" | "auto"
+  auto_review_instance_id?: string
+  auto_review_model?: string
   session_tool_loop_max_rounds_ingest?: number
   session_tool_loop_max_rounds_qa?: number
   session_tool_loop_max_rounds_organize?: number
@@ -605,6 +611,8 @@ export interface SpaceRecord extends SpaceSummary {
   prompts_step_appends: string
   rules_supplement: string
   structure_policy_mode: string
+  open_auto_folder_domains?: string[] | null | null
+  ingest_review_mode?: "" | "skip" | "manual" | "auto"
   storage_config: {
     local_dir?: string
     s3_prefix?: string
@@ -1016,8 +1024,21 @@ export interface IngestReview {
   approved_plan_version: number
   final_job_id?: string
   change_set_id?: string
+  trigger_code?: string
+  trigger_reason?: string
+  source_job_id?: string
+  review_mode?: "manual" | "auto"
   created_at: string
   updated_at: string
+}
+
+export interface IngestReviewMessage {
+  id: string
+  review_id: string
+  role: string
+  message_type: string
+  content: string
+  created_at: string
 }
 
 export interface IngestReviewPlan {

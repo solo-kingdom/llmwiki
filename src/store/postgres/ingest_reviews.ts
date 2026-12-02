@@ -15,7 +15,9 @@ const REVIEW_COLUMNS = `
   COALESCE(approved_plan_version, 0), COALESCE(final_job_id, ''),
   COALESCE(change_set_id, ''),
   COALESCE(created_at, ''), COALESCE(updated_at, ''),
-  COALESCE(deep_organize, FALSE), COALESCE(archive_file_id, ''), COALESCE(space_id, 'default')`;
+  COALESCE(deep_organize, FALSE), COALESCE(archive_file_id, ''), COALESCE(space_id, 'default'),
+  COALESCE(trigger_code, ''), COALESCE(trigger_reason, ''), COALESCE(source_job_id, ''),
+  COALESCE(review_mode, 'manual')`;
 
 const REVIEW_MESSAGE_COLUMNS = `
   COALESCE(id, ''), COALESCE(review_id, ''), COALESCE(role, ''),
@@ -56,6 +58,7 @@ function canTransition(from: string, to: string): boolean {
 }
 
 function scanReview(row: unknown[]): IngestReview {
+  const modeRaw = asString(row[16]).trim().toLowerCase();
   return {
     id: asString(row[0]),
     session_id: asString(row[1]),
@@ -70,6 +73,10 @@ function scanReview(row: unknown[]): IngestReview {
     deep_organize: asBoolean(row[10]),
     archive_file_id: asString(row[11]),
     space_id: asString(row[12]) || DEFAULT_SPACE_ID,
+    trigger_code: asString(row[13]),
+    trigger_reason: asString(row[14]),
+    source_job_id: asString(row[15]),
+    review_mode: modeRaw === "auto" ? "auto" : "manual",
   };
 }
 
@@ -109,8 +116,9 @@ export function ingestReviewsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): Revie
         `INSERT INTO ingest_reviews (
           id, space_id, session_id, archive_source_path, archive_file_id, status,
           current_plan_version, approved_plan_version, final_job_id,
-          deep_organize, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ${NOW_TEXT}, ${NOW_TEXT})
+          deep_organize, trigger_code, trigger_reason, source_job_id, review_mode,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ${NOW_TEXT}, ${NOW_TEXT})
         RETURNING ${REVIEW_COLUMNS}`,
         [
           randomUUID(),
@@ -123,6 +131,10 @@ export function ingestReviewsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): Revie
           review.approved_plan_version,
           review.final_job_id ?? "",
           review.deep_organize,
+          review.trigger_code ?? "",
+          review.trigger_reason ?? "",
+          review.source_job_id ?? "",
+          review.review_mode === "auto" ? "auto" : "manual",
         ],
       );
       if (!row) throw new Error("create ingest review: no row returned");

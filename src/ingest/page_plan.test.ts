@@ -3,6 +3,9 @@ import {
   PagePlanReviewRequiredError,
   assertBlocksMatchApprovedPlan,
   assertGenerationMatchesPagePlan,
+  detectPagePlanThresholdIssue,
+  ensureApprovedPlanFolders,
+  ensureProposedFolders,
   parseAnalysisPagePlan,
   validateAnalysisPagePlanAgainstStore,
 } from "./page_plan.js";
@@ -114,6 +117,35 @@ describe("analysis page plan", () => {
 
   it("still rejects completely unrecoverable invalid JSON", () => {
     expect(() => parseAnalysisPagePlan("```json\n{not-json-at-all\n```")).toThrow("analysis page plan is invalid JSON");
+  });
+
+  it("detects page/concept thresholds and creates proposed/approved 2-level folders idempotently", async () => {
+    const created: Array<{ path: string; display_name?: string }> = [];
+    const existing = new Set<string>();
+    const fakeDb = {
+      listFolders: async () => [...existing].map((p) => ({ path: p, display_name: p, description: "", sort_order: 0 })),
+      createFolder: async (f: { path: string; display_name?: string }) => {
+        existing.add(f.path);
+        created.push(f);
+      },
+    } as unknown as import("../store/interfaces.js").Store;
+
+    await ensureProposedFolders(fakeDb, [
+      { path: "dev-tools/grepom", display_name: "grepom", description: "grepom docs" },
+    ]);
+    expect(created.map((c) => c.path)).toEqual(["dev-tools", "dev-tools/grepom"]);
+
+    await ensureApprovedPlanFolders(
+      fakeDb,
+      JSON.stringify({
+        changes: [{ path: "wiki/git-operations/branch-audit/reset.md", action: "create" }],
+      }),
+    );
+    expect(existing.has("git-operations")).toBe(true);
+    expect(existing.has("git-operations/branch-audit")).toBe(true);
+
+    const parsed = parseAnalysisPagePlan(validPlan, { enforceReviewThreshold: false });
+    expect(detectPagePlanThresholdIssue(parsed)).toBeNull();
   });
 
   it("includes existing document_id when create target already exists in store", async () => {

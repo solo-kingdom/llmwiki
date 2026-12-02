@@ -1,5 +1,6 @@
 import {
   folderPathFromWikiRelPath,
+  isCanonicalSlugSegment,
   isCanonicalWikiSlugPath,
   isFolderOverviewPath,
   normalizeWikiRelPath,
@@ -7,6 +8,12 @@ import {
   validateWikiWritePath,
   wikiSubdirFromPath,
 } from "./wiki_org.js";
+import type { Store } from "../store/interfaces.js";
+import {
+  CONFIG_INGEST_REVIEW_MODE,
+  DEFAULT_SPACE_ID,
+  type IngestReviewMode,
+} from "../store/types.js";
 
 export const CONFIG_STRUCTURE_POLICY_MODE = "structure_policy_mode";
 
@@ -51,6 +58,136 @@ export function parseStructurePolicyMode(raw: string): StructurePolicyMode {
   if (!value) return "legacy";
   if (value === "legacy" || value === "report" || value === "enforce") return value;
   throw new Error(`structure_policy_mode must be legacy, report, or enforce; got "${raw}"`);
+}
+
+export function parseIngestReviewMode(
+  raw: string,
+  options: { allowEmpty?: boolean } = {},
+): IngestReviewMode | "" {
+  const value = raw.trim().toLowerCase();
+  if (!value) {
+    if (options.allowEmpty) return "";
+    return "manual";
+  }
+  if (value === "skip" || value === "manual" || value === "auto") return value;
+  throw new Error(`ingest_review_mode must be skip, manual, or auto; got "${raw}"`);
+}
+
+export function normalizeOpenAutoFolderDomains(domains: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of domains) {
+    const clean = item.trim().toLowerCase();
+    if (!clean) continue;
+    if (clean !== "*" && !isCanonicalSlugSegment(clean)) {
+      throw new Error(`invalid open auto folder domain: "${item}" (must be "*" or lowercase kebab-case slug)`);
+    }
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
+export function isDomainOpenForAutoFolder(
+  domain: string,
+  openDomains: readonly string[] | "*",
+): boolean {
+  if (openDomains === "*") return true;
+  const normalized = domain.trim().toLowerCase();
+  return openDomains.includes("*") || openDomains.includes(normalized);
+}
+
+export interface ResolvedSpaceIngestPolicy {
+  spaceId: string;
+  structurePolicyMode: StructurePolicyMode;
+  openAutoFolderDomains: string[] | "*";
+  openAutoFolderDomainsOwn: string[] | null;
+  ingestReviewMode: IngestReviewMode;
+  ingestReviewModeOwn: "" | IngestReviewMode;
+}
+
+export async function resolveSpaceIngestPolicy(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">> | null | undefined,
+): Promise<ResolvedSpaceIngestPolicy> {
+  if (!db) {
+    return {
+      spaceId: DEFAULT_SPACE_ID,
+      structurePolicyMode: "legacy",
+      openAutoFolderDomains: ["products"],
+      openAutoFolderDomainsOwn: null,
+      ingestReviewMode: "manual",
+      ingestReviewModeOwn: "",
+    };
+  }
+  const spaceId = (db.spaceId ?? "").trim() || DEFAULT_SPACE_ID;
+  const isDefault = spaceId === DEFAULT_SPACE_ID;
+  const space =
+    typeof db.getSpace === "function" ? await db.getSpace(spaceId).catch(() => null) : null;
+
+  let structurePolicyMode: StructurePolicyMode | null = null;
+  if (space?.structure_policy_mode?.trim()) {
+    try {
+      structurePolicyMode = parseStructurePolicyMode(space.structure_policy_mode);
+    } catch {
+      structurePolicyMode = null;
+    }
+  }
+  if (!structurePolicyMode) {
+    if (isDefault || !space) {
+      const rawGlobalMode =
+        typeof db.getConfig === "function"
+          ? await db.getConfig(CONFIG_STRUCTURE_POLICY_MODE).catch(() => "")
+          : "";
+      try {
+        structurePolicyMode = parseStructurePolicyMode(rawGlobalMode);
+      } catch {
+        structurePolicyMode = "legacy";
+      }
+    } else {
+      structurePolicyMode = "report";
+    }
+  }
+
+  let openAutoFolderDomains: string[] | "*";
+  let openAutoFolderDomainsOwn: string[] | null = null;
+  if (Array.isArray(space?.open_auto_folder_domains)) {
+    const normalized = normalizeOpenAutoFolderDomains(space.open_auto_folder_domains);
+    openAutoFolderDomainsOwn = normalized;
+    openAutoFolderDomains = normalized.includes("*") ? "*" : normalized;
+  } else if (isDefault || !space) {
+    openAutoFolderDomains = ["products"];
+  } else {
+    openAutoFolderDomains = structurePolicyMode === "enforce" ? [] : "*";
+  }
+
+  let ingestReviewModeOwn: "" | IngestReviewMode = "";
+  let ingestReviewMode: IngestReviewMode;
+  if (space?.ingest_review_mode?.trim()) {
+    const parsed = parseIngestReviewMode(space.ingest_review_mode, { allowEmpty: true });
+    ingestReviewModeOwn = parsed;
+    ingestReviewMode = parsed || "manual";
+  } else {
+    const rawGlobalReview =
+      typeof db.getConfig === "function"
+        ? await db.getConfig(CONFIG_INGEST_REVIEW_MODE).catch(() => "")
+        : "";
+    try {
+      ingestReviewMode = parseIngestReviewMode(rawGlobalReview) as IngestReviewMode;
+    } catch {
+      ingestReviewMode = "manual";
+    }
+  }
+
+  return {
+    spaceId,
+    structurePolicyMode,
+    openAutoFolderDomains,
+    openAutoFolderDomainsOwn,
+    ingestReviewMode,
+    ingestReviewModeOwn,
+  };
 }
 
 export function writeOriginForChangeSet(kind: string): WikiWriteOrigin {

@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   OPEN_AUTO_FOLDER_DOMAINS,
   evaluateWikiPlacement,
+  isDomainOpenForAutoFolder,
+  normalizeOpenAutoFolderDomains,
+  parseIngestReviewMode,
   parseStructurePolicyMode,
+  resolveSpaceIngestPolicy,
   writeOriginForChangeSet,
 } from "./placement_policy.js";
 
@@ -96,5 +100,117 @@ describe("wiki placement policy", () => {
     expect(writeOriginForChangeSet("rollback")).toBe("rollback");
     expect(writeOriginForChangeSet("import")).toBe("migration");
     expect(writeOriginForChangeSet("ingest")).toBe("auto_ingest");
+  });
+
+  it("parses ingestReviewMode and normalizes open auto folder domains", () => {
+    expect(parseIngestReviewMode("")).toBe("manual");
+    expect(parseIngestReviewMode("", { allowEmpty: true })).toBe("");
+    expect(parseIngestReviewMode("SKIP")).toBe("skip");
+    expect(parseIngestReviewMode("auto")).toBe("auto");
+    expect(() => parseIngestReviewMode("unknown")).toThrow("ingest_review_mode");
+
+    expect(normalizeOpenAutoFolderDomains([" Products ", "dev-tools", "products"])).toEqual([
+      "products",
+      "dev-tools",
+    ]);
+    expect(normalizeOpenAutoFolderDomains(["*"])).toEqual(["*"]);
+    expect(() => normalizeOpenAutoFolderDomains(["Bad_Domain"])).toThrow("invalid open auto folder domain");
+    expect(isDomainOpenForAutoFolder("dev-tools", "*")).toBe(true);
+    expect(isDomainOpenForAutoFolder("dev-tools", ["products", "dev-tools"])).toBe(true);
+    expect(isDomainOpenForAutoFolder("git-ops", ["products"])).toBe(false);
+  });
+
+  it("resolves space ingest policy with default fallback and non-default isolation", async () => {
+    const defaultPolicy = await resolveSpaceIngestPolicy({
+      spaceId: "default",
+      getConfig: async (key) => (key === "structure_policy_mode" ? "enforce" : key === "ingest_review_mode" ? "auto" : ""),
+      getSpace: async () => ({
+        id: "default",
+        name: "Default",
+        description: "",
+        kind: "private",
+        visibility: "private",
+        allow_public: false,
+        purpose: "",
+        rules: "",
+        prompts_step_appends: "",
+        rules_supplement: "",
+        structure_policy_mode: "",
+        open_auto_folder_domains: null,
+        ingest_review_mode: "",
+        storage_config: {},
+        redaction_terms: [],
+        notify_policy: "full",
+        sort_order: 0,
+        archived_at: "",
+        created_at: "",
+        updated_at: "",
+      }),
+    });
+    expect(defaultPolicy.structurePolicyMode).toBe("enforce");
+    expect(defaultPolicy.openAutoFolderDomains).toEqual(["products"]);
+    expect(defaultPolicy.ingestReviewMode).toBe("auto");
+
+    // Non-default space with empty overrides defaults to report + "*" open domains
+    const devPolicy = await resolveSpaceIngestPolicy({
+      spaceId: "development",
+      getConfig: async (key) => (key === "structure_policy_mode" ? "enforce" : key === "ingest_review_mode" ? "manual" : ""),
+      getSpace: async () => ({
+        id: "development",
+        name: "Dev",
+        description: "",
+        kind: "private",
+        visibility: "private",
+        allow_public: false,
+        purpose: "",
+        rules: "",
+        prompts_step_appends: "",
+        rules_supplement: "",
+        structure_policy_mode: "",
+        open_auto_folder_domains: null,
+        ingest_review_mode: "skip",
+        storage_config: {},
+        redaction_terms: [],
+        notify_policy: "full",
+        sort_order: 0,
+        archived_at: "",
+        created_at: "",
+        updated_at: "",
+      }),
+    });
+    expect(devPolicy.structurePolicyMode).toBe("report");
+    expect(devPolicy.openAutoFolderDomains).toBe("*");
+    expect(devPolicy.ingestReviewMode).toBe("skip");
+
+    // Non-default space explicitly set to enforce without open_auto_folder_domains denies auto folder creation
+    const strictDevPolicy = await resolveSpaceIngestPolicy({
+      spaceId: "development",
+      getConfig: async () => "",
+      getSpace: async () => ({
+        id: "development",
+        name: "Dev",
+        description: "",
+        kind: "private",
+        visibility: "private",
+        allow_public: false,
+        purpose: "",
+        rules: "",
+        prompts_step_appends: "",
+        rules_supplement: "",
+        structure_policy_mode: "enforce",
+        open_auto_folder_domains: null,
+        ingest_review_mode: "",
+        storage_config: {},
+        redaction_terms: [],
+        notify_policy: "full",
+        sort_order: 0,
+        archived_at: "",
+        created_at: "",
+        updated_at: "",
+      }),
+    });
+    expect(strictDevPolicy.structurePolicyMode).toBe("enforce");
+    expect(strictDevPolicy.openAutoFolderDomains).toEqual([]);
+    expect(strictDevPolicy.ingestReviewMode).toBe("manual");
   });
 });

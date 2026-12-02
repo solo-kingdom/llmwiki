@@ -20,8 +20,8 @@ export function IngestSection() {
           <NumberSetting label="Chunk 大小" value={settings.chunk_size} defaultValue={512} onSave={(value) => save.mutate({ chunk_size: value })} />
           <NumberSetting label="Chunk 重叠" value={settings.chunk_overlap} defaultValue={128} onSave={(value) => save.mutate({ chunk_overlap: value })} />
           <SettingRow
-            label="主题目录写入策略"
-            description="legacy 兼容旧结构；report 记录旧类型根告警；enforce 禁止新自动页面写入旧类型根或未登记目录"
+            label="主题目录写入策略（当前空间）"
+            description="作用于当前空间：legacy 兼容旧结构；report 记录旧类型根告警；enforce 禁止新自动页面写入旧类型根或未登记目录"
             control={
               <Select
                 value={settings.structure_policy_mode ?? "legacy"}
@@ -34,6 +34,88 @@ export function IngestSection() {
                   <SelectItem value="enforce">强制主题目录（enforce）</SelectItem>
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingRow
+            label="开放自动建目录域（当前空间）"
+            description="允许自动摄入直接新建二级主题组的顶层域（逗号分隔，支持 * 通配；留空按空间模式默认规则）"
+            control={
+              <Input
+                aria-label="开放自动建目录域"
+                className="w-52 max-sm:w-full"
+                placeholder="例如：products, dev-tools 或 *"
+                defaultValue={(settings.open_auto_folder_domains_own ?? []).join(", ")}
+                onBlur={(event) => {
+                  const raw = event.target.value.trim()
+                  const next = raw
+                    ? raw.split(/[,\s]+/).map((item) => item.trim()).filter(Boolean)
+                    : null
+                  save.mutate({ open_auto_folder_domains: next })
+                }}
+              />
+            }
+          />
+          <SettingRow
+            label="空间审阅模式覆盖（当前空间）"
+            description="覆写当前空间的自动摄入审阅门禁模式；选择继承时使用下方全局默认"
+            control={
+              <Select
+                value={settings.space_ingest_review_mode || "__inherit__"}
+                onValueChange={(value) =>
+                  save.mutate({ space_ingest_review_mode: value === "__inherit__" ? "" : (value as "skip" | "manual" | "auto") })
+                }
+              >
+                <SelectTrigger aria-label="空间审阅模式覆盖" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__inherit__">继承全局默认</SelectItem>
+                  <SelectItem value="skip">可跳过（skip）</SelectItem>
+                  <SelectItem value="manual">人工评审（manual）</SelectItem>
+                  <SelectItem value="auto">自动评审（auto）</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <SettingRow
+            label="自动摄入审阅模式（全局默认）"
+            description="命中页数/concept 阈值或新建非开放域目录时的默认处理方式；auto 异常时安全降级人工"
+            control={
+              <Select
+                value={settings.ingest_review_mode ?? "manual"}
+                onValueChange={(value: "skip" | "manual" | "auto") => save.mutate({ ingest_review_mode: value })}
+              >
+                <SelectTrigger aria-label="自动摄入审阅模式" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="skip">可跳过（skip）</SelectItem>
+                  <SelectItem value="manual">人工评审（manual）</SelectItem>
+                  <SelectItem value="auto">自动评审（auto）</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <SettingRow
+            label="自动评审模型实例（可选）"
+            description="留空则默认复用当前后台任务所用的 Provider 实例"
+            control={
+              <Input
+                aria-label="自动评审模型实例"
+                className="w-52 max-sm:w-full"
+                placeholder="留空复用任务实例"
+                defaultValue={settings.auto_review_instance_id ?? ""}
+                onBlur={(event) => save.mutate({ auto_review_instance_id: event.target.value.trim() })}
+              />
+            }
+          />
+          <SettingRow
+            label="自动评审模型（可选）"
+            description="留空则默认复用后台任务模型或实例首个模型"
+            control={
+              <Input
+                aria-label="自动评审模型"
+                className="w-52 max-sm:w-full"
+                placeholder="留空复用任务模型"
+                defaultValue={settings.auto_review_model ?? ""}
+                onBlur={(event) => save.mutate({ auto_review_model: event.target.value.trim() })}
+              />
             }
           />
           <SettingRow

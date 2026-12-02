@@ -31,5 +31,12 @@ describe("ingest prompts A1 folder & path consistency", () => {
     const zh = composeSystemPrompt("analysis", baseContext);
     expect(zh).toContain("每个经验 source 默认只新建 1 个主 experience");
     expect(zh).toContain("围栏内第一行直接以 `{` 开头");
+    expect(zh).toContain("严格两级 `domain/group`");
+  });
+
+  it("plan prompts include optional 2-level proposed_folders guidance", () => {
+    const zhPlan = composeSystemPrompt("plan", baseContext);
+    expect(zhPlan).toContain("proposed_folders");
+    expect(zhPlan).toContain("两级 domain/group");
   });
 });

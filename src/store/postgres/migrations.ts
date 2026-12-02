@@ -807,6 +807,17 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS key_ciphertext TEXT NOT NULL DEFAULT ''`,
     ],
   },
+  {
+    version: 17,
+    statements: [
+      `ALTER TABLE spaces ADD COLUMN IF NOT EXISTS open_auto_folder_domains_json TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE spaces ADD COLUMN IF NOT EXISTS ingest_review_mode TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ingest_reviews ADD COLUMN IF NOT EXISTS trigger_code TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ingest_reviews ADD COLUMN IF NOT EXISTS trigger_reason TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ingest_reviews ADD COLUMN IF NOT EXISTS source_job_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ingest_reviews ADD COLUMN IF NOT EXISTS review_mode TEXT NOT NULL DEFAULT 'manual'`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

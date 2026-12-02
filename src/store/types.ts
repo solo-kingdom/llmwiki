@@ -39,6 +39,8 @@ export interface Space {
   prompts_step_appends: string;
   rules_supplement: string;
   structure_policy_mode: string;
+  open_auto_folder_domains?: string[] | null;
+  ingest_review_mode?: "" | IngestReviewMode;
   storage_config: SpaceStorageConfig;
   redaction_terms: string[];
   notify_policy: SpaceNotifyPolicy;
@@ -375,6 +377,10 @@ export interface IngestReview {
   created_at: string;
   updated_at: string;
   deep_organize: boolean;
+  trigger_code?: string;
+  trigger_reason?: string;
+  source_job_id?: string;
+  review_mode?: "manual" | "auto";
 }
 
 export interface ActiveReviewSummary {
@@ -584,6 +590,12 @@ export interface PageWrite {
   chunks: Chunk[];
   refs: RefEdge[];
 }
+
+export type IngestReviewMode = "skip" | "manual" | "auto";
+
+export const CONFIG_INGEST_REVIEW_MODE = "ingest_review_mode";
+export const CONFIG_AUTO_REVIEW_INSTANCE_ID = "auto_review_instance_id";
+export const CONFIG_AUTO_REVIEW_MODEL = "auto_review_model";
 
 export const CONFIG_API_TOKEN = "api_token";
 export const CONFIG_AUTH_SELF_REGISTRATION_ENABLED = "auth_self_registration_enabled";

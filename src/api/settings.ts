@@ -21,7 +21,10 @@ import {
 import { validateRulesSupplement } from "../ingest/prompts.js";
 import {
   CONFIG_STRUCTURE_POLICY_MODE,
+  normalizeOpenAutoFolderDomains,
+  parseIngestReviewMode,
   parseStructurePolicyMode,
+  resolveSpaceIngestPolicy,
 } from "../engine/placement_policy.js";
 import * as mcpConfig from "../mcp/config.js";
 import {
@@ -53,12 +56,15 @@ import {
 } from "../notify/hela.js";
 import {
   CONFIG_API_TOKEN,
+  CONFIG_AUTO_REVIEW_INSTANCE_ID,
+  CONFIG_AUTO_REVIEW_MODEL,
   CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
   CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
   CONFIG_HELA_NOTIFY_API_KEY,
   CONFIG_HELA_NOTIFY_BASE_URL,
   CONFIG_HELA_NOTIFY_ENABLED,
   CONFIG_HELA_NOTIFY_EVENTS,
+  CONFIG_INGEST_REVIEW_MODE,
   CONFIG_ARCHIVE_INLINE_MAX_BYTES,
   CONFIG_ARCHIVE_LOCAL_DIR,
   CONFIG_ARCHIVE_S3_ACCESS_KEY_ID,
@@ -73,6 +79,7 @@ import {
   DEFAULT_JOB_EVENTS_MAX_COUNT,
   DEFAULT_MAX_CONCURRENT_JOBS,
   DEFAULT_SESSION_MSG_EVENTS_MAX_COUNT,
+  DEFAULT_SPACE_ID,
   MAX_CONCURRENT_JOBS,
   MIN_CONCURRENT_JOBS,
   parseJobEventsMaxCount,
@@ -209,6 +216,9 @@ const ALLOWED_KEYS = new Set([
   "doc_language",
   "rules_supplement",
   CONFIG_STRUCTURE_POLICY_MODE,
+  CONFIG_INGEST_REVIEW_MODE,
+  CONFIG_AUTO_REVIEW_INSTANCE_ID,
+  CONFIG_AUTO_REVIEW_MODEL,
   CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_INGEST,
   CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_QA,
   CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_ORGANIZE,
@@ -247,7 +257,15 @@ export function settingsApi(ctx: ApiContext) {
       return writeError(c, 500, errorMessage(error));
     }
     const helaConfig = await resolveHelaConfig(ctx.db);
+    const spaceCtx = withRequestSpace(ctx, c);
+    const spacePolicy = await resolveSpaceIngestPolicy(spaceCtx.db);
     const value = (key: string) => all[key] ?? "";
+    let globalReviewMode = "manual";
+    try {
+      globalReviewMode = parseIngestReviewMode(value(CONFIG_INGEST_REVIEW_MODE)) || "manual";
+    } catch {
+      globalReviewMode = "manual";
+    }
     return writeJson(c, 200, {
       last_instance_id: value("last_instance_id"),
       last_model: value("last_model"),
@@ -268,7 +286,14 @@ export function settingsApi(ctx: ApiContext) {
       ui_language: languageForResponse(value("ui_language")),
       doc_language: languageForResponse(value("doc_language")),
       rules_supplement: value("rules_supplement"),
-      structure_policy_mode: parseStructurePolicyMode(value(CONFIG_STRUCTURE_POLICY_MODE)),
+      structure_policy_mode: spacePolicy.structurePolicyMode,
+      open_auto_folder_domains:
+        spacePolicy.openAutoFolderDomains === "*" ? ["*"] : spacePolicy.openAutoFolderDomains,
+      open_auto_folder_domains_own: spacePolicy.openAutoFolderDomainsOwn,
+      space_ingest_review_mode: spacePolicy.ingestReviewModeOwn,
+      ingest_review_mode: globalReviewMode,
+      auto_review_instance_id: value(CONFIG_AUTO_REVIEW_INSTANCE_ID),
+      auto_review_model: value(CONFIG_AUTO_REVIEW_MODEL),
       session_tool_loop_max_rounds_ingest: sessionToolLoopMaxRoundsForResponse(
         value(CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_INGEST),
         "ingest",
@@ -372,6 +397,9 @@ export function settingsApi(ctx: ApiContext) {
           CONFIG_EMBEDDING_INSTANCE_ID,
           CONFIG_EMBEDDING_MODEL,
           CONFIG_EMBEDDING_DIM,
+          CONFIG_INGEST_REVIEW_MODE,
+          CONFIG_AUTO_REVIEW_INSTANCE_ID,
+          CONFIG_AUTO_REVIEW_MODEL,
           "job_events_max_count",
           "session_msg_events_max_count",
         ];
@@ -438,6 +466,38 @@ export function settingsApi(ctx: ApiContext) {
         }
       }
 
+      const spaceCtx = withRequestSpace(ctx, c);
+      const targetSpaceId = spaceCtx.spaceId || DEFAULT_SPACE_ID;
+      const spacePatch: {
+        structure_policy_mode?: string;
+        open_auto_folder_domains?: string[] | null;
+        ingest_review_mode?: string;
+      } = {};
+      if ("open_auto_folder_domains" in req) {
+        const rawDomains = req.open_auto_folder_domains;
+        if (rawDomains === null || rawDomains === "") {
+          spacePatch.open_auto_folder_domains = null;
+        } else if (Array.isArray(rawDomains) && rawDomains.every((item) => typeof item === "string")) {
+          try {
+            spacePatch.open_auto_folder_domains = normalizeOpenAutoFolderDomains(rawDomains);
+          } catch (error) {
+            return writeError(c, 400, errorMessage(error));
+          }
+        } else {
+          return writeError(c, 400, "open_auto_folder_domains must be a string array or null");
+        }
+      }
+      if ("space_ingest_review_mode" in req) {
+        try {
+          spacePatch.ingest_review_mode = parseIngestReviewMode(
+            parseSettingsValue(req.space_ingest_review_mode),
+            { allowEmpty: true },
+          );
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+      }
+
       for (const [key, raw] of Object.entries(req)) {
         if (!ALLOWED_KEYS.has(key) || key === CONFIG_HARNIX_SETTINGS) continue;
         let value: string;
@@ -451,7 +511,17 @@ export function settingsApi(ctx: ApiContext) {
             throw new Error(`${key} must be 'zh' or 'en`);
           }
           if (key === "rules_supplement") validateRulesSupplement(value);
-          if (key === CONFIG_STRUCTURE_POLICY_MODE) value = parseStructurePolicyMode(value);
+          if (key === CONFIG_STRUCTURE_POLICY_MODE) {
+            value = parseStructurePolicyMode(value);
+            spacePatch.structure_policy_mode = value;
+            if (targetSpaceId !== DEFAULT_SPACE_ID && typeof ctx.db.updateSpace === "function") {
+              // Non-default spaces store structure_policy_mode on the space record instead of global app_config.
+              continue;
+            }
+          }
+          if (key === CONFIG_INGEST_REVIEW_MODE) {
+            value = parseIngestReviewMode(value) || "manual";
+          }
           if (
             key === CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_INGEST ||
             key === CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_QA ||
@@ -526,6 +596,14 @@ export function settingsApi(ctx: ApiContext) {
         }
         try {
           await ctx.db.setConfig(key, value);
+        } catch (error) {
+          return writeError(c, 500, errorMessage(error));
+        }
+      }
+
+      if (Object.keys(spacePatch).length > 0 && typeof ctx.db.updateSpace === "function") {
+        try {
+          await ctx.db.updateSpace(targetSpaceId, spacePatch);
         } catch (error) {
           return writeError(c, 500, errorMessage(error));
         }

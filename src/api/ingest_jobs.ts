@@ -449,7 +449,7 @@ export async function submitTextIngestItem(
       try {
         await applyPageWrite(
           itemCtx,
-          "ingest_direct",
+          "ingest",
           existingDoc ? "direct ingest update page" : "direct ingest create page",
           doc,
           existingDoc ? "update" : "create",

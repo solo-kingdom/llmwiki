@@ -156,7 +156,11 @@ function makeTestStore() {
       listReferenceEntries: vi.fn(async () => []),
       replaceReferenceEntriesInTx: vi.fn(async () => undefined),
       replaceReferencesInTx: vi.fn(async () => undefined),
-      applyChangeSet: vi.fn(async (_cs: ChangeSet, writes: PageWrite[]) => {
+      applyChangeSet: vi.fn(async (cs: ChangeSet, writes: PageWrite[]) => {
+        const allowedKinds = new Set(["ingest", "review_apply", "rollback", "manual", "delete", "import", "promote"]);
+        if (!allowedKinds.has(cs.kind)) {
+          throw new Error(`new row for relation "change_sets" violates check constraint "change_sets_kind_check": ${cs.kind}`);
+        }
         for (const w of writes) {
           if (w.document) {
             const id = w.document.id || nextId("doc");

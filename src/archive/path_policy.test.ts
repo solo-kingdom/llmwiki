@@ -4,7 +4,9 @@ import {
   defaultSessionAttachmentsFolder,
   evaluateArchiveFolderPlacement,
   isCanonicalArchiveFolderPath,
+  isDefaultSemanticArchiveFolder,
   isSystemAutoArchiveFolder,
+  resolveDefaultTextIngestArchiveFolder,
   validateCanonicalArchiveFolderPath,
 } from "./path_policy.js";
 import type { Store } from "../store/interfaces.js";
@@ -51,11 +53,29 @@ describe("archive path_policy", () => {
       evaluateArchiveFolderPlacement(db, "experience", { origin: "upload" }),
     ).resolves.toBe("experience");
     await expect(
+      evaluateArchiveFolderPlacement(db, "knowledge", { origin: "ingest" }),
+    ).resolves.toBe("knowledge");
+    await expect(
+      evaluateArchiveFolderPlacement(db, "inbox", { origin: "ingest" }),
+    ).resolves.toBe("inbox");
+    await expect(
       evaluateArchiveFolderPlacement(db, "inbox/2026-12", { origin: "upload" }),
     ).resolves.toBe("inbox/2026-12");
     await expect(
       evaluateArchiveFolderPlacement(db, "random-new-folder", { origin: "upload" }),
     ).rejects.toThrow(/not registered under enforce policy/);
+  });
+
+  it("maps default text ingest archive folders semantically", () => {
+    expect(isDefaultSemanticArchiveFolder("experience")).toBe(true);
+    expect(isDefaultSemanticArchiveFolder("knowledge")).toBe(true);
+    expect(isDefaultSemanticArchiveFolder("inbox")).toBe(true);
+    expect(isDefaultSemanticArchiveFolder("ingest/texts/2026-12")).toBe(false);
+
+    expect(resolveDefaultTextIngestArchiveFolder({ page_type: "experience" })).toBe("experience");
+    expect(resolveDefaultTextIngestArchiveFolder(null, "concept")).toBe("knowledge");
+    expect(resolveDefaultTextIngestArchiveFolder(null, "entity")).toBe("knowledge");
+    expect(resolveDefaultTextIngestArchiveFolder(null, "")).toBe("inbox");
   });
 
   it("allows canonical unregistered folders under report policy", async () => {

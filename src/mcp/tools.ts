@@ -547,10 +547,18 @@ export function registerTools(
           title: { type: "string" },
           filename: { type: "string" },
           source_ref: { type: "string" },
+          archive_folder: {
+            type: "string",
+            description: "Target archive folder path (inspect archive_list first, e.g. experience or knowledge)",
+          },
           mode: { type: "string", enum: ["full", "direct"], default: "full" },
           target_path: { type: "string", description: "Target wiki path for direct mode" },
           page_type: { type: "string" },
           tags: { type: "array", items: { type: "string" } },
+          hints: {
+            type: "object",
+            description: "Optional placement/taxonomy hints for full mode (page_type, experience_kind, target_folder, tags, symptoms)",
+          },
           on_conflict: { type: "string", enum: ["fail", "update"], default: "fail" },
         },
         required: ["content"],
@@ -576,10 +584,15 @@ export function registerTools(
           title: typeof args["title"] === "string" ? args["title"] : undefined,
           filename: typeof args["filename"] === "string" ? args["filename"] : undefined,
           source_ref: typeof args["source_ref"] === "string" ? args["source_ref"] : "mcp",
+          archive_folder: typeof args["archive_folder"] === "string" ? args["archive_folder"] : undefined,
           mode: args["mode"] === "direct" ? "direct" : "full",
           target_path: typeof args["target_path"] === "string" ? args["target_path"] : undefined,
           page_type: typeof args["page_type"] === "string" ? args["page_type"] : undefined,
           tags: Array.isArray(args["tags"]) ? args["tags"].map((t) => String(t)) : undefined,
+          hints:
+            args["hints"] && typeof args["hints"] === "object" && !Array.isArray(args["hints"])
+              ? (args["hints"] as Record<string, unknown>)
+              : undefined,
           on_conflict: args["on_conflict"] === "update" ? "update" : "fail",
         },
         { actor: "mcp" },

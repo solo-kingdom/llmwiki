@@ -61,6 +61,7 @@ import {
 } from "@/lib/api"
 import { WikiFileIcon, WikiFolderIcon, WikiPageTypeIcon } from "@/lib/file-icons"
 import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
+import { ancestorFolderKeys, resolveFolderRowClick } from "@/lib/tree-interaction"
 import { WikiTreeDialogs, type TreeDialogState } from "@/pages/wiki-tree-dialogs"
 import type { DocumentListItem, WikiFolder } from "@/types"
 
@@ -192,6 +193,7 @@ function TreeRows({
   lang,
   isOpen,
   toggle,
+  onFolderClick,
   currentId,
   currentFolderPath,
   dragOverKey,
@@ -205,6 +207,7 @@ function TreeRows({
   lang: "zh" | "en"
   isOpen: (key: string) => boolean
   toggle: (key: string) => void
+  onFolderClick: (folderPath: string, key: string) => void
   currentId?: string | undefined
   currentFolderPath?: string | undefined
   dragOverKey: string | null
@@ -310,8 +313,8 @@ function TreeRows({
                   >
                     <NavItem
                       icon={<WikiFolderIcon open={open} />}
-                      to={`/wiki/folder/${folderPath}`}
                       active={currentFolderPath === folderPath}
+                      onSelect={() => onFolderClick(folderPath, node.key)}
                       trailing={
                         <Inline gap="xs">
                           <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
@@ -361,6 +364,7 @@ function TreeRows({
                   lang={lang}
                   isOpen={isOpen}
                   toggle={toggle}
+                  onFolderClick={onFolderClick}
                   currentId={currentId}
                   currentFolderPath={currentFolderPath}
                   dragOverKey={dragOverKey}
@@ -523,9 +527,14 @@ function useWikiPane({
       return new Map()
     }
   })
-  React.useEffect(() => {
-    window.localStorage.setItem(TREE_OVERRIDES_KEY, JSON.stringify(Object.fromEntries(overrides)))
-  }, [overrides])
+  const commitOverrides = React.useCallback((next: ReadonlyMap<string, boolean>) => {
+    try {
+      window.localStorage.setItem(TREE_OVERRIDES_KEY, JSON.stringify(Object.fromEntries(next)))
+    } catch {
+      // ignore storage write errors
+    }
+    setOverrides(next)
+  }, [])
 
   const tree = React.useMemo(() => buildTree(folders, documents, typeFilter), [folders, documents, typeFilter])
 
@@ -594,31 +603,31 @@ function useWikiPane({
 
   const currentAncestors = React.useMemo(() => {
     if (currentId !== undefined) return tree.ancestors.get(currentId) ?? []
-    if (!currentFolderPath) return []
-    const parts = currentFolderPath.split("/").filter(Boolean)
-    const keys: string[] = []
-    let prefix = ""
-    for (const part of parts) {
-      prefix = prefix === "" ? part : `${prefix}/${part}`
-      keys.push(`folder:${prefix}`)
-    }
-    return keys
+    return ancestorFolderKeys(currentFolderPath, false)
   }, [currentFolderPath, currentId, tree.ancestors])
   const isOpen = (key: string) => overrides.get(key) ?? currentAncestors.includes(key)
   const toggle = (key: string) => {
-    setOverrides((previous) => new Map(previous).set(key, !isOpen(key)))
+    commitOverrides(new Map(overrides).set(key, !isOpen(key)))
   }
-  const expandAll = () => setOverrides(new Map(tree.folderKeys.map((key) => [key, true])))
-  const collapseAll = () => setOverrides(new Map(tree.folderKeys.map((key) => [key, false])))
+  const handleFolderClick = (folderPath: string, key: string) => {
+    const res = resolveFolderRowClick({
+      key,
+      isSelected: currentFolderPath === folderPath,
+      isOpen: isOpen(key),
+      overrides,
+    })
+    if (res.nextOverrides !== null) commitOverrides(res.nextOverrides)
+    if (res.action === "select") navigate(`/wiki/folder/${folderPath}`)
+  }
+  const expandAll = () => commitOverrides(new Map(tree.folderKeys.map((key) => [key, true])))
+  const collapseAll = () => commitOverrides(new Map(tree.folderKeys.map((key) => [key, false])))
   const allOpen = tree.folderKeys.length > 0 && tree.folderKeys.every((key) => isOpen(key))
   const locateCurrent = () => {
-    setOverrides((previous) => {
-      const next = new Map(previous)
-      for (const key of currentAncestors) next.set(key, true)
-      return next
-    })
+    const next = new Map(overrides)
+    for (const key of currentAncestors) next.set(key, true)
+    commitOverrides(next)
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-      document.querySelector('ul[aria-label="Wiki 页面"] a[aria-current="page"]')?.scrollIntoView({ block: "center", behavior: "smooth" })
+      document.querySelector('ul[aria-label="Wiki 页面"] [aria-current="page"]')?.scrollIntoView({ block: "center", behavior: "smooth" })
     }))
   }
 
@@ -731,6 +740,7 @@ function useWikiPane({
             lang={lang}
             isOpen={isOpen}
             toggle={toggle}
+            onFolderClick={handleFolderClick}
             currentId={currentId}
             currentFolderPath={currentFolderPath}
             dragOverKey={dragOverKey}

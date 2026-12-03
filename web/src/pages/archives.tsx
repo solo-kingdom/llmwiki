@@ -2,6 +2,8 @@ import * as React from "react"
 import { useParams } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  ChevronDownIcon,
+  ChevronRightIcon,
   CodeIcon,
   DownloadIcon,
   ExternalLinkIcon,
@@ -23,9 +25,9 @@ import { useConfirm } from "@/components/blocks/confirm"
 import { Time } from "@/components/blocks/format"
 import { Markdown } from "@/components/blocks/markdown"
 import { notify } from "@/components/blocks/notify"
-import { useAppNavigate } from "@/components/blocks/router"
+import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, Split, Stack } from "@/components/blocks/surfaces"
+import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, Section, Split, Stack } from "@/components/blocks/surfaces"
 import { ArchiveSearchDialog, useSearchShortcut } from "@/components/search-modal"
 import { useApp } from "@/context/app-context"
 import { Badge } from "@/components/ui/badge"
@@ -50,6 +52,7 @@ import { resolveArchiveSyncDot, syncStatusLabel } from "@/lib/archive-sync"
 import { WikiFileIcon, WikiFolderIcon } from "@/lib/file-icons"
 import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
 import { demoteHeadings, parseMarkdownFrontmatter, stripDuplicateTitle } from "@/lib/markdown-frontmatter"
+import { ancestorFolderKeys, resolveFolderRowClick } from "@/lib/tree-interaction"
 import { ArchiveTreeDialogs, type ArchiveDialogState } from "@/pages/archive-dialogs"
 import type { ArchiveFile, ArchiveFolder } from "@/types"
 
@@ -165,7 +168,9 @@ function ArchiveTreeRows({
   lang,
   isOpen,
   toggle,
+  onFolderClick,
   currentId,
+  currentFolderPath,
   dragOverKey,
   setDragOverKey,
   onDropOnFolder,
@@ -179,7 +184,9 @@ function ArchiveTreeRows({
   lang: UiLang
   isOpen: (key: string) => boolean
   toggle: (key: string) => void
+  onFolderClick: (folderPath: string, key: string) => void
   currentId?: string | undefined
+  currentFolderPath?: string | undefined
   dragOverKey: string | null
   setDragOverKey: (key: string | null) => void
   onDropOnFolder: (targetFolder: string, payload: ArchiveDragPayload) => void
@@ -289,10 +296,23 @@ function ArchiveTreeRows({
                   >
                     <NavItem
                       icon={<WikiFolderIcon open={open} />}
-                      onSelect={() => toggle(node.key)}
+                      active={currentFolderPath === folderPath}
+                      onSelect={() => onFolderClick(folderPath, node.key)}
                       trailing={
                         <Inline gap="xs">
                           <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={open ? `折叠 ${label}` : `展开 ${label}`}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              toggle(node.key)
+                            }}
+                          >
+                            {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                          </Button>
                           <span className="wiki-tree-row-actions">
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
@@ -300,7 +320,10 @@ function ArchiveTreeRows({
                                   size="icon-xs"
                                   variant="ghost"
                                   aria-label={`操作目录 ${label}`}
-                                  onClick={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.preventDefault()
+                                    e.stopPropagation()
+                                  }}
                                 >
                                   <MoreHorizontalIcon />
                                 </Button>
@@ -324,7 +347,9 @@ function ArchiveTreeRows({
                   lang={lang}
                   isOpen={isOpen}
                   toggle={toggle}
+                  onFolderClick={onFolderClick}
                   currentId={currentId}
+                  currentFolderPath={currentFolderPath}
                   dragOverKey={dragOverKey}
                   setDragOverKey={setDragOverKey}
                   onDropOnFolder={onDropOnFolder}
@@ -415,6 +440,7 @@ function useArchivePane({
   files,
   lang,
   currentId,
+  currentFolderPath,
   kindFilter,
   onKindFilterChange,
   onOpenSearch,
@@ -425,6 +451,7 @@ function useArchivePane({
   files: ArchiveFile[]
   lang: UiLang
   currentId?: string | undefined
+  currentFolderPath?: string | undefined
   kindFilter: string
   onKindFilterChange: (v: string) => void
   onOpenSearch: () => void
@@ -446,9 +473,14 @@ function useArchivePane({
       return new Map()
     }
   })
-  React.useEffect(() => {
-    window.localStorage.setItem(ARCHIVE_TREE_OVERRIDES_KEY, JSON.stringify(Object.fromEntries(overrides)))
-  }, [overrides])
+  const commitOverrides = React.useCallback((next: ReadonlyMap<string, boolean>) => {
+    try {
+      window.localStorage.setItem(ARCHIVE_TREE_OVERRIDES_KEY, JSON.stringify(Object.fromEntries(next)))
+    } catch {
+      // ignore storage write errors
+    }
+    setOverrides(next)
+  }, [])
 
   const filteredFiles = React.useMemo(() => {
     return files.filter((file) => kindFilter === "all" || file.kind === kindFilter)
@@ -460,18 +492,12 @@ function useArchivePane({
   )
 
   const currentAncestors = React.useMemo(() => {
-    if (currentId === undefined) return []
-    const current = files.find((file) => file.id === currentId)
-    if (!current?.folder_path) return []
-    const parts = current.folder_path.split("/").filter(Boolean)
-    const keys: string[] = []
-    let prefix = ""
-    for (const part of parts) {
-      prefix = prefix === "" ? part : `${prefix}/${part}`
-      keys.push(`folder:${prefix}`)
+    if (currentId !== undefined) {
+      const current = files.find((file) => file.id === currentId)
+      return ancestorFolderKeys(current?.folder_path, true)
     }
-    return keys
-  }, [currentId, files])
+    return ancestorFolderKeys(currentFolderPath, false)
+  }, [currentFolderPath, currentId, files])
 
   const moveDropFileMut = useMutation({
     mutationFn: ({ id, folder }: { id: string; folder: string }) =>
@@ -538,17 +564,25 @@ function useArchivePane({
 
   const isOpen = (key: string) => overrides.get(key) ?? currentAncestors.includes(key)
   const toggle = (key: string) => {
-    setOverrides((previous) => new Map(previous).set(key, !isOpen(key)))
+    commitOverrides(new Map(overrides).set(key, !isOpen(key)))
   }
-  const expandAll = () => setOverrides(new Map(tree.folderKeys.map((key) => [key, true])))
-  const collapseAll = () => setOverrides(new Map(tree.folderKeys.map((key) => [key, false])))
+  const handleFolderClick = (folderPath: string, key: string) => {
+    const res = resolveFolderRowClick({
+      key,
+      isSelected: currentFolderPath === folderPath,
+      isOpen: isOpen(key),
+      overrides,
+    })
+    if (res.nextOverrides !== null) commitOverrides(res.nextOverrides)
+    if (res.action === "select") navigate(`/archives/folder/${folderPath}`)
+  }
+  const expandAll = () => commitOverrides(new Map(tree.folderKeys.map((key) => [key, true])))
+  const collapseAll = () => commitOverrides(new Map(tree.folderKeys.map((key) => [key, false])))
   const allOpen = tree.folderKeys.length > 0 && tree.folderKeys.every((key) => isOpen(key))
   const locateCurrent = () => {
-    setOverrides((previous) => {
-      const next = new Map(previous)
-      for (const key of currentAncestors) next.set(key, true)
-      return next
-    })
+    const next = new Map(overrides)
+    for (const key of currentAncestors) next.set(key, true)
+    commitOverrides(next)
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       document.querySelector('ul[aria-label="档案文件"] [aria-current="page"]')?.scrollIntoView({ block: "center", behavior: "smooth" })
     }))
@@ -649,7 +683,9 @@ function useArchivePane({
             lang={lang}
             isOpen={isOpen}
             toggle={toggle}
+            onFolderClick={handleFolderClick}
             currentId={currentId}
+            currentFolderPath={currentFolderPath}
             dragOverKey={dragOverKey}
             setDragOverKey={setDragOverKey}
             onDropOnFolder={handleDropOnFolder}
@@ -757,7 +793,7 @@ function ArchiveFileReader({
     let prefix = ""
     for (const part of folderPath.split("/").filter(Boolean)) {
       prefix = prefix === "" ? part : `${prefix}/${part}`
-      items.push({ label: folderLabel(part, lang, folderMap.get(prefix)), to: "/archives" })
+      items.push({ label: folderLabel(part, lang, folderMap.get(prefix)), to: `/archives/folder/${prefix}` })
     }
     return items
   }, [folderPath, folderMap, lang])
@@ -1035,8 +1071,237 @@ function ArchiveFileReader({
   )
 }
 
+function ArchiveFolderView({
+  folderPath,
+  folders,
+  files,
+  kindFilter,
+  lang,
+  sideHeader,
+  side,
+  onTriggerUpload,
+  onOpenDialog,
+}: {
+  folderPath: string
+  folders: ArchiveFolder[]
+  files: ArchiveFile[]
+  kindFilter: string
+  lang: UiLang
+  sideHeader: React.ReactNode
+  side: React.ReactNode
+  onTriggerUpload: (folderPath: string) => void
+  onOpenDialog: (state: ArchiveDialogState) => void
+}) {
+  const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
+  const folderMeta = folderMap.get(folderPath)
+  const segments = React.useMemo(() => folderPath.split("/").filter(Boolean), [folderPath])
+  const currentSegment = segments[segments.length - 1] ?? folderPath
+  const title = folderLabel(currentSegment, lang, folderMeta)
+
+  const breadcrumbs = React.useMemo(() => {
+    const items = [{ label: "档案", to: "/archives" }]
+    let prefix = ""
+    for (let i = 0; i < Math.max(0, segments.length - 1); i += 1) {
+      const seg = segments[i]!
+      prefix = prefix === "" ? seg : `${prefix}/${seg}`
+      items.push({ label: folderLabel(seg, lang, folderMap.get(prefix)), to: `/archives/folder/${prefix}` })
+    }
+    return items
+  }, [folderMap, lang, segments])
+
+  const folderExists = React.useMemo(() => {
+    const prefix = `${folderPath}/`
+    return (
+      folders.some((f) => f.path === folderPath || f.path.startsWith(prefix)) ||
+      files.some((f) => f.folder_path === folderPath || f.folder_path.startsWith(prefix))
+    )
+  }, [files, folderPath, folders])
+
+  const filteredFiles = React.useMemo(
+    () => files.filter((file) => kindFilter === "all" || file.kind === kindFilter),
+    [files, kindFilter],
+  )
+
+  const directFiles = React.useMemo(
+    () =>
+      filteredFiles
+        .filter((file) => file.folder_path === folderPath)
+        .sort((a, b) => (a.title || a.filename).localeCompare(b.title || b.filename, lang === "en" ? "en" : "zh-Hans-CN")),
+    [filteredFiles, folderPath, lang],
+  )
+
+  const subtreeFileCount = React.useMemo(() => {
+    const prefix = `${folderPath}/`
+    return filteredFiles.filter((file) => file.folder_path === folderPath || file.folder_path.startsWith(prefix)).length
+  }, [filteredFiles, folderPath])
+
+  const childFolders = React.useMemo(() => {
+    const prefix = `${folderPath}/`
+    const map = new Map<string, { path: string; segment: string; folder?: ArchiveFolder | undefined; count: number }>()
+    const ensureChild = (childPath: string) => {
+      let item = map.get(childPath)
+      if (!item) {
+        const segment = childPath.slice(prefix.length)
+        item = { path: childPath, segment, folder: folderMap.get(childPath), count: 0 }
+        map.set(childPath, item)
+      }
+      return item
+    }
+    if (kindFilter === "all") {
+      for (const f of folders) {
+        if (!f.path.startsWith(prefix)) continue
+        const rest = f.path.slice(prefix.length)
+        const firstSeg = rest.split("/")[0]
+        if (firstSeg) ensureChild(`${prefix}${firstSeg}`)
+      }
+    }
+    for (const file of filteredFiles) {
+      if (!file.folder_path.startsWith(prefix)) continue
+      const rest = file.folder_path.slice(prefix.length)
+      const firstSeg = rest.split("/")[0]
+      if (!firstSeg) continue
+      const child = ensureChild(`${prefix}${firstSeg}`)
+      child.count += 1
+    }
+    return [...map.values()].sort((a, b) => {
+      const sa = a.folder?.sort_order ?? 0
+      const sb = b.folder?.sort_order ?? 0
+      if (sa !== sb) return sa - sb
+      return folderLabel(a.segment, lang, a.folder).localeCompare(
+        folderLabel(b.segment, lang, b.folder),
+        lang === "en" ? "en" : "zh-Hans-CN",
+      )
+    })
+  }, [filteredFiles, folderMap, folderPath, folders, kindFilter, lang])
+
+  return (
+    <Page
+      title={title}
+      breadcrumbs={breadcrumbs}
+      layout="fill"
+      actions={[
+        { label: "上传到此目录", icon: <UploadIcon />, onSelect: () => onTriggerUpload(folderPath) },
+        {
+          label: "新建子目录",
+          icon: <FolderPlusIcon />,
+          onSelect: () => onOpenDialog({ kind: "new-folder", parentPath: folderPath }),
+        },
+        ...(folderMeta
+          ? [
+              {
+                label: "重命名显示名",
+                icon: <PencilIcon />,
+                onSelect: () => onOpenDialog({ kind: "rename-folder", folder: folderMeta }),
+              },
+            ]
+          : []),
+      ]}
+    >
+      <Split sideLabel="档案文件树" sideWidth="lg" collapseBelow={900} sideHeader={sideHeader} side={side}>
+        <Body width="full" align="start">
+          {!folderExists ? (
+            <EmptyState
+              title="目录不存在"
+              description="该目录可能已被移动或删除，请从左侧目录树重新选择。"
+            />
+          ) : (
+            <Stack gap="lg">
+              <Panel padding="md">
+                <Actions align="between">
+                  <Stack gap="xs">
+                    {folderMeta?.description ? (
+                      <span className="text-sm text-foreground">{folderMeta.description}</span>
+                    ) : null}
+                    <Inline gap="sm" wrap>
+                      <span className="text-xs text-muted-foreground">路径：{folderPath}</span>
+                      <span className="text-xs text-muted-foreground">直属文件：{directFiles.length}</span>
+                      <span className="text-xs text-muted-foreground">总计文件：{subtreeFileCount}</span>
+                      <span className="text-xs text-muted-foreground">子目录：{childFolders.length}</span>
+                    </Inline>
+                  </Stack>
+                  {folderMeta?.sync_policy && folderMeta.sync_policy !== "inherit" ? (
+                    <Badge variant="secondary">同步：{folderMeta.sync_policy}</Badge>
+                  ) : null}
+                </Actions>
+              </Panel>
+
+              {childFolders.length > 0 ? (
+                <Section title="子目录">
+                  <Rows>
+                    {childFolders.map((child) => (
+                      <Row key={child.path}>
+                        <div className="min-w-0 flex-1">
+                          <Stack gap="xs">
+                            <AppLink to={`/archives/folder/${child.path}`} className="font-medium hover:underline">
+                              <Inline gap="xs">
+                                <WikiFolderIcon open={false} />
+                                <span>{folderLabel(child.segment, lang, child.folder)}</span>
+                              </Inline>
+                            </AppLink>
+                            {child.folder?.description ? (
+                              <span className="text-sm text-muted-foreground">{child.folder.description}</span>
+                            ) : null}
+                          </Stack>
+                        </div>
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{child.count} 个文件</span>
+                      </Row>
+                    ))}
+                  </Rows>
+                </Section>
+              ) : null}
+
+              {directFiles.length === 0 && childFolders.length === 0 ? (
+                <EmptyState
+                  title={kindFilter === "all" ? "该目录下暂无文件" : "该目录下没有符合筛选的文件"}
+                  description={kindFilter === "all" ? "点击上传文件或直接拖拽文件到此处。" : undefined}
+                  action={
+                    <Button size="sm" variant="outline" onClick={() => onTriggerUpload(folderPath)}>
+                      <UploadIcon />上传到此目录
+                    </Button>
+                  }
+                />
+              ) : directFiles.length > 0 ? (
+                <Section title={`文件 (${directFiles.length})`}>
+                  <Rows>
+                    {directFiles.map((file) => (
+                      <Row key={file.id}>
+                        <div className="min-w-0 flex-1">
+                          <Stack gap="xs">
+                            <AppLink to={`/archives/${encodeURIComponent(file.id)}`} className="font-medium hover:underline">
+                              <Inline gap="xs">
+                                <WikiFileIcon doc={file} statusDot={resolveArchiveSyncDot(file.sync_status)} />
+                                <span>{file.title || file.filename}</span>
+                              </Inline>
+                            </AppLink>
+                            <span className="text-xs text-muted-foreground">{file.relative_path}</span>
+                          </Stack>
+                        </div>
+                        <Inline gap="sm">
+                          {(file.sync_status === "failed" || file.sync_status === "review_pending") ? (
+                            <Badge variant={file.sync_status === "failed" ? "destructive" : "outline"}>
+                              {syncStatusLabel(file.sync_status)}
+                            </Badge>
+                          ) : null}
+                          <span className="text-xs tabular-nums text-muted-foreground">{formatBytes(file.size)}</span>
+                          <Time value={file.updated_at} />
+                        </Inline>
+                      </Row>
+                    ))}
+                  </Rows>
+                </Section>
+              ) : null}
+            </Stack>
+          )}
+        </Body>
+      </Split>
+    </Page>
+  )
+}
+
 export function ArchivesPage() {
-  const { id } = useParams()
+  const { id, "*": folderSplat } = useParams()
+  const folderPath = (folderSplat ?? "").replace(/^\/+|\/+$/g, "")
+  const currentFolderPath = id ? undefined : folderPath || undefined
   const { settings } = useApp()
   const lang = resolveUiLang(settings?.ui_language)
   const navigate = useAppNavigate()
@@ -1077,6 +1342,7 @@ export function ArchivesPage() {
     files,
     lang,
     currentId: id,
+    currentFolderPath,
     kindFilter,
     onKindFilterChange: setKindFilter,
     onOpenSearch: () => setSearchOpen(true),
@@ -1106,7 +1372,7 @@ export function ArchivesPage() {
       onDrop={(e) => {
         if (e.dataTransfer.files.length > 0) {
           e.preventDefault()
-          uploadMut.mutate({ picked: [...e.dataTransfer.files], folderPath: "" })
+          uploadMut.mutate({ picked: [...e.dataTransfer.files], folderPath: id ? "" : folderPath })
         }
       }}
     >
@@ -1132,6 +1398,18 @@ export function ArchivesPage() {
           side={pane.side}
           onOpenDialog={setDialogState}
         />
+      ) : currentFolderPath ? (
+        <ArchiveFolderView
+          folderPath={currentFolderPath}
+          folders={folders}
+          files={files}
+          kindFilter={kindFilter}
+          lang={lang}
+          sideHeader={pane.sideHeader}
+          side={pane.side}
+          onTriggerUpload={triggerUpload}
+          onOpenDialog={setDialogState}
+        />
       ) : (
         <Page
           title="档案"
@@ -1155,7 +1433,7 @@ export function ArchivesPage() {
             <Body width="full" align="start">
               <EmptyState
                 title="选择一个档案文件"
-                description="从左侧文件树选择文件进行预览/编辑，或直接拖拽文件到此处上传。"
+                description="从左侧目录树选择目录或文件，或直接拖拽文件到此处上传。"
                 action={
                   <Button size="sm" variant="outline" onClick={() => triggerUpload("")}>
                     <UploadIcon />上传文件

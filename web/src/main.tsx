@@ -55,6 +55,7 @@ const router = createBrowserRouter([{
     { path: "wiki/folder/*", element: <WikiReaderPage /> },
     { path: "wiki/:id", element: <WikiReaderPage /> },
     { path: "archives", element: <ArchivesPage /> },
+    { path: "archives/folder/*", element: <ArchivesPage /> },
     { path: "archives/:id", element: <ArchivesPage /> },
     { path: "*", element: <NotFound /> },
   ],

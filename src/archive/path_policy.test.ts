@@ -6,6 +6,7 @@ import {
   isCanonicalArchiveFolderPath,
   isDefaultSemanticArchiveFolder,
   isSystemAutoArchiveFolder,
+  resolveDefaultArchiveTags,
   resolveDefaultTextIngestArchiveFolder,
   validateCanonicalArchiveFolderPath,
 } from "./path_policy.js";
@@ -45,16 +46,13 @@ describe("archive path_policy", () => {
         structure_policy_mode: "enforce",
       }),
       listArchiveFolders: vi.fn().mockResolvedValue([
-        { path: "experience", display_name: "经验" },
+        { path: "ad-business/creative", display_name: "广告创意" },
       ]),
     } as unknown as Partial<Store>;
 
     await expect(
-      evaluateArchiveFolderPlacement(db, "experience", { origin: "upload" }),
-    ).resolves.toBe("experience");
-    await expect(
-      evaluateArchiveFolderPlacement(db, "knowledge", { origin: "ingest" }),
-    ).resolves.toBe("knowledge");
+      evaluateArchiveFolderPlacement(db, "ad-business/creative", { origin: "upload" }),
+    ).resolves.toBe("ad-business/creative");
     await expect(
       evaluateArchiveFolderPlacement(db, "inbox", { origin: "ingest" }),
     ).resolves.toBe("inbox");
@@ -62,20 +60,39 @@ describe("archive path_policy", () => {
       evaluateArchiveFolderPlacement(db, "inbox/2026-12", { origin: "upload" }),
     ).resolves.toBe("inbox/2026-12");
     await expect(
+      evaluateArchiveFolderPlacement(db, "knowledge", { origin: "ingest" }),
+    ).rejects.toThrow(/not registered under enforce policy/);
+    await expect(
       evaluateArchiveFolderPlacement(db, "random-new-folder", { origin: "upload" }),
     ).rejects.toThrow(/not registered under enforce policy/);
   });
 
-  it("maps default text ingest archive folders semantically", () => {
-    expect(isDefaultSemanticArchiveFolder("experience")).toBe(true);
-    expect(isDefaultSemanticArchiveFolder("knowledge")).toBe(true);
+  it("routes default text ingest to target domain pyramid folder or inbox, and moves knowledge/experience into tags", () => {
     expect(isDefaultSemanticArchiveFolder("inbox")).toBe(true);
+    expect(isDefaultSemanticArchiveFolder("experience")).toBe(false);
+    expect(isDefaultSemanticArchiveFolder("knowledge")).toBe(false);
     expect(isDefaultSemanticArchiveFolder("ingest/texts/2026-12")).toBe(false);
 
-    expect(resolveDefaultTextIngestArchiveFolder({ page_type: "experience" })).toBe("experience");
-    expect(resolveDefaultTextIngestArchiveFolder(null, "concept")).toBe("knowledge");
-    expect(resolveDefaultTextIngestArchiveFolder(null, "entity")).toBe("knowledge");
+    expect(
+      resolveDefaultTextIngestArchiveFolder({ page_type: "experience", target_folder: "ad-business/creative/offline-pipeline" }),
+    ).toBe("ad-business/creative/offline-pipeline");
+    expect(
+      resolveDefaultTextIngestArchiveFolder(null, "entity", "wiki/ad-business/creative/pad-creative.md"),
+    ).toBe("ad-business/creative");
+    expect(resolveDefaultTextIngestArchiveFolder({ page_type: "experience" })).toBe("inbox");
+    expect(resolveDefaultTextIngestArchiveFolder(null, "concept")).toBe("inbox");
     expect(resolveDefaultTextIngestArchiveFolder(null, "")).toBe("inbox");
+
+    expect(resolveDefaultArchiveTags({ page_type: "experience", experience_kind: "pitfall", tags: ["k8s"] })).toEqual([
+      "k8s",
+      "experience",
+      "pitfall",
+    ]);
+    expect(resolveDefaultArchiveTags({ page_type: "entity", tags: ["creative"] }, undefined, ["Knowledge"])).toEqual([
+      "Knowledge",
+      "creative",
+    ]);
+    expect(resolveDefaultArchiveTags(null, "concept")).toEqual(["knowledge"]);
   });
 
   it("allows canonical unregistered folders under report policy", async () => {

@@ -148,6 +148,112 @@ describe("analysis page plan", () => {
     expect(detectPagePlanThresholdIssue(parsed)).toBeNull();
   });
 
+  it("supports 2-4 level pyramid proposed_folders and creates all missing ancestors idempotently", async () => {
+    const created: Array<{ path: string; display_name?: string; description?: string }> = [];
+    const existing = new Set<string>();
+    const fakeDb = {
+      listFolders: async () => [...existing].map((p) => ({ path: p, display_name: p, description: "", sort_order: 0 })),
+      createFolder: async (f: { path: string; display_name?: string; description?: string }) => {
+        existing.add(f.path);
+        created.push(f);
+      },
+    } as unknown as Store;
+
+    const plan = parseAnalysisPagePlan(
+      JSON.stringify({
+        summary: "创意离线链路",
+        proposed_folders: [
+          {
+            path: "ad-business/creative/offline-pipeline",
+            display_name: "离线生产链路",
+            description: "收离线创意生成与裂变；不收在线召回",
+          },
+        ],
+        pages: [
+          {
+            path: "wiki/ad-business/creative/offline-pipeline/pad-creative.md",
+            action: "create",
+            type: "entity",
+            title: "PadCreative",
+            reuse_reason: "链路 B 投放索引核心实体",
+          },
+        ],
+      }),
+    );
+    await ensureProposedFolders(fakeDb, plan.proposed_folders);
+    expect(created.map((c) => c.path)).toEqual([
+      "ad-business",
+      "ad-business/creative",
+      "ad-business/creative/offline-pipeline",
+    ]);
+    expect(created[2]?.display_name).toBe("离线生产链路");
+
+    // Rejects 1-level, 5-level, and legacy type roots
+    for (const badPath of ["ad-business", "a/b/c/d/e", "entities/creative"]) {
+      expect(() =>
+        parseAnalysisPagePlan(
+          JSON.stringify({
+            proposed_folders: [{ path: badPath, display_name: "Bad", description: "desc" }],
+            pages: [
+              {
+                path: "wiki/ad-business/creative/pad-creative.md",
+                action: "create",
+                type: "entity",
+                title: "PadCreative",
+                reuse_reason: "实体",
+              },
+            ],
+          }),
+        ),
+      ).toThrow();
+    }
+  });
+
+  it("allows up to 8 atomic entities per source and rejects compound/report-style entity titles", () => {
+    const eightEntities = Array.from({ length: 8 }, (_, i) => ({
+      path: `wiki/ad-business/creative/entity-${i + 1}.md`,
+      action: "create",
+      type: "entity",
+      title: `EntityNode${i + 1}`,
+      reuse_reason: "独立可复用实体",
+    }));
+    expect(() => parseAnalysisPagePlan(JSON.stringify({ pages: eightEntities }))).not.toThrow();
+
+    const nineEntities = [
+      ...eightEntities,
+      {
+        path: "wiki/ad-business/creative/entity-9.md",
+        action: "create",
+        type: "entity",
+        title: "EntityNode9",
+        reuse_reason: "独立可复用实体",
+      },
+    ];
+    expect(() => parseAnalysisPagePlan(JSON.stringify({ pages: nineEntities }))).toThrow(PagePlanReviewRequiredError);
+
+    for (const badTitle of [
+      "PadCreative 与 PadMaterial 实体拆分口径",
+      "BigTemplateAttr / TemplateAttr",
+      "在线创意配置存放位置与渲染宿主归属",
+    ]) {
+      expect(() =>
+        parseAnalysisPagePlan(
+          JSON.stringify({
+            pages: [
+              {
+                path: "wiki/ad-business/creative/bad-entity.md",
+                action: "create",
+                type: "entity",
+                title: badTitle,
+                reuse_reason: "测试拦截",
+              },
+            ],
+          }),
+        ),
+      ).toThrow(/single canonical proper noun/);
+    }
+  });
+
   it("includes existing document_id when create target already exists in store", async () => {
     const parsed = parseAnalysisPagePlan(validPlan);
     const db = {

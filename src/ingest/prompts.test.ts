@@ -27,17 +27,18 @@ describe("ingest prompts A1 folder & path consistency", () => {
     expect(en).toContain("do not plan or generate wiki/sources/");
   });
 
-  it("analysis (zh) includes single-experience default and clean fenced json start", () => {
+  it("analysis (zh) includes single-experience default, atomic entity rule, and 2-4 level pyramid folders", () => {
     const zh = composeSystemPrompt("analysis", baseContext);
     expect(zh).toContain("每个经验 source 默认只新建 1 个主 experience");
     expect(zh).toContain("围栏内第一行直接以 `{` 开头");
-    expect(zh).toContain("严格两级 `domain/group`");
+    expect(zh).toContain("2–4 级目录");
+    expect(zh).toContain("标题必须是单个具象专名");
   });
 
-  it("plan prompts include optional 2-level proposed_folders guidance", () => {
+  it("plan prompts include optional 2-4 level pyramid proposed_folders guidance", () => {
     const zhPlan = composeSystemPrompt("plan", baseContext);
     expect(zhPlan).toContain("proposed_folders");
-    expect(zhPlan).toContain("两级 domain/group");
+    expect(zhPlan).toContain("2–4 级金字塔路径");
   });
 
   it("localizes format contract and invalidates rulesHash when docLang changes", () => {

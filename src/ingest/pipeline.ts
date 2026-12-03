@@ -79,8 +79,8 @@ function buildArchiveContextPrompt(ctx: ArchiveSyncContext | null, docLang = "zh
   if (ctx.metadata?.wiki_folder_hint) {
     hints.push(
       isEn
-        ? `- Suggested two-level topic folder: \`wiki/${ctx.metadata.wiki_folder_hint}/\` (prefer if valid)`
-        : `- 建议目标两级主题目录：\`wiki/${ctx.metadata.wiki_folder_hint}/\`（若合规请优先使用）`,
+        ? `- Suggested knowledge-domain folder: \`wiki/${ctx.metadata.wiki_folder_hint}/\` (prefer if valid)`
+        : `- 建议目标知识域目录：\`wiki/${ctx.metadata.wiki_folder_hint}/\`（若合规请优先使用）`,
     );
   }
   if (ctx.metadata?.page_type_hint) {
@@ -512,10 +512,10 @@ export class Pipeline {
     const isEn = this.docLang === "en";
     const system = isEn
       ? "You are a JSON format repairer. Repair the given analysis text and output ONLY one valid RFC 8259 fenced ```json block (first line inside fence must start with `{`; no headers, no explanation, no tool calls, no FILE blocks)." +
-        'If truncated, complete and close the last object; if the error states a create target already exists, switch that item to action: "update" with its document_id; if proposed_folders requires 2-level topic groups, expand to `domain/group`.' +
+        'If truncated, complete and close the last object; if the error states a create target already exists, switch that item to action: "update" with its document_id; if proposed_folders requires 2-4 level knowledge-domain paths, expand 1-level paths to `domain/subdomain`; if an entity title is compound/report-style, split into atomic entity pages plus a synthesis/comparison page.' +
         "Keep summary <= 120 chars, create reuse_reason <= 60 chars, omit reuse_reason on update, omit extra frontmatter fields, and escape any literal double quotes or newlines."
       : "你是 JSON 格式修复器。请将给定的 analysis 文本修复并只输出一个合法 RFC 8259 围栏 ```json 代码块（围栏首行直接以 `{` 开头，不要写 `page plan` 等标题或解释，不要调用工具，不要输出 FILE 块）。" +
-        "若原输出中途截断，请补全并闭合被截断的最后一个对象；若报错指出 create 目标已存在，请将该项改为 action: \"update\" 并填入提示中的 document_id；若报错指出 proposed_folders 必须为 2-level topic group，请将单级目录补全为严格两级 `domain/group`。" +
+        "若原输出中途截断，请补全并闭合被截断的最后一个对象；若报错指出 create 目标已存在，请将该项改为 action: \"update\" 并填入提示中的 document_id；若报错指出 proposed_folders 必须为 2–4 级知识域路径，请将单级目录补全为至少两级 `domain/subdomain`；若报错指出 entity 标题为复合/报告式标题，请拆分为独立原子 entity 页并由 synthesis/comparison 页互链。" +
         "确保 summary <= 120 字、create 的 reuse_reason <= 60 字、update 省略 reuse_reason，不要附加 schema 外的 frontmatter 字段，字符串内不要有未转义半角双引号或裸换行。";
     const user = isEn
       ? `Source file: **${name}**\n\nPrevious parse error: ${parseError}\n\nRepair the JSON page plan in this analysis output:\n\n${truncated}`

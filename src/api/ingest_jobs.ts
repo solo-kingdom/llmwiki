@@ -7,6 +7,7 @@ import {
   ensureDefaultSemanticArchiveFolderMeta,
   evaluateArchiveFolderPlacement,
   isDefaultSemanticArchiveFolder,
+  resolveDefaultArchiveTags,
   resolveDefaultTextIngestArchiveFolder,
 } from "../archive/path_policy.js";
 import { ArchiveStorageService, ingestAutoFolder } from "../archive/storage.js";
@@ -320,7 +321,8 @@ export async function submitTextIngestItem(
     const rawFolder = (req.archive_folder ?? "").trim();
     const folderPath = rawFolder
       ? await evaluateArchiveFolderPlacement(itemCtx.db, rawFolder, { origin: "ingest" })
-      : resolveDefaultTextIngestArchiveFolder(req.hints, req.page_type);
+      : resolveDefaultTextIngestArchiveFolder(req.hints, req.page_type, req.target_path);
+    const archiveTags = resolveDefaultArchiveTags(req.hints, req.page_type, req.tags);
     if (isDefaultSemanticArchiveFolder(folderPath)) {
       await ensureDefaultSemanticArchiveFolderMeta(itemCtx.db, folderPath);
     }
@@ -376,6 +378,7 @@ export async function submitTextIngestItem(
         bytes: normalized.content,
         origin: "ingest_text",
         sourceRef: normalized.sourceRef,
+        tags: archiveTags.length > 0 ? archiveTags : undefined,
         autoRename: true,
         dedup: "reuse",
       });

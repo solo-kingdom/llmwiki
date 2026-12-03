@@ -1,4 +1,4 @@
-import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
+import { LEGACY_TYPE_ROOTS, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import type { Store } from "../store/interfaces.js";
 import { ArchiveValidationError, normalizeArchiveFolderPath } from "../store/postgres/archives.js";
 
@@ -12,18 +12,15 @@ const SYSTEM_AUTO_ARCHIVE_PATTERNS = [
   /^ingest\/sessions\/\d{4}-\d{2}\/attachments$/,
 ];
 
+/**
+ * Only `inbox` remains as the system fallback archive folder.
+ * Content classification ("knowledge" / "experience") lives in `ArchiveFile.tags`,
+ * while archive folders follow the knowledge-domain pyramid (2-4 levels).
+ */
 export const DEFAULT_SEMANTIC_ARCHIVE_FOLDERS: Record<string, { display_name: string; description: string }> = {
-  experience: {
-    display_name: "经验",
-    description: "排障复盘、踩坑与实践经验原始文档；不收纯资料文档",
-  },
-  knowledge: {
-    display_name: "知识",
-    description: "参考资料、机制分析、盘点与规范原始文档；不收排障坑记录",
-  },
   inbox: {
     display_name: "收件箱",
-    description: "未显式分类的待整理原始文档",
+    description: "未指定知识域路径的待整理原始文档（知识/经验请通过标签标记，目录按知识域组织）",
   },
 };
 
@@ -50,14 +47,61 @@ export function getDefaultSemanticArchiveFolderMeta(
   return DEFAULT_SEMANTIC_ARCHIVE_FOLDERS[norm] ?? null;
 }
 
+function extractDomainFolderFromTarget(raw?: string | null): string {
+  const cleaned = (raw ?? "").trim().replace(/^\/+/, "").replace(/^wiki\//, "").replace(/\/+$/, "");
+  if (!cleaned) return "";
+  const folder = cleaned.endsWith(".md") ? cleaned.slice(0, Math.max(0, cleaned.lastIndexOf("/"))) : cleaned;
+  if (!folder) return "";
+  try {
+    const norm = normalizeArchiveFolderPath(folder);
+    const parts = norm.split("/").filter(Boolean);
+    if (parts.length === 0 || parts.length > ARCHIVE_MAX_FOLDER_DEPTH) return "";
+    if (LEGACY_TYPE_ROOTS.has(parts[0]!.toLowerCase())) return "";
+    if (!parts.every((seg) => ARCHIVE_SLUG_SEGMENT_RE.test(seg))) return "";
+    return norm;
+  } catch {
+    return "";
+  }
+}
+
 export function resolveDefaultTextIngestArchiveFolder(
-  hints?: { page_type?: string } | null,
-  pageType?: string,
+  hints?: { page_type?: string; target_folder?: string } | null,
+  _pageType?: string,
+  targetPath?: string,
 ): string {
-  const pt = (hints?.page_type || pageType || "").trim().toLowerCase();
-  if (pt === "experience") return "experience";
-  if (pt && KNOWLEDGE_PAGE_TYPES.has(pt)) return "knowledge";
+  const fromHint = extractDomainFolderFromTarget(hints?.target_folder);
+  if (fromHint) return fromHint;
+  const fromTarget = extractDomainFolderFromTarget(targetPath);
+  if (fromTarget) return fromTarget;
   return "inbox";
+}
+
+export function resolveDefaultArchiveTags(
+  hints?: { page_type?: string; experience_kind?: string; tags?: string[] } | null,
+  pageType?: string,
+  explicitTags?: string[],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string) => {
+    const val = (raw ?? "").trim();
+    if (!val) return;
+    const key = val.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(val);
+  };
+  for (const t of explicitTags ?? []) add(t);
+  for (const t of hints?.tags ?? []) add(t);
+
+  const pt = (hints?.page_type || pageType || "").trim().toLowerCase();
+  if (pt === "experience") {
+    add("experience");
+    if (hints?.experience_kind) add(hints.experience_kind);
+  } else if (pt && KNOWLEDGE_PAGE_TYPES.has(pt)) {
+    add("knowledge");
+  }
+  return out;
 }
 
 export async function ensureDefaultSemanticArchiveFolderMeta(

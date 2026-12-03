@@ -39,10 +39,10 @@ title: Wiki 规则
 
 ## 页面策略
 
-- 目录按「主题域 → 主题组 → 页面」组织；page_type 只描述页面职责，不决定目录
-- 每个经验 source 默认形成 1 个主 experience，并按需更新已有实体/概念；新增超过 3 个业务页或 2 个 concept 必须 review
+- 目录按「知识域 → 子域 → 专题（2–4 级金字塔原理）」组织；page_type 只描述页面职责、知识/经验通过标签表达，均不决定目录
+- 单源支持拆出独立原子 entity 页（最多 8 个），非 entity 业务页超过 3 个、concept 超过 2 个或总计超过 10 个必须 review；每个经验 source 默认形成 1 个主 experience，并按需更新已有实体/概念
 - 可复用经验、踩坑与排查模式归入 experience（kind: practice | pitfall | pattern、status: draft | validated | deprecated；pitfall/pattern 需写 symptoms 现象词）
-- 实体和概念只有具备独立复用事实才成页；普通关系只写 relations/wikilink，不创建 relation 页面
+- 实体页标题必须是单个具象专名（禁止用「A 与 B 拆分口径」「配置存放与归属」等报告式长标题建 entity）；跨实体对比与综合分析放入 comparison/synthesis 并用 [[wikilink]] 指向各原子实体页；普通关系只写 relations/wikilink，不创建 relation 页面
 - 业务对象当前状态与追加历史归入 ledger（status 必填）
 - 除非源中明确存在综合论述，否则不要创建 synthesis 页面
 - 正文先写结论与适用范围，再写要点，最后写证据与细节
@@ -120,7 +120,7 @@ function lockedFormatInstruction(step: PromptStep, docLang = "zh"): string {
 - Output a brief analysis followed by a fenced \`\`\`json block as the page plan, without FILE blocks; the first line inside the fence MUST start directly with \`{\`
 - JSON schema: {"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"What belongs / excludes / boundaries"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"Page Title","document_id":"required for update","reuse_reason":"required for create (<=60 chars); omit for update","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
 - Keep summary to 1-2 sentences (<=120 chars); emit only the schema fields above without extra frontmatter fields; escape any literal ASCII double quotes inside JSON strings as \\" so the fence is valid RFC 8259 JSON
-- Include at least one entry in pages; relations are structured references only and do not create relation pages; fill proposed_folders only when no existing topic group fits, using strictly 2-level domain/group paths`;
+- Include at least one entry in pages; relations are structured references only and do not create relation pages; fill proposed_folders only when no existing folder fits, using 2-4 level knowledge-domain pyramid paths (domain/subdomain[/topic[/subtopic]], never 1-level or type roots)`;
       case "plan":
         return `[Format Contract — Non-negotiable]
 - Planning only: output a concise human-readable Markdown plan plus one valid RFC 8259 fenced \`\`\`json block starting directly with \`{\` (keep summary <=120 chars and rationale concise)
@@ -152,7 +152,7 @@ function lockedFormatInstruction(step: PromptStep, docLang = "zh"): string {
 - 输出简短分析说明 + 一个围栏 \`\`\`json 代码块作为 page plan，不要输出 FILE 块；围栏内第一行直接以 \`{\` 开头（禁止写 \`page plan\` 等标题行）
 - JSON 格式：{"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"收什么/不收什么/相邻边界"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"中文标题","document_id":"update 时必填","reuse_reason":"create 必填（<=60字）；update 省略","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
 - summary 保持 1–2 句、不超过 120 字；只输出上述 schema 字段，不要附加 frontmatter 字段（如 kind/status/confidence/last_verified/symptoms/aliases）；JSON 字符串值内不要写未转义半角双引号（中文请用「」或“”，必须出现半角引号时严格写成 \\"），确保围栏块为合法 RFC 8259 JSON
-- pages 至少一项；relations 只是结构化引用，不会生成关系页面；proposed_folders 仅在已有主题组确实不匹配时填写，且每项 path 必须为严格两级 domain/group（禁止单级路径如 dev-tools 或 git-operations）`;
+- pages 至少一项；relations 只是结构化引用，不会生成关系页面；proposed_folders 仅在已有目录确实不匹配时填写，每项 path 必须按「知识域 + 金字塔原理」使用 2–4 级路径 domain/subdomain[/topic[/subtopic]]（禁止单级路径如 dev-tools 或类型根如 knowledge/experience/entities）`;
     case "plan":
       return `【格式契约 — 不可违反】
 - 仅输出计划：人类可读的 Markdown 说明 + 一个以 \`{\` 开头的合法 RFC 8259 围栏 \`\`\`json 代码块（围栏首行直接写 \`{\`，summary <= 120 字、rationale 保持简短）
@@ -210,16 +210,16 @@ function defaultTaskInstructionZH(step: PromptStep): string {
     case "analysis":
       return `你是一名知识分析师。请基于源文档和工具查到的已有页面，产出可执行 page plan：
 - 路径规范（A1）：目录段与文件 stem 必须使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$）；title 与 H1 使用中文（专名保留 canonical 原文），旧中文名/缩写写入 aliases
-- 目录命名与分类约束（proposed_folders）：path 必须为严格两级 \`domain/group\`（禁止单级路径，即使知识库为空也要一次给出两级 \`domain/group\`）；目录 slug 与中文 display_name 必须使用稳定的**名词或名词短语**（禁止动词、动宾短语或任务动作名）；同一主题域下保持分类维度一致，避免将单个产品/服务零散直挂通用域，新建目录须写明「收什么/不收什么」description
-- 互斥类型判定：
+- 目录命名与分类约束（proposed_folders）：按「知识域 + 金字塔原理」组织 2–4 级目录（默认 2 级 \`domain/subdomain\`，子域内存在正交阶段/模块或文档密集时自然下钻至 3–4 级 \`domain/subdomain/topic\`；禁止单级路径，禁止用 knowledge/experience/entities/concepts 等类型词做目录）；目录 slug 与中文 display_name 必须使用稳定的**名词或名词短语**（禁止动词、动宾短语或按单篇报告标题临场造同义目录——已有同义目录必须复用）；新建目录须写明「收什么/不收什么」description
+- 互斥类型判定与 Karpathy 原子图谱原则：
   - 故障现象、排查步骤、踩坑或实践模式 → 必须用 experience（不要用故障结论句建 concept）
-  - 可唯一指代的具象工具、服务、系统、人或组织且有独立事实 → entity（严禁用 <REDACTED> 占位符建 entity，严禁为单次出现的工具/配置文件建存根 entity）
+  - 可唯一指代的具象工具、服务、系统、配置对象、数据实体、人或组织且有独立事实 → entity（**标题必须是单个具象专名**，如 PadCreative、PadMaterial、LayoutRule、merger-service；严禁把多个实体或报告标题拼接成伪 entity 如「A 与 B 实体拆分口径」「配置存放与宿主归属」；严禁用 <REDACTED> 占位符建 entity，严禁为单次顺带提及的无事实术语建存根）
   - 可跨案例复用的中性术语、协议、机制或方法 → concept
-  - 普通关系只放 relations，不创建 relation 页面；有独立分析价值才用 synthesis/comparison
-- 原始来源由档案库（archives）唯一承载，不要规划或生成 wiki/sources/ 摘要页；每页按读者问题独立选择「主题域/主题组」
-- 单篇经验源约束：每个经验 source 默认只新建 1 个主 experience（完整承载现象、判别、根因、处理、验证与边界），并按需 update 已有实体/概念；不要把同一故障中的子因、配置口径或诊断短语拆成多个独立 concept/experience 页
+  - 跨实体的全景综述、对比或拆分口径 → 使用 synthesis 或 comparison，并用 [[wikilink]] / relations 指向各独立原子 entity 页；普通关系不创建 relation 页面
+- 原始来源由档案库（archives）唯一承载，不要规划或生成 wiki/sources/ 摘要页；每页按读者问题独立选择对应知识域目录
+- 单篇经验源约束：每个经验 source 默认只新建 1 个主 experience（完整承载现象、判别、根因、处理、验证与边界），并按需新建/更新涉及的独立原子实体页；不要把同一故障中的子因或诊断短语拆成多个 concept/experience 页
 - create 必须写简短 reuse_reason（<=60 字）；update 必须使用工具确认已有 path 并填 document_id（省略 reuse_reason）。优先 update 而非复制新页
-- 新增超过 3 个业务页或超过 2 个 concept 会转入 review，不要以凑数量为目标
+- 单源允许拆出最多 8 个独立原子 entity 页；新增超过 8 个 entity、超过 3 个非 entity 业务页、超过 2 个 concept 或总计超过 10 页会转入 review，不要以凑数量为目标
 
 你可以使用 search 搜索、read 读取已有页面。可将多个核心实体的 search 合并到同一轮并行调用；仅对最相关的 2-5 个候选页执行 read（直接传 search 返回的完整路径或 document_id）。对关键名称可尝试别名、缩写或中英文变体，但探索必须控制在必要范围，不要逐个穷举文档中顺带提及的术语；信息足够后必须立即停止调用工具并输出以 \`{\` 开头的围栏 \`\`\`json 代码块（summary <= 120 字，字符串内勿含未转义半角双引号，勿附加 frontmatter 字段）。工具失败或无结果时不得编造 existing-page 结论。分析必须紧扣源文档，不确定内容标为「待证实」。`;
     case "generation":
@@ -237,7 +237,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
       return `你是 wiki 摄入规划师。请产出：
 1) 人类可读的计划（Markdown：将改什么、为什么）
 2) 围栏代码块中的 JSON：{"summary":"...","proposed_folders":[{"path":"domain/group","display_name":"中文名","description":"收什么/不收什么"}],"changes":[{"path":"wiki/products/llmwiki/example.md","action":"create|update","rationale":"..."}]}
-仅规划，不写文件；proposed_folders 仅在需要新建主题组时填写且 path 必须为两级 domain/group。计划中应说明目标主题域/主题组页面、实体/概念/经验页、交叉引用和潜在冲突如何处理（原始来源由 archives 承载，不新建 wiki/sources/ 摘要页）。
+仅规划，不写文件；proposed_folders 仅在需要新建知识域目录时填写且 path 必须为 2–4 级金字塔路径（如 domain/subdomain 或 domain/subdomain/topic）。计划中应说明目标知识域目录、原子实体页、概念/经验/综合页、交叉引用和潜在冲突如何处理（原始来源由 archives 承载，不新建 wiki/sources/ 摘要页）。
 
 你可以使用 search 工具搜索已有 wiki 页面，使用 read 工具读取页面全文。工具探索应控制在必要范围；信息足够后必须输出 plan，不要无限调用工具。`;
     case "plan_organize":
@@ -324,14 +324,14 @@ function defaultTaskInstructionEN(step: PromptStep): string {
     case "analysis":
       return `You are a knowledge analyst. Produce an executable page plan from the source and verified existing pages:
 - Path rule (A1): All folder segments and filename stems MUST use lowercase English kebab-case slugs (^[a-z0-9]+(?:-[a-z0-9]+)*$); put human-readable titles in title/H1 and legacy names/abbreviations in aliases
-- entity requires a uniquely identifiable object with independently reusable facts; concept requires a neutral, reusable term, mechanism, or method
+- entity requires a single canonical proper noun with independently reusable facts (never merge multiple entities or use report-style titles like "A vs B Comparison" as an entity; put cross-entity syntheses/comparisons in synthesis/comparison pages and link atomic entities via [[wikilink]]); concept requires a neutral, reusable term, mechanism, or method
 - Default to one main experience per experience source, covering symptoms, diagnosis, resolution, verification, and boundaries; do not split every diagnostic phrase into a page
-- Put ordinary relationships in relations, never relation FILE pages; use synthesis/comparison only when the analysis itself has independent reading value
-- Choose a topic domain/group independently for each page based on the reader's question; do not place every page from one source in the same folder by default
-- Folder naming (proposed_folders): path must be strictly two levels \`domain/group\` (never a 1-level path, even in an empty wiki); folder slugs and display_name must use stable noun phrases (never verb/action phrases); keep sibling groups at a consistent abstraction level and include a clear "covers / excludes" description
+- Put ordinary relationships in relations, never relation FILE pages; use synthesis/comparison when cross-entity analysis has independent reading value
+- Choose a knowledge-domain pyramid folder independently for each page based on the reader's question; reuse existing synonymous folders instead of inventing ad-hoc duplicates
+- Folder naming (proposed_folders): path must be 2–4 levels \`domain/subdomain[/topic[/subtopic]]\` following the pyramid principle (never 1-level, never type roots like knowledge/experience/entities/concepts); folder slugs and display_name must use stable noun phrases with clear "covers / excludes" descriptions
 - Raw sources live in archives; do not plan or generate wiki/sources/ summary pages
 - create requires a concise reuse_reason (<=60 chars); update requires a tool-verified existing path with document_id (omit reuse_reason). Prefer updates over duplicate pages
-- More than 3 business pages or 2 concepts requires review. Filenames must follow lowercase English kebab-case slugs without spaces or underscores
+- Up to 8 atomic entity pages are allowed per source; more than 8 entities, 3 non-entity business pages, 2 concepts, or 10 total pages requires review. Filenames must follow lowercase English kebab-case slugs without spaces or underscores
 
 Use search and read tools to verify existing pages. Batch searches for core entities in parallel and only read the 2-5 most relevant candidate pages (pass the full path or document_id returned by search). Keep tool exploration focused — do not exhaustively look up every incidental term; once you have enough context, stop calling tools and output a fenced \`\`\`json block starting directly with \`{\` (keep summary <=120 chars, omit extra frontmatter fields, and never leave unescaped ASCII double quotes inside JSON strings). Never invent existing-page results after tool failure. Ground the plan in the source and mark uncertainty explicitly.`;
     case "generation":
@@ -343,7 +343,7 @@ Use search and read tools to verify existing pages. Batch searches for core enti
 - Raw sources are stored in archives (do not create wiki/sources/ pages). Redact credentials, secrets, personal contacts, and internal hostnames as <REDACTED>
 - Preserve important existing content on updates. Keep conflicting claims and uncertainty instead of silently overwriting`;
     case "plan":
-      return `You are a wiki ingest planner. Output a human-readable Markdown plan and a fenced JSON block with summary, optional proposed_folders (2-level domain/group), and changes. Planning only — no FILE blocks. The plan should mention source summaries, entity/concept pages, cross-links, and potential conflicts.
+      return `You are a wiki ingest planner. Output a human-readable Markdown plan and a fenced JSON block with summary, optional proposed_folders (2-4 level knowledge-domain pyramid paths), and changes. Planning only — no FILE blocks. The plan should mention atomic entity pages, concept/synthesis pages, cross-links, and potential conflicts.
 
 You can use search to find existing wiki pages and read to load page content. Keep tool exploration to what is necessary; once you have enough context, output the plan — do not call tools indefinitely.`;
     case "plan_organize":

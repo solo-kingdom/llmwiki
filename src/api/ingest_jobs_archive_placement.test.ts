@@ -159,18 +159,23 @@ function makePlacementStore() {
 }
 
 describe("text ingest archive placement and duplicate prevention", () => {
-  it("routes omitted archive_folder to semantic 1-level folders instead of ingest/texts/YYYY-MM", async () => {
+  it("routes omitted archive_folder to target_folder pyramid or inbox and records knowledge/experience in tags", async () => {
     const { ctx, folders } = makePlacementStore();
 
     const exp = await submitTextIngestItem(ctx, {
       content: "# 踩坑\n内容",
       title: "踩坑",
       filename: "pitfall.md",
-      hints: { page_type: "experience", experience_kind: "pitfall" },
+      hints: {
+        page_type: "experience",
+        experience_kind: "pitfall",
+        target_folder: "infrastructure/kubernetes/pod-diagnostics",
+      },
     });
     expect(exp.status).toBe(201);
-    expect((exp.body.archive_file as ArchiveFile).relative_path).toBe("experience/pitfall.md");
-    expect(folders.get("experience")?.description).toContain("排障复盘");
+    const expFile = exp.body.archive_file as ArchiveFile;
+    expect(expFile.relative_path).toBe("infrastructure/kubernetes/pod-diagnostics/pitfall.md");
+    expect(expFile.tags).toEqual(expect.arrayContaining(["experience", "pitfall"]));
 
     const know = await submitTextIngestItem(ctx, {
       content: "# 概念\n内容",
@@ -179,7 +184,10 @@ describe("text ingest archive placement and duplicate prevention", () => {
       page_type: "concept",
     });
     expect(know.status).toBe(201);
-    expect((know.body.archive_file as ArchiveFile).relative_path).toBe("knowledge/concept.md");
+    const knowFile = know.body.archive_file as ArchiveFile;
+    expect(knowFile.relative_path).toBe("inbox/concept.md");
+    expect(knowFile.tags).toEqual(expect.arrayContaining(["knowledge"]));
+    expect(folders.get("inbox")?.display_name).toBe("收件箱");
 
     const inbox = await submitTextIngestItem(ctx, {
       content: "# 随记\n内容",
@@ -191,41 +199,57 @@ describe("text ingest archive placement and duplicate prevention", () => {
   });
 
   it("overwrites untracked/unlinked file in place on retry instead of creating -2.md", async () => {
-    const { ctx, files } = makePlacementStore();
+    const { ctx, files, folders } = makePlacementStore();
+    folders.set("ad-business/creative", {
+      path: "ad-business/creative",
+      display_name: "广告创意",
+      description: "创意资料",
+      sort_order: 0,
+      created_at: "",
+      updated_at: "",
+    });
 
     const first = await submitTextIngestItem(ctx, {
       content: "# 初版\nv1",
       title: "初版标题",
       filename: "retry-case.md",
-      archive_folder: "knowledge",
+      archive_folder: "ad-business/creative",
     });
     expect(first.status).toBe(201);
     const firstFile = first.body.archive_file as ArchiveFile;
-    expect(firstFile.relative_path).toBe("knowledge/retry-case.md");
+    expect(firstFile.relative_path).toBe("ad-business/creative/retry-case.md");
 
     const second = await submitTextIngestItem(ctx, {
       content: "# 修订版\nv2 内容",
       title: "修订标题",
       filename: "retry-case.md",
-      archive_folder: "knowledge",
+      archive_folder: "ad-business/creative",
     });
     expect(second.status).toBe(201);
     const secondFile = second.body.archive_file as ArchiveFile;
     expect(secondFile.id).toBe(firstFile.id);
-    expect(secondFile.relative_path).toBe("knowledge/retry-case.md");
+    expect(secondFile.relative_path).toBe("ad-business/creative/retry-case.md");
     expect(secondFile.title).toBe("修订标题");
     expect(secondFile.sha256).toBe(createHash("sha256").update("# 修订版\nv2 内容").digest("hex"));
     expect(files.size).toBe(1);
   });
 
   it("keeps autoRename for synced linked files unless on_conflict=update is set", async () => {
-    const { ctx, files, linkedDocs } = makePlacementStore();
+    const { ctx, files, folders, linkedDocs } = makePlacementStore();
+    folders.set("ad-business/creative", {
+      path: "ad-business/creative",
+      display_name: "广告创意",
+      description: "创意资料",
+      sort_order: 0,
+      created_at: "",
+      updated_at: "",
+    });
 
     const first = await submitTextIngestItem(ctx, {
       content: "# 已同步\nv1",
       title: "已同步文档",
       filename: "synced-case.md",
-      archive_folder: "knowledge",
+      archive_folder: "ad-business/creative",
     });
     const firstFile = first.body.archive_file as ArchiveFile;
     firstFile.sync_status = "synced";
@@ -235,24 +259,32 @@ describe("text ingest archive placement and duplicate prevention", () => {
       content: "# 新副本\nv2",
       title: "新副本",
       filename: "synced-case.md",
-      archive_folder: "knowledge",
+      archive_folder: "ad-business/creative",
     });
-    expect((autoRenamed.body.archive_file as ArchiveFile).relative_path).toBe("knowledge/synced-case-2.md");
+    expect((autoRenamed.body.archive_file as ArchiveFile).relative_path).toBe("ad-business/creative/synced-case-2.md");
     expect(files.size).toBe(2);
 
     const updated = await submitTextIngestItem(ctx, {
       content: "# 显式覆盖\nv3",
       title: "显式覆盖",
       filename: "synced-case.md",
-      archive_folder: "knowledge",
+      archive_folder: "ad-business/creative",
       on_conflict: "update",
     });
     expect((updated.body.archive_file as ArchiveFile).id).toBe(firstFile.id);
-    expect((updated.body.archive_file as ArchiveFile).relative_path).toBe("knowledge/synced-case.md");
+    expect((updated.body.archive_file as ArchiveFile).relative_path).toBe("ad-business/creative/synced-case.md");
   });
 
   it("forwards archive_folder and hints from MCP ingest_text tool", async () => {
-    const { db, workspace } = makePlacementStore();
+    const { db, folders, workspace } = makePlacementStore();
+    folders.set("ad-business/creative", {
+      path: "ad-business/creative",
+      display_name: "广告创意",
+      description: "创意资料",
+      sort_order: 0,
+      created_at: "",
+      updated_at: "",
+    });
     const server = new McpServer("Test", "test");
     server.setToolPolicy(defaultToolPolicy(true));
     registerTools(server, workspace, db);
@@ -266,7 +298,7 @@ describe("text ingest archive placement and duplicate prevention", () => {
           content: "# MCP 笔记\n内容",
           title: "MCP 笔记",
           filename: "mcp-note.md",
-          archive_folder: "experience",
+          archive_folder: "ad-business/creative",
           hints: { page_type: "experience", experience_kind: "pitfall" },
         },
       },
@@ -275,6 +307,7 @@ describe("text ingest archive placement and duplicate prevention", () => {
     const parsed = JSON.parse(raw) as { ok: boolean; archive_file_id: string };
     expect(parsed.ok).toBe(true);
     const saved = await db.getArchiveFile(parsed.archive_file_id);
-    expect(saved?.relative_path).toBe("experience/mcp-note.md");
+    expect(saved?.relative_path).toBe("ad-business/creative/mcp-note.md");
+    expect(saved?.tags).toEqual(expect.arrayContaining(["experience", "pitfall"]));
   });
 });

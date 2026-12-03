@@ -167,6 +167,25 @@ export function assertGenerationMatchesPagePlan(
   }
 }
 
+export const WIKI_PROPOSED_MIN_DEPTH = 2;
+export const WIKI_PROPOSED_MAX_DEPTH = 4;
+export const PAGE_PLAN_MAX_NEW_ENTITIES = 8;
+export const PAGE_PLAN_MAX_NEW_NON_ENTITY_BUSINESS = 3;
+export const PAGE_PLAN_MAX_NEW_CONCEPTS = 2;
+export const PAGE_PLAN_MAX_NEW_TOTAL = 10;
+
+const COMPOUND_ENTITY_TITLE_RE =
+  /(?:[\/&]|(?:与|和|及).*(?:拆分|对比|比较|口径|盘点|归属|汇总|映射|转换|差异|处理)|(?:实体拆分|配置口径|字段血缘盘点|路径处理|宿主归属|全链路|排查复盘|全景梳理)$)/;
+
+export function assertAtomicEntityTitle(title: string): void {
+  const trimmed = title.trim();
+  if (COMPOUND_ENTITY_TITLE_RE.test(trimmed)) {
+    throw new Error(
+      `page plan entity title must be a single canonical proper noun (no compound/report title): "${trimmed}". Split into separate atomic entity pages and link them from a synthesis/comparison page.`,
+    );
+  }
+}
+
 function parsePage(value: unknown, index: number, paths: Set<string>): PagePlanPage {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`page plan pages[${index}] must be an object`);
@@ -184,6 +203,9 @@ function parsePage(value: unknown, index: number, paths: Set<string>): PagePlanP
   if (!title) throw new Error(`page plan pages[${index}].title is required`);
   if (type === "entity" && (title.toUpperCase().includes("REDACTED") || stringField(raw.path).toUpperCase().includes("REDACTED"))) {
     throw new Error(`page plan entity must not use REDACTED placeholder: ${title}`);
+  }
+  if (type === "entity" && action === "create") {
+    assertAtomicEntityTitle(title);
   }
   const relPath = normalizeWikiRelPath(normalizeWikiFilePath(stringField(raw.path)));
   validateWikiWritePath(relPath);
@@ -244,8 +266,15 @@ function parseProposedFolders(value: unknown): PagePlanProposedFolder[] {
       throw new Error(`page plan proposed_folders[${index}] requires path, display_name, and description`);
     }
     const parts = rawPath.split("/");
-    if (parts.length !== 2) {
-      throw new Error(`page plan proposed_folders[${index}] must be a 2-level topic group: ${rawPath}`);
+    if (parts.length < WIKI_PROPOSED_MIN_DEPTH || parts.length > WIKI_PROPOSED_MAX_DEPTH) {
+      throw new Error(
+        `page plan proposed_folders[${index}] must be a ${WIKI_PROPOSED_MIN_DEPTH}-${WIKI_PROPOSED_MAX_DEPTH} level knowledge-domain path: ${rawPath}`,
+      );
+    }
+    if (LEGACY_TYPE_ROOTS.has(parts[0]!.toLowerCase())) {
+      throw new Error(
+        `page plan proposed_folders[${index}] must not start with legacy type root "${parts[0]}": ${rawPath}`,
+      );
     }
     if (!parts.every((seg) => isCanonicalSlugSegment(seg))) {
       throw new Error(
@@ -304,17 +333,31 @@ export function detectPagePlanThresholdIssue(
 ): { code: "page_threshold" | "concept_threshold"; message: string } | null {
   const pages = plan.pages;
   const business = pages.filter((page) => page.action === "create" && page.type !== "source");
-  if (business.length > 3) {
+  const entities = business.filter((page) => page.type === "entity");
+  const nonEntityBusiness = business.filter((page) => page.type !== "entity");
+  if (entities.length > PAGE_PLAN_MAX_NEW_ENTITIES) {
     return {
       code: "page_threshold",
-      message: `一个 source 计划新增 ${business.length} 个业务页，超过 3 个，必须转入 review 并逐页确认 reuse_reason`,
+      message: `一个 source 计划新增 ${entities.length} 个 entity 页，超过 ${PAGE_PLAN_MAX_NEW_ENTITIES} 个，必须转入 review 并逐页确认 reuse_reason`,
+    };
+  }
+  if (nonEntityBusiness.length > PAGE_PLAN_MAX_NEW_NON_ENTITY_BUSINESS) {
+    return {
+      code: "page_threshold",
+      message: `一个 source 计划新增 ${nonEntityBusiness.length} 个非 entity 业务页，超过 ${PAGE_PLAN_MAX_NEW_NON_ENTITY_BUSINESS} 个，必须转入 review 并逐页确认 reuse_reason`,
+    };
+  }
+  if (business.length > PAGE_PLAN_MAX_NEW_TOTAL) {
+    return {
+      code: "page_threshold",
+      message: `一个 source 计划新增总计 ${business.length} 个业务页，超过 ${PAGE_PLAN_MAX_NEW_TOTAL} 个，必须转入 review 并逐页确认 reuse_reason`,
     };
   }
   const concepts = business.filter((page) => page.type === "concept").length;
-  if (concepts > 2) {
+  if (concepts > PAGE_PLAN_MAX_NEW_CONCEPTS) {
     return {
       code: "concept_threshold",
-      message: `一个 source 计划包含 ${concepts} 个 concept，超过 2 个，必须转入 review 并逐页确认 reuse_reason`,
+      message: `一个 source 计划包含 ${concepts} 个 concept，超过 ${PAGE_PLAN_MAX_NEW_CONCEPTS} 个，必须转入 review 并逐页确认 reuse_reason`,
     };
   }
   return null;
@@ -346,31 +389,29 @@ export async function ensureProposedFolders(
   for (const proposed of proposedFolders) {
     const cleanPath = proposed.path.replace(/^wiki\//, "").replace(/^\/+|\/+$/g, "");
     const parts = cleanPath.split("/").filter(Boolean);
-    if (parts.length !== 2) continue;
-    const [domain, group] = parts as [string, string];
+    if (parts.length < WIKI_PROPOSED_MIN_DEPTH || parts.length > WIKI_PROPOSED_MAX_DEPTH) continue;
     if (
-      !isCanonicalSlugSegment(domain) ||
-      !isCanonicalSlugSegment(group) ||
-      LEGACY_TYPE_ROOTS.has(domain.toLowerCase())
+      !parts.every((seg) => isCanonicalSlugSegment(seg)) ||
+      LEGACY_TYPE_ROOTS.has(parts[0]!.toLowerCase())
     ) {
       continue;
     }
 
-    if (!folderSet.has(domain)) {
-      await db.createFolder({ path: domain, display_name: domain, description: "" });
-      folderSet.add(domain);
-      created.push(domain);
-    }
-    const fullPath = `${domain}/${group}`;
-    if (!folderSet.has(fullPath)) {
-      await db.createFolder({
-        path: fullPath,
-        display_name: proposed.display_name || group,
-        description: proposed.description || "",
-      });
-      folderSet.add(fullPath);
-      created.push(fullPath);
-      recorder?.record("analysis", "info", `created folder: ${fullPath}`, proposed as unknown as Record<string, unknown>);
+    for (let i = 1; i <= parts.length; i += 1) {
+      const prefix = parts.slice(0, i).join("/");
+      const isLeaf = i === parts.length;
+      if (!folderSet.has(prefix)) {
+        await db.createFolder({
+          path: prefix,
+          display_name: isLeaf ? proposed.display_name || parts[i - 1]! : parts[i - 1]!,
+          description: isLeaf ? proposed.description || "" : "",
+        });
+        folderSet.add(prefix);
+        created.push(prefix);
+        if (isLeaf) {
+          recorder?.record("analysis", "info", `created folder: ${prefix}`, proposed as unknown as Record<string, unknown>);
+        }
+      }
     }
   }
   return created;
@@ -423,26 +464,23 @@ export async function ensureApprovedPlanFolders(
       }
       const folder = folderPathFromWikiRelPath(relPath);
       const parts = folder ? folder.split("/").filter(Boolean) : [];
-      if (parts.length !== 2) continue;
-      const [domain, group] = parts as [string, string];
+      if (parts.length < WIKI_PROPOSED_MIN_DEPTH || parts.length > WIKI_PROPOSED_MAX_DEPTH) continue;
       if (
-        !isCanonicalSlugSegment(domain) ||
-        !isCanonicalSlugSegment(group) ||
-        LEGACY_TYPE_ROOTS.has(domain.toLowerCase())
+        !parts.every((seg) => isCanonicalSlugSegment(seg)) ||
+        LEGACY_TYPE_ROOTS.has(parts[0]!.toLowerCase())
       ) {
         continue;
       }
-      if (!folderSet.has(domain)) {
-        await db.createFolder({ path: domain, display_name: domain, description: "" });
-        folderSet.add(domain);
-        created.push(domain);
-      }
-      const fullPath = `${domain}/${group}`;
-      if (!folderSet.has(fullPath)) {
-        await db.createFolder({ path: fullPath, display_name: group, description: "" });
-        folderSet.add(fullPath);
-        created.push(fullPath);
-        recorder?.record("apply_files", "info", `auto-registered approved folder: ${fullPath}`, null);
+      for (let i = 1; i <= parts.length; i += 1) {
+        const prefix = parts.slice(0, i).join("/");
+        if (!folderSet.has(prefix)) {
+          await db.createFolder({ path: prefix, display_name: parts[i - 1]!, description: "" });
+          folderSet.add(prefix);
+          created.push(prefix);
+          if (i === parts.length) {
+            recorder?.record("apply_files", "info", `auto-registered approved folder: ${prefix}`, null);
+          }
+        }
       }
     }
   }

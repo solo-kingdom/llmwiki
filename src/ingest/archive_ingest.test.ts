@@ -156,7 +156,7 @@ describe("Ingest auto-archiving & Wiki bidirectional links", () => {
       skillsRoot: "/tmp/nonexistent-skills",
     });
 
-    // Text ingest with custom filename twice -> auto folder + deduplicated -2
+    // Text ingest with custom filename -> semantic inbox folder; synced second upload deduplicates to -2
     const t1 = await app.request("/api/v1/ingest/jobs/text", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -165,8 +165,11 @@ describe("Ingest auto-archiving & Wiki bidirectional links", () => {
     expect(t1.status).toBe(201);
     const j1 = (await t1.json()) as { job: IngestJob; archive_file: ArchiveFile };
     expect(j1.job.archive_file_id).toBe(j1.archive_file.id);
-    expect(j1.archive_file.folder_path).toMatch(/^ingest\/texts\/\d{4}-\d{2}$/);
+    expect(j1.archive_file.folder_path).toBe("inbox");
     expect(j1.archive_file.filename).toBe("note.md");
+
+    const storedFirst = await store.getArchiveFile(j1.archive_file.id);
+    if (storedFirst) storedFirst.sync_status = "synced";
 
     const t2 = await app.request("/api/v1/ingest/jobs/text", {
       method: "POST",

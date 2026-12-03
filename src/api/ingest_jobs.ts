@@ -1,10 +1,21 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Context } from "hono";
 import { logDocument, logIngestJob } from "../activity/index.js";
-import { evaluateArchiveFolderPlacement } from "../archive/path_policy.js";
+import {
+  ensureDefaultSemanticArchiveFolderMeta,
+  evaluateArchiveFolderPlacement,
+  isDefaultSemanticArchiveFolder,
+  resolveDefaultTextIngestArchiveFolder,
+} from "../archive/path_policy.js";
 import { ArchiveStorageService, ingestAutoFolder } from "../archive/storage.js";
-import { ArchiveValidationError } from "../store/postgres/archives.js";
+import {
+  ArchiveValidationError,
+  buildArchiveRelativePath,
+  normalizeArchiveFolderPath,
+  validateArchiveFilename,
+} from "../store/postgres/archives.js";
 import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import { assertCanonicalWikiFolderPath, assertCanonicalWikiWritePath } from "../engine/placement_policy.js";
@@ -29,6 +40,7 @@ import {
 } from "../store/job_list.js";
 import {
   DEFAULT_SPACE_ID,
+  type ArchiveFile,
   type ArchiveFileOrigin,
   type Document,
   type IngestJob,
@@ -308,17 +320,66 @@ export async function submitTextIngestItem(
     const rawFolder = (req.archive_folder ?? "").trim();
     const folderPath = rawFolder
       ? await evaluateArchiveFolderPlacement(itemCtx.db, rawFolder, { origin: "ingest" })
-      : ingestAutoFolder("ingest_text", new Date());
-    const archiveFile = await svc.storeNewFile({
-      folderPath,
-      filename: normalized.originalName,
-      title: req.title,
-      bytes: normalized.content,
-      origin: "ingest_text",
-      sourceRef: normalized.sourceRef,
-      autoRename: true,
-      dedup: "reuse",
-    });
+      : resolveDefaultTextIngestArchiveFolder(req.hints, req.page_type);
+    if (isDefaultSemanticArchiveFolder(folderPath)) {
+      await ensureDefaultSemanticArchiveFolderMeta(itemCtx.db, folderPath);
+    }
+
+    const normFolder = normalizeArchiveFolderPath(folderPath);
+    const validFilename = validateArchiveFilename(normalized.originalName);
+    const targetRelPath = buildArchiveRelativePath(normFolder, validFilename);
+    const existingAtPath =
+      typeof itemCtx.db.getArchiveFileByRelativePath === "function"
+        ? await itemCtx.db.getArchiveFileByRelativePath(targetRelPath)
+        : null;
+
+    let archiveFile: ArchiveFile | null = null;
+    if (existingAtPath) {
+      let shouldReplaceInPlace = req.on_conflict === "update";
+      if (
+        !shouldReplaceInPlace &&
+        (existingAtPath.sync_status === "untracked" || existingAtPath.sync_status === "failed")
+      ) {
+        const linkedDocs =
+          typeof itemCtx.db.listArchiveFileDocuments === "function"
+            ? await itemCtx.db.listArchiveFileDocuments(existingAtPath.id).catch(() => [])
+            : [];
+        if (linkedDocs.length === 0) {
+          shouldReplaceInPlace = true;
+        }
+      }
+      if (shouldReplaceInPlace) {
+        const nextSha = createHash("sha256").update(normalized.content).digest("hex");
+        if (nextSha === existingAtPath.sha256) {
+          archiveFile = existingAtPath;
+        } else {
+          const replaced = await svc.replaceFileBytes(existingAtPath, normalized.content);
+          archiveFile = replaced.file;
+        }
+        const nextTitle = (req.title ?? "").trim();
+        if (
+          archiveFile &&
+          nextTitle &&
+          nextTitle !== archiveFile.title &&
+          typeof itemCtx.db.updateArchiveFileTitle === "function"
+        ) {
+          archiveFile = (await itemCtx.db.updateArchiveFileTitle(archiveFile.id, nextTitle)) ?? archiveFile;
+        }
+      }
+    }
+
+    if (!archiveFile) {
+      archiveFile = await svc.storeNewFile({
+        folderPath,
+        filename: normalized.originalName,
+        title: req.title,
+        bytes: normalized.content,
+        origin: "ingest_text",
+        sourceRef: normalized.sourceRef,
+        autoRename: true,
+        dedup: "reuse",
+      });
+    }
 
     const job = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id);
     if (mode === "full") {

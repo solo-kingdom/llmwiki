@@ -90,6 +90,8 @@ export function isCanonicalWikiSlugPath(relPath: string): boolean {
 }
 
 export const MAX_FOLDER_DEPTH = 8;
+export const WIKI_TOPIC_MIN_DEPTH = 2;
+export const WIKI_TOPIC_MAX_DEPTH = 4;
 
 export const TYPED_WIKI_SUBDIRS = [
   "entities",

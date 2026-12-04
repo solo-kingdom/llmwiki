@@ -293,6 +293,7 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/v1/graph/stale", api.stalePages);
   app.get("/api/v1/organize/overcrowded", api.listOvercrowdedFolders);
   app.post("/api/v1/organize/auto-cluster", api.generateAutoClusterPlan);
+  app.post("/api/v1/organize/auto-cluster/apply", api.applyAutoClusterPlan);
 
   // Settings, API keys and logs
   app.get("/api/v1/settings", api.getSettings);

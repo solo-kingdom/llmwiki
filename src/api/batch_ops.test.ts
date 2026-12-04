@@ -173,6 +173,16 @@ function makeBatchEnv() {
     listDocumentsFiltered: vi.fn(async () => [...docs.values()]),
     listDocumentsWithContent: vi.fn(async () => [...docs.values()]),
     listFolders: vi.fn().mockResolvedValue([]),
+    createFolder: vi.fn(async (input: { path: string; display_name?: string; description?: string; sort_order?: number }) => ({
+      path: input.path,
+      display_name: input.display_name ?? "",
+      description: input.description ?? "",
+      sort_order: input.sort_order ?? 0,
+      created_at: "",
+      updated_at: "",
+      direct_count: 0,
+      total_count: 0,
+    })),
     listReferenceEntries: vi.fn().mockResolvedValue([]),
     replaceReferenceEntriesInTx: vi.fn().mockResolvedValue(undefined),
     replaceReferencesInTx: vi.fn().mockResolvedValue(undefined),
@@ -333,9 +343,50 @@ describe("s3 atomic batch & bulk operations", () => {
       body: JSON.stringify({ folder: "dev", min_cluster_size: 3 }),
     });
     expect(clusterRes.status).toBe(200);
-    const clusterBody = (await clusterRes.json()) as { batch_ops: Array<{ op: string; id: string }> };
+    const clusterBody = (await clusterRes.json()) as {
+      mode: string;
+      clusters: Array<{ path: string; display_name: string; description: string; sort_order: number }>;
+      batch_ops: Array<{ op: string; id: string; target_folder: string; filename?: string }>;
+    };
+    expect(clusterBody.mode).toBe("deterministic");
     expect(clusterBody.batch_ops).toHaveLength(3);
     expect(clusterBody.batch_ops[0]?.op).toBe("move");
+
+    const applyDryRes = await app.request("/api/v1/organize/auto-cluster/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        folder: "dev",
+        clusters: clusterBody.clusters,
+        batch_ops: clusterBody.batch_ops,
+        dry_run: true,
+      }),
+    });
+    expect(applyDryRes.status).toBe(200);
+    const applyDryBody = (await applyDryRes.json()) as { dry_run: boolean; moved_count: number };
+    expect(applyDryBody.dry_run).toBe(true);
+    expect(applyDryBody.moved_count).toBe(3);
+
+    const applyRes = await app.request("/api/v1/organize/auto-cluster/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        folder: "dev",
+        clusters: clusterBody.clusters,
+        batch_ops: clusterBody.batch_ops,
+      }),
+    });
+    expect(applyRes.status).toBe(200);
+    const applyBody = (await applyRes.json()) as {
+      dry_run: boolean;
+      moved_count: number;
+      created_folders: string[];
+      change_set_id: string;
+    };
+    expect(applyBody.dry_run).toBe(false);
+    expect(applyBody.moved_count).toBe(3);
+    expect(applyBody.created_folders.length).toBeGreaterThan(0);
+    expect(applyBody.change_set_id).toBeTruthy();
   });
 
   it("supports archive batch-get, bulk-move, bulk-ingest, bulk-link, bulk-delete, and relative_paths upload", async () => {

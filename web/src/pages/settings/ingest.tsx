@@ -127,6 +127,37 @@ export function IngestSection() {
             onSave={(value) => save.mutate({ archive_sync_debounce_seconds: value })}
           />
           <SettingRow
+            label="同主题自动聚类"
+            description="Wiki 摄入后若检测到同主题文档聚集或目录过载，自动建立子目录或生成审阅建议"
+            control={
+              <Select
+                value={settings.auto_cluster_mode ?? "auto"}
+                onValueChange={(value: "auto" | "suggest" | "off") => save.mutate({ auto_cluster_mode: value })}
+              >
+                <SelectTrigger aria-label="同主题自动聚类" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">自动聚类（可于时间线回滚）</SelectItem>
+                  <SelectItem value="suggest">生成待审建议（suggest）</SelectItem>
+                  <SelectItem value="off">关闭（off）</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <NumberSetting
+            label="最小成簇页数"
+            description="至少几篇同主题页面聚集才触发自动聚类（2–20，默认 3）"
+            value={Number(settings.auto_cluster_min_size ?? 3)}
+            defaultValue={3}
+            onSave={(value) => save.mutate({ auto_cluster_min_size: value })}
+          />
+          <NumberSetting
+            label="目录过载聚类阈值"
+            description="单个目录直属页面达到该数量时触发过载聚类检查（5–100，默认 12）"
+            value={Number(settings.auto_cluster_overcrowded_threshold ?? 12)}
+            defaultValue={12}
+            onSave={(value) => save.mutate({ auto_cluster_overcrowded_threshold: value })}
+          />
+          <SettingRow
             label="内容生成语言覆盖（当前空间）"
             description="覆写当前空间生成 Wiki 页面、摘要与评审说明的主语言；选择继承时使用下方全局默认"
             control={

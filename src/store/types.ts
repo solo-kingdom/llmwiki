@@ -628,6 +628,16 @@ export const DEFAULT_HELA_NOTIFY_EVENTS = "ingest_failed,review_required,server_
 export const DEFAULT_ARCHIVE_INLINE_MAX_BYTES = 131072; // 128 KB
 export const CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS = "archive_sync_debounce_seconds";
 export const DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS = 20;
+
+export type AutoClusterMode = "off" | "suggest" | "auto";
+export const CONFIG_AUTO_CLUSTER_MODE = "auto_cluster_mode";
+export const DEFAULT_AUTO_CLUSTER_MODE: AutoClusterMode = "auto";
+export const CONFIG_AUTO_CLUSTER_MIN_SIZE = "auto_cluster_min_size";
+export const DEFAULT_AUTO_CLUSTER_MIN_SIZE_CONFIG = 3;
+export const CONFIG_AUTO_CLUSTER_OVERCROWDED_THRESHOLD = "auto_cluster_overcrowded_threshold";
+export const DEFAULT_AUTO_CLUSTER_OVERCROWDED_THRESHOLD_CONFIG = 12;
+export const CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS = "auto_cluster_debounce_seconds";
+export const DEFAULT_AUTO_CLUSTER_DEBOUNCE_SECONDS = 60;
 export const CONFIG_ARCHIVE_INLINE_MAX_BYTES = "archive_inline_max_bytes";
 export const CONFIG_ARCHIVE_STORAGE_BACKEND = "archive_storage_backend";
 export const CONFIG_ARCHIVE_LOCAL_DIR = "archive_local_dir";

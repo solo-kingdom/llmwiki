@@ -9,6 +9,8 @@ import {
   RESERVED_TOP_LEVEL_WIKI_PAGES,
   validateFolderPath,
   validateWikiWritePath,
+  WIKI_TOPIC_MAX_DEPTH,
+  WIKI_TOPIC_MIN_DEPTH,
   wikiSubdirFromPath,
 } from "./wiki_org.js";
 import type { Store } from "../store/interfaces.js";
@@ -302,8 +304,8 @@ export function evaluateWikiPlacement(
   }
   const folder = folderPathFromWikiRelPath(normalized);
   const depth = folder ? folder.split("/").length : 0;
-  if (depth < 2 || depth > 3) {
-    throw new Error(`新自动业务页必须位于已登记的主题域/主题组（默认两层，例外最多三层）: ${normalized}`);
+  if (depth < WIKI_TOPIC_MIN_DEPTH || depth > WIKI_TOPIC_MAX_DEPTH) {
+    throw new Error(`新自动业务页必须位于已登记的主题域/主题组（2–4 层金字塔路径）: ${normalized}`);
   }
   if (!context.folders.has(folder)) {
     throw new Error(`目标主题组未登记，自动 job 不得直接创建新主题目录: ${folder}`);

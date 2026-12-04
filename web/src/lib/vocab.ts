@@ -35,6 +35,7 @@ export const vocab = {
     delete: { label: "删除", tone: "danger" },
     restore: { label: "恢复", tone: "warning" },
     ingest: { label: "摄入", tone: "info" },
+    auto_cluster: { label: "自动聚类", tone: "info" },
     review_apply: { label: "评审应用", tone: "success" },
     rollback: { label: "回滚", tone: "warning" },
     manual: { label: "手动", tone: "neutral" },

@@ -261,4 +261,181 @@ describe("analysis page plan", () => {
     } as unknown as Store;
     await expect(validateAnalysisPagePlanAgainstStore(parsed, db)).rejects.toThrow("document_id=doc-existing-123");
   });
+
+  it("detects cross-path canonical conflicts against existing store pages with path and document_id", async () => {
+    const parsed = parseAnalysisPagePlan(
+      JSON.stringify({
+        pages: [
+          {
+            path: "wiki/advertising/creative-pipeline/pad-creative.md",
+            action: "create",
+            type: "entity",
+            title: "PadCreative",
+            reuse_reason: "投放索引实体",
+          },
+        ],
+      }),
+    );
+    const db = {
+      getDocumentByRelativePath: async () => null,
+      listDocumentsFiltered: async () => [
+        {
+          id: "10dec832-4533-4707-a140-28fc0a9956c6",
+          filename: "pad-creative.md",
+          title: "PadCreative",
+          path: "wiki/advertising/creative/pad-creative.md",
+          relative_path: "wiki/advertising/creative/pad-creative.md",
+          source_kind: "wiki",
+        },
+      ],
+    } as unknown as Store;
+
+    await expect(validateAnalysisPagePlanAgainstStore(parsed, db)).rejects.toThrow(
+      /page plan .*wiki\/advertising\/creative\/pad-creative\.md.*document_id=10dec832-4533-4707-a140-28fc0a9956c6/,
+    );
+  });
+
+  it("collects all cross-path canonical conflicts in a single validation pass", async () => {
+    const parsed = parseAnalysisPagePlan(
+      JSON.stringify({
+        pages: [
+          {
+            path: "wiki/advertising/creative-pipeline/pad-creative.md",
+            action: "create",
+            type: "entity",
+            title: "PadCreative",
+            reuse_reason: "实体1",
+          },
+          {
+            path: "wiki/advertising/creative-pipeline/pad-material.md",
+            action: "create",
+            type: "entity",
+            title: "PadMaterial",
+            reuse_reason: "实体2",
+          },
+        ],
+      }),
+    );
+    const db = {
+      getDocumentByRelativePath: async () => null,
+      listDocumentsFiltered: async () => [
+        {
+          id: "doc-pad-1",
+          filename: "pad-creative.md",
+          title: "PadCreative",
+          path: "wiki/advertising/creative/pad-creative.md",
+          relative_path: "wiki/advertising/creative/pad-creative.md",
+          source_kind: "wiki",
+        },
+        {
+          id: "doc-mat-2",
+          filename: "pad-material.md",
+          title: "PadMaterial",
+          path: "wiki/advertising/creative/pad-material.md",
+          relative_path: "wiki/advertising/creative/pad-material.md",
+          source_kind: "wiki",
+        },
+      ],
+    } as unknown as Store;
+
+    let caught: unknown;
+    try {
+      await validateAnalysisPagePlanAgainstStore(parsed, db);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toMatch(/^page plan /);
+    expect(message).toContain("wiki/advertising/creative/pad-creative.md");
+    expect(message).toContain("document_id=doc-pad-1");
+    expect(message).toContain("wiki/advertising/creative/pad-material.md");
+    expect(message).toContain("document_id=doc-mat-2");
+  });
+
+  it("detects cross-path canonical conflicts between two pages within the same plan", async () => {
+    const parsed = parseAnalysisPagePlan(
+      JSON.stringify({
+        pages: [
+          {
+            path: "wiki/advertising/creative/pad-creative.md",
+            action: "create",
+            type: "entity",
+            title: "PadCreative",
+            reuse_reason: "实体1",
+          },
+          {
+            path: "wiki/advertising/creative-pipeline/pad-creative.md",
+            action: "create",
+            type: "entity",
+            title: "PadCreative",
+            reuse_reason: "实体2",
+          },
+        ],
+      }),
+    );
+    const db = {
+      getDocumentByRelativePath: async () => null,
+      listDocumentsFiltered: async () => [],
+    } as unknown as Store;
+
+    await expect(validateAnalysisPagePlanAgainstStore(parsed, db)).rejects.toThrow(
+      /page plan .*wiki\/advertising\/creative-pipeline\/pad-creative\.md.*wiki\/advertising\/creative\/pad-creative\.md/,
+    );
+  });
+
+  it("allows updating an existing canonical page without self-conflict and blocks title collisions", async () => {
+    const existingSelf = {
+      id: "doc-pad-1",
+      filename: "pad-creative.md",
+      title: "PadCreative",
+      path: "wiki/advertising/creative/pad-creative.md",
+      relative_path: "wiki/advertising/creative/pad-creative.md",
+      source_kind: "wiki",
+    };
+    const otherExisting = {
+      id: "doc-other-2",
+      filename: "ad-slot.md",
+      title: "AdSlot",
+      path: "wiki/advertising/inventory/ad-slot.md",
+      relative_path: "wiki/advertising/inventory/ad-slot.md",
+      source_kind: "wiki",
+    };
+    const db = {
+      getDocumentByRelativePath: async (p: string) => (p === existingSelf.relative_path ? existingSelf : null),
+      listDocumentsFiltered: async () => [existingSelf, otherExisting],
+    } as unknown as Store;
+
+    const validUpdate = parseAnalysisPagePlan(
+      JSON.stringify({
+        pages: [
+          {
+            path: "wiki/advertising/creative/pad-creative.md",
+            action: "update",
+            type: "entity",
+            title: "PadCreative",
+            document_id: "doc-pad-1",
+          },
+        ],
+      }),
+    );
+    await expect(validateAnalysisPagePlanAgainstStore(validUpdate, db)).resolves.toBeUndefined();
+
+    const collidingUpdate = parseAnalysisPagePlan(
+      JSON.stringify({
+        pages: [
+          {
+            path: "wiki/advertising/creative/pad-creative.md",
+            action: "update",
+            type: "entity",
+            title: "AdSlot",
+            document_id: "doc-pad-1",
+          },
+        ],
+      }),
+    );
+    await expect(validateAnalysisPagePlanAgainstStore(collidingUpdate, db)).rejects.toThrow(
+      /page plan .*wiki\/advertising\/inventory\/ad-slot\.md.*document_id=doc-other-2/,
+    );
+  });
 });

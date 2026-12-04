@@ -317,6 +317,81 @@ describe("Pipeline page plan gate", () => {
     expect(repairPrompts[0]).toContain("document_id=doc-existing-1");
   });
 
+  it("repairs cross-path canonical conflicts into updates before creating folders or generating", async () => {
+    const existingPath = "wiki/advertising/creative/pad-creative.md";
+    const conflictingPath = "wiki/advertising/creative-pipeline/pad-creative.md";
+    const initialPlan = JSON.stringify({
+      summary: "creative protocol",
+      proposed_folders: [
+        {
+          path: "advertising/creative-pipeline",
+          display_name: "创意链路",
+          description: "创意处理链路",
+        },
+      ],
+      pages: [
+        {
+          path: conflictingPath,
+          action: "create",
+          type: "entity",
+          title: "PadCreative",
+          reuse_reason: "投放创意实体",
+        },
+      ],
+    });
+    const repairedPlan = JSON.stringify({
+      summary: "creative protocol",
+      pages: [
+        {
+          path: existingPath,
+          action: "update",
+          type: "entity",
+          title: "PadCreative",
+          document_id: "doc-pad-1",
+        },
+      ],
+    });
+    const generatedFile =
+      `---FILE: ${existingPath}\n---\ntitle: PadCreative\ntype: entity\n---\n# PadCreative\n\n更新正文。\n---END FILE---\n`;
+
+    const existingDoc = {
+      id: "doc-pad-1",
+      filename: "pad-creative.md",
+      title: "PadCreative",
+      path: existingPath,
+      relative_path: existingPath,
+      source_kind: "wiki",
+      content: "# PadCreative\n",
+    };
+    const createFolder = vi.fn().mockResolvedValue(undefined);
+    const db = {
+      ...mockStore(),
+      createFolder,
+      getDocumentByRelativePath: async (p: string) => (p === existingPath ? existingDoc : null),
+      listDocumentsFiltered: async () => [existingDoc],
+    } as unknown as Store;
+
+    const repairPrompts: string[] = [];
+    const customRunner = makeRunner((input) => {
+      if (input.purpose === "generation") return generatedFile;
+      if (input.purpose === "repair") {
+        repairPrompts.push(input.userPrompt);
+        return `\`\`\`json\n${repairedPlan}\n\`\`\``;
+      }
+      return `\`\`\`json\n${initialPlan}\n\`\`\``;
+    });
+
+    const pipeline = new Pipeline("", db, customRunner);
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    const written = await pipeline.ingestNormalized(source);
+
+    expect(written).toEqual([existingPath]);
+    expect(repairPrompts).toHaveLength(1);
+    expect(repairPrompts[0]).toContain(existingPath);
+    expect(repairPrompts[0]).toContain("document_id=doc-pad-1");
+    expect(createFolder).not.toHaveBeenCalled();
+  });
+
   it("retries tool-free JSON repair when planOnly encounters truncated plan JSON", async () => {
     const customRunner = makeRunner((input) => {
       if (input.purpose === "repair") {

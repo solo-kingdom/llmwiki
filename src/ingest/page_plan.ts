@@ -1,3 +1,5 @@
+import path from "node:path";
+import { findCanonicalPageConflict } from "../engine/canonical.js";
 import { parseFrontmatter } from "../engine/frontmatter.js";
 import { LEGACY_TYPE_ROOTS, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import {
@@ -10,6 +12,7 @@ import {
   validateWikiWritePath,
 } from "../engine/wiki_org.js";
 import type { Store } from "../store/interfaces.js";
+import type { Document } from "../store/types.js";
 import { normalizeWikiFilePath } from "./fileblocks.js";
 import { extractJsonCandidates, parseJsonWithRepair } from "./json_repair.js";
 import type { JobRecorder } from "./types.js";
@@ -114,12 +117,49 @@ export function parseAnalysisPagePlan(
   return plan;
 }
 
+function planPageToCanonicalCandidate(page: PagePlanPage, existing: Document | null): Document {
+  return {
+    id: existing?.id ?? "",
+    user_id: existing?.user_id ?? "default",
+    filename: path.posix.basename(page.path),
+    title: page.title,
+    path: page.path,
+    file_type: "md",
+    file_size: 0,
+    document_number: 0,
+    status: "ready",
+    page_count: 0,
+    content: "",
+    tags: [],
+    date: "",
+    metadata: "{}",
+    error_message: "",
+    version: 0,
+    parser: "",
+    content_hash: "",
+    stale_since: "",
+    highlights: "[]",
+    created_at: "",
+    updated_at: "",
+    relative_path: page.path,
+    source_kind: "wiki",
+    aliases: existing?.aliases ?? [],
+  };
+}
+
 export async function validateAnalysisPagePlanAgainstStore(
   plan: AnalysisPagePlan,
   db: Store | null,
 ): Promise<void> {
   if (!db) return;
   const policy = await resolveSpaceIngestPolicy(db);
+  const existingDocs =
+    typeof db.listDocumentsFiltered === "function"
+      ? ((await db.listDocumentsFiltered({ source_kind: "wiki" })) ?? [])
+      : [];
+  const accepted: Document[] = [];
+  const canonicalConflicts: string[] = [];
+
   for (const page of plan.pages) {
     const existing = await db.getDocumentByRelativePath(page.path);
     if (page.action === "create" && existing) {
@@ -142,6 +182,22 @@ export async function validateAnalysisPagePlanAgainstStore(
         );
       }
     }
+
+    const candidate = planPageToCanonicalCandidate(page, existing);
+    const conflict = findCanonicalPageConflict(candidate, [...existingDocs, ...accepted]);
+    if (conflict) {
+      canonicalConflicts.push(
+        conflict.id
+          ? `canonical 冲突：${page.path} 与已有规范页 ${conflict.relative_path}（document_id=${conflict.id}）重名，应改为 update 该已有路径（若计划中已包含该路径则合并为单条 update）`
+          : `canonical 冲突：${page.path} 与同计划内 ${conflict.relative_path} 重名，请合并为单页或改用不同规范名与标题`,
+      );
+      continue;
+    }
+    accepted.push(candidate);
+  }
+
+  if (canonicalConflicts.length > 0) {
+    throw new Error(`page plan ${canonicalConflicts.join("；")}`);
   }
 }
 

@@ -3,18 +3,26 @@ import {
   archiveDocument,
   createFolder,
   createTextIngestJob,
-  listIngestJobs,
   deleteFolder,
+  getArchiveFileText,
+  getDashboard,
   getDocument,
+  getSourceUrl,
   getWikiTree,
   listDocuments,
   listHistory,
+  listIngestJobs,
   moveDocument,
   moveFolder,
+  patchIngestSessionMessage,
   reopenDocument,
   revealApiKey,
   searchArchiveFiles,
   searchDocuments,
+  setActiveSpaceId,
+  setUnauthorizedHandler,
+  streamIngestSessionMessage,
+  streamRetryIngestSessionMessage,
   updateApiKey,
 } from "./api";
 
@@ -30,6 +38,8 @@ function mockFetch(body: unknown, ok = true, status = 200) {
 }
 
 afterEach(() => {
+  setActiveSpaceId("");
+  setUnauthorizedHandler(null);
   vi.unstubAllGlobals();
 });
 
@@ -176,5 +186,126 @@ describe("api client", () => {
       scopes: { spaces: { work: "rw", common: "r" }, allow_promote: true },
       legacy_wildcard: false,
     });
+  });
+
+  it("sends active space header, credentials, and 401 handling on streamIngestSessionMessage", async () => {
+    setActiveSpaceId("work");
+    const unauthorized = vi.fn();
+    setUnauthorizedHandler(unauthorized);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      body: stream,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await streamIngestSessionMessage("sess-1", "hello", () => undefined);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/ingest/sessions/sess-1/messages?stream=1");
+    expect(init.credentials).toBe("include");
+    const headers = new Headers(init.headers);
+    expect(headers.get("X-LLMWiki-Space")).toBe("work");
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(headers.get("Accept")).toBe("text/event-stream");
+
+    const fetch401 = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      json: async () => ({ error: "unauthorized" }),
+    }));
+    vi.stubGlobal("fetch", fetch401);
+    await expect(streamIngestSessionMessage("sess-1", "hello", () => undefined)).rejects.toThrow("unauthorized");
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends active space header, credentials, and 401 handling on streamRetryIngestSessionMessage", async () => {
+    setActiveSpaceId("work");
+    const unauthorized = vi.fn();
+    setUnauthorizedHandler(unauthorized);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      body: stream,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await streamRetryIngestSessionMessage("sess-1", "msg-1", () => undefined);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/ingest/sessions/sess-1/messages/msg-1/retry?stream=1");
+    expect(init.credentials).toBe("include");
+    const headers = new Headers(init.headers);
+    expect(headers.get("X-LLMWiki-Space")).toBe("work");
+    expect(headers.get("Accept")).toBe("text/event-stream");
+
+    const fetch401 = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      json: async () => ({ error: "unauthorized" }),
+    }));
+    vi.stubGlobal("fetch", fetch401);
+    await expect(streamRetryIngestSessionMessage("sess-1", "msg-1", () => undefined)).rejects.toThrow("unauthorized");
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves X-LLMWiki-Space when init.headers is provided", async () => {
+    setActiveSpaceId("work");
+    const fetchMock = mockFetch({ message: { id: "msg-1" } });
+    await patchIngestSessionMessage("sess-1", "msg-1", { exclude_from_archive: true });
+    const [, patchInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new Headers(patchInit.headers).get("X-LLMWiki-Space")).toBe("work");
+    expect(new Headers(patchInit.headers).get("Content-Type")).toBe("application/json");
+
+    await getDashboard({ spaceId: "other" });
+    const [, dashInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(dashInit.credentials).toBe("include");
+    expect(new Headers(dashInit.headers).get("X-LLMWiki-Space")).toBe("other");
+  });
+
+  it("includes active space query param in getSourceUrl when set", () => {
+    expect(getSourceUrl("job/1")).toBe("/api/v1/ingest/jobs/job%2F1/source");
+    setActiveSpaceId("work");
+    expect(getSourceUrl("job/1")).toBe("/api/v1/ingest/jobs/job%2F1/source?space=work");
+  });
+
+  it("sends credentials and triggers 401 handler on getArchiveFileText", async () => {
+    setActiveSpaceId("work");
+    const unauthorized = vi.fn();
+    setUnauthorizedHandler(unauthorized);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      text: async () => "file content",
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const text = await getArchiveFileText("file/1");
+    expect(text).toBe("file content");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/archives/files/file%2F1/raw?space=work");
+    expect(init.credentials).toBe("include");
+
+    const fetch401 = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+    }));
+    vi.stubGlobal("fetch", fetch401);
+    await expect(getArchiveFileText("file/1")).rejects.toThrow("Unauthorized");
+    expect(unauthorized).toHaveBeenCalledTimes(1);
   });
 });

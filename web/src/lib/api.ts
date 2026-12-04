@@ -106,7 +106,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+async function fetchApi(url: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers)
   const isFormData = init?.body instanceof FormData
   if (!isFormData && !headers.has("Content-Type")) {
@@ -117,14 +117,19 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   const res = await fetch(BASE + url, {
-    credentials: "include",
-    headers,
     ...init,
+    credentials: init?.credentials ?? "include",
+    headers,
   })
+  if (res.status === 401 && !url.startsWith("/api/v1/auth/")) {
+    unauthorizedHandler?.()
+  }
+  return res
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetchApi(url, init)
   if (!res.ok) {
-    if (res.status === 401 && !url.startsWith("/api/v1/auth/")) {
-      unauthorizedHandler?.()
-    }
     const body = await res.json().catch(() => ({ error: res.statusText }))
     throw new Error(body.error || res.statusText)
   }
@@ -535,7 +540,10 @@ export function getSourceContent(id: string): Promise<SourceContentResponse> {
 }
 
 export function getSourceUrl(id: string): string {
-  return `/api/v1/ingest/jobs/${encodeURIComponent(id)}/source`
+  const base = `${BASE}/api/v1/ingest/jobs/${encodeURIComponent(id)}/source`
+  if (!activeSpaceId) return base
+  const params = new URLSearchParams({ space: activeSpaceId })
+  return `${base}?${params.toString()}`
 }
 
 export function getCapabilities(): Promise<CapabilitiesResponse> {
@@ -677,7 +685,7 @@ export async function streamIngestSessionMessage(
   wikiRefs?: WikiRefPayload[],
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await fetchApi(
     `/api/v1/ingest/sessions/${encodeURIComponent(sessionId)}/messages?stream=1`,
     {
       method: "POST",
@@ -706,7 +714,7 @@ export async function streamRetryIngestSessionMessage(
   onEvent: SessionStreamHandler,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await fetchApi(
     `/api/v1/ingest/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(assistantMessageId)}/retry?stream=1`,
     {
       method: "POST",
@@ -1227,8 +1235,13 @@ export function archiveFileRawUrl(id: string, download = false): string {
 }
 
 export async function getArchiveFileText(id: string): Promise<string> {
-  const res = await fetch(archiveFileRawUrl(id))
-  if (!res.ok) throw new Error(res.statusText)
+  const res = await fetch(archiveFileRawUrl(id), { credentials: "include" })
+  if (!res.ok) {
+    if (res.status === 401) {
+      unauthorizedHandler?.()
+    }
+    throw new Error(res.statusText)
+  }
   return res.text()
 }
 

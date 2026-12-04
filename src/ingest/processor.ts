@@ -3,9 +3,19 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { logIngestJob, logSession, record } from "../activity/index.js";
 import { buildArchivedDocument } from "../engine/archive.js";
+import {
+  applyAutoClusterPlan,
+  cleanWikiFolderPath,
+  DEFAULT_AUTO_CLUSTER_MIN_SIZE,
+  DEFAULT_AUTO_CLUSTER_OVERCROWDED_THRESHOLD,
+  detectClusterCandidates,
+  isLegacyOrSystemTopicFolder,
+} from "../engine/auto_cluster.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
 import { upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import { buildSemanticClusterPlan } from "../engine/semantic_cluster.js";
+import { folderPathFromWikiRelPath, WIKI_TOPIC_MAX_DEPTH } from "../engine/wiki_org.js";
 import { ArchiveStorageService } from "../archive/storage.js";
 import { formatUtcTimestamp } from "../archive/sync_scheduler.js";
 import { createIngestRunnerFromInstance, type IngestRunner } from "../harness/ingest_runner.js";
@@ -16,10 +26,17 @@ import { toolLoopConfigForModeFromStore } from "../mcp/tool_loop_settings.js";
 import { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
 import {
+  CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS,
+  CONFIG_AUTO_CLUSTER_MIN_SIZE,
+  CONFIG_AUTO_CLUSTER_MODE,
+  CONFIG_AUTO_CLUSTER_OVERCROWDED_THRESHOLD,
   CONFIG_AUTO_REVIEW_INSTANCE_ID,
   CONFIG_AUTO_REVIEW_MODEL,
+  DEFAULT_AUTO_CLUSTER_DEBOUNCE_SECONDS,
+  DEFAULT_AUTO_CLUSTER_MODE,
   DEFAULT_JOB_EVENTS_MAX_COUNT,
   DEFAULT_SPACE_ID,
+  type AutoClusterMode,
   type IngestJob,
   type IngestJobHints,
   type IngestReview,
@@ -197,6 +214,10 @@ export class JobProcessor {
       }
       if (job.input_type === "archive_delete") {
         await this.processArchiveDeleteJob(job);
+        return;
+      }
+      if (job.input_type === "auto_cluster") {
+        await this.processAutoClusterJob(job);
         return;
       }
 
@@ -705,6 +726,287 @@ export class JobProcessor {
       `applied ${result.written.length} page(s), deleted ${result.deleted.length}`,
       null,
     );
+    await this.maybeScheduleAutoCluster(result.written).catch((err) => {
+      logger.warn({ error: err, jobId }, "processor: failed to schedule post-apply auto-cluster");
+    });
+  }
+
+  private async readAutoClusterMode(): Promise<AutoClusterMode> {
+    if (typeof this.db.getConfig !== "function") return DEFAULT_AUTO_CLUSTER_MODE;
+    try {
+      const raw = (await this.db.getConfig(CONFIG_AUTO_CLUSTER_MODE)).trim().toLowerCase();
+      if (raw === "off" || raw === "suggest" || raw === "auto") return raw;
+      return DEFAULT_AUTO_CLUSTER_MODE;
+    } catch {
+      return DEFAULT_AUTO_CLUSTER_MODE;
+    }
+  }
+
+  private async readPositiveIntConfig(key: string, fallback: number, min = 0): Promise<number> {
+    if (typeof this.db.getConfig !== "function") return fallback;
+    try {
+      const raw = (await this.db.getConfig(key)).trim();
+      if (!raw) return fallback;
+      const parsed = Number.parseInt(raw, 10);
+      return Number.isFinite(parsed) && parsed >= min ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private async maybeScheduleAutoCluster(writtenPaths: readonly string[]): Promise<void> {
+    if (!writtenPaths || writtenPaths.length === 0) return;
+    const mode = await this.readAutoClusterMode();
+    if (mode === "off") return;
+    if (
+      typeof this.db.listDocumentsWithContent !== "function" ||
+      typeof this.db.createIngestJob !== "function"
+    ) {
+      return;
+    }
+
+    const candidateFolders = new Set<string>();
+    for (const rel of writtenPaths) {
+      const folder = folderPathFromWikiRelPath(rel);
+      if (!folder || isLegacyOrSystemTopicFolder(folder)) continue;
+      if (folder.split("/").length >= WIKI_TOPIC_MAX_DEPTH) continue;
+      candidateFolders.add(folder);
+    }
+    if (candidateFolders.size === 0) return;
+
+    const [minClusterSize, overcrowdedThreshold, debounceSec, docs, folders, docLang] = await Promise.all([
+      this.readPositiveIntConfig(CONFIG_AUTO_CLUSTER_MIN_SIZE, DEFAULT_AUTO_CLUSTER_MIN_SIZE, 2),
+      this.readPositiveIntConfig(
+        CONFIG_AUTO_CLUSTER_OVERCROWDED_THRESHOLD,
+        DEFAULT_AUTO_CLUSTER_OVERCROWDED_THRESHOLD,
+        5,
+      ),
+      this.readPositiveIntConfig(CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS, DEFAULT_AUTO_CLUSTER_DEBOUNCE_SECONDS, 0),
+      this.db.listDocumentsWithContent(),
+      typeof this.db.listFolders === "function" ? this.db.listFolders(true).catch(() => []) : Promise.resolve([]),
+      resolveEffectiveDocLanguage(this.db),
+    ]);
+
+    const hits = detectClusterCandidates(docs, folders, {
+      targetFolders: [...candidateFolders],
+      minClusterSize,
+      overcrowdedThreshold,
+      docLang,
+    });
+    if (hits.length === 0) return;
+
+    let recentRollbacks: Array<{ summary?: string; created_at: string }> = [];
+    if (typeof this.db.listChangeSets === "function") {
+      const csRes = await this.db
+        .listChangeSets({ kinds: ["rollback"], query: "", from: "", to: "", before: "", limit: 20, offset: 0 })
+        .catch(() => null);
+      recentRollbacks = csRes?.changes ?? [];
+    }
+
+    const nowMs = Date.now();
+    const runAfter = debounceSec > 0 ? formatUtcTimestamp(new Date(nowMs + debounceSec * 1000)) : "";
+
+    for (const hit of hits) {
+      const recentlyRolledBack = recentRollbacks.some(
+        (cs) =>
+          (cs.summary ?? "").includes(`auto-cluster ${hit.path}`) &&
+          nowMs - Date.parse(cs.created_at) < 24 * 60 * 60 * 1000,
+      );
+      if (recentlyRolledBack) continue;
+
+      const sourceRef = `auto-cluster:${hit.path}`;
+      const existing =
+        typeof this.db.getIngestJobBySourceRef === "function"
+          ? await this.db.getIngestJobBySourceRef(sourceRef, "auto_cluster").catch(() => null)
+          : null;
+
+      if (existing?.status === "running") continue;
+      if (
+        existing?.status === "queued" &&
+        typeof this.db.rescheduleQueuedArchiveSyncJob === "function"
+      ) {
+        await this.db
+          .rescheduleQueuedArchiveSyncJob(existing.id, {
+            source_path: hit.path,
+            source_ref: sourceRef,
+            run_after: runAfter,
+          })
+          .catch(() => undefined);
+        continue;
+      }
+
+      const job: IngestJob = {
+        id: "",
+        parent_job_id: "",
+        input_type: "auto_cluster",
+        source_path: hit.path,
+        source_ref: sourceRef,
+        status: "queued",
+        retries: 0,
+        max_retries: 1,
+        error: "",
+        error_code: "",
+        error_message: "",
+        missing_dependency: "",
+        remediation: "",
+        result_summary: "",
+        run_after: runAfter,
+        created_at: "",
+        updated_at: "",
+      };
+      await this.db.createIngestJob(job);
+      logIngestJob(this.db, job, "queued", "processor");
+    }
+  }
+
+  private async resolveOptionalClusterRunner(): Promise<IngestRunner | null> {
+    const autoReview = await this.resolveAutoReviewRunner();
+    if (autoReview) return autoReview;
+    try {
+      const { instanceId, model } = await this.resolveJobInstanceAndModel();
+      if (instanceId && model) {
+        return await createIngestRunnerFromInstance(this.db, instanceId, model);
+      }
+    } catch {
+      // Fall back to deterministic clustering when no LLM is configured
+    }
+    return null;
+  }
+
+  private async processAutoClusterJob(job: IngestJob): Promise<void> {
+    const mode = await this.readAutoClusterMode();
+    const folder = cleanWikiFolderPath(job.source_path);
+    if (!folder || mode === "off") {
+      await this.db.markIngestJobSucceeded(job.id, mode === "off" ? "auto_cluster skipped (mode=off)" : "empty folder");
+      return;
+    }
+
+    try {
+      const [minClusterSize, docs, folders, folderMeta, docLang, runner] = await Promise.all([
+        this.readPositiveIntConfig(CONFIG_AUTO_CLUSTER_MIN_SIZE, DEFAULT_AUTO_CLUSTER_MIN_SIZE, 2),
+        this.db.listDocumentsWithContent(),
+        typeof this.db.listFolders === "function" ? this.db.listFolders(true).catch(() => []) : Promise.resolve([]),
+        typeof this.db.getFolder === "function" ? this.db.getFolder(folder).catch(() => null) : Promise.resolve(null),
+        resolveEffectiveDocLanguage(this.db),
+        this.resolveOptionalClusterRunner(),
+      ]);
+
+      const plan = await buildSemanticClusterPlan(docs, folder, {
+        runner,
+        existingSubfolders: folders,
+        folderMeta,
+        minClusterSize,
+        docLang,
+        mode: "auto",
+      });
+
+      if (plan.clusters.length === 0 || plan.entries.length === 0) {
+        const msg = `no clusters meeting min_size=${minClusterSize} under ${folder}`;
+        await this.db.markIngestJobSucceeded(job.id, msg);
+        const updated = await this.db.getIngestJob(job.id).catch(() => null);
+        if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
+        return;
+      }
+
+      if (mode === "suggest") {
+        if (
+          typeof this.db.createIngestReview !== "function" ||
+          typeof this.db.createIngestReviewPlan !== "function"
+        ) {
+          await this.db.markIngestJobSucceeded(job.id, "suggest mode unavailable (review store missing)");
+          return;
+        }
+        const review: IngestReview = {
+          id: "",
+          session_id: "",
+          archive_source_path: `wiki/${folder}`,
+          status: "ready_for_review",
+          current_plan_version: 1,
+          approved_plan_version: 0,
+          created_at: "",
+          updated_at: "",
+          deep_organize: true,
+          trigger_code: "auto_cluster",
+          trigger_reason: `目录 wiki/${folder}/ 检测到 ${plan.clusters.length} 个可聚类专题（${plan.entries.length} 页）`,
+          source_job_id: job.id,
+          review_mode: "manual",
+        };
+        await this.db.createIngestReview(review);
+        const changes = plan.entries.map((e) => ({
+          path: e.new_path,
+          action: "move" as const,
+          from_path: e.old_path,
+          to_path: e.new_path,
+          rationale: e.rationale,
+        }));
+        const mdLines = [
+          `# 自动聚类建议：\`wiki/${folder}/\``,
+          "",
+          `检测模式：${plan.mode === "llm" ? "LLM 语义聚类" : "确定性规则聚类"}；共 ${plan.clusters.length} 个子目录、${plan.entries.length} 页待归类。`,
+          "",
+          ...plan.clusters.map((c) => `- **\`wiki/${c.path}/\` (${c.display_name})**：${c.description}`),
+        ];
+        await this.db.createIngestReviewPlan({
+          id: "",
+          review_id: review.id,
+          version: 1,
+          plan_markdown: mdLines.join("\n"),
+          plan_json: JSON.stringify({
+            summary: `自动聚类建议：wiki/${folder}/ → ${plan.clusters.length} 个子目录`,
+            proposed_folders: plan.clusters.map((c) => ({
+              path: c.path,
+              display_name: c.display_name,
+              description: c.description,
+            })),
+            changes,
+          }),
+          created_at: "",
+        });
+        const summary = `created cluster review ${review.id} (${plan.clusters.length} clusters, ${plan.entries.length} pages)`;
+        await this.db.markIngestJobSucceeded(job.id, summary);
+        const updated = await this.db.getIngestJob(job.id).catch(() => null);
+        if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
+        return;
+      }
+
+      const applied = await applyAutoClusterPlan(this.db, {
+        folder,
+        clusters: plan.clusters,
+        moves: plan.entries.map((e) => ({
+          id: e.document_id,
+          target_folder: folderPathFromWikiRelPath(e.new_path),
+          filename: path.posix.basename(e.new_path),
+        })),
+        dry_run: false,
+        change_set_kind: "ingest",
+        summary: `auto-cluster ${folder}: ${plan.clusters.length} subgroup(s), ${plan.entries.length} page(s)`,
+        actor: "processor",
+      });
+
+      record(this.db, {
+        level: "info",
+        category: "organize",
+        action: "auto_cluster",
+        message: `自动聚类 ${folder}：新建 ${applied.created_folders.length} 个子目录，移动 ${applied.moved_count} 个页面`,
+        resourceType: "folder",
+        resourceId: folder,
+        source: "processor",
+        details: {
+          job_id: job.id,
+          mode: plan.mode,
+          change_set_id: applied.change_set_id,
+          created_folders: applied.created_folders,
+          moved_count: applied.moved_count,
+        },
+      });
+
+      const summary = `auto-clustered ${folder}: created ${applied.created_folders.length} folder(s), moved ${applied.moved_count} page(s) (change_set=${applied.change_set_id})`;
+      await this.db.markIngestJobSucceeded(job.id, summary);
+      const updated = await this.db.getIngestJob(job.id).catch(() => null);
+      if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
+    } catch (error) {
+      await this.failJob(job.id, "auto_cluster_failed", errorMessage(error), "", "");
+    }
   }
 
   private async processRollbackJob(job: IngestJob): Promise<void> {

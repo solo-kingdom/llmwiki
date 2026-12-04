@@ -23,6 +23,7 @@ import {
   RotateCcwIcon,
   SearchIcon,
   Share2Icon,
+  SparklesIcon,
   Trash2Icon,
   UnfoldVerticalIcon,
 } from "lucide-react"
@@ -95,6 +96,26 @@ function folderPathOfDoc(doc: { relative_path?: string | undefined; path?: strin
  * src/engine/wiki_org.ts. The API rejects moving/archiving/deleting them.
  */
 const SYSTEM_PAGE_PATHS = new Set(["wiki/overview.md"])
+
+const LEGACY_FOLDER_ROOTS = new Set([
+  "concepts",
+  "entities",
+  "devices",
+  "synthesis",
+  "comparisons",
+  "queries",
+  "experiences",
+  "ledgers",
+  "sources",
+  "templates",
+  "raw",
+])
+
+function canClusterFolder(folderPath: string): boolean {
+  const parts = folderPath.split("/").filter(Boolean)
+  if (parts.length === 0 || parts.length >= 4) return false
+  return !LEGACY_FOLDER_ROOTS.has(parts[0]!.toLowerCase())
+}
 
 function isSystemPage(doc: { relative_path?: string | undefined; path?: string | undefined }): boolean {
   const rel = (doc.relative_path ?? doc.path ?? "").replace(/^\/+/, "").toLowerCase()
@@ -237,6 +258,7 @@ function TreeRows({
           const label = folderLabel(node.segment, lang, node.folder)
           const count = countTreeDocs(node.children ?? [])
           const isDropTarget = dragOverKey === node.key
+          const canCluster = canClusterFolder(folderPath)
           const menuItems = (
             <>
               <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "create-folder", parentPath: folderPath })}>
@@ -245,6 +267,11 @@ function TreeRows({
               <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "create-page", folderPath })}>
                 <FilePlusIcon />在此新建页面
               </DropdownMenuItem>
+              {canCluster ? (
+                <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "auto-cluster", folder: folderObj })}>
+                  <SparklesIcon />智能聚类
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => onOpenDialog({ kind: "edit-folder", folder: folderObj })}>
                 <PencilIcon />编辑目录
@@ -266,6 +293,11 @@ function TreeRows({
               <ContextMenuItem onSelect={() => onOpenDialog({ kind: "create-page", folderPath })}>
                 <FilePlusIcon />在此新建页面
               </ContextMenuItem>
+              {canCluster ? (
+                <ContextMenuItem onSelect={() => onOpenDialog({ kind: "auto-cluster", folder: folderObj })}>
+                  <SparklesIcon />智能聚类
+                </ContextMenuItem>
+              ) : null}
               <ContextMenuSeparator />
               <ContextMenuItem onSelect={() => onOpenDialog({ kind: "edit-folder", folder: folderObj })}>
                 <PencilIcon />编辑目录

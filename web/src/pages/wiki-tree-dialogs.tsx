@@ -1,20 +1,26 @@
 import * as React from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { notify } from "@/components/blocks/notify"
-import { Actions, Stack } from "@/components/blocks/surfaces"
+import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
+import { Actions, Inline, Panel, Stack } from "@/components/blocks/surfaces"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import {
+  applyAutoCluster,
   archiveDocument,
   createDocument,
   createFolder,
   deleteFolder,
   moveDocument,
   moveFolder,
+  previewAutoCluster,
   reopenDocument,
   updateFolder,
 } from "@/lib/api"
@@ -29,6 +35,7 @@ export type TreeDialogState =
   | { kind: "move-doc"; doc: DocumentListItem }
   | { kind: "archive-doc"; doc: DocumentListItem }
   | { kind: "reopen-doc"; doc: DocumentListItem }
+  | { kind: "auto-cluster"; folder: WikiFolder }
   | null
 
 const PAGE_TYPE_OPTIONS = [
@@ -93,6 +100,9 @@ export function WikiTreeDialogs({
       ) : null}
       {state?.kind === "reopen-doc" ? (
         <ReopenDocumentDialog doc={state.doc} onClose={onClose} />
+      ) : null}
+      {state?.kind === "auto-cluster" ? (
+        <AutoClusterFolderDialog folder={state.folder} onClose={onClose} />
       ) : null}
     </>
   )
@@ -783,6 +793,233 @@ function ReopenDocumentDialog({
             <Button variant="outline" onClick={onClose}>取消</Button>
             <Button disabled={mutation.isPending} onClick={() => mutation.mutate()}>
               确认启用
+            </Button>
+          </Actions>
+        </Stack>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+interface EditableClusterGroup {
+  originalPath: string
+  slug: string
+  displayName: string
+  description: string
+  sortOrder: number
+  selected: boolean
+  docs: Array<{ id: string; oldPath: string; filename: string; rationale: string }>
+}
+
+function AutoClusterFolderDialog({ folder, onClose }: { folder: WikiFolder; onClose: () => void }) {
+  const invalidate = useInvalidateTree()
+  const [planMode, setPlanMode] = React.useState<"auto" | "deterministic">("auto")
+  const [overrides, setOverrides] = React.useState<
+    Record<string, { selected?: boolean; displayName?: string; slug?: string }>
+  >({})
+
+  const previewQuery = useQuery({
+    queryKey: ["auto-cluster-preview", folder.path, planMode],
+    queryFn: () => previewAutoCluster({ folder: folder.path, mode: planMode }),
+  })
+
+  const groups: EditableClusterGroup[] = React.useMemo(() => {
+    const data = previewQuery.data
+    if (!data) return []
+    return data.clusters.map((c) => {
+      const prefix = `wiki/${c.path}/`
+      const groupDocs = data.entries
+        .filter((e) => e.new_path.startsWith(prefix))
+        .map((e) => ({
+          id: e.document_id,
+          oldPath: e.old_path,
+          filename: e.new_path.slice(prefix.length),
+          rationale: e.rationale,
+        }))
+      const ov = overrides[c.path]
+      return {
+        originalPath: c.path,
+        slug: ov?.slug ?? (c.path.split("/").pop() ?? c.path),
+        displayName: ov?.displayName ?? c.display_name,
+        description: c.description,
+        sortOrder: c.sort_order,
+        selected: ov?.selected ?? true,
+        docs: groupDocs,
+      }
+    })
+  }, [previewQuery.data, overrides])
+
+  const selectedGroups = groups.filter((g) => g.selected && g.docs.length > 0)
+  const hasInvalidSlug = selectedGroups.some((g) => !WIKI_SLUG_RE.test(g.slug.trim()))
+
+  const applyMutation = useMutation({
+    mutationFn: () => {
+      const clustersPayload = selectedGroups.map((g) => ({
+        path: `${folder.path}/${g.slug.trim()}`,
+        display_name: g.displayName.trim() || g.slug.trim(),
+        description: g.description,
+        sort_order: g.sortOrder,
+      }))
+      const opsPayload = selectedGroups.flatMap((g) =>
+        g.docs.map((d) => ({
+          op: "move" as const,
+          id: d.id,
+          target_folder: `${folder.path}/${g.slug.trim()}`,
+          filename: d.filename,
+        })),
+      )
+      return applyAutoCluster({
+        folder: folder.path,
+        clusters: clustersPayload,
+        batch_ops: opsPayload,
+      })
+    },
+    onSuccess: async (res) => {
+      notify.success(`已完成聚类：新建 ${res.created_folders.length} 个子目录，移动 ${res.moved_count} 篇页面（可在时间线回滚）`)
+      await invalidate()
+      onClose()
+    },
+    onError: (err) => notify.error(err, "应用聚类失败"),
+  })
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>智能聚类：{folder.display_name || folder.path}</DialogTitle>
+          <DialogDescription>
+            分析 <code className="text-xs">wiki/{folder.path}/</code> 下的直属页面，聚拢同主题文档到子目录并自动重写全库引用。
+          </DialogDescription>
+        </DialogHeader>
+        <Stack gap="md">
+          <div className="flex flex-wrap items-center justify-between">
+            <Inline gap="xs">
+              {previewQuery.data ? (
+                <Badge variant="outline">
+                  {previewQuery.data.mode === "llm" ? "LLM 语义聚类" : "确定性规则聚类"}
+                </Badge>
+              ) : null}
+              {previewQuery.data ? (
+                <span className="text-xs text-muted-foreground">
+                  共 {previewQuery.data.total_docs} 篇直属页 · 建议归入 {selectedGroups.reduce((s, g) => s + g.docs.length, 0)} 篇
+                </span>
+              ) : null}
+            </Inline>
+            <Inline gap="xs">
+              <Select
+                value={planMode}
+                onValueChange={(v: "auto" | "deterministic") => {
+                  setOverrides({})
+                  setPlanMode(v)
+                }}
+              >
+                <SelectTrigger aria-label="聚类模式" className="h-8 w-36 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">优先 LLM 语义</SelectItem>
+                  <SelectItem value="deterministic">纯规则快速</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button variant="outline" size="sm" disabled={previewQuery.isFetching} onClick={() => previewQuery.refetch()}>
+                重新分析
+              </Button>
+            </Inline>
+          </div>
+
+          {previewQuery.isPending ? (
+            <RowsSkeleton rows={4} />
+          ) : previewQuery.isError ? (
+            <ErrorState
+              title="聚类分析失败"
+              error={previewQuery.error}
+              onRetry={() => previewQuery.refetch()}
+            />
+          ) : groups.length === 0 ? (
+            <EmptyState
+              title="暂未发现可聚类的同主题文档组"
+              description="当前目录下暂无达到最小成簇页数（默认 ≥3 篇）的主题聚集。"
+            />
+          ) : (
+            <ScrollArea className="max-h-[52vh]">
+              <Stack gap="sm">
+                {groups.map((group) => (
+                  <Panel key={group.originalPath} padding="md">
+                    <Stack gap="sm">
+                      <Inline gap="sm">
+                        <Checkbox
+                          checked={group.selected}
+                          onCheckedChange={(checked) => {
+                            setOverrides((prev) => ({
+                              ...prev,
+                              [group.originalPath]: {
+                                ...prev[group.originalPath],
+                                selected: Boolean(checked),
+                              },
+                            }))
+                          }}
+                          aria-label={`选择聚类 ${group.displayName}`}
+                        />
+                        <span className="text-sm font-medium">{group.displayName}</span>
+                        <Badge variant="secondary">{group.docs.length} 篇</Badge>
+                      </Inline>
+                      <Stack gap="xs">
+                        <Label className="text-xs text-muted-foreground">子目录显示名</Label>
+                        <Input
+                          value={group.displayName}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setOverrides((prev) => ({
+                              ...prev,
+                              [group.originalPath]: {
+                                ...prev[group.originalPath],
+                                displayName: val,
+                              },
+                            }))
+                          }}
+                        />
+                      </Stack>
+                      <Stack gap="xs">
+                        <Label className="text-xs text-muted-foreground">子目录 slug（英文 kebab-case）</Label>
+                        <Input
+                          value={group.slug}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setOverrides((prev) => ({
+                              ...prev,
+                              [group.originalPath]: {
+                                ...prev[group.originalPath],
+                                slug: val,
+                              },
+                            }))
+                          }}
+                        />
+                      </Stack>
+                      <Stack gap="xs">
+                        {group.docs.map((d) => (
+                          <div key={d.id} className="truncate text-xs text-muted-foreground">
+                            • {d.filename}
+                          </div>
+                        ))}
+                      </Stack>
+                    </Stack>
+                  </Panel>
+                ))}
+              </Stack>
+            </ScrollArea>
+          )}
+
+          {hasInvalidSlug ? (
+            <p className="text-xs text-destructive">子目录 slug 必须为全英文小写 kebab-case（如 creative-dataflow）。</p>
+          ) : null}
+
+          <Actions align="end">
+            <Button variant="outline" onClick={onClose}>取消</Button>
+            <Button
+              disabled={selectedGroups.length === 0 || hasInvalidSlug || applyMutation.isPending}
+              onClick={() => applyMutation.mutate()}
+            >
+              {applyMutation.isPending ? "正在应用…" : `应用聚类 (${selectedGroups.reduce((s, g) => s + g.docs.length, 0)} 篇)`}
             </Button>
           </Actions>
         </Stack>

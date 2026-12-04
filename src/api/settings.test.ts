@@ -242,6 +242,10 @@ describe("settings: hela notifications", () => {
     expect(initial.status).toBe(200);
     const initialBody = (await initial.json()) as Record<string, unknown>;
     expect(initialBody.ingest_review_mode).toBe("manual");
+    expect(initialBody.auto_cluster_mode).toBe("auto");
+    expect(initialBody.auto_cluster_min_size).toBe("3");
+    expect(initialBody.auto_cluster_overcrowded_threshold).toBe("12");
+    expect(initialBody.auto_cluster_debounce_seconds).toBe("60");
 
     const updated = await app.request("/api/v1/settings", {
       method: "PUT",
@@ -250,12 +254,20 @@ describe("settings: hela notifications", () => {
         ingest_review_mode: "auto",
         auto_review_instance_id: "inst-1",
         auto_review_model: "model-fast",
+        auto_cluster_mode: "suggest",
+        auto_cluster_min_size: 4,
+        auto_cluster_overcrowded_threshold: 15,
+        auto_cluster_debounce_seconds: 90,
       }),
     });
     expect(updated.status).toBe(200);
     expect(config.get("ingest_review_mode")).toBe("auto");
     expect(config.get("auto_review_instance_id")).toBe("inst-1");
     expect(config.get("auto_review_model")).toBe("model-fast");
+    expect(config.get("auto_cluster_mode")).toBe("suggest");
+    expect(config.get("auto_cluster_min_size")).toBe("4");
+    expect(config.get("auto_cluster_overcrowded_threshold")).toBe("15");
+    expect(config.get("auto_cluster_debounce_seconds")).toBe("90");
 
     const invalid = await app.request("/api/v1/settings", {
       method: "PUT",
@@ -263,6 +275,20 @@ describe("settings: hela notifications", () => {
       body: JSON.stringify({ ingest_review_mode: "invalid-mode" }),
     });
     expect(invalid.status).toBe(400);
+
+    const invalidClusterMode = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auto_cluster_mode: "bad" }),
+    });
+    expect(invalidClusterMode.status).toBe(400);
+
+    const invalidClusterSize = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auto_cluster_min_size: 1 }),
+    });
+    expect(invalidClusterSize.status).toBe(400);
   });
 
   it("supports global doc_language with per-space space_doc_language override", async () => {

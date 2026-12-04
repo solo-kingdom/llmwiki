@@ -50,6 +50,7 @@ const INPUT_TYPES = [
   { value: "session_archive", label: "会话归档" },
   { value: "review_plan", label: "审阅计划" },
   { value: "review_apply", label: "审阅应用" },
+  { value: "auto_cluster", label: "自动聚类" },
   { value: "rollback", label: "回滚" },
 ] as const
 

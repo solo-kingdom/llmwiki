@@ -69,6 +69,7 @@ import {
   isValidExperienceStatus,
   isWikiSystemPath,
   misplacedWikiPageMessage,
+  WIKI_TOPIC_MAX_DEPTH,
   wikiSubdirFromPath,
 } from "./wiki_org.js";
 
@@ -1073,12 +1074,12 @@ function lintPyramidFolders(parsedPages: ParsedLintPage[], options: LintOptions)
         message: "主题域/组必须填写 display_name 与收什么/不收什么/相邻边界的 description",
       });
     }
-    if (depth > 3 || (depth === 3 && !options.approvedDeepFolders?.has(folder))) {
+    if (depth > WIKI_TOPIC_MAX_DEPTH || (depth === WIKI_TOPIC_MAX_DEPTH && !options.approvedDeepFolders?.has(folder))) {
       issues.push({
-        severity: depth > 3 ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+        severity: depth > WIKI_TOPIC_MAX_DEPTH ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
         code: LINT_CODE_TOPIC_DEPTH_EXCEEDED,
         path: `wiki/${folder}`,
-        message: depth > 3 ? "主题目录超过三层" : "第三层主题目录缺少书面复核理由",
+        message: depth > WIKI_TOPIC_MAX_DEPTH ? "主题目录超过四层" : "第四层主题目录缺少书面复核理由",
       });
     }
 

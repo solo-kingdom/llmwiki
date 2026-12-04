@@ -1,5 +1,7 @@
 import type {
   ArchiveFilter,
+  AutoClusterApplyResponse,
+  AutoClusterPlanResponse,
   Document,
   DocumentListItem,
   FolderOverviewData,
@@ -1645,6 +1647,30 @@ export function promoteDocument(
   payload: Record<string, unknown>,
 ): Promise<PromotePreviewResponse | PromoteApplyResponse> {
   return request(`/api/v1/documents/${encodeURIComponent(docId)}/promote`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function previewAutoCluster(payload: {
+  folder: string
+  min_cluster_size?: number
+  mode?: "auto" | "llm" | "deterministic"
+}): Promise<AutoClusterPlanResponse> {
+  return request<AutoClusterPlanResponse>("/api/v1/organize/auto-cluster", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function applyAutoCluster(payload: {
+  folder: string
+  clusters: Array<{ path: string; display_name: string; description: string; sort_order: number }>
+  batch_ops: Array<{ op: "move"; id: string; target_folder: string; filename?: string }>
+  dry_run?: boolean
+  summary?: string
+}): Promise<AutoClusterApplyResponse> {
+  return request<AutoClusterApplyResponse>("/api/v1/organize/auto-cluster/apply", {
     method: "POST",
     body: JSON.stringify(payload),
   })

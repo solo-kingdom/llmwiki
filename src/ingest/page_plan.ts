@@ -10,6 +10,8 @@ import {
   normalizeWikiRelPath,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
   validateWikiWritePath,
+  WIKI_TOPIC_MAX_DEPTH,
+  WIKI_TOPIC_MIN_DEPTH,
 } from "../engine/wiki_org.js";
 import type { Store } from "../store/interfaces.js";
 import type { Document } from "../store/types.js";
@@ -223,8 +225,8 @@ export function assertGenerationMatchesPagePlan(
   }
 }
 
-export const WIKI_PROPOSED_MIN_DEPTH = 2;
-export const WIKI_PROPOSED_MAX_DEPTH = 4;
+export const WIKI_PROPOSED_MIN_DEPTH = WIKI_TOPIC_MIN_DEPTH;
+export const WIKI_PROPOSED_MAX_DEPTH = WIKI_TOPIC_MAX_DEPTH;
 export const PAGE_PLAN_MAX_NEW_ENTITIES = 8;
 export const PAGE_PLAN_MAX_NEW_NON_ENTITY_BUSINESS = 3;
 export const PAGE_PLAN_MAX_NEW_CONCEPTS = 2;

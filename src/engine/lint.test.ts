@@ -274,23 +274,41 @@ describe("lintPages pyramid structure", () => {
     expect(issues.every((issue) => issue.severity === "error")).toBe(true);
   });
 
-  it("checks legacy roots, folder metadata, fanout and unapproved third-level folders", () => {
+  it("checks legacy roots, folder metadata, fanout and unapproved fourth-level folders", () => {
     const pages = [
       page("wiki/concepts/旧页面.md", "---\ntitle: 旧页面\ntype: concept\n---\n# 旧页面\n"),
-      page("wiki/系统与网络/代理与DNS/子组/页面.md", "---\ntitle: 页面\ntype: concept\n---\n# 页面\n"),
+      page("wiki/系统与网络/代理与DNS/子组/细分/页面.md", "---\ntitle: 页面\ntype: concept\n---\n# 页面\n"),
     ];
     const report = lintPages(pages, {
       structurePolicyMode: "enforce",
       folders: [
         { path: "系统与网络", display_name: "", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 1 },
         { path: "系统与网络/代理与DNS", display_name: "代理与 DNS", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 1 },
-        { path: "系统与网络/代理与DNS/子组", display_name: "子组", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 1, total_count: 1 },
+        { path: "系统与网络/代理与DNS/子组", display_name: "子组", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 1 },
+        { path: "系统与网络/代理与DNS/子组/细分", display_name: "细分", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 1, total_count: 1 },
       ],
     });
     expect(report.issues.some((issue) => issue.code === "legacy_type_root" && issue.severity === "error")).toBe(true);
     expect(report.issues.some((issue) => issue.code === "folder_metadata_missing")).toBe(true);
     expect(report.issues.some((issue) => issue.code === "topic_depth_exceeded")).toBe(true);
     expect(report.issues.some((issue) => issue.code === "folder_fanout")).toBe(true);
+  });
+
+  it("allows three-level topic folders without topic_depth_exceeded", () => {
+    const pages = [
+      page("wiki/data-ads/ad-creative/dataflow/a.md", "---\ntitle: A\ntype: synthesis\n---\n# A\n"),
+      page("wiki/data-ads/ad-creative/dataflow/b.md", "---\ntitle: B\ntype: synthesis\n---\n# B\n"),
+      page("wiki/data-ads/ad-creative/dataflow/c.md", "---\ntitle: C\ntype: synthesis\n---\n# C\n"),
+    ];
+    const report = lintPages(pages, {
+      structurePolicyMode: "enforce",
+      folders: [
+        { path: "data-ads", display_name: "广告数据", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
+        { path: "data-ads/ad-creative", display_name: "广告创意", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
+        { path: "data-ads/ad-creative/dataflow", display_name: "创意数据流", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 3, total_count: 3 },
+      ],
+    });
+    expect(report.issues.some((issue) => issue.code === "topic_depth_exceeded")).toBe(false);
   });
 
   it("checks canonical filenames, title/H1 parity and experience-shaped concepts", () => {

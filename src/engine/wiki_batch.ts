@@ -231,7 +231,12 @@ async function resolveTargetDoc(
 
 export async function executeWikiBatch(
   db: Store,
-  input: { ops?: BatchDocOp[]; summary?: string; dry_run?: boolean },
+  input: {
+    ops?: BatchDocOp[];
+    summary?: string;
+    dry_run?: boolean;
+    change_set_kind?: "manual" | "ingest" | "review_apply";
+  },
   actor = "api",
 ): Promise<BatchExecuteResult> {
   const ops = input.ops;
@@ -706,10 +711,11 @@ export async function executeWikiBatch(
 
   const changeSetId = randomUUID();
   const summary = (input.summary ?? "").trim() || `batch ${ops.length} op(s) (${actor})`;
+  const changeSetKind = input.change_set_kind ?? "manual";
   await db.applyChangeSet(
     {
       id: changeSetId,
-      kind: "manual",
+      kind: changeSetKind,
       summary,
       page_count: writes.length,
       created_at: "",

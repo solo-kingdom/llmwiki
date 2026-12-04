@@ -77,6 +77,14 @@ import {
   CONFIG_ARCHIVE_INLINE_MAX_BYTES,
   CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
   DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
+  CONFIG_AUTO_CLUSTER_MODE,
+  DEFAULT_AUTO_CLUSTER_MODE,
+  CONFIG_AUTO_CLUSTER_MIN_SIZE,
+  DEFAULT_AUTO_CLUSTER_MIN_SIZE_CONFIG,
+  CONFIG_AUTO_CLUSTER_OVERCROWDED_THRESHOLD,
+  DEFAULT_AUTO_CLUSTER_OVERCROWDED_THRESHOLD_CONFIG,
+  CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS,
+  DEFAULT_AUTO_CLUSTER_DEBOUNCE_SECONDS,
   CONFIG_ARCHIVE_LOCAL_DIR,
   CONFIG_ARCHIVE_S3_ACCESS_KEY_ID,
   CONFIG_ARCHIVE_S3_BUCKET,
@@ -229,6 +237,10 @@ const ALLOWED_KEYS = new Set([
   CONFIG_STRUCTURE_POLICY_MODE,
   CONFIG_INGEST_REVIEW_MODE,
   CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
+  CONFIG_AUTO_CLUSTER_MODE,
+  CONFIG_AUTO_CLUSTER_MIN_SIZE,
+  CONFIG_AUTO_CLUSTER_OVERCROWDED_THRESHOLD,
+  CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS,
   CONFIG_AUTO_REVIEW_INSTANCE_ID,
   CONFIG_AUTO_REVIEW_MODEL,
   CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_INGEST,
@@ -312,6 +324,14 @@ export function settingsApi(ctx: ApiContext) {
       archive_default_sync_policy: archiveDefaultSyncPolicy,
       archive_sync_debounce_seconds:
         value(CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS).trim() || String(DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS),
+      auto_cluster_mode: value(CONFIG_AUTO_CLUSTER_MODE).trim() || DEFAULT_AUTO_CLUSTER_MODE,
+      auto_cluster_min_size:
+        value(CONFIG_AUTO_CLUSTER_MIN_SIZE).trim() || String(DEFAULT_AUTO_CLUSTER_MIN_SIZE_CONFIG),
+      auto_cluster_overcrowded_threshold:
+        value(CONFIG_AUTO_CLUSTER_OVERCROWDED_THRESHOLD).trim() ||
+        String(DEFAULT_AUTO_CLUSTER_OVERCROWDED_THRESHOLD_CONFIG),
+      auto_cluster_debounce_seconds:
+        value(CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS).trim() || String(DEFAULT_AUTO_CLUSTER_DEBOUNCE_SECONDS),
       ingest_review_mode: globalReviewMode,
       auto_review_instance_id: value(CONFIG_AUTO_REVIEW_INSTANCE_ID),
       auto_review_model: value(CONFIG_AUTO_REVIEW_MODEL),
@@ -568,6 +588,37 @@ export function settingsApi(ctx: ApiContext) {
           }
           if (key === CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS) {
             value = String(parseArchiveSyncDebounceSeconds(value));
+          }
+          if (key === CONFIG_AUTO_CLUSTER_MODE) {
+            const clean = value.trim().toLowerCase() || DEFAULT_AUTO_CLUSTER_MODE;
+            if (clean !== "off" && clean !== "suggest" && clean !== "auto") {
+              throw new Error("auto_cluster_mode must be 'off', 'suggest', or 'auto'");
+            }
+            value = clean;
+          }
+          if (key === CONFIG_AUTO_CLUSTER_MIN_SIZE) {
+            const parsed = Number.parseInt(value.trim() || String(DEFAULT_AUTO_CLUSTER_MIN_SIZE_CONFIG), 10);
+            if (!Number.isFinite(parsed) || parsed < 2 || parsed > 20) {
+              throw new Error("auto_cluster_min_size must be an integer between 2 and 20");
+            }
+            value = String(parsed);
+          }
+          if (key === CONFIG_AUTO_CLUSTER_OVERCROWDED_THRESHOLD) {
+            const parsed = Number.parseInt(
+              value.trim() || String(DEFAULT_AUTO_CLUSTER_OVERCROWDED_THRESHOLD_CONFIG),
+              10,
+            );
+            if (!Number.isFinite(parsed) || parsed < 5 || parsed > 100) {
+              throw new Error("auto_cluster_overcrowded_threshold must be an integer between 5 and 100");
+            }
+            value = String(parsed);
+          }
+          if (key === CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS) {
+            const parsed = Number.parseInt(value.trim() || String(DEFAULT_AUTO_CLUSTER_DEBOUNCE_SECONDS), 10);
+            if (!Number.isFinite(parsed) || parsed < 0 || parsed > 600) {
+              throw new Error("auto_cluster_debounce_seconds must be an integer between 0 and 600");
+            }
+            value = String(parsed);
           }
           if (
             key === CONFIG_SESSION_TOOL_LOOP_MAX_ROUNDS_INGEST ||

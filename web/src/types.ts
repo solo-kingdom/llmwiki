@@ -466,6 +466,10 @@ export interface Settings {
   space_ingest_review_mode?: "" | "skip" | "manual" | "auto"
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy
   archive_sync_debounce_seconds?: string | number
+  auto_cluster_mode?: "off" | "suggest" | "auto"
+  auto_cluster_min_size?: string | number
+  auto_cluster_overcrowded_threshold?: string | number
+  auto_cluster_debounce_seconds?: string | number
   ingest_review_mode?: "skip" | "manual" | "auto"
   auto_review_instance_id?: string
   auto_review_model?: string
@@ -1506,4 +1510,47 @@ export interface DashboardResponse {
   recent_archives: DashboardArchiveItem[]
   overdue_pages: DashboardPageItem[]
   folder_names: Record<string, string>
+}
+
+export interface AutoClusterFolderMeta {
+  path: string
+  display_name: string
+  description: string
+  sort_order: number
+  needs_llm_naming?: boolean
+}
+
+export interface AutoClusterEntry {
+  document_id: string
+  old_path: string
+  new_path: string
+  rationale: string
+}
+
+export interface AutoClusterBatchOp {
+  op: "move"
+  id: string
+  target_folder: string
+  filename?: string
+}
+
+export interface AutoClusterPlanResponse {
+  folder: string
+  total_docs: number
+  mode: "llm" | "deterministic"
+  rationale?: string
+  fallback_reason?: string
+  clusters: AutoClusterFolderMeta[]
+  entries: AutoClusterEntry[]
+  unassigned: string[]
+  batch_ops: AutoClusterBatchOp[]
+}
+
+export interface AutoClusterApplyResponse {
+  dry_run: boolean
+  ok: true
+  created_folders: string[]
+  change_set_id: string
+  moved_count: number
+  rewritten_link_pages: string[]
 }

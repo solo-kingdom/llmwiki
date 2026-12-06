@@ -207,4 +207,32 @@ describe("JobProcessor auto_cluster", () => {
     );
     expect(jobs).toHaveLength(0);
   });
+
+  it("defers auto_cluster when another non-cluster ingest job is running", async () => {
+    const { db, jobs, changeSets } = makeMockStore("auto");
+    const deferIngestJob = vi.fn(async (id: string, runAfter: string, summary?: string) => {
+      const target = jobs.find((j) => j.id === id);
+      if (target) {
+        target.status = "queued";
+        target.run_after = runAfter;
+        target.result_summary = summary ?? "";
+      }
+    });
+    (db as unknown as Record<string, unknown>).hasRunningNonClusterIngestJobs = vi.fn(async () => true);
+    (db as unknown as Record<string, unknown>).deferIngestJob = deferIngestJob;
+
+    const processor = new JobProcessor(db, "/tmp/ws");
+    await (processor as unknown as { finalizeWikiApply: Function }).finalizeWikiApply(
+      "orig-1",
+      "",
+      "",
+      { written: ["wiki/data-ads/ad-creative/a.md"], deleted: [] },
+    );
+    expect(jobs).toHaveLength(1);
+
+    await processor.processNext();
+    expect(deferIngestJob).toHaveBeenCalledTimes(1);
+    expect(jobs[0]?.status).toBe("queued");
+    expect(changeSets).toHaveLength(0);
+  });
 });

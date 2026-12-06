@@ -25,7 +25,7 @@ import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { cancelIngestJob, getIngestJob, getIngestJobEvents, listIngestJobs, retryIngestJob } from "@/lib/api"
+import { cancelIngestJob, dismissIngestJob, getIngestJob, getIngestJobEvents, listIngestJobs, retryIngestJob } from "@/lib/api"
 import type { IngestJob, IngestJobStatusCounts } from "@/types"
 import { cn } from "cn"
 
@@ -37,9 +37,11 @@ const EMPTY_COUNTS: IngestJobStatusCounts = {
   succeeded: 0,
   failed: 0,
   cancelled: 0,
+  superseded: 0,
+  dismissed: 0,
 }
 
-type StatusFilter = "" | "queued,running" | "succeeded" | "failed" | "cancelled"
+type StatusFilter = "" | "queued,running" | "succeeded" | "failed" | "cancelled" | "superseded,dismissed"
 
 const INPUT_TYPES = [
   { value: "all", label: "全部类型" },
@@ -103,7 +105,13 @@ const columns: ColumnDef<IngestJob, unknown>[] = [
     meta: { kind: "status" },
     cell: ({ getValue, row }) => (
       <Inline gap="xs">
-        <StatusBadge status={row.original.error_code === "review_required" ? "ready_for_review" : getValue<string>()} />
+        <StatusBadge
+          status={
+            row.original.status === "failed" && row.original.error_code === "review_required"
+              ? "ready_for_review"
+              : getValue<string>()
+          }
+        />
       </Inline>
     ),
   },
@@ -141,11 +149,17 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
     onSuccess: () => { notify.success("已取消"); invalidate() },
     onError: (error: Error) => notify.error(error),
   })
+  const dismiss = useMutation({
+    mutationFn: () => dismissIngestJob(jobId, { status: "dismissed" }),
+    onSuccess: () => { notify.success("已忽略该失败任务"); invalidate() },
+    onError: (error: Error) => notify.error(error),
+  })
 
   const job = jobQuery.data?.job
   const events = eventsQuery.data?.events ?? []
   const running = job?.status === "running" || job?.status === "queued"
-  const reviewId = job && job.error_code === "review_required" ? extractReviewId(job) : ""
+  const canRetry = job?.status === "failed" || job?.status === "cancelled"
+  const reviewId = job && job.status === "failed" && job.error_code === "review_required" ? extractReviewId(job) : ""
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
@@ -160,7 +174,14 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
             <>
               <Properties
                 items={[
-                  { label: "状态", value: <StatusBadge status={job.error_code === "review_required" ? "ready_for_review" : job.status} /> },
+                  {
+                    label: "状态",
+                    value: (
+                      <StatusBadge
+                        status={job.status === "failed" && job.error_code === "review_required" ? "ready_for_review" : job.status}
+                      />
+                    ),
+                  },
                   { label: "Job ID", value: job.id, mono: true },
                   { label: "来源", value: job.source_path || "—", mono: true },
                   { label: "类型", value: job.input_type },
@@ -177,9 +198,14 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
                     <AppLink to={`/reviews?review=${encodeURIComponent(reviewId)}`}>前往审阅</AppLink>
                   </Button>
                 ) : null}
-                <Button size="sm" variant="outline" disabled={!running && job.status !== "failed" || retry.isPending} onClick={() => retry.mutate()}>
+                <Button size="sm" variant="outline" disabled={!canRetry || retry.isPending} onClick={() => retry.mutate()}>
                   <RotateCcwIcon />重试
                 </Button>
+                {canRetry ? (
+                  <Button size="sm" variant="ghost" disabled={dismiss.isPending} onClick={() => dismiss.mutate()}>
+                    <BanIcon />忽略
+                  </Button>
+                ) : null}
                 <Button size="sm" variant="ghost" disabled={!running || cancel.isPending} onClick={() => cancel.mutate()}>
                   <XCircleIcon />取消
                 </Button>
@@ -278,7 +304,8 @@ export function JobsPage() {
   const counts = jobsQuery.data?.counts ?? EMPTY_COUNTS
   const jobs = jobsQuery.data?.jobs ?? []
   const total = jobsQuery.data?.total ?? 0
-  const knownTotal = counts.queued + counts.running + counts.succeeded + counts.failed + counts.cancelled
+  const settledCount = (counts.superseded ?? 0) + (counts.dismissed ?? 0)
+  const knownTotal = counts.queued + counts.running + counts.succeeded + counts.failed + counts.cancelled + settledCount
   const activeCount = counts.queued + counts.running
   const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE))
   if (
@@ -319,6 +346,11 @@ export function JobsPage() {
                 <StatusFilterButton label="已取消" count={counts.cancelled} tone="amber" pressed={status === "cancelled"} onClick={() => chooseStatus("cancelled")}>
                   <BanIcon aria-hidden="true" />
                 </StatusFilterButton>
+                {settledCount > 0 ? (
+                  <StatusFilterButton label="已收口" count={settledCount} tone="muted" pressed={status === "superseded,dismissed"} onClick={() => chooseStatus("superseded,dismissed")}>
+                    <CheckCircle2Icon aria-hidden="true" />
+                  </StatusFilterButton>
+                ) : null}
               </span>
             ) : undefined
           }

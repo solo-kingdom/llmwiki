@@ -384,6 +384,40 @@ export async function submitTextIngestItem(
       });
     }
 
+    if (mode === "full" && typeof itemCtx.db.findActiveIngestJobBySource === "function") {
+      const existingActive = await itemCtx.db
+        .findActiveIngestJobBySource(archiveFile.relative_path, archiveFile.id)
+        .catch(() => null);
+      if (existingActive) {
+        const waitMs = opts.waitMs ?? 0;
+        if (waitMs > 0 && typeof itemCtx.db.getIngestJob === "function") {
+          const { job: latestJob, timedOut } = await waitForIngestJob(
+            (id) => itemCtx.db.getIngestJob(id),
+            existingActive,
+            waitMs,
+          );
+          return {
+            status: 200,
+            body: {
+              job: latestJob,
+              archive_file: archiveFile,
+              waited: true,
+              timed_out: timedOut,
+              deduplicated: true,
+            },
+          };
+        }
+        return {
+          status: 200,
+          body: {
+            job: existingActive,
+            archive_file: archiveFile,
+            deduplicated: true,
+          },
+        };
+      }
+    }
+
     const job = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id);
     if (mode === "full") {
       const mergedHints = buildFullIngestHints(req);
@@ -466,6 +500,11 @@ export async function submitTextIngestItem(
       const summary = `direct: ${savedDoc.relative_path}`;
       if (typeof itemCtx.db.markIngestJobSucceeded === "function") {
         await itemCtx.db.markIngestJobSucceeded(job.id, summary);
+      }
+      if (typeof itemCtx.db.supersedeFailedJobsBySource === "function") {
+        await itemCtx.db
+          .supersedeFailedJobsBySource(archiveFile.relative_path, archiveFile.id, job.id, `superseded by direct ingest ${job.id}`)
+          .catch(() => undefined);
       }
       if (archiveFile.id && typeof itemCtx.db.updateArchiveFileSyncState === "function") {
         await itemCtx.db
@@ -664,7 +703,7 @@ export function ingestJobsApi(ctx: ApiContext) {
           lockMgr: ctx.lockMgr ? ctx.lockMgr.forSpace(targetSpace) : null,
         };
         const res = await submitTextIngestItem(itemCtx, item, { actor: "api" });
-        if (res.status === 201) {
+        if (res.status === 201 || res.status === 200) {
           const job = res.body.job as IngestJob;
           const af = res.body.archive_file as { id?: string } | undefined;
           const entry: Record<string, unknown> = {
@@ -676,6 +715,7 @@ export function ingestJobsApi(ctx: ApiContext) {
             archive_file_id: af?.id ?? job.archive_file_id ?? "",
             mode: (res.body.mode as string | undefined) ?? "full",
           };
+          if (res.body.deduplicated) entry.deduplicated = true;
           if (res.body.document) entry.document = res.body.document;
           accepted.push(entry);
         } else {
@@ -880,13 +920,102 @@ export function ingestJobsApi(ctx: ApiContext) {
     async retryIngestJob(c: Context): Promise<Response> {
       const id = getID(c);
       if (!id) return writeError(c, 400, "missing job id");
+      const force = c.req.query("force") === "true" || c.req.query("force") === "1";
       try {
-        const job = await ctx.db.retryIngestJob(id);
+        const job = await ctx.db.retryIngestJob(id, force ? { force: true } : undefined);
         if (!job) return writeError(c, 404, "job not found");
         logIngestJob(ctx.db, job, "retried", "api");
         return writeJson(c, 200, { job });
       } catch (error) {
-        return writeError(c, 400, errorMessage(error));
+        const message = errorMessage(error);
+        const status = message.includes("max_retries") ? 409 : 400;
+        return writeError(c, status, message);
+      }
+    },
+
+    async dismissIngestJob(c: Context): Promise<Response> {
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "missing job id");
+      if (typeof ctx.db.dismissIngestJobs !== "function") {
+        return writeError(c, 501, "dismissIngestJobs is not supported by current store");
+      }
+      const req = (await readJsonBody<{
+        status?: "dismissed" | "superseded";
+        reason?: string;
+        superseded_by_job_id?: string;
+      }>(c)) ?? {};
+      const targetStatus = req.status === "superseded" ? "superseded" : "dismissed";
+      if (req.status && req.status !== "dismissed" && req.status !== "superseded") {
+        return writeError(c, 400, "status must be 'dismissed' or 'superseded'");
+      }
+      const reason =
+        (req.reason ?? "").trim() ||
+        (req.superseded_by_job_id?.trim()
+          ? `superseded by ${req.superseded_by_job_id.trim()}`
+          : targetStatus);
+      try {
+        const existing = await ctx.db.getIngestJob(id);
+        if (!existing) return writeError(c, 404, "job not found");
+        if (existing.status !== "failed" && existing.status !== "cancelled") {
+          return writeJson(c, 409, {
+            status: existing.status,
+            message: "only failed or cancelled jobs can be dismissed",
+          });
+        }
+        const updatedIds = await ctx.db.dismissIngestJobs({
+          ids: [id],
+          status: targetStatus,
+          reason,
+        });
+        if (updatedIds.length === 0) {
+          return writeJson(c, 409, {
+            status: existing.status,
+            message: "job cannot be dismissed in current status",
+          });
+        }
+        const updated = await ctx.db.getIngestJob(id);
+        if (updated) logIngestJob(ctx.db, updated, targetStatus, "api");
+        return writeJson(c, 200, { job: updated, status: targetStatus });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async dismissIngestJobsBatch(c: Context): Promise<Response> {
+      if (typeof ctx.db.dismissIngestJobs !== "function") {
+        return writeError(c, 501, "dismissIngestJobs is not supported by current store");
+      }
+      const req = await readJsonBody<{
+        job_ids?: string[];
+        status?: "dismissed" | "superseded";
+        reason?: string;
+        older_than?: string;
+        error_codes?: string[];
+        all_failed?: boolean;
+      }>(c);
+      if (!req) return writeError(c, 400, "invalid request body");
+      if (req.status && req.status !== "dismissed" && req.status !== "superseded") {
+        return writeError(c, 400, "status must be 'dismissed' or 'superseded'");
+      }
+      const hasFilter =
+        (Array.isArray(req.job_ids) && req.job_ids.length > 0) ||
+        Boolean((req.older_than ?? "").trim()) ||
+        (Array.isArray(req.error_codes) && req.error_codes.length > 0) ||
+        req.all_failed === true;
+      if (!hasFilter) {
+        return writeError(c, 400, "provide job_ids, older_than, error_codes, or all_failed=true");
+      }
+      try {
+        const updatedIds = await ctx.db.dismissIngestJobs({
+          ids: req.job_ids,
+          status: req.status === "superseded" ? "superseded" : "dismissed",
+          reason: req.reason,
+          olderThan: req.older_than,
+          errorCodes: req.error_codes,
+        });
+        return writeJson(c, 200, { updated: updatedIds.length, job_ids: updatedIds });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
       }
     },
 

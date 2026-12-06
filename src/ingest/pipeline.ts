@@ -494,7 +494,16 @@ export class Pipeline {
         error: message,
         char_count: analysis.length,
       });
-      const repairedAnalysis = await this.repairAnalysisPagePlan(name, analysis, message);
+      let repairedAnalysis = "";
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        repairedAnalysis = await this.repairAnalysisPagePlan(name, analysis, message);
+        if (repairedAnalysis.trim()) break;
+        if (attempt === 0) {
+          this.recorder?.record("analysis_repair", "warn", "analysis_repair returned empty output; retrying once", {
+            original_error: message,
+          });
+        }
+      }
       if (!repairedAnalysis.trim()) {
         throw new Error(`analysis page plan repair returned empty output (original error: ${message})`);
       }

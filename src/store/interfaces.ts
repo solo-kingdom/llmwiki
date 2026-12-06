@@ -186,7 +186,23 @@ export interface JobStore {
   deleteIngestJob(id: string): Promise<void>;
   getJobLineage(id: string): Promise<IngestJob[]>;
   cancelIngestJob(id: string): Promise<boolean>;
-  retryIngestJob(id: string): Promise<IngestJob | null>;
+  retryIngestJob(id: string, opts?: { force?: boolean }): Promise<IngestJob | null>;
+  findActiveIngestJobBySource?(sourcePath: string, archiveFileId?: string): Promise<IngestJob | null>;
+  hasRunningNonClusterIngestJobs?(excludeJobId?: string): Promise<boolean>;
+  deferIngestJob?(id: string, runAfter: string, summary?: string): Promise<void>;
+  dismissIngestJobs?(opts: {
+    ids?: string[];
+    status?: "dismissed" | "superseded";
+    reason?: string;
+    olderThan?: string;
+    errorCodes?: string[];
+  }): Promise<string[]>;
+  supersedeFailedJobsBySource?(
+    sourcePath: string,
+    archiveFileId: string,
+    byJobId: string,
+    reason?: string,
+  ): Promise<string[]>;
   claimNextIngestJob(runnerID: string): Promise<IngestJob | null>;
   touchIngestJobHeartbeat(jobID: string, runnerID: string): Promise<void>;
   clearIngestJobLease(jobID: string): Promise<void>;

@@ -1,6 +1,14 @@
 import type { IngestJob } from "./types.js";
 
-export const INGEST_JOB_STATUSES = ["queued", "running", "succeeded", "failed", "cancelled"] as const;
+export const INGEST_JOB_STATUSES = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "superseded",
+  "dismissed",
+] as const;
 
 export const JOB_LIST_DEFAULT_LIMIT = 50;
 export const JOB_LIST_MAX_LIMIT = 100;
@@ -21,6 +29,8 @@ export interface IngestJobStatusCounts {
   succeeded: number;
   failed: number;
   cancelled: number;
+  superseded?: number;
+  dismissed?: number;
 }
 
 export interface IngestJobListResult {
@@ -30,7 +40,7 @@ export interface IngestJobListResult {
 }
 
 export function emptyIngestJobStatusCounts(): IngestJobStatusCounts {
-  return { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
+  return { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, superseded: 0, dismissed: 0 };
 }
 
 export function clampJobListLimit(limit: number): number {

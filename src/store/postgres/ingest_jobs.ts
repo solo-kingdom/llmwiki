@@ -44,10 +44,26 @@ const RECOVER_STALE_SQL = `
   WHERE status = 'running'
   AND (heartbeat_at = '' OR heartbeat_at < ${STALE_CUTOFF})`;
 
-const VALID_STATUS = new Set(["queued", "running", "succeeded", "failed", "cancelled"]);
+const VALID_STATUS = new Set([
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "superseded",
+  "dismissed",
+]);
 
 function isListedJobStatus(status: string): status is keyof IngestJobStatusCounts {
-  return status === "queued" || status === "running" || status === "succeeded" || status === "failed" || status === "cancelled";
+  return (
+    status === "queued" ||
+    status === "running" ||
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "superseded" ||
+    status === "dismissed"
+  );
 }
 
 function normalizeJobStatus(status: string): string {
@@ -391,11 +407,16 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
       return affected > 0;
     },
 
-    async retryIngestJob(id: string): Promise<IngestJob | null> {
+    async retryIngestJob(id: string, opts?: { force?: boolean }): Promise<IngestJob | null> {
       const original = await this.getIngestJob(id);
       if (!original) return null;
       if (original.status !== "failed" && original.status !== "cancelled") {
         throw new Error("only failed and cancelled jobs can be retried");
+      }
+      if (!opts?.force && original.max_retries > 0 && original.retries >= original.max_retries) {
+        throw new Error(
+          `job has reached max_retries (${original.retries}/${original.max_retries})`,
+        );
       }
 
       const affected = await exec(
@@ -412,6 +433,152 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
       );
       if (affected === 0) throw new Error("only failed and cancelled jobs can be retried");
       return this.getIngestJob(id);
+    },
+
+    async findActiveIngestJobBySource(sourcePath: string, archiveFileId?: string): Promise<IngestJob | null> {
+      const cleanPath = sourcePath.trim();
+      const cleanArchiveId = (archiveFileId ?? "").trim();
+      if (!cleanPath && !cleanArchiveId) return null;
+      const conds: string[] = [];
+      const params: unknown[] = [spaceId];
+      if (cleanPath) {
+        params.push(cleanPath);
+        conds.push(`source_path = $${params.length}`);
+      }
+      if (cleanArchiveId) {
+        params.push(cleanArchiveId);
+        conds.push(`archive_file_id = $${params.length}`);
+      }
+      const row = await queryOne(
+        pool,
+        `SELECT ${JOB_COLUMNS} FROM ingest_jobs
+         WHERE space_id = $1
+           AND status IN ('queued', 'running')
+           AND (${conds.join(" OR ")})
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        params,
+      );
+      return row ? scanJob(row) : null;
+    },
+
+    async hasRunningNonClusterIngestJobs(excludeJobId?: string): Promise<boolean> {
+      const params: unknown[] = [spaceId];
+      let excludeClause = "";
+      if (excludeJobId && excludeJobId.trim() !== "") {
+        params.push(excludeJobId.trim());
+        excludeClause = `AND id != $${params.length}`;
+      }
+      const row = await queryOne<[number | string]>(
+        pool,
+        `SELECT COUNT(*)::int FROM ingest_jobs
+         WHERE space_id = $1
+           AND status = 'running'
+           AND input_type != 'auto_cluster'
+           ${excludeClause}`,
+        params,
+      );
+      return asNumber(row?.[0]) > 0;
+    },
+
+    async deferIngestJob(id: string, runAfter: string, summary = ""): Promise<void> {
+      await exec(
+        pool,
+        `UPDATE ingest_jobs SET
+          status = 'queued',
+          run_after = $2,
+          result_summary = $3,
+          runner_id = '',
+          heartbeat_at = '',
+          updated_at = ${NOW_TEXT}
+        WHERE id = $1 AND space_id = $4 AND status = 'running'`,
+        [id, runAfter, summary, spaceId],
+      );
+    },
+
+    async dismissIngestJobs(opts: {
+      ids?: string[];
+      status?: "dismissed" | "superseded";
+      reason?: string;
+      olderThan?: string;
+      errorCodes?: string[];
+    }): Promise<string[]> {
+      const targetStatus = opts.status === "superseded" ? "superseded" : "dismissed";
+      const summary = (opts.reason ?? "").trim() || (targetStatus === "superseded" ? "superseded" : "dismissed");
+      const params: unknown[] = [targetStatus, summary, spaceId];
+      const where: string[] = ["space_id = $3"];
+
+      const cleanIds = (opts.ids ?? []).map((id) => id.trim()).filter(Boolean);
+      if (cleanIds.length > 0) {
+        params.push(cleanIds);
+        where.push(`id = ANY($${params.length}::text[])`);
+        where.push(`status IN ('failed', 'cancelled')`);
+      } else {
+        where.push(`status = 'failed'`);
+      }
+
+      if (opts.olderThan && opts.olderThan.trim() !== "") {
+        params.push(opts.olderThan.trim());
+        where.push(`created_at < $${params.length}`);
+      }
+
+      const cleanCodes = (opts.errorCodes ?? []).map((code) => code.trim()).filter(Boolean);
+      if (cleanCodes.length > 0) {
+        params.push(cleanCodes);
+        where.push(`error_code = ANY($${params.length}::text[])`);
+      }
+
+      const rows = await queryRows<[string]>(
+        pool,
+        `UPDATE ingest_jobs SET
+          status = $1,
+          result_summary = CASE WHEN result_summary = '' THEN $2 ELSE result_summary || '; ' || $2 END,
+          runner_id = '',
+          heartbeat_at = '',
+          updated_at = ${NOW_TEXT}
+        WHERE ${where.join(" AND ")}
+        RETURNING id`,
+        params,
+      );
+      return rows.map((row) => asString(row[0]));
+    },
+
+    async supersedeFailedJobsBySource(
+      sourcePath: string,
+      archiveFileId: string,
+      byJobId: string,
+      reason?: string,
+    ): Promise<string[]> {
+      const cleanPath = sourcePath.trim();
+      const cleanArchiveId = archiveFileId.trim();
+      if (!cleanPath && !cleanArchiveId) return [];
+      const summary = (reason ?? "").trim() || `superseded by ${byJobId}`;
+      const params: unknown[] = [summary, spaceId, byJobId];
+      const conds: string[] = [];
+      if (cleanPath) {
+        params.push(cleanPath);
+        conds.push(`source_path = $${params.length}`);
+      }
+      if (cleanArchiveId) {
+        params.push(cleanArchiveId);
+        conds.push(`archive_file_id = $${params.length}`);
+      }
+      const rows = await queryRows<[string]>(
+        pool,
+        `UPDATE ingest_jobs SET
+          status = 'superseded',
+          result_summary = CASE WHEN result_summary = '' THEN $1 ELSE result_summary || '; ' || $1 END,
+          runner_id = '',
+          heartbeat_at = '',
+          updated_at = ${NOW_TEXT}
+        WHERE space_id = $2
+          AND status = 'failed'
+          AND id != $3
+          AND (${conds.join(" OR ")})
+        RETURNING id`,
+        params,
+      );
+      return rows.map((row) => asString(row[0]));
     },
 
     async claimNextIngestJob(runnerID: string): Promise<IngestJob | null> {

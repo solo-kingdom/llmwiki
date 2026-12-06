@@ -438,4 +438,104 @@ describe("analysis page plan", () => {
       /page plan .*wiki\/advertising\/inventory\/ad-slot\.md.*document_id=doc-other-2/,
     );
   });
+
+  it("folds redundant 1-level ancestor entries in proposed_folders when covered by a 2-4 level descendant", () => {
+    const plan = parseAnalysisPagePlan(
+      JSON.stringify({
+        summary: "grepom 多仓命令语义",
+        proposed_folders: [
+          { path: "dev-tools", display_name: "开发工具", description: "收开发工具" },
+          { path: "dev-tools/grepom", display_name: "grepom 多仓管理", description: "收 grepom 用法" },
+        ],
+        pages: [
+          {
+            path: "wiki/dev-tools/grepom/grepom.md",
+            action: "create",
+            type: "entity",
+            title: "grepom",
+            reuse_reason: "多仓管理工具实体",
+          },
+        ],
+      }),
+    );
+    expect(plan.proposed_folders).toEqual([
+      {
+        path: "dev-tools/grepom",
+        display_name: "grepom 多仓管理",
+        description: "收 grepom 用法",
+      },
+    ]);
+  });
+
+  it("ignores string entries in proposed_folders that already exist, but still rejects unknown string entries", () => {
+    const existingFolders = new Set([
+      "system-network/object-storage-oss",
+      "engineering-delivery/senv-sync",
+    ]);
+    const plan = parseAnalysisPagePlan(
+      JSON.stringify({
+        summary: "已有目录误写成字符串数组",
+        proposed_folders: [
+          "system-network/object-storage-oss",
+          "wiki/engineering-delivery/senv-sync",
+        ],
+        pages: [
+          {
+            path: "wiki/system-network/object-storage-oss/ali-oss-sdk.md",
+            action: "create",
+            type: "entity",
+            title: "ali-oss",
+            reuse_reason: "独立实体",
+          },
+        ],
+      }),
+      { existingFolderPaths: existingFolders },
+    );
+    expect(plan.proposed_folders).toBeUndefined();
+
+    expect(() =>
+      parseAnalysisPagePlan(
+        JSON.stringify({
+          summary: "不存在的新目录写成字符串",
+          proposed_folders: ["brand-new/folder"],
+          pages: [
+            {
+              path: "wiki/brand-new/folder/item.md",
+              action: "create",
+              type: "entity",
+              title: "Item",
+              reuse_reason: "独立实体",
+            },
+          ],
+        }),
+        { existingFolderPaths: existingFolders },
+      ),
+    ).toThrow("page plan proposed_folders[0] must be an object");
+  });
+
+  it("parses fenced analysis JSON prefixed with a stray 'page plan' header line", () => {
+    const raw = [
+      "已完成检索，现给出 page plan。",
+      "",
+      "```json",
+      "page plan",
+      JSON.stringify({
+        summary: "追加公司机 DNS 解析失败案例",
+        proposed_folders: [],
+        pages: [
+          {
+            path: "wiki/system-network/tls-dns-edge/internal-lan-dns-failure.md",
+            action: "create",
+            type: "experience",
+            title: "公司机 *.lan 域名解析失败",
+            reuse_reason: "独立故障域",
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const plan = parseAnalysisPagePlan(raw);
+    expect(plan.pages).toHaveLength(1);
+    expect(plan.pages[0]?.path).toBe("wiki/system-network/tls-dns-edge/internal-lan-dns-failure.md");
+  });
 });

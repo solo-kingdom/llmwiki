@@ -239,7 +239,38 @@ async function mergeModifiedSection(
     temperature: 0.1,
     recorder: context.recorder,
   });
-  return text.trim();
+  let result = text.trim();
+  const oldLen = runeLength(oldSection.content);
+  const minLen = Math.floor(oldLen * MERGE_MIN_BODY_RATIO);
+  if (oldLen >= 200 && runeLength(result) < minLen) {
+    const firstLen = runeLength(result);
+    const retryPrompt = isEn
+      ? `Your previous merge of section "${headingLabel}" was only ${firstLen} chars, below the 70% floor (${minLen} of ${oldLen} chars).\n` +
+        `Preserve every existing paragraph, command, and detail verbatim and integrate only new additions. Output ONLY the section body (without the heading line).\n\n` +
+        `## Existing Body\n\n${oldSection.content}\n\n## New Body\n\n${newSection.content}`
+      : `上次合并「${headingLabel}」章节仅输出 ${firstLen} 字符，低于旧章节 ${oldLen} 字符的 70% 下限（至少 ${minLen} 字符）。\n` +
+        `禁止缩写或删减旧章节细节，请完整保留旧内容并仅补充新增量；仅输出章节正文（不含标题行）。\n\n` +
+        `## 旧正文\n\n${oldSection.content}\n\n## 新正文\n\n${newSection.content}`;
+    const retry = await runner.runTextTurn({
+      step: "diff_merge_section_retry",
+      purpose: "merge",
+      systemPrompt: systemMessage,
+      userPrompt: retryPrompt,
+      temperature: 0,
+      recorder: context.recorder,
+    });
+    result = retry.text.trim();
+    if (runeLength(result) < minLen) {
+      context.recorder?.record(
+        "diff_merge_section",
+        "warn",
+        `diff_merge section "${headingLabel}" shrank to ${runeLength(result)}/${oldLen} chars after retry; preserving existing section`,
+        { heading: headingLabel, merged_len: runeLength(result), old_len: oldLen, min_len: minLen },
+      );
+      return oldSection.content;
+    }
+  }
+  return result;
 }
 
 export async function diffMergeBody(

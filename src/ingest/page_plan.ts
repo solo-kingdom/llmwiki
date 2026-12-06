@@ -84,7 +84,7 @@ interface RawPagePlan {
 
 export function parseAnalysisPagePlan(
   raw: string,
-  options: { enforceReviewThreshold?: boolean } = {},
+  options: { enforceReviewThreshold?: boolean; existingFolderPaths?: ReadonlySet<string> } = {},
 ): AnalysisPagePlan {
   if (!raw.trim()) throw new Error("analysis is empty; refusing generation and apply");
   const candidates = extractJsonCandidates(raw);
@@ -109,7 +109,7 @@ export function parseAnalysisPagePlan(
 
   const paths = new Set<string>();
   const pages = parsed.pages.map((value, index) => parsePage(value, index, paths));
-  const proposedFolders = parseProposedFolders(parsed.proposed_folders);
+  const proposedFolders = parseProposedFolders(parsed.proposed_folders, options.existingFolderPaths);
   const plan: AnalysisPagePlan = {
     summary: typeof parsed.summary === "string" ? parsed.summary.trim() : "",
     pages,
@@ -308,22 +308,52 @@ function parseRelations(value: unknown, pageIndex: number): PagePlanRelation[] {
   });
 }
 
-function parseProposedFolders(value: unknown): PagePlanProposedFolder[] {
+function normalizeProposedFolderPath(raw: string): string {
+  return raw.trim().replace(/^wiki\//, "").replace(/^\/+|\/+$/g, "");
+}
+
+function parseProposedFolders(
+  value: unknown,
+  existingFolderPaths?: ReadonlySet<string>,
+): PagePlanProposedFolder[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new Error("page plan proposed_folders must be an array");
+
+  const deeperPaths = new Set<string>();
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rawPath = normalizeProposedFolderPath(stringField((entry as Record<string, unknown>).path));
+    const parts = rawPath.split("/").filter(Boolean);
+    if (parts.length >= WIKI_PROPOSED_MIN_DEPTH && parts.length <= WIKI_PROPOSED_MAX_DEPTH) {
+      deeperPaths.add(rawPath);
+    }
+  }
+
   const seen = new Set<string>();
-  return value.map((entry, index) => {
+  const out: PagePlanProposedFolder[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = value[index];
+    if (typeof entry === "string") {
+      const candidatePath = normalizeProposedFolderPath(entry);
+      if (candidatePath && existingFolderPaths?.has(candidatePath)) {
+        continue;
+      }
+      throw new Error(`page plan proposed_folders[${index}] must be an object`);
+    }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new Error(`page plan proposed_folders[${index}] must be an object`);
     }
     const raw = entry as Record<string, unknown>;
-    const rawPath = stringField(raw.path).replace(/^wiki\//, "").replace(/^\/+|\/+$/g, "");
+    const rawPath = normalizeProposedFolderPath(stringField(raw.path));
+    const parts = rawPath.split("/").filter(Boolean);
+    if (parts.length === 1 && [...deeperPaths].some((p) => p.startsWith(`${rawPath}/`))) {
+      continue;
+    }
     const displayName = stringField(raw.display_name);
     const description = stringField(raw.description);
     if (!rawPath || !displayName || !description) {
       throw new Error(`page plan proposed_folders[${index}] requires path, display_name, and description`);
     }
-    const parts = rawPath.split("/");
     if (parts.length < WIKI_PROPOSED_MIN_DEPTH || parts.length > WIKI_PROPOSED_MAX_DEPTH) {
       throw new Error(
         `page plan proposed_folders[${index}] must be a ${WIKI_PROPOSED_MIN_DEPTH}-${WIKI_PROPOSED_MAX_DEPTH} level knowledge-domain path: ${rawPath}`,
@@ -343,8 +373,9 @@ function parseProposedFolders(value: unknown): PagePlanProposedFolder[] {
       throw new Error(`page plan proposed_folders contains duplicate path: ${rawPath}`);
     }
     seen.add(rawPath);
-    return { path: rawPath, display_name: displayName, description };
-  });
+    out.push({ path: rawPath, display_name: displayName, description });
+  }
+  return out;
 }
 
 export function assertBlocksMatchApprovedPlan(

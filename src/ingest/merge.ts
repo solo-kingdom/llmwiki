@@ -152,11 +152,39 @@ export async function mergeBodyLLM(
     temperature: 0.1,
     recorder,
   });
-  const result = text.trim();
+  let result = text.trim();
 
   if (oldLen > 0) {
-    const mergedLen = runeLength(result);
+    let mergedLen = runeLength(result);
     const minLen = Math.floor(oldLen * MERGE_MIN_BODY_RATIO);
+    if (mergedLen < minLen) {
+      recorder?.record(
+        "merge_body",
+        "warn",
+        `merge_body shrank to ${mergedLen}/${oldLen} chars (< 70%); retrying with stricter preservation prompt`,
+        { merged_len: mergedLen, old_len: oldLen, min_len: minLen },
+      );
+      const retryPrompt =
+        docLang === "en"
+          ? `Your previous merge output was only ${mergedLen} chars, which is below the required 70% floor (${minLen} of ${oldLen} existing chars).\n` +
+            `Do NOT summarize, condense, or drop existing paragraphs, commands, examples, or details. Keep the existing body virtually verbatim and weave in only the new additions.\n` +
+            `Output ONLY the full markdown body (without frontmatter).\n\n` +
+            `## Existing Body\n\n${oldBody}\n\n## New Body\n\n${newBody}`
+          : `上次合并结果仅 ${mergedLen} 字符，低于旧正文 ${oldLen} 字符的 70% 下限（至少需要 ${minLen} 字符）。\n` +
+            `禁止缩写、概括或删减旧正文中的段落、命令、样例与细节；请完整保留旧正文并仅增量融入新内容。\n` +
+            `仅输出完整 markdown 正文（不含 frontmatter）。\n\n` +
+            `## 旧正文\n\n${oldBody}\n\n## 新正文\n\n${newBody}`;
+      const retry = await runner.runTextTurn({
+        step: "merge_body_retry",
+        purpose: "merge",
+        systemPrompt: systemMessage,
+        userPrompt: retryPrompt,
+        temperature: 0,
+        recorder,
+      });
+      result = retry.text.trim();
+      mergedLen = runeLength(result);
+    }
     if (mergedLen < minLen) {
       throw new Error(
         `merge body too aggressive: merged ${mergedLen} chars < 70% of old ${oldLen} chars`,

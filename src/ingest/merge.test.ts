@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parseFrontmatter } from "../engine/frontmatter.js";
-import { mergeFrontmatter } from "./merge.js";
+import type { IngestRunner } from "../harness/ingest_runner.js";
+import { diffMergeBody } from "./diff_merge.js";
+import { mergeBodyLLM, mergeFrontmatter } from "./merge.js";
+import type { JobRecorder } from "./types.js";
 
 describe("mergeFrontmatter", () => {
   it("unions aliases/symptoms and preserves archive locks while updating verification fields", () => {
@@ -41,5 +44,71 @@ describe("mergeFrontmatter", () => {
     expect(fm.review_after).toBe("2027-02-25");
     expect(fm.aliases).toEqual(["pg-pool", "pool-exhausted"]);
     expect(fm.symptoms).toEqual(["timeout", "too many clients"]);
+  });
+});
+
+function makeMergeRunner(handler: (input: { step: string; userPrompt: string; attempt: number }) => string): IngestRunner {
+  let attempt = 0;
+  return {
+    runTextTurn: async (input) => {
+      attempt += 1;
+      return { text: handler({ step: input.step, userPrompt: input.userPrompt, attempt }) };
+    },
+  } as unknown as IngestRunner;
+}
+
+describe("mergeBodyLLM and diffMergeBody shrink protection", () => {
+  it("retries mergeBodyLLM once with explicit length guidance when first attempt shrinks below 70%", async () => {
+    const oldBody = "旧内容事实记录。".repeat(40); // 320 chars
+    const newBody = "旧内容事实记录。新增 alias 遮蔽案例。";
+    const prompts: string[] = [];
+    const runner = makeMergeRunner(({ userPrompt, attempt }) => {
+      prompts.push(userPrompt);
+      if (attempt === 1) return "过度精简的摘要"; // < 70%
+      return `${oldBody}\n\n新增 alias 遮蔽案例。`;
+    });
+
+    const merged = await mergeBodyLLM(runner, "zh", null, oldBody, newBody);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("70%");
+    expect(merged).toContain("新增 alias 遮蔽案例");
+  });
+
+  it("still throws merge body too aggressive when retry also shrinks below 70%", async () => {
+    const oldBody = "旧内容事实记录。".repeat(40);
+    const runner = makeMergeRunner(() => "依然过短");
+    await expect(mergeBodyLLM(runner, "zh", null, oldBody, "新内容")).rejects.toThrow(
+      /merge body too aggressive/,
+    );
+  });
+
+  it("retries and falls back to old section in diffMergeBody when a large section shrinks below 70%", async () => {
+    const longSection = "已有详细排查步骤与命令证据。".repeat(25); // 350 chars
+    const stableSection = "稳定保留的诊断结论与参考路径。".repeat(20); // 300 chars
+    const oldBody = `# 标题\n\n## 核心要点\n${longSection}\n\n## 排查清单\n${stableSection}`;
+    const newBody = `# 标题\n\n## 核心要点\n${longSection}\n补充新的一条。\n\n## 排查清单\n${stableSection}`;
+
+    const warns: string[] = [];
+    const recorder = {
+      record: (_stage: string, level: string, message: string) => {
+        if (level === "warn") warns.push(message);
+      },
+    } as unknown as JobRecorder;
+
+    let calls = 0;
+    const runner = makeMergeRunner(() => {
+      calls += 1;
+      return "过度浓缩的短句";
+    });
+
+    const merged = await diffMergeBody(
+      { runner, docLang: "zh", recorder },
+      oldBody,
+      newBody,
+    );
+    expect(calls).toBe(2); // initial + 1 retry
+    expect(warns.some((w) => w.includes("核心要点"))).toBe(true);
+    expect(merged).toContain(longSection);
+    expect(merged).toContain(stableSection);
   });
 });

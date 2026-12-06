@@ -617,4 +617,73 @@ describe("Pipeline page plan gate", () => {
       expect(p).toContain("401 invalid_token");
     }
   });
+
+  it("recovers when analysis_repair outputs existing folder paths as strings and instructs object schema in repair prompt", async () => {
+    let repairSystemPrompt = "";
+    const existingDoc = {
+      id: "doc-sight-1",
+      filename: "sight-studio.md",
+      title: "Sight Studio",
+      path: "wiki/products/third-party-platforms/sight-studio.md",
+      relative_path: "wiki/products/third-party-platforms/sight-studio.md",
+      source_kind: "wiki",
+      content: "---\ntitle: Sight Studio\ntype: entity\n---\n# Sight Studio\n已有事实。\n",
+    };
+    const db = {
+      ...mockStore(),
+      listDocumentsFiltered: async () => [existingDoc],
+      getDocumentByRelativePath: async (p: string) =>
+        p === existingDoc.relative_path ? existingDoc : null,
+      listFolders: async () => [
+        { path: "products", display_name: "产品", description: "", sort_order: 0 },
+        { path: "products/third-party-platforms", display_name: "第三方平台", description: "", sort_order: 0 },
+      ],
+    } as unknown as Store;
+
+    const pipeline = new Pipeline(
+      "",
+      db,
+      makeRunner((input) => {
+        if (input.purpose === "analysis") {
+          return JSON.stringify({
+            summary: "新建冲突实体页",
+            proposed_folders: [],
+            pages: [
+              {
+                path: "wiki/products/personal-apps/sight-studio.md",
+                action: "create",
+                type: "entity",
+                title: "Sight Studio",
+                reuse_reason: "独立实体",
+              },
+            ],
+          });
+        }
+        if (input.purpose === "repair") {
+          repairSystemPrompt = input.systemPrompt;
+          return JSON.stringify({
+            summary: "改写为更新已有实体页",
+            proposed_folders: ["products/third-party-platforms"],
+            pages: [
+              {
+                path: "wiki/products/third-party-platforms/sight-studio.md",
+                action: "update",
+                document_id: "doc-sight-1",
+                type: "entity",
+                title: "Sight Studio",
+                relations: [],
+              },
+            ],
+          });
+        }
+        return "---FILE: wiki/products/third-party-platforms/sight-studio.md\n---\ntitle: Sight Studio\ntype: entity\n---\n# Sight Studio\n已有事实。\n补充新事实。\n---END FILE---\n";
+      }),
+    );
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+
+    const written = await pipeline.ingestNormalized(source);
+    expect(written).toEqual(["wiki/products/third-party-platforms/sight-studio.md"]);
+    expect(repairSystemPrompt).toContain("display_name");
+    expect(repairSystemPrompt).toContain("禁止输出字符串数组");
+  });
 });

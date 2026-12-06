@@ -244,14 +244,38 @@ describe("Pipeline page plan gate", () => {
 
   it("reports empty repair output distinctly instead of masking as analysis is empty", async () => {
     const brokenTruncated = `\`\`\`json\n{"summary": "broken", "pages": [{"path": "${pagePath}"`;
+    let repairCalls = 0;
     const customRunner = makeRunner((input) => {
-      if (input.purpose === "repair") return "";
+      if (input.purpose === "repair") {
+        repairCalls += 1;
+        return "";
+      }
       return brokenTruncated;
     });
     const pipeline = new Pipeline("", mockStore(), customRunner);
     pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
 
     await expect(pipeline.ingestNormalized(source)).rejects.toThrow("analysis page plan repair returned empty output");
+    expect(repairCalls).toBe(2);
+  });
+
+  it("retries analysis_repair once and succeeds when second repair attempt returns valid JSON", async () => {
+    const brokenTruncated = `\`\`\`json\n{"summary": "broken", "pages": [{"path": "${pagePath}"`;
+    let repairCalls = 0;
+    const customRunner = makeRunner((input) => {
+      if (input.purpose === "repair") {
+        repairCalls += 1;
+        return repairCalls === 1 ? "   " : `\`\`\`json\n${plan}\n\`\`\``;
+      }
+      if (input.purpose === "generation") return file;
+      return brokenTruncated;
+    });
+    const pipeline = new Pipeline("", mockStore(), customRunner);
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+
+    const written = await pipeline.ingestNormalized(source);
+    expect(repairCalls).toBe(2);
+    expect(written).toEqual([pagePath]);
   });
 
   it("validates store conflicts before review thresholds so mislabeled creates repair into updates", async () => {

@@ -377,7 +377,9 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/v1/ingest/jobs/:id/source", api.getJobSource);
   app.post("/api/v1/ingest/jobs/:id/retry", api.retryIngestJob);
   app.post("/api/v1/ingest/jobs/:id/cancel", api.cancelIngestJob);
+  app.post("/api/v1/ingest/jobs/:id/dismiss", api.dismissIngestJob);
   app.post("/api/v1/ingest/jobs/:id/fail", api.markIngestJobFailed);
+  app.post("/api/v1/ingest/jobs/dismiss", api.dismissIngestJobsBatch);
   app.post("/api/v1/ingest/jobs/conversation", api.createConversationIngestJob);
   app.post("/api/v1/ingest/jobs/text", api.createTextIngestJob);
   app.post("/api/v1/ingest/jobs/text/batch", api.createTextIngestJobsBatch);

@@ -25,6 +25,8 @@ export const vocab = {
     error: { label: "错误", tone: "danger" },
     canceled: { label: "已取消", tone: "neutral" },
     cancelled: { label: "已取消", tone: "neutral" },
+    superseded: { label: "已替代", tone: "neutral" },
+    dismissed: { label: "已忽略", tone: "neutral" },
     planning: { label: "规划中", tone: "info", pulse: true },
     ready_for_review: { label: "待评审", tone: "warning" },
     revising: { label: "修订中", tone: "info", pulse: true },

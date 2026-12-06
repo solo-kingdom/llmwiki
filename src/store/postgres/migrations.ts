@@ -852,6 +852,26 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE spaces ADD COLUMN IF NOT EXISTS doc_language TEXT NOT NULL DEFAULT ''`,
     ],
   },
+  {
+    version: 21,
+    statements: [
+      `DO $$
+      DECLARE
+        c RECORD;
+      BEGIN
+        FOR c IN
+          SELECT conname
+          FROM pg_constraint
+          WHERE conrelid = 'ingest_jobs'::regclass
+            AND contype = 'c'
+            AND pg_get_constraintdef(oid) LIKE '%status%'
+        LOOP
+          EXECUTE format('ALTER TABLE ingest_jobs DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+      END $$`,
+      `ALTER TABLE ingest_jobs ADD CONSTRAINT ingest_jobs_status_check CHECK (status IN ('queued','running','succeeded','failed','cancelled','superseded','dismissed'))`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

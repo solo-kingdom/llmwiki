@@ -934,7 +934,7 @@ export interface IngestJob {
   input_type: string
   source_path: string
   source_ref: string
-  status: "queued" | "running" | "succeeded" | "failed" | "cancelled"
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "superseded" | "dismissed"
   retries: number
   max_retries: number
   error: string
@@ -957,6 +957,8 @@ export interface IngestJobStatusCounts {
   succeeded: number
   failed: number
   cancelled: number
+  superseded?: number
+  dismissed?: number
 }
 
 export interface IngestJobList {

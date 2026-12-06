@@ -12,6 +12,7 @@ import type {
   ReferenceSummary,
   StalePage,
   KnowledgeGraphResponse,
+  IngestJob,
   IngestJobList,
   IngestJobResponse,
   IngestJobEventsResponse,
@@ -527,6 +528,16 @@ export function cancelIngestJob(id: string): Promise<{ status: string; message?:
   return request<{ status: string; message?: string }>(
     `/api/v1/ingest/jobs/${encodeURIComponent(id)}/cancel`,
     { method: "POST" },
+  )
+}
+
+export function dismissIngestJob(
+  id: string,
+  payload: { status?: "dismissed" | "superseded"; reason?: string } = {},
+): Promise<{ job: IngestJob; status: string }> {
+  return request<{ job: IngestJob; status: string }>(
+    `/api/v1/ingest/jobs/${encodeURIComponent(id)}/dismiss`,
+    { method: "POST", body: JSON.stringify(payload) },
   )
 }
 

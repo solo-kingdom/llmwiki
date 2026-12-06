@@ -482,6 +482,11 @@ export class JobProcessor {
     }
     const updated = await this.db.getIngestJob(jobId);
     if (updated) {
+      if (typeof this.db.supersedeFailedJobsBySource === "function") {
+        await this.db
+          .supersedeFailedJobsBySource(updated.source_path, updated.archive_file_id ?? "", jobId)
+          .catch((error) => logger.warn({ error, jobId }, "processor: failed to supersede prior failed jobs"));
+      }
       logIngestJob(this.db, updated, "succeeded", "processor");
       this.logSessionArchiveOutcome(updated, "archive_succeeded", "success");
     }
@@ -879,6 +884,22 @@ export class JobProcessor {
     if (!folder || mode === "off") {
       await this.db.markIngestJobSucceeded(job.id, mode === "off" ? "auto_cluster skipped (mode=off)" : "empty folder");
       return;
+    }
+
+    if (
+      typeof this.db.hasRunningNonClusterIngestJobs === "function" &&
+      typeof this.db.deferIngestJob === "function"
+    ) {
+      const busy = await this.db.hasRunningNonClusterIngestJobs(job.id).catch(() => false);
+      if (busy) {
+        const runAfter = new Date(Date.now() + 30_000).toISOString().replace("T", " ").slice(0, 19);
+        await this.db.deferIngestJob(job.id, runAfter, "deferred: concurrent ingest job running");
+        const recorder = await createJobRecorder(this.db, job.id);
+        recorder.record("auto_cluster", "deferred", "deferred auto_cluster because another ingest job is running", {
+          run_after: runAfter,
+        });
+        return;
+      }
     }
 
     try {
@@ -1320,6 +1341,16 @@ export class JobProcessor {
     const summary = `applied ${result.written.length} wiki page(s) from approved plan v${review.approved_plan_version}`;
     await this.markArchiveSyncSucceeded(archiveFileId, undefined, job.id);
     await this.db.markIngestJobSucceeded(job.id, summary);
+    if (typeof this.db.supersedeFailedJobsBySource === "function") {
+      await this.db
+        .supersedeFailedJobsBySource(
+          job.source_path || normalized.canonicalPath,
+          archiveFileId,
+          job.id,
+          `superseded by approved review ${reviewId} (job ${job.id})`,
+        )
+        .catch((error) => logger.warn({ error, jobId: job.id, reviewId }, "processor: failed to supersede prior review jobs"));
+    }
     await this.db.updateIngestReviewStatus(reviewId, "succeeded");
     this.logReviewEvent(reviewId, review.session_id, "review_succeeded", summary, "success");
     if (review.session_id) {

@@ -18,7 +18,8 @@
 | `/` | dashboard | 默认首页：Wiki 规模概览、近 7/30 天动态柱状条、最近新建/更新页面、近期变更与摄入/档案/待复核动态 |
 | `/chat`、`/chat/:id` | conversation | 会话列表（pane）+ 对话区；会话动作在页头 |
 | `/jobs` | collection | |
-| `/timeline` | collection | 详情用 Sheet |
+| `/reviews`、`/reviews/:id` | collection | 归档评审工作台：默认聚焦待评审项，支持状态筛选、搜索与计划审阅/批准/拒绝；侧栏与看板提供快捷入口 |
+| `/timeline` | collection | 详情用 Sheet；兼容旧 `/timeline?review=<id>` 重定向至 `/reviews` |
 | `/logs` | log-viewer | |
 | `/settings` | settings | 重定向到 `/settings/models` |
 | `/settings/:section` | settings | 6 分区：模型 / 摄入与检索 / 存储 / 访问控制 / 外部集成 / 规则文件；SectionLayout 导航 + 42rem 居中窄列 |

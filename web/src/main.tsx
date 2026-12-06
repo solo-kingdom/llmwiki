@@ -16,6 +16,7 @@ import { GraphPage } from "./pages/graph"
 import { HelpLayout, HelpSection } from "./pages/help"
 import { JobsPage } from "./pages/jobs"
 import { LogsPage } from "./pages/logs"
+import { ReviewsPage } from "./pages/reviews"
 import { SettingsLayout, AccountSection, ModelsSection, IngestSection, StorageSection, AccessSection, ApiStatsSection, IntegrationsSection, RulesSection, SpacesSection, UsersSection } from "./pages/settings"
 import { TimelinePage } from "./pages/timeline"
 import { WikiReaderPage } from "./pages/wiki"
@@ -30,6 +31,8 @@ const router = createBrowserRouter([{
     { path: "chat", element: <ChatPage /> },
     { path: "chat/:id", element: <ChatPage /> },
     { path: "jobs", element: <JobsPage /> },
+    { path: "reviews", element: <ReviewsPage /> },
+    { path: "reviews/:id", element: <ReviewsPage /> },
     { path: "timeline", element: <TimelinePage /> },
     { path: "logs", element: <LogsPage /> },
     { path: "settings", element: <SettingsLayout />, children: [

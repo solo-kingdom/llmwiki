@@ -280,7 +280,7 @@ export class JobProcessor {
         if (error instanceof PagePlanReviewRequiredError && error.plan) {
           const reviewId = await this.createAutoReviewFromPlan(job, error.plan, error).catch(() => "");
           if (reviewId) {
-            remediation = `review ${reviewId} created; inspect and approve it via /timeline?review=${reviewId} (API: /api/v1/ingest/reviews/${reviewId})`;
+            remediation = `review ${reviewId} created; inspect and approve it via /reviews?review=${reviewId} (API: /api/v1/ingest/reviews/${reviewId})`;
             message = `${message} (review_id=${reviewId})`;
             await this.markArchiveSyncReviewPending(job.archive_file_id ?? "", reviewId, job.id);
           } else {
@@ -543,7 +543,7 @@ export class JobProcessor {
       failed.source_path ? `- 来源：\`${failed.source_path}\`` : "",
       failed.error_code ? `- 错误码：\`${failed.error_code}\`` : "",
       failed.error_message ? `- 详情：${failed.error_message}` : "",
-      reviewId ? `- 审阅页面：\`/timeline?review=${reviewId}\`` : "",
+      reviewId ? `- 审阅页面：\`/reviews?review=${reviewId}\`` : "",
       failed.remediation ? `- 建议：${failed.remediation}` : "",
     ].filter(Boolean);
     notifyHelaEventAsync(this.db, {

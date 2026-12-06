@@ -174,7 +174,7 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
               <Inline gap="sm">
                 {reviewId ? (
                   <Button size="sm" asChild>
-                    <AppLink to={`/timeline?review=${encodeURIComponent(reviewId)}`}>前往审阅</AppLink>
+                    <AppLink to={`/reviews?review=${encodeURIComponent(reviewId)}`}>前往审阅</AppLink>
                   </Button>
                 ) : null}
                 <Button size="sm" variant="outline" disabled={!running && job.status !== "failed" || retry.isPending} onClick={() => retry.mutate()}>

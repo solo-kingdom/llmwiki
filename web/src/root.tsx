@@ -1,8 +1,10 @@
 import * as React from "react"
 import { Outlet, useNavigate } from "react-router"
+import { useQuery } from "@tanstack/react-query"
 import {
   BookOpenIcon,
   CircleHelpIcon,
+  ClipboardCheckIcon,
   FolderArchiveIcon,
   HistoryIcon,
   LayersIcon,
@@ -36,6 +38,8 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useAuth } from "@/context/auth-context"
+import { listIngestReviews } from "@/lib/api"
+import { isPendingReview } from "@/lib/reviews"
 
 function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   const TintedIcon = React.forwardRef<SVGSVGElement, LucideProps>(({ className, ...props }, ref) => (
@@ -45,37 +49,49 @@ function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   return TintedIcon
 }
 
-const nav: NavGroup[] = [
-  {
-    items: [
-      { label: "看板", to: "/", icon: tinted(LayoutDashboardIcon, "llmwiki-tone-indigo") },
-    ],
-  },
-  {
-    label: "知识库",
-    items: [
-      { label: "Wiki", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
-      { label: "档案", to: "/archives", icon: tinted(FolderArchiveIcon, "llmwiki-tone-teal") },
-      { label: "图谱", to: "/wiki/graph", icon: tinted(NetworkIcon, "llmwiki-tone-violet") },
-    ],
-  },
-  {
-    label: "工作台",
-    items: [
-      { label: "对话", to: "/chat", icon: tinted(MessageSquareIcon, "llmwiki-tone-sky") },
-      { label: "任务", to: "/jobs", icon: tinted(ListChecksIcon, "llmwiki-tone-emerald") },
-      { label: "时间线", to: "/timeline", icon: tinted(HistoryIcon, "llmwiki-tone-amber") },
-      { label: "日志", to: "/logs", icon: tinted(ScrollTextIcon, "llmwiki-tone-cyan") },
-    ],
-  },
-  {
-    label: "系统",
-    items: [
-      { label: "设置", to: "/settings", icon: tinted(SettingsIcon, "llmwiki-tone-slate") },
-      { label: "帮助", to: "/help", icon: tinted(CircleHelpIcon, "llmwiki-tone-rose") },
-    ],
-  },
-]
+function buildNav(pendingReviews: number): NavGroup[] {
+  return [
+    {
+      items: [
+        { label: "看板", to: "/", icon: tinted(LayoutDashboardIcon, "llmwiki-tone-indigo") },
+      ],
+    },
+    {
+      label: "知识库",
+      items: [
+        { label: "Wiki", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
+        { label: "档案", to: "/archives", icon: tinted(FolderArchiveIcon, "llmwiki-tone-teal") },
+        { label: "图谱", to: "/wiki/graph", icon: tinted(NetworkIcon, "llmwiki-tone-violet") },
+      ],
+    },
+    {
+      label: "工作台",
+      items: [
+        { label: "对话", to: "/chat", icon: tinted(MessageSquareIcon, "llmwiki-tone-sky") },
+        { label: "任务", to: "/jobs", icon: tinted(ListChecksIcon, "llmwiki-tone-emerald") },
+        {
+          label: "评审",
+          to: "/reviews",
+          icon: tinted(ClipboardCheckIcon, "llmwiki-tone-amber"),
+          badge: pendingReviews > 0 ? (
+            <span className="llmwiki-tone-amber font-medium" aria-label={`${pendingReviews} 项待评审`}>
+              {pendingReviews}
+            </span>
+          ) : undefined,
+        },
+        { label: "时间线", to: "/timeline", icon: tinted(HistoryIcon, "llmwiki-tone-amber") },
+        { label: "日志", to: "/logs", icon: tinted(ScrollTextIcon, "llmwiki-tone-cyan") },
+      ],
+    },
+    {
+      label: "系统",
+      items: [
+        { label: "设置", to: "/settings", icon: tinted(SettingsIcon, "llmwiki-tone-slate") },
+        { label: "帮助", to: "/help", icon: tinted(CircleHelpIcon, "llmwiki-tone-rose") },
+      ],
+    },
+  ]
+}
 
 function Brand() {
   // Brand is an identity asset, not a layout surface: the logo needs its own radius and the
@@ -224,7 +240,18 @@ function SidebarSessionFooter() {
 }
 
 export function Root() {
-  const { isLoading, authRequired, authenticated } = useAuth()
+  const { isLoading, authRequired, authenticated, activeSpaceId } = useAuth()
+  const reviewsQuery = useQuery({
+    queryKey: ["ingest-reviews", activeSpaceId],
+    queryFn: listIngestReviews,
+    enabled: !isLoading && (!authRequired || authenticated) && Boolean(activeSpaceId),
+    staleTime: 30_000,
+  })
+  const pendingReviews = React.useMemo(
+    () => (reviewsQuery.data ?? []).filter(isPendingReview).length,
+    [reviewsQuery.data],
+  )
+  const nav = React.useMemo(() => buildNav(pendingReviews), [pendingReviews])
   if (isLoading) return <RowsSkeleton rows={6} />
   if (authRequired && !authenticated) return <AuthGate />
   return (

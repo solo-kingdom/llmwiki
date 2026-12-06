@@ -2,6 +2,7 @@ import * as React from "react"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import {
   BookOpenIcon,
+  ClipboardCheckIcon,
   FolderArchiveIcon,
   HistoryIcon,
   LayersIcon,
@@ -21,7 +22,7 @@ import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
-import { getDashboard } from "@/lib/api"
+import { getDashboard, listIngestReviews } from "@/lib/api"
 import {
   dashboardChangeTitle,
   dashboardFolderLabel,
@@ -34,6 +35,7 @@ import {
   resolveDashboardSpaces,
 } from "@/lib/dashboard"
 import { WikiFileIcon } from "@/lib/file-icons"
+import { isPendingReview, reviewDisplayTitle } from "@/lib/reviews"
 import { statusEntry } from "@/lib/vocab"
 import "@/styles/dashboard-spaces.css"
 import type { DashboardDailyPoint, DashboardPageItem, DashboardSpaceOverview } from "@/types"
@@ -262,13 +264,23 @@ export function DashboardPage() {
   const { settings } = useApp()
   const { visibleSpaces, activeSpaceId, isGlobalAdmin, switchSpace } = useAuth()
   const [days, setDays] = React.useState<7 | 30>(7)
-  const [opsTab, setOpsTab] = React.useState<"jobs" | "archives" | "overdue">("jobs")
+  const [opsTab, setOpsTab] = React.useState<"jobs" | "reviews" | "archives" | "overdue">("jobs")
 
   const dashboardQuery = useQuery({
     queryKey: ["dashboard", activeSpaceId, days],
     queryFn: () => getDashboard({ limit: 8, days, ...(activeSpaceId ? { spaceId: activeSpaceId } : {}) }),
     placeholderData: keepPreviousData,
   })
+  const reviewsQuery = useQuery({
+    queryKey: ["ingest-reviews", activeSpaceId],
+    queryFn: listIngestReviews,
+    enabled: Boolean(activeSpaceId) && (opsTab === "reviews" || (dashboardQuery.data?.summary.reviews_pending ?? 0) > 0),
+    staleTime: 30_000,
+  })
+  const pendingReviews = React.useMemo(
+    () => (reviewsQuery.data ?? []).filter(isPendingReview),
+    [reviewsQuery.data],
+  )
 
   const data = dashboardQuery.data
   const uiLanguage = settings?.ui_language
@@ -402,7 +414,16 @@ export function DashboardPage() {
 
             <Panel
               title="档案与摄入"
-              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/jobs">任务</AppLink></Button>}
+              actions={
+                <Inline gap="xs">
+                  <Button variant="ghost" size="sm" asChild>
+                    <AppLink to="/reviews">
+                      {data.summary.reviews_pending > 0 ? `待评审 (${data.summary.reviews_pending})` : "评审"}
+                    </AppLink>
+                  </Button>
+                  <Button variant="ghost" size="sm" asChild><AppLink to="/jobs">任务</AppLink></Button>
+                </Inline>
+              }
             >
               <Stack gap="sm">
                 <div className="llmwiki-dash-kpi-value">
@@ -420,7 +441,9 @@ export function DashboardPage() {
                     <StatusBadge status="ok" />
                   )}
                   {data.summary.reviews_pending > 0 ? (
-                    <StatusBadge status="ready_for_review" />
+                    <AppLink to="/reviews?status=pending" aria-label={`查看 ${data.summary.reviews_pending} 项待评审`}>
+                      <StatusBadge status="ready_for_review" />
+                    </AppLink>
                   ) : null}
                   {data.summary.jobs_failed > 0 ? (
                     <StatusBadge status="failed" />
@@ -504,14 +527,23 @@ export function DashboardPage() {
 
             <Panel
               title="运行与待关注"
-              description="近期摄入任务、最新档案与待复核页面"
+              description="近期摄入任务、待评审计划、最新档案与待复核页面"
               padding="none"
-              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/jobs">查看任务</AppLink></Button>}
+              actions={
+                opsTab === "reviews" ? (
+                  <Button variant="ghost" size="sm" asChild><AppLink to="/reviews">查看评审</AppLink></Button>
+                ) : (
+                  <Button variant="ghost" size="sm" asChild><AppLink to="/jobs">查看任务</AppLink></Button>
+                )
+              }
             >
-              <Tabs value={opsTab} onValueChange={(v) => setOpsTab(v as "jobs" | "archives" | "overdue")}>
+              <Tabs value={opsTab} onValueChange={(v) => setOpsTab(v as "jobs" | "reviews" | "archives" | "overdue")}>
                 <div className="llmwiki-dash-tabs-bar">
                   <TabsList>
                     <TabsTrigger value="jobs">摄入任务</TabsTrigger>
+                    <TabsTrigger value="reviews">
+                      待评审{data.summary.reviews_pending > 0 ? ` (${data.summary.reviews_pending})` : ""}
+                    </TabsTrigger>
                     <TabsTrigger value="archives">最新档案</TabsTrigger>
                     <TabsTrigger value="overdue">
                       待复核{data.summary.review_overdue > 0 ? ` (${data.summary.review_overdue})` : ""}
@@ -547,6 +579,43 @@ export function DashboardPage() {
                             </div>
                             <div className="llmwiki-dash-row-meta">
                               <Time value={job.updated_at || job.created_at} />
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </Rows>
+                  )}
+                </TabsContent>
+
+                <TabsContent value="reviews" tabIndex={-1}>
+                  {reviewsQuery.isLoading ? (
+                    <RowsSkeleton rows={4} />
+                  ) : reviewsQuery.isError ? (
+                    <ErrorState error={reviewsQuery.error} onRetry={() => void reviewsQuery.refetch()} />
+                  ) : pendingReviews.length === 0 ? (
+                    <EmptyState
+                      title="暂无待评审项"
+                      description="需要人工确认的归档整理计划会显示在这里。"
+                      action={<Button variant="outline" size="sm" asChild><AppLink to="/reviews?status=all">查看全部评审</AppLink></Button>}
+                    />
+                  ) : (
+                    <Rows>
+                      {pendingReviews.slice(0, 8).map((review) => {
+                        const title = reviewDisplayTitle(review)
+                        return (
+                          <li key={review.id} className="llmwiki-dash-row">
+                            <RowLink to={`/reviews/${review.id}`} label={title} />
+                            <ClipboardCheckIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <div className="llmwiki-dash-row-main">
+                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <div className="llmwiki-dash-row-sub">
+                                <StatusBadge status={review.status} />
+                                <span>{review.review_mode === "auto" ? "自动评审" : "人工评审"}</span>
+                                {review.trigger_reason ? <span>{review.trigger_reason}</span> : null}
+                              </div>
+                            </div>
+                            <div className="llmwiki-dash-row-meta">
+                              <Time value={review.updated_at} />
                             </div>
                           </li>
                         )

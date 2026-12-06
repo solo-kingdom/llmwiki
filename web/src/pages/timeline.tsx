@@ -1,9 +1,8 @@
 import * as React from "react"
-import { useSearchParams } from "react-router"
+import { Navigate, useSearchParams } from "react-router"
 import type { ColumnDef } from "@tanstack/react-table"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  CheckIcon,
   ClipboardCheckIcon,
   FileInputIcon,
   FilePenLineIcon,
@@ -12,17 +11,15 @@ import {
   ListIcon,
   RotateCcwIcon,
   SearchIcon,
-  SendIcon,
   SparklesIcon,
   Trash2Icon,
-  XCircleIcon,
 } from "lucide-react"
 import { cn } from "cn"
 import { DataTable } from "@/components/blocks/data-table"
 import { Id, Num, Time } from "@/components/blocks/format"
+import { useAppNavigate } from "@/components/blocks/router"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { CodeBlock } from "@/components/blocks/code-block"
-import { Markdown } from "@/components/blocks/markdown"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -30,21 +27,12 @@ import { Inline, Page, Panel, Properties, Row, Rows, ScrollRegion, Section, Stac
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
-import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { Textarea } from "@/components/ui/textarea"
 import {
-  addIngestReviewFeedback,
-  approveIngestReview,
   getHistory,
   getHistoryDiff,
-  getIngestReviewDetail,
   listHistory,
-  listIngestReviewPlans,
-  listIngestReviews,
-  rejectIngestReview,
-  replanIngestReview,
   rollbackHistory,
 } from "@/lib/api"
 import { resolveTimelineRange, type TimeRangePreset } from "@/lib/timeline-range"
@@ -236,202 +224,10 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
   )
 }
 
-function ReviewsSection() {
-  const queryClient = useQueryClient()
-  const confirm = useConfirm()
-  const [searchParams] = useSearchParams()
-  const queryReviewId = searchParams.get("review")
-  const [selectedId, setSelectedId] = React.useState<string | null>(queryReviewId)
-  React.useEffect(() => {
-    if (queryReviewId) setSelectedId(queryReviewId)
-  }, [queryReviewId])
-  const [feedback, setFeedback] = React.useState("")
-  const reviews = useQuery({ queryKey: ["ingest-reviews"], queryFn: listIngestReviews })
-  const selected = reviews.data?.find((review) => review.id === selectedId) ?? reviews.data?.[0]
-  const detail = useQuery({ queryKey: ["ingest-review", selected?.id], queryFn: () => getIngestReviewDetail(selected?.id ?? ""), enabled: selected !== undefined })
-  const plans = useQuery({ queryKey: ["ingest-review-plans", selected?.id], queryFn: () => listIngestReviewPlans(selected?.id ?? ""), enabled: selected !== undefined })
-  const latestPlan = plans.data?.length
-    ? [...plans.data].sort((left, right) => right.version - left.version)[0]
-    : undefined
-
-  const refresh = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["ingest-reviews"] }),
-      queryClient.invalidateQueries({ queryKey: ["ingest-review", selected?.id] }),
-      queryClient.invalidateQueries({ queryKey: ["ingest-review-plans", selected?.id] }),
-      queryClient.invalidateQueries({ queryKey: ["history"] }),
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
-    ])
-  }
-
-  const sendFeedback = useMutation({
-    mutationFn: () => addIngestReviewFeedback(selected?.id ?? "", feedback),
-    onSuccess: async () => {
-      notify.success("反馈已提交")
-      setFeedback("")
-      await refresh()
-    },
-    onError: (error) => notify.error(error, "提交失败"),
-  })
-  const replan = useMutation({
-    mutationFn: () => replanIngestReview(selected?.id ?? ""),
-    onSuccess: async () => {
-      notify.success("已开始重新规划")
-      await refresh()
-    },
-    onError: (error) => notify.error(error, "重新规划失败"),
-  })
-  const approve = useMutation({
-    mutationFn: () => approveIngestReview(selected?.id ?? ""),
-    onSuccess: async () => {
-      notify.success("已批准并开始应用")
-      await refresh()
-    },
-    onError: (error) => notify.error(error, "批准失败"),
-  })
-  const reject = useMutation({
-    mutationFn: () => rejectIngestReview(selected?.id ?? "", feedback.trim() || undefined),
-    onSuccess: async () => {
-      notify.success("已拒绝该审阅单")
-      setFeedback("")
-      await refresh()
-    },
-    onError: (error) => notify.error(error, "拒绝失败"),
-  })
-
-  if (reviews.isLoading) return <RowsSkeleton rows={4} />
-  if (reviews.isError) return <ErrorState error={reviews.error} onRetry={() => void reviews.refetch()} />
-  if ((reviews.data?.length ?? 0) === 0) {
-    return (
-      <Panel padding="none">
-        <EmptyState title="暂无归档评审" description="会话归档后会先生成整理计划。" />
-      </Panel>
-    )
-  }
-
-  const reviewDetail = detail.data?.review
-  const reviewMessages = detail.data?.messages ?? []
-  const canReject =
-    reviewDetail?.status === "planning" ||
-    reviewDetail?.status === "ready_for_review" ||
-    reviewDetail?.status === "revising" ||
-    reviewDetail?.status === "failed"
-
-  return (
-    <Stack gap="md">
-      <Panel padding="none">
-        <Rows label="归档评审">
-          {reviews.data?.map((review) => (
-            <Row key={review.id}>
-              <span className="llmwiki-icon-chip llmwiki-icon-chip--amber" aria-hidden="true"><ClipboardCheckIcon /></span>
-              <button
-                type="button"
-                className="min-w-0 flex-1 truncate text-left text-sm hover:text-brand"
-                onClick={() => setSelectedId(review.id)}
-              >
-                {review.archive_source_path || review.id}
-              </button>
-              <span className="text-xs text-muted-foreground">
-                {review.review_mode === "auto" ? "自动评审" : "人工评审"}
-              </span>
-              <StatusBadge status={review.status} />
-              <Time value={review.updated_at} mode="datetime" />
-            </Row>
-          ))}
-        </Rows>
-      </Panel>
-
-      {selected && reviewDetail ? (
-        <Panel title="评审详情" actions={<StatusBadge status={reviewDetail.status} />}>
-          <Stack gap="md">
-            <Properties
-              columns={2}
-              items={[
-                { label: "评审模式", value: reviewDetail.review_mode === "auto" ? "自动评审" : "人工评审" },
-                { label: "触发原因", value: reviewDetail.trigger_reason || (reviewDetail.session_id ? "会话归档" : "—") },
-                { label: "当前计划版本", value: <Num value={reviewDetail.current_plan_version} /> },
-                { label: "已批准版本", value: <Num value={reviewDetail.approved_plan_version} /> },
-                { label: "变更集", value: reviewDetail.change_set_id ? <Id value={reviewDetail.change_set_id} /> : "—" },
-                { label: "会话", value: reviewDetail.session_id || "—" },
-              ]}
-            />
-            {reviewMessages.length > 0 ? (
-              <Section title="评审记录">
-                <Rows label="评审消息">
-                  {reviewMessages.map((msg) => (
-                    <Row key={msg.id}>
-                      <Stack gap="xs">
-                        <span className="text-xs text-muted-foreground">
-                          {msg.role} · {msg.message_type} · <Time value={msg.created_at} mode="datetime" />
-                        </span>
-                        <span className="text-sm whitespace-pre-wrap">{msg.content}</span>
-                      </Stack>
-                    </Row>
-                  ))}
-                </Rows>
-              </Section>
-            ) : null}
-            <Section title={`整理计划 v${latestPlan?.version ?? 0}`}>
-              {plans.isLoading ? <RowsSkeleton rows={4} /> : null}
-              {latestPlan?.plan_markdown ? <Markdown>{latestPlan.plan_markdown}</Markdown> : <EmptyState title="暂无计划" />}
-            </Section>
-            <Stack gap="xs">
-              <Label htmlFor="review-feedback-input">评审反馈</Label>
-              <Textarea
-                id="review-feedback-input"
-                aria-label="评审反馈"
-                placeholder="写下修改意见，例如：把行动项拆到独立的 query 页（若拒绝也可在此填写原因）"
-                value={feedback}
-                onChange={(event) => setFeedback(event.target.value)}
-              />
-            </Stack>
-            <Inline>
-              <Button size="sm" onClick={() => sendFeedback.mutate()} disabled={feedback.trim() === "" || sendFeedback.isPending}>
-                <SendIcon />提交反馈
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => replan.mutate()} disabled={replan.isPending}>
-                <RotateCcwIcon />重新规划
-              </Button>
-              <Button
-                size="sm"
-                onClick={async () => {
-                  const ok = await confirm({
-                    title: "批准并应用该计划？",
-                    description: "批准后会写入 wiki 页面并生成变更集。",
-                    confirmLabel: "批准并应用",
-                  })
-                  if (ok) approve.mutate()
-                }}
-                disabled={approve.isPending || reviewDetail.status !== "ready_for_review"}
-              >
-                <CheckIcon />批准并应用
-              </Button>
-              {canReject ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={async () => {
-                    const ok = await confirm({
-                      title: "拒绝 / 忽略该审阅单？",
-                      description: "拒绝后该审阅单将标记为已取消，不会写入 wiki 页面。",
-                      confirmLabel: "确认拒绝",
-                    })
-                    if (ok) reject.mutate()
-                  }}
-                  disabled={reject.isPending}
-                >
-                  <XCircleIcon />拒绝 / 忽略
-                </Button>
-              ) : null}
-            </Inline>
-          </Stack>
-        </Panel>
-      ) : null}
-    </Stack>
-  )
-}
-
 export function TimelinePage() {
+  const navigate = useAppNavigate()
+  const [searchParams] = useSearchParams()
+  const legacyReviewId = searchParams.get("review")
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState("")
   const [kind, setKind] = React.useState<KindFilter>("")
@@ -495,10 +291,17 @@ export function TimelinePage() {
     setKind((current) => (current === next ? "" : next))
   }
 
+  if (legacyReviewId) {
+    return <Navigate to={`/reviews?review=${encodeURIComponent(legacyReviewId)}`} replace />
+  }
+
   return (
     <Page
       title="时间线"
-      actions={[{ label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => void history.refetch() }]}
+      actions={[
+        { label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => void history.refetch() },
+        { label: "归档评审", icon: <ClipboardCheckIcon />, onSelect: () => navigate("/reviews") },
+      ]}
       toolbar={
         <Toolbar
           end={
@@ -604,9 +407,6 @@ export function TimelinePage() {
           }}
         />
       ) : null}
-      <Section title="待审批的归档评审" description="评审通过后才会写入 wiki 页面。">
-        <ReviewsSection />
-      </Section>
       <ChangeSetSheet id={selectedId} open={selectedId !== null} onOpenChange={(open) => { if (!open) setSelectedId(null) }} />
     </Page>
   )

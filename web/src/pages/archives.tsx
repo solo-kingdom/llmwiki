@@ -906,7 +906,7 @@ function ArchiveFileReader({
                     <Button
                       size="xs"
                       variant="outline"
-                      onClick={() => navigate(`/timeline?review=${encodeURIComponent(file.last_review_id!)}`)}
+                      onClick={() => navigate(`/reviews?review=${encodeURIComponent(file.last_review_id!)}`)}
                     >
                       前往审阅
                     </Button>

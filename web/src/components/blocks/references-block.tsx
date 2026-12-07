@@ -1,6 +1,7 @@
 import * as React from "react"
 import { FileTextIcon } from "lucide-react"
 import { cn } from "cn"
+import { filterRedundantSourceEntries, parseInlineMarkdown } from "@/lib/references-format"
 import type { ArchiveSourceSummary, ReferenceEntry } from "@/types"
 
 /** 参考资料 — structured reference entries rendered after the page body.
@@ -18,6 +19,57 @@ const LABELS = {
 } as const
 
 type Lang = "zh" | "en"
+
+function InlineMarkdown({ text, allowLinks = true }: { text: string; allowLinks?: boolean }) {
+  const tokens = parseInlineMarkdown(text)
+  return (
+    <>
+      {tokens.map((token, index) => {
+        switch (token.type) {
+          case "code":
+            return (
+              <code
+                key={index}
+                className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em] text-foreground/85"
+              >
+                {token.text}
+              </code>
+            )
+          case "strong":
+            return (
+              <strong key={index} className="font-medium text-foreground/90">
+                {token.text}
+              </strong>
+            )
+          case "em":
+            return <em key={index}>{token.text}</em>
+          case "del":
+            return (
+              <del key={index} className="opacity-70">
+                {token.text}
+              </del>
+            )
+          case "link":
+            return allowLinks ? (
+              <a
+                key={index}
+                href={token.href}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary/90 underline-offset-2 transition-colors hover:text-primary hover:underline"
+              >
+                {token.text}
+              </a>
+            ) : (
+              <React.Fragment key={index}>{token.text}</React.Fragment>
+            )
+          case "text":
+            return <React.Fragment key={index}>{token.text}</React.Fragment>
+        }
+      })}
+    </>
+  )
+}
 
 function Pill({
   label,
@@ -43,10 +95,12 @@ function Pill({
             : "cursor-default border-dashed border-border/50 text-muted-foreground",
         )}
       >
-        {label}
+        <InlineMarkdown text={label} allowLinks={false} />
       </button>
       {annotation !== "" && (
-        <span className="min-w-0 truncate text-xs text-muted-foreground/80">{annotation}</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground/80">
+          <InlineMarkdown text={annotation} />
+        </span>
       )}
     </span>
   )
@@ -86,12 +140,22 @@ export function ReferencesBlock({
   onOpenArchive?: (archiveId: string) => void
 }) {
   const [expanded, setExpanded] = React.useState(false)
+  const [sourcesExpanded, setSourcesExpanded] = React.useState(false)
   const related = entries.filter((entry) => entry.kind === "related")
-  const sources = entries.filter((entry) => entry.kind === "source")
-  if (related.length + sources.length + archiveSources.length === 0) return null
+  const sources = filterRedundantSourceEntries(
+    entries.filter((entry) => entry.kind === "source"),
+    archiveSources,
+  )
+  const totalSources = archiveSources.length + sources.length
+  if (related.length + totalSources === 0) return null
 
   const overflow = Math.max(0, related.length - COLLAPSE_AFTER)
   const shownRelated = expanded ? related : related.slice(0, COLLAPSE_AFTER)
+
+  const sourcesOverflow = Math.max(0, totalSources - COLLAPSE_AFTER)
+  const shownArchiveSources = sourcesExpanded ? archiveSources : archiveSources.slice(0, COLLAPSE_AFTER)
+  const remainingSourceSlots = Math.max(0, COLLAPSE_AFTER - shownArchiveSources.length)
+  const shownSources = sourcesExpanded ? sources : sources.slice(0, remainingSourceSlots)
 
   return (
     <div className="mt-8 space-y-4 border-t border-border/60 pt-4" data-prose-ignore>
@@ -119,45 +183,62 @@ export function ReferencesBlock({
           )}
         </div>
       </Group>
-      <Group label={LABELS.sources[lang]} count={sources.length + archiveSources.length}>
-        <ul className="space-y-1">
-          {archiveSources.map((src) => (
-            <li key={`archive-${src.id}`} className="flex min-w-0 items-center gap-1.5 text-xs">
+      <Group label={LABELS.sources[lang]} count={totalSources}>
+        <ul className="space-y-1.5">
+          {shownArchiveSources.map((src) => (
+            <li
+              key={`archive-${src.id}`}
+              className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-relaxed"
+            >
               <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <button
                 type="button"
                 onClick={() => onOpenArchive?.(src.id)}
                 title={src.relative_path}
-                className="min-w-0 shrink-0 max-w-full truncate text-primary/90 transition-colors hover:text-primary"
+                className="min-w-0 max-w-full break-all text-left text-primary/90 transition-colors hover:text-primary hover:underline"
               >
                 {src.relative_path}
               </button>
-              <span className="min-w-0 truncate text-muted-foreground/80">
+              <span className="min-w-0 text-muted-foreground/80">
                 档案源文件 · {src.kind}
               </span>
             </li>
           ))}
-          {sources.map((entry, index) => (
-            <li key={`${entry.raw_text}-${index}`} className="flex min-w-0 items-baseline gap-1.5 text-xs">
+          {shownSources.map((entry, index) => (
+            <li
+              key={`${entry.raw_text}-${index}`}
+              className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs leading-relaxed break-words"
+            >
               {entry.target_document_id ? (
                 <button
                   type="button"
                   onClick={() => onOpen(entry.target_document_id)}
-                  className="min-w-0 shrink-0 max-w-full truncate text-primary/90 transition-colors hover:text-primary"
+                  className="min-w-0 max-w-full text-left text-primary/90 transition-colors hover:text-primary hover:underline"
                 >
-                  {entry.target_title || entry.raw_text}
+                  <InlineMarkdown text={entry.target_title || entry.raw_text} allowLinks={false} />
                 </button>
               ) : (
-                <span className="min-w-0 truncate text-muted-foreground">
-                  {entry.annotation !== "" ? `${entry.annotation} · ${entry.raw_text}` : entry.raw_text}
+                <span className="min-w-0 text-muted-foreground">
+                  <InlineMarkdown text={entry.raw_text} />
                 </span>
               )}
-              {entry.annotation !== "" && entry.target_document_id !== "" && (
-                <span className="min-w-0 truncate text-muted-foreground/80">{entry.annotation}</span>
+              {entry.annotation !== "" && (
+                <span className="min-w-0 text-muted-foreground/80">
+                  <InlineMarkdown text={entry.annotation} />
+                </span>
               )}
             </li>
           ))}
         </ul>
+        {sourcesOverflow > 0 && !sourcesExpanded && (
+          <button
+            type="button"
+            onClick={() => setSourcesExpanded(true)}
+            className="rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            ＋{sourcesOverflow} {LABELS.expand[lang]}
+          </button>
+        )}
       </Group>
     </div>
   )

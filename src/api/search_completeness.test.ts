@@ -11,7 +11,9 @@ import { archivesRepo } from "../store/postgres/archives.js";
 import {
   chunksRepo,
   extractMatchedLines,
+  mergeSearchResults,
   SearchValidationError,
+  tokenizeSearchQuery,
   validateSearchRegex,
 } from "../store/postgres/chunks.js";
 import type { ArchiveFile, ArchiveSearchHit, SearchChunk } from "../store/types.js";
@@ -79,6 +81,35 @@ describe("search validation & matched_lines helpers", () => {
     const regexHits = extractMatchedLines(content, "Policy = \\d+", "regex", false);
     expect(regexHits).toHaveLength(2);
     expect(regexHits[0]?.line).toBe(2);
+  });
+
+  it("tokenizes long mixed CJK/ASCII queries without truncating trailing identifiers", () => {
+    const tokens = tokenizeSearchQuery("词表加载失败原因排查全链路分析 smartbid dsp_id_list");
+    expect(tokens.flatTerms).toContain("smartbid");
+    expect(tokens.flatTerms).toContain("dsp_id_list");
+    expect(tokens.flatTerms).toContain("词表加载失败原因排查全链路分析");
+    expect(tokens.flatTerms).toContain("词表");
+    expect(tokens.flatTerms.length).toBeLessThanOrEqual(24);
+    expect(tokens.groups).toHaveLength(3);
+  });
+
+  it("merges FTS and metadata results by summing overlapping scores and preserving high-score metadata hits", () => {
+    const ftsHits = [
+      makeChunk({ document_id: "doc-fts-1", title: "Long Summary", score: 0.45, updated_at: "2026-12-01 00:00:00" }),
+      makeChunk({ document_id: "doc-both", title: "Dict Metadata", content: "Matched chunk body", score: 0.35, updated_at: "2026-12-02 00:00:00" }),
+    ];
+    const metaHits = [
+      makeChunk({ document_id: "doc-meta-only", title: "Exact Title", content: "leading 300 chars", score: 1.5, updated_at: "2026-12-03 00:00:00" }),
+      makeChunk({ document_id: "doc-both", title: "Dict Metadata", content: "leading 300 chars", score: 0.9, updated_at: "2026-12-02 00:00:00" }),
+    ];
+
+    const byScore = mergeSearchResults(ftsHits, metaHits, 2);
+    expect(byScore.map((item) => item.document_id)).toEqual(["doc-meta-only", "doc-both"]);
+    expect(byScore[1]?.score).toBe(1.25);
+    expect(byScore[1]?.content).toBe("Matched chunk body");
+
+    const byUpdated = mergeSearchResults(ftsHits, metaHits, 2, "updated_desc");
+    expect(byUpdated.map((item) => item.document_id)).toEqual(["doc-meta-only", "doc-both"]);
   });
 });
 
@@ -311,9 +342,13 @@ describe("Postgres SQL contracts (chunksRepo & archivesRepo)", () => {
     expect(ftsCall.sql).toContain("PARTITION BY d.id");
     expect(ftsCall.sql).toContain("d.relative_path = $");
     expect(ftsCall.sql).toContain("jsonb_array_elements_text");
+    expect(ftsCall.sql).toContain("d.title ILIKE $3 ESCAPE '\\'");
+    expect(ftsCall.args[2]).toBe("%retry%");
 
     const metaCall = calls[1]!;
     expect(metaCall.sql).toContain("COALESCE(d.tags, '[]')");
+    expect(metaCall.sql).toContain("lower(d.title) = lower($1)");
+    expect(metaCall.sql).toContain("COALESCE(d.relative_path, '')");
 
     const regexHits = await repo.searchChunks("retry = \\d+", 5, "wiki", {
       match: "regex",
@@ -323,6 +358,15 @@ describe("Postgres SQL contracts (chunksRepo & archivesRepo)", () => {
     expect(regexHits[0]?.matched_lines).toEqual([{ line: 2, text: "retry = 3" }]);
     const regexCall = calls[calls.length - 1]!;
     expect(regexCall.sql).toContain("d.content ~ $1");
+    expect(regexCall.sql).toContain("COALESCE(d.aliases, '[]') ~ $1");
+    expect(regexCall.sql).toContain("COALESCE(d.symptoms, '[]') ~ $1");
+    expect(regexCall.sql).toContain("COALESCE(d.tags, '[]') ~ $1");
+    expect(regexCall.sql).toContain("COALESCE(d.relative_path, '') ~ $1");
+
+    await repo.searchChunks("dsp_id_list", 5, "wiki", { match: "phrase" });
+    const phraseCall = calls[calls.length - 1]!;
+    expect(phraseCall.args[0]).toBe("%dsp\\_id\\_list%");
+    expect(phraseCall.sql).toContain("COALESCE(d.symptoms, '[]') ILIKE $1 ESCAPE '\\'");
   });
 
   it("archivesRepo tokenizes Chinese queries, matches title & unlinked_only, and returns matched_lines on phrase", async () => {

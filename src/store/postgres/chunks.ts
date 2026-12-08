@@ -6,10 +6,11 @@ import { DEFAULT_SPACE_ID, type Chunk, type MatchedLine, type SearchChunk, type 
 import { parseStringArrayJson, todayIsoDate } from "./doc_meta.js";
 import { asNumber, asString, asUtcTimestamp, exec, queryRows } from "./sql.js";
 
-const MAX_SEARCH_TOKENS = 12;
+export const MAX_SEARCH_TOKENS = 24;
 const MAX_REGEX_LENGTH = 256;
 const CJK_SEQ_RE = /[\u4e00-\u9fff]+/g;
-const SEGMENT_SPLIT_RE = /[\s\p{P}\p{S}]+/u;
+// Split on whitespace, symbols, and punctuation except underscore so snake_case identifiers stay intact.
+const SEGMENT_SPLIT_RE = /(?:[\s\p{S}]|(?!_)\p{P})+/u;
 
 export class SearchValidationError extends Error {
   public readonly status = 400;
@@ -87,43 +88,55 @@ export function tokenizeSearchQuery(query: string): SearchQueryTokens {
 
   const segments = trimmed.split(SEGMENT_SPLIT_RE).filter(Boolean);
   const groups: string[][] = [];
+  const seenPerGroup: Array<Set<string>> = [];
+  const pendingCjkRuns: Array<{ groupIdx: number; run: string }> = [];
   const flatSet = new Set<string>();
 
+  const addTermToGroup = (groupIdx: number, term: string): boolean => {
+    const clean = term.trim().toLowerCase();
+    const seen = seenPerGroup[groupIdx]!;
+    if (!clean || seen.has(clean)) return true;
+    if (flatSet.size >= MAX_SEARCH_TOKENS && !flatSet.has(clean)) return false;
+    seen.add(clean);
+    groups[groupIdx]!.push(clean);
+    flatSet.add(clean);
+    return true;
+  };
+
+  // Pass 1: keep every segment's primary terms (ASCII tokens + full CJK runs) before spending budget on bigrams.
   for (const seg of segments) {
     if (flatSet.size >= MAX_SEARCH_TOKENS) break;
-    const groupTerms: string[] = [];
-    const seenInGroup = new Set<string>();
-    const addTerm = (term: string) => {
-      const clean = term.trim().toLowerCase();
-      if (!clean || seenInGroup.has(clean)) return;
-      if (flatSet.size >= MAX_SEARCH_TOKENS && !flatSet.has(clean)) return;
-      seenInGroup.add(clean);
-      groupTerms.push(clean);
-      flatSet.add(clean);
-    };
+    const groupIdx = groups.length;
+    groups.push([]);
+    seenPerGroup.push(new Set<string>());
 
     const cjkMatches = [...seg.matchAll(CJK_SEQ_RE)];
     if (cjkMatches.length === 0) {
-      addTerm(seg);
+      addTermToGroup(groupIdx, seg);
     } else {
       const asciiParts = seg.split(CJK_SEQ_RE).filter(Boolean);
-      for (const ascii of asciiParts) addTerm(ascii);
+      for (const ascii of asciiParts) addTermToGroup(groupIdx, ascii);
       for (const match of cjkMatches) {
         const run = match[0];
-        addTerm(run);
-        const chars = [...run];
-        if (chars.length >= 3) {
-          for (let i = 0; i + 1 < chars.length; i += 1) {
-            addTerm(`${chars[i]}${chars[i + 1]}`);
-          }
+        addTermToGroup(groupIdx, run);
+        if ([...run].length >= 3) {
+          pendingCjkRuns.push({ groupIdx, run });
         }
       }
     }
-
-    if (groupTerms.length > 0) groups.push(groupTerms);
   }
 
-  return { groups, flatTerms: [...flatSet] };
+  // Pass 2: expand CJK runs >= 3 chars into overlapping 2-char bigrams within remaining token budget.
+  for (const { groupIdx, run } of pendingCjkRuns) {
+    if (flatSet.size >= MAX_SEARCH_TOKENS) break;
+    const chars = [...run];
+    for (let i = 0; i + 1 < chars.length; i += 1) {
+      if (!addTermToGroup(groupIdx, `${chars[i]}${chars[i + 1]}`)) break;
+    }
+  }
+
+  const nonEmptyGroups = groups.filter((g) => g.length > 0);
+  return { groups: nonEmptyGroups, flatTerms: [...flatSet] };
 }
 
 export function escapeLike(value: string): string {
@@ -296,18 +309,47 @@ export function scanSearchChunk(row: unknown[]): SearchChunk {
   };
 }
 
-function mergeSearchResults(primary: SearchChunk[], extra: SearchChunk[], limit: number): SearchChunk[] {
-  const seen = new Set<string>();
-  const merged: SearchChunk[] = [];
-  for (const group of [primary, extra]) {
-    for (const item of group) {
-      if (seen.has(item.document_id)) continue;
-      seen.add(item.document_id);
-      merged.push(item);
-      if (merged.length >= limit) return merged;
+export function mergeSearchResults(
+  primary: SearchChunk[],
+  extra: SearchChunk[],
+  limit: number,
+  sort?: SearchSortMode,
+): SearchChunk[] {
+  const byDoc = new Map<string, { item: SearchChunk; order: number }>();
+  for (const item of primary) {
+    const existing = byDoc.get(item.document_id);
+    if (!existing) {
+      byDoc.set(item.document_id, { item: { ...item }, order: byDoc.size });
+    } else if (item.score > existing.item.score) {
+      existing.item = { ...item };
     }
   }
-  return merged;
+  for (const item of extra) {
+    const existing = byDoc.get(item.document_id);
+    if (!existing) {
+      byDoc.set(item.document_id, { item: { ...item }, order: byDoc.size });
+    } else {
+      existing.item = {
+        ...existing.item,
+        score: Number((existing.item.score + item.score).toFixed(6)),
+      };
+    }
+  }
+
+  const entries = [...byDoc.values()];
+  entries.sort((a, b) => {
+    if (sort === "updated_desc") {
+      const cmp = (b.item.updated_at ?? "").localeCompare(a.item.updated_at ?? "");
+      if (cmp !== 0) return cmp;
+    } else if (sort === "updated_asc") {
+      const cmp = (a.item.updated_at ?? "").localeCompare(b.item.updated_at ?? "");
+      if (cmp !== 0) return cmp;
+    }
+    if (b.item.score !== a.item.score) return b.item.score - a.item.score;
+    return a.order - b.order;
+  });
+
+  return entries.slice(0, limit).map((entry) => entry.item);
 }
 
 function searchSortOrderClause(sort?: SearchSortMode, defaultTieBreak = "chunk_index ASC"): string {
@@ -359,25 +401,28 @@ export function chunksRepo(
   async function searchFTS(query: string, limit: number, pathFilter: string, options: SearchOptions) {
     const tokens = tokenizeSearchQuery(query);
     const requireAll = options.match === "all_terms";
-    const args: unknown[] = [query, limit];
+    const exactLike = `%${escapeLike(query)}%`;
+    const args: unknown[] = [query, limit, exactLike];
     const tokenMatch = buildTokenGroupMatchSql(tokens.groups, ["dc.content", "d.title"], args, requireAll);
     const hitScore = tokenMatch.whereSql ? `(${tokenMatch.groupHitExpr}) * 0.25 + ` : "";
+    const exactBoost = `(CASE WHEN d.title ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END) + (CASE WHEN dc.content ILIKE $3 ESCAPE '\\' THEN 0.4 ELSE 0.0 END) + `;
     const matchExpr =
       requireAll && tokenMatch.whereSql
         ? tokenMatch.whereSql
         : `(to_tsvector('simple', dc.content) @@ websearch_to_tsquery('simple', $1)
-             OR dc.content ILIKE '%' || $1 || '%'
+             OR dc.content ILIKE $3 ESCAPE '\\'
+             OR d.title ILIKE $3 ESCAPE '\\'
              ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
     const spaceSql = spaceFilterClause(args);
     const filterSql = buildSearchFilterClause(pathFilter, options, args);
     const orderSql = searchSortOrderClause(options.sort, "chunk_index ASC");
 
+    const scoreExpr = `(${exactBoost}${hitScore}ts_rank_cd(to_tsvector('simple', dc.content), websearch_to_tsquery('simple', $1)) + similarity(dc.content, $1))`;
     const selectCols = `
         d.id AS document_id, dc.content AS content, dc.page AS page,
         dc.header_breadcrumb AS header_breadcrumb, dc.chunk_index AS chunk_index,
         d.filename AS filename, d.title AS title, d.path AS path, d.file_type AS file_type,
-        (${hitScore}ts_rank_cd(to_tsvector('simple', dc.content), websearch_to_tsquery('simple', $1))
-         + similarity(dc.content, $1)) AS score,
+        ${scoreExpr} AS score,
         COALESCE(d.page_type, '') AS page_type, COALESCE(d.confidence, '') AS confidence,
         COALESCE(d.page_status, '') AS page_status, COALESCE(d.experience_kind, '') AS experience_kind,
         COALESCE(d.last_verified, '') AS last_verified, COALESCE(d.review_after, '') AS review_after,
@@ -400,8 +445,7 @@ export function chunksRepo(
              SELECT ${selectCols},
                ROW_NUMBER() OVER (
                  PARTITION BY d.id
-                 ORDER BY (${hitScore}ts_rank_cd(to_tsvector('simple', dc.content), websearch_to_tsquery('simple', $1))
-                   + similarity(dc.content, $1)) DESC, dc.chunk_index ASC
+                 ORDER BY ${scoreExpr} DESC, dc.chunk_index ASC
                ) AS rn
              ${whereBody}
            )
@@ -422,13 +466,15 @@ export function chunksRepo(
   async function searchLIKE(query: string, limit: number, pathFilter: string, options: SearchOptions) {
     const tokens = tokenizeSearchQuery(query);
     const requireAll = options.match === "all_terms";
-    const args: unknown[] = [query, limit];
+    const exactLike = `%${escapeLike(query)}%`;
+    const args: unknown[] = [query, limit, exactLike];
     const tokenMatch = buildTokenGroupMatchSql(tokens.groups, ["dc.content", "d.title"], args, requireAll);
-    const scoreExpr = tokenMatch.whereSql ? `(${tokenMatch.groupHitExpr}) * 0.2` : "0.0";
+    const exactBoost = `(CASE WHEN d.title ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END) + (CASE WHEN dc.content ILIKE $3 ESCAPE '\\' THEN 0.4 ELSE 0.0 END)`;
+    const scoreExpr = tokenMatch.whereSql ? `(${exactBoost} + (${tokenMatch.groupHitExpr}) * 0.2)` : exactBoost;
     const matchExpr =
       requireAll && tokenMatch.whereSql
         ? tokenMatch.whereSql
-        : `(dc.content ILIKE '%' || $1 || '%' ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
+        : `(dc.content ILIKE $3 ESCAPE '\\' OR d.title ILIKE $3 ESCAPE '\\' ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
     let sql = `
       SELECT d.id, dc.content, dc.page, dc.header_breadcrumb, dc.chunk_index,
         d.filename, d.title, d.path, d.file_type, ${scoreExpr} AS score,
@@ -446,11 +492,13 @@ export function chunksRepo(
   async function searchMetadata(query: string, limit: number, pathFilter: string, options: SearchOptions) {
     const tokens = tokenizeSearchQuery(query);
     const requireAll = options.match === "all_terms";
-    const args: unknown[] = [query, limit];
+    const exactLike = `%${escapeLike(query)}%`;
+    const args: unknown[] = [query, limit, exactLike];
     const metaCols = [
       "d.filename",
       "d.title",
       "d.path",
+      "COALESCE(d.relative_path, '')",
       "COALESCE(d.aliases, '[]')",
       "COALESCE(d.symptoms, '[]')",
       "COALESCE(d.tags, '[]')",
@@ -461,18 +509,27 @@ export function chunksRepo(
     const matchExpr =
       requireAll && tokenMatch.whereSql
         ? tokenMatch.whereSql
-        : `(d.filename ILIKE '%' || $1 || '%'
-             OR d.title ILIKE '%' || $1 || '%'
-             OR d.path ILIKE '%' || $1 || '%'
-             OR COALESCE(d.aliases, '[]') ILIKE '%' || $1 || '%'
-             OR COALESCE(d.symptoms, '[]') ILIKE '%' || $1 || '%'
-             OR COALESCE(d.tags, '[]') ILIKE '%' || $1 || '%'
-             OR COALESCE(d.metadata, '{}') ILIKE '%' || $1 || '%'
+        : `(d.filename ILIKE $3 ESCAPE '\\'
+             OR d.title ILIKE $3 ESCAPE '\\'
+             OR d.path ILIKE $3 ESCAPE '\\'
+             OR COALESCE(d.relative_path, '') ILIKE $3 ESCAPE '\\'
+             OR COALESCE(d.aliases, '[]') ILIKE $3 ESCAPE '\\'
+             OR COALESCE(d.symptoms, '[]') ILIKE $3 ESCAPE '\\'
+             OR COALESCE(d.tags, '[]') ILIKE $3 ESCAPE '\\'
+             OR COALESCE(d.metadata, '{}') ILIKE $3 ESCAPE '\\'
              ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
+    const metaBoost = `(
+      (CASE WHEN lower(d.title) = lower($1) THEN 1.5 WHEN d.title ILIKE $3 ESCAPE '\\' THEN 0.9 ELSE 0.0 END)
+      + (CASE WHEN COALESCE(d.aliases, '[]') ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END)
+      + (CASE WHEN COALESCE(d.symptoms, '[]') ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END)
+      + (CASE WHEN d.filename ILIKE $3 ESCAPE '\\' OR COALESCE(d.relative_path, '') ILIKE $3 ESCAPE '\\' THEN 0.6 ELSE 0.0 END)
+      + (CASE WHEN COALESCE(d.tags, '[]') ILIKE $3 ESCAPE '\\' THEN 0.5 ELSE 0.0 END)
+      + ${groupScore}
+    )`;
     let sql = `
       SELECT d.id, COALESCE(SUBSTR(d.content, 1, 300), ''), 0, '', 0,
         d.filename, d.title, d.path, d.file_type,
-        ((CASE WHEN COALESCE(d.symptoms, '[]') ILIKE '%' || $1 || '%' THEN 0.5 ELSE 0.0 END) + ${groupScore}) AS score,
+        ${metaBoost} AS score,
         ${SEARCH_DOC_META_COLS}
       FROM documents d
       WHERE d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
@@ -494,20 +551,23 @@ export function chunksRepo(
     const caseSensitive = Boolean(options.case_sensitive);
     let args: unknown[];
     let matchSql: string;
+    let scoreSql: string;
     if (mode === "regex") {
       validateSearchRegex(query);
       const op = caseSensitive ? "~" : "~*";
       args = [query, limit];
-      matchSql = `(d.content ${op} $1 OR d.title ${op} $1)`;
+      matchSql = `(d.content ${op} $1 OR d.title ${op} $1 OR COALESCE(d.aliases, '[]') ${op} $1 OR COALESCE(d.symptoms, '[]') ${op} $1 OR COALESCE(d.tags, '[]') ${op} $1 OR COALESCE(d.relative_path, '') ${op} $1)`;
+      scoreSql = `(CASE WHEN d.title ${op} $1 THEN 2.0 WHEN COALESCE(d.aliases, '[]') ${op} $1 OR COALESCE(d.symptoms, '[]') ${op} $1 OR COALESCE(d.tags, '[]') ${op} $1 OR COALESCE(d.relative_path, '') ${op} $1 THEN 1.5 ELSE 1.0 END)`;
     } else {
       const op = caseSensitive ? "LIKE" : "ILIKE";
       args = [`%${escapeLike(query)}%`, limit];
-      matchSql = `(d.content ${op} $1 ESCAPE '\\' OR d.title ${op} $1 ESCAPE '\\')`;
+      matchSql = `(d.content ${op} $1 ESCAPE '\\' OR d.title ${op} $1 ESCAPE '\\' OR COALESCE(d.aliases, '[]') ${op} $1 ESCAPE '\\' OR COALESCE(d.symptoms, '[]') ${op} $1 ESCAPE '\\' OR COALESCE(d.tags, '[]') ${op} $1 ESCAPE '\\' OR COALESCE(d.relative_path, '') ${op} $1 ESCAPE '\\')`;
+      scoreSql = `(CASE WHEN d.title ${op} $1 ESCAPE '\\' THEN 2.0 WHEN COALESCE(d.aliases, '[]') ${op} $1 ESCAPE '\\' OR COALESCE(d.symptoms, '[]') ${op} $1 ESCAPE '\\' OR COALESCE(d.tags, '[]') ${op} $1 ESCAPE '\\' OR COALESCE(d.relative_path, '') ${op} $1 ESCAPE '\\' THEN 1.5 ELSE 1.0 END)`;
     }
     let sql = `
       SELECT d.id, COALESCE(d.content, ''), 0, '', 0,
         d.filename, d.title, d.path, d.file_type,
-        (CASE WHEN d.title ${mode === "regex" ? (caseSensitive ? "~" : "~*") : caseSensitive ? "LIKE" : "ILIKE"} $1${mode === "phrase" ? " ESCAPE '\\'" : ""} THEN 2.0 ELSE 1.0 END) AS score,
+        ${scoreSql} AS score,
         ${SEARCH_DOC_META_COLS}
       FROM documents d
       WHERE d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
@@ -567,23 +627,24 @@ export function chunksRepo(
         return filterBySearchOptions(exact, options);
       }
 
+      const candidateLimit = Math.min(Math.max(limit * 2, 20), 200);
       let ftsError: unknown = null;
       let results: SearchChunk[] = [];
       try {
-        results = await searchFTS(trimmed, limit, pathFilter, options);
+        results = await searchFTS(trimmed, candidateLimit, pathFilter, options);
       } catch (error) {
         ftsError = error;
       }
 
-      const metadata = await searchMetadata(trimmed, limit, pathFilter, options);
-      // Symptom/alias hits in metadata are placed ahead when FTS returned nothing or alongside FTS.
-      results = mergeSearchResults(results, metadata, limit);
+      const metadata = await searchMetadata(trimmed, candidateLimit, pathFilter, options);
+      // Combine FTS chunk scores with metadata exact/alias/symptom/tag boosts instead of hard-slicing metadata out.
+      results = mergeSearchResults(results, metadata, limit, options.sort);
 
       if (results.length === 0) {
         try {
-          const like = await searchLIKE(trimmed, limit, pathFilter, options);
-          const likeMeta = await searchMetadata(trimmed, limit, pathFilter, options);
-          results = mergeSearchResults(like, likeMeta, limit);
+          const like = await searchLIKE(trimmed, candidateLimit, pathFilter, options);
+          const likeMeta = await searchMetadata(trimmed, candidateLimit, pathFilter, options);
+          results = mergeSearchResults(like, likeMeta, limit, options.sort);
         } catch (error) {
           if (ftsError) throw ftsError;
           throw error;

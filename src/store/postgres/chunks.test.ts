@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractMetadataDescription, scanSearchChunk, tokenizeSearchQuery } from "./chunks.js";
+import { extractMetadataDescription, MAX_SEARCH_TOKENS, scanSearchChunk, tokenizeSearchQuery } from "./chunks.js";
 
 describe("tokenizeSearchQuery", () => {
   it("expands CJK sequences into bigrams alongside ASCII terms", () => {
@@ -13,9 +13,18 @@ describe("tokenizeSearchQuery", () => {
     expect(tokens.groups).toHaveLength(3);
   });
 
-  it("caps total tokens at 12", () => {
-    const tokens = tokenizeSearchQuery("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi");
-    expect(tokens.flatTerms.length).toBeLessThanOrEqual(12);
+  it("caps total tokens at MAX_SEARCH_TOKENS", () => {
+    const words = Array.from({ length: MAX_SEARCH_TOKENS + 8 }, (_, idx) => `tok${idx}`).join(" ");
+    const tokens = tokenizeSearchQuery(words);
+    expect(tokens.flatTerms.length).toBe(MAX_SEARCH_TOKENS);
+  });
+
+  it("keeps snake_case identifiers intact instead of splitting on underscores", () => {
+    const tokens = tokenizeSearchQuery("词表加载 smart_bid_dict_v7 dsp_id_list");
+    expect(tokens.flatTerms).toContain("smart_bid_dict_v7");
+    expect(tokens.flatTerms).toContain("dsp_id_list");
+    expect(tokens.flatTerms).not.toContain("id");
+    expect(tokens.flatTerms).not.toContain("list");
   });
 });
 

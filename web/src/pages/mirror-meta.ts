@@ -52,7 +52,7 @@ export const MIRROR_CATEGORY_LIST: readonly MirrorCategoryUiMeta[] = [
     enLabel: "Enums",
     description: "状态码、类型码、常量字典与跨枚举重号警示",
     icon: ListOrderedIcon,
-    toneClass: "llmwiki-tone-teal",
+    toneClass: "llmwiki-tone-orange",
   },
   {
     key: "configs",

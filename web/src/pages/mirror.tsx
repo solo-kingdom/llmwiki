@@ -226,27 +226,25 @@ export function MirrorPage() {
   if (!mirrorEnabled) {
     return (
       <Page title="魔镜">
-        <Body>
-          <EmptyState
-            title="当前空间尚未启用魔镜"
-            description="采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或在「设置 › 空间管理」新建专用魔镜空间。"
-            action={
-              <Inline gap="sm">
-                <Button
-                  type="button"
-                  disabled={enableMirrorMut.isPending}
-                  onClick={() => enableMirrorMut.mutate()}
-                >
-                  <SparklesIcon />
-                  <span>{enableMirrorMut.isPending ? "启用中…" : `为「${activeSpace?.name ?? activeSpaceId}」启用魔镜`}</span>
-                </Button>
-                <Button type="button" variant="outline" asChild>
-                  <AppLink to="/settings/spaces">前往空间管理</AppLink>
-                </Button>
-              </Inline>
-            }
-          />
-        </Body>
+        <EmptyState
+          title="当前空间尚未启用魔镜"
+          description="采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或在「设置 › 空间管理」新建专用魔镜空间。"
+          action={
+            <Inline gap="sm">
+              <Button
+                type="button"
+                disabled={enableMirrorMut.isPending}
+                onClick={() => enableMirrorMut.mutate()}
+              >
+                <SparklesIcon />
+                <span>{enableMirrorMut.isPending ? "启用中…" : `为「${activeSpace?.name ?? activeSpaceId}」启用魔镜`}</span>
+              </Button>
+              <Button type="button" variant="outline" asChild>
+                <AppLink to="/settings/spaces">前往空间管理</AppLink>
+              </Button>
+            </Inline>
+          }
+        />
       </Page>
     )
   }
@@ -264,7 +262,7 @@ export function MirrorPage() {
             icon={<GitBranchIcon className="size-3.5 text-muted-foreground" />}
             trailing={
               subChildren.length > 0 ? (
-                <span className="text-xs text-muted-foreground">{subChildren.length}</span>
+                <span className="text-xs tabular-nums text-muted-foreground">{subChildren.length}</span>
               ) : undefined
             }
           >
@@ -279,10 +277,10 @@ export function MirrorPage() {
   const renderLeftTree = () => (
     <NavList label="魔镜目录树">
       <NavItem
+        to="/mirror"
         active={!activeCategory && !activeItemId}
-        onSelect={() => navigate("/mirror")}
-        icon={<SparklesIcon className="size-4 llmwiki-tone-violet" />}
-        trailing={<span className="text-xs text-muted-foreground">{allItems.length}</span>}
+        icon={<SparklesIcon className="llmwiki-tone-violet" />}
+        trailing={<span className="text-xs tabular-nums text-muted-foreground">{allItems.length}</span>}
       >
         魔镜总览
       </NavItem>
@@ -291,24 +289,42 @@ export function MirrorPage() {
         const Icon = cat.icon
         const catItems = itemsByCategory.get(cat.key) ?? []
         const catFolders = foldersByCategory.get(cat.key) ?? []
-        const isOpen = Boolean(expandedCats[cat.key]) || activeCategory === cat.key || itemQuery.data?.category === cat.key
+        const defaultOpen = activeCategory === cat.key || itemQuery.data?.category === cat.key
+        const isOpen = expandedCats[cat.key] ?? defaultOpen
         const directItems = catItems.filter((i) => !i.folder_path)
 
         return (
           <React.Fragment key={cat.key}>
             <NavItem
               active={activeCategory === cat.key && !activeItemId}
-              onSelect={() => {
-                setExpandedCats((prev) => ({ ...prev, [cat.key]: !prev[cat.key] }))
-                navigate(`/mirror/${cat.key}`)
-              }}
-              icon={
+              onSelect={() => navigate(`/mirror/${cat.key}`)}
+              icon={<Icon className={cat.toneClass} />}
+              trailing={
                 <Inline gap="xs">
-                  {isOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
-                  <Icon className={`size-4 ${cat.toneClass}`} />
+                  <span className="text-xs tabular-nums text-muted-foreground">{catItems.length}</span>
+                  <Button size="icon-xs" variant="ghost" asChild>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      aria-label={isOpen ? `折叠 ${cat.label}` : `展开 ${cat.label}`}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setExpandedCats((prev) => ({ ...prev, [cat.key]: !isOpen }))
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setExpandedCats((prev) => ({ ...prev, [cat.key]: !isOpen }))
+                        }
+                      }}
+                    >
+                      {isOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                    </span>
+                  </Button>
                 </Inline>
               }
-              trailing={<span className="text-xs text-muted-foreground">{catItems.length}</span>}
             >
               {cat.label}
             </NavItem>
@@ -327,13 +343,17 @@ export function MirrorPage() {
                         <NavItem
                           depth={1}
                           onSelect={() => setExpandedFolders((prev) => ({ ...prev, [fKey]: !prev[fKey] }))}
-                          icon={
+                          icon={<FolderIcon className="text-muted-foreground" />}
+                          trailing={
                             <Inline gap="xs">
-                              {fOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
-                              <FolderIcon className="size-3.5 text-muted-foreground" />
+                              <span className="text-xs tabular-nums text-muted-foreground">{folderItems.length}</span>
+                              <Button size="icon-xs" variant="ghost" asChild>
+                                <span aria-hidden="true">
+                                  {fOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                                </span>
+                              </Button>
                             </Inline>
                           }
-                          trailing={<span className="text-xs text-muted-foreground">{folderItems.length}</span>}
                         >
                           {folder.display_name || folder.path}
                         </NavItem>
@@ -947,14 +967,16 @@ export function MirrorPage() {
   }
 
   return (
-    <Page title="魔镜">
+    <Page title="魔镜" layout="fill">
       <Split
         sideLabel="魔镜目录树"
+        sideWidth="lg"
+        collapseBelow={900}
         storageKey="llmwiki:mirror:split"
         sideHeader={
-          <Actions align="between">
-            <span className="text-xs font-semibold text-muted-foreground">魔镜目录树</span>
-            <Inline gap="xs">
+          <div className="llmwiki-tree-header">
+            <span className="min-w-0 flex-1 truncate text-xs font-semibold text-muted-foreground">魔镜目录树</span>
+            <div className="llmwiki-tree-header-actions">
               <Button
                 type="button"
                 size="icon-sm"
@@ -1001,12 +1023,12 @@ export function MirrorPage() {
               >
                 <PlusIcon />
               </Button>
-            </Inline>
-          </Actions>
+            </div>
+          </div>
         }
         side={treeQuery.isLoading ? <RowsSkeleton rows={9} /> : renderLeftTree()}
       >
-        <Body width="full">
+        <Body width="full" align="start">
           {activeItemId
             ? renderItemDetail()
             : activeCategory

@@ -3,12 +3,10 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import {
   BookOpenIcon,
   ClipboardCheckIcon,
-  FolderArchiveIcon,
   HistoryIcon,
   LayersIcon,
   ListChecksIcon,
   MessageSquarePlusIcon,
-  NetworkIcon,
   RefreshCwIcon,
 } from "lucide-react"
 import { Num, Time, formatBytes } from "@/components/blocks/format"
@@ -156,7 +154,7 @@ function PageListRows({
             <RowLink to={`/wiki/${page.id}`} label={title} />
             <WikiFileIcon doc={{ filename: page.filename, relative_path: page.relative_path, page_type: page.page_type }} />
             <div className="llmwiki-dash-row-main">
-              <span className="llmwiki-dash-row-title">{title}</span>
+              <span className="llmwiki-dash-row-title" title={title}>{title}</span>
               <div className="llmwiki-dash-row-sub">
                 <span>{folderLabel}</span>
                 {page.page_type ? <StatusBadge status={page.page_type} /> : null}
@@ -218,15 +216,15 @@ function SpaceOverviewSection({
               data-space-id={space.id}
               data-active={isActive ? "true" : "false"}
               aria-pressed={isActive}
-              title={space.description || undefined}
+              title={space.description ? `${space.name} — ${space.description}` : space.name}
               onClick={() => onSelectSpace(space.id)}
             >
               <div className="llmwiki-dash-space-top">
                 <span className="llmwiki-dash-space-name">{space.name}</span>
                 <span className="llmwiki-dash-space-tags">
-                  {isActive ? <Badge variant="default">当前</Badge> : null}
-                  {space.kind === "shared" ? <Badge variant="secondary">共享</Badge> : null}
-                  {space.role === "r" ? <Badge variant="outline">只读</Badge> : null}
+                  {isActive ? <span className="size-2 rounded-full bg-primary" aria-label="当前空间" /> : null}
+                  {space.kind === "shared" ? <Badge variant="secondary" className="h-4 px-1.5 text-[10.5px]">共享</Badge> : null}
+                  {space.role === "r" ? <Badge variant="outline" className="h-4 px-1.5 text-[10.5px]">只读</Badge> : null}
                 </span>
               </div>
 
@@ -234,13 +232,6 @@ function SpaceOverviewSection({
                 <span><Num value={space.wiki_active} unit="页" /></span>
                 <span>·</span>
                 <span><Num value={space.archive_files} unit="档案" /></span>
-                {recentLabel ? <span className="llmwiki-dash-space-recent">{recentLabel}</span> : null}
-              </div>
-
-              <div className="llmwiki-dash-space-foot">
-                <span>
-                  {space.last_updated ? <Time value={space.last_updated} /> : "暂无动态"}
-                </span>
                 {alerts.length > 0 ? (
                   <span className="llmwiki-dash-space-alerts">
                     {alerts.map((alert) => (
@@ -249,6 +240,8 @@ function SpaceOverviewSection({
                       </span>
                     ))}
                   </span>
+                ) : recentLabel ? (
+                  <span className="llmwiki-dash-space-recent truncate" title={recentLabel}>{recentLabel}</span>
                 ) : null}
               </div>
             </button>
@@ -317,39 +310,30 @@ export function DashboardPage() {
       toolbar={
         <Toolbar
           end={
-            <Inline gap="xs" wrap>
-              {data?.summary.last_updated ? (
-                <span className="text-xs text-muted-foreground">
-                  最近动态 <Time value={data.summary.last_updated} />
-                </span>
-              ) : null}
-              <Button variant="ghost" size="sm" asChild>
-                <AppLink to="/archives">
-                  <FolderArchiveIcon />
-                  档案
-                </AppLink>
-              </Button>
-              <Button variant="ghost" size="sm" asChild>
-                <AppLink to="/wiki/graph">
-                  <NetworkIcon />
-                  图谱
-                </AppLink>
-              </Button>
-            </Inline>
+            data?.summary.last_updated ? (
+              <span className="hidden text-xs text-muted-foreground sm:inline">
+                最近动态 <Time value={data.summary.last_updated} />
+              </span>
+            ) : null
           }
         >
-          <Inline gap="xs">
+          <div className="inline-flex items-center rounded-lg border border-border/80 bg-muted/50 p-0.5" role="group" aria-label="统计时间范围">
             {WINDOW_OPTIONS.map((opt) => (
-              <Button
+              <button
                 key={opt.value}
-                size="sm"
-                variant={days === opt.value ? "default" : "outline"}
+                type="button"
+                aria-pressed={days === opt.value}
                 onClick={() => setDays(opt.value)}
+                className={
+                  days === opt.value
+                    ? "inline-flex h-6 items-center rounded-md bg-card px-2.5 text-xs font-medium text-foreground shadow-xs transition-colors"
+                    : "inline-flex h-6 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                }
               >
                 {opt.label}
-              </Button>
+              </button>
             ))}
-          </Inline>
+          </div>
         </Toolbar>
       }
     >
@@ -508,7 +492,7 @@ export function DashboardPage() {
                         <RowLink to="/timeline" label={title} />
                         <HistoryIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <div className="llmwiki-dash-row-main">
-                          <span className="llmwiki-dash-row-title">{title}</span>
+                          <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                           <div className="llmwiki-dash-row-sub">
                             <StatusBadge status={change.kind} />
                             <span><Num value={change.page_count} unit="页" /></span>
@@ -567,7 +551,7 @@ export function DashboardPage() {
                             <RowLink to="/jobs" label={title} />
                             <ListChecksIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                             <div className="llmwiki-dash-row-main">
-                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
                                 <StatusBadge status={job.status} />
                                 {job.error_message ? (
@@ -607,7 +591,7 @@ export function DashboardPage() {
                             <RowLink to={`/reviews/${review.id}`} label={title} />
                             <ClipboardCheckIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                             <div className="llmwiki-dash-row-main">
-                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
                                 <StatusBadge status={review.status} />
                                 <span>{review.review_mode === "auto" ? "自动评审" : "人工评审"}</span>
@@ -640,7 +624,7 @@ export function DashboardPage() {
                             <RowLink to={`/archives/${file.id}`} label={title} />
                             <WikiFileIcon doc={{ filename: file.filename, file_type: file.kind, relative_path: file.relative_path }} />
                             <div className="llmwiki-dash-row-main">
-                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
                                 <span>{dashboardFolderLabel(file.folder_path, uiLanguage, undefined)}</span>
                                 <span>{formatBytes(file.size)}</span>
@@ -671,7 +655,7 @@ export function DashboardPage() {
                             <RowLink to={`/wiki/${page.id}`} label={title} />
                             <WikiFileIcon doc={{ filename: page.filename, relative_path: page.relative_path, page_type: page.page_type }} />
                             <div className="llmwiki-dash-row-main">
-                              <span className="llmwiki-dash-row-title">{title}</span>
+                              <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
                                 <StatusBadge status="overdue" />
                                 <span>应复审：{page.review_after}</span>

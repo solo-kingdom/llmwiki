@@ -41,6 +41,7 @@ import { PromoteDialog, type PromoteTargetDoc } from "@/components/promote-dialo
 import { WikiSearchDialog, useSearchShortcut } from "@/components/search-modal"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -1121,7 +1122,28 @@ function Reader({
             </Actions>
           </Panel>
         ) : null}
-        <div ref={articleRef} onClick={onContentClick}>
+        <div ref={articleRef} onClick={onContentClick} className="max-w-[74ch]">
+          <header className="mb-6 border-b border-border/70 pb-4">
+            <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground">
+              {doc.title || doc.filename}
+            </h1>
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
+              <StatusBadge status={pageTypeOf(doc)} />
+              {doc.confidence ? <StatusBadge status={doc.confidence} /> : null}
+              {doc.page_status ? <StatusBadge status={doc.page_status} /> : null}
+              <span>更新于 <Time value={doc.updated_at} /></span>
+              {doc.last_verified ? <span>· 核实 {doc.last_verified}</span> : null}
+              {(backlinks.data?.length ?? 0) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setDialog("backlinks")}
+                  className="inline-flex min-h-6 items-center rounded px-1 -mx-1 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+                >
+                  · {backlinks.data?.length} 条反链
+                </button>
+              ) : null}
+            </div>
+          </header>
           <Markdown>{rendered || "_（空页面）_"}</Markdown>
           <ReferencesBlock
             entries={doc.reference_entries ?? []}
@@ -1151,14 +1173,14 @@ function Reader({
                   <Select value={pageTypeOf(doc)} onValueChange={(v) => updateTypeMut.mutate(v)}>
                     <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="concept">concept</SelectItem>
-                      <SelectItem value="entity">entity</SelectItem>
-                      <SelectItem value="experience">experience</SelectItem>
-                      <SelectItem value="ledger">ledger</SelectItem>
-                      <SelectItem value="synthesis">synthesis</SelectItem>
-                      <SelectItem value="comparison">comparison</SelectItem>
-                      <SelectItem value="query">query</SelectItem>
-                      <SelectItem value="page">page</SelectItem>
+                      <SelectItem value="concept">概念 (concept)</SelectItem>
+                      <SelectItem value="entity">实体 (entity)</SelectItem>
+                      <SelectItem value="experience">经验 (experience)</SelectItem>
+                      <SelectItem value="ledger">台账 (ledger)</SelectItem>
+                      <SelectItem value="synthesis">综合 (synthesis)</SelectItem>
+                      <SelectItem value="comparison">对比 (comparison)</SelectItem>
+                      <SelectItem value="query">问题 (query)</SelectItem>
+                      <SelectItem value="page">页面 (page)</SelectItem>
                     </SelectContent>
                   </Select>
                 ),
@@ -1304,28 +1326,35 @@ function Reader({
         {(history.data?.revisions?.length ?? 0) > 0 ? (
           <Panel padding="none">
             <Rows label="页面历史">
-              {history.data?.revisions?.map((revision) => (
-                <Row key={revision.id}>
-                  <span className="text-xs text-muted-foreground">#{revision.revision_no}</span>
-                  <StatusBadge status={revision.operation} />
-                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{revision.actor}</span>
-                  <Time value={revision.created_at} mode="datetime" />
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: `恢复版本 #${revision.revision_no}？`,
-                        description: "将以该版本内容创建一个新的变更集，不会删除现有历史。",
-                        confirmLabel: "恢复",
-                      })
-                      if (ok) restore.mutate(revision.id)
-                    }}
-                  >
-                    <RotateCcwIcon />恢复
-                  </Button>
-                </Row>
-              ))}
+              {history.data?.revisions?.map((revision, index) => {
+                const isLatest = index === 0
+                return (
+                  <Row key={revision.id}>
+                    <span className="w-8 shrink-0 font-mono text-xs tabular-nums text-muted-foreground">#{revision.revision_no}</span>
+                    <StatusBadge status={revision.operation} />
+                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={revision.actor}>{revision.actor}</span>
+                    <Time value={revision.created_at} mode="datetime" />
+                    {isLatest ? (
+                      <Badge variant="secondary" className="h-6 px-2 text-xs">当前</Badge>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: `恢复版本 #${revision.revision_no}？`,
+                            description: "将以该版本内容创建一个新的变更集，不会删除现有历史。",
+                            confirmLabel: "恢复",
+                          })
+                          if (ok) restore.mutate(revision.id)
+                        }}
+                      >
+                        <RotateCcwIcon />恢复
+                      </Button>
+                    )}
+                  </Row>
+                )
+              })}
             </Rows>
           </Panel>
         ) : null}
@@ -1505,19 +1534,19 @@ function GlobalOverviewView({
                       <Row key={domain.path}>
                         <div className="min-w-0 flex-1">
                           <Stack gap="xs">
-                            <AppLink to={`/wiki/folder/${domain.path}`} className="font-medium hover:underline">
+                            <AppLink to={`/wiki/folder/${domain.path}`} className="inline-flex min-h-6 items-center font-medium text-foreground hover:text-primary hover:underline">
                               {domain.display_name || domain.path}
                             </AppLink>
                             {domain.description ? (
                               <span className="text-sm text-muted-foreground">{domain.description}</span>
                             ) : null}
                             {domain.children.length > 0 ? (
-                              <Inline gap="sm" wrap>
+                              <Inline gap="xs" wrap>
                                 {domain.children.map((child) => (
                                   <AppLink
                                     key={child.path}
                                     to={`/wiki/folder/${child.path}`}
-                                    className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                                    className="inline-flex min-h-6 items-center rounded-md border border-border/60 bg-muted/45 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
                                   >
                                     {child.display_name || child.path} ({child.total_count})
                                   </AppLink>
@@ -1542,7 +1571,7 @@ function GlobalOverviewView({
                       <Row key={page.id}>
                         <div className="min-w-0 flex-1">
                           <Stack gap="xs">
-                            <AppLink to={`/wiki/${encodeURIComponent(page.id)}`} className="font-medium hover:underline">
+                            <AppLink to={`/wiki/${encodeURIComponent(page.id)}`} className="inline-flex min-h-6 items-center font-medium text-foreground hover:text-primary hover:underline">
                               {page.title || page.filename}
                             </AppLink>
                             {page.description ? (

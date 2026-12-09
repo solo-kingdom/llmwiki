@@ -40,6 +40,7 @@ import {
 import { lintDocuments } from "../engine/lint.js";
 import { LEGACY_TYPE_ROOTS, type StructurePolicyMode } from "../engine/placement_policy.js";
 import { classifyWikiPath, folderPathFromWikiRelPath, isWikiSystemPath, wikiSubdirFromPath } from "../engine/wiki_org.js";
+import { findSimilarWikiPairs } from "../engine/similar_pages.js";
 import type { Store } from "../store/interfaces.js";
 import type { Document, WikiFolderWithCounts } from "../store/types.js";
 import { createEngineStoreAdapter } from "./store_adapter.js";
@@ -492,14 +493,6 @@ async function findUncitedSources(db: Store, sourceDocs: Document[]): Promise<Do
   return uncited;
 }
 
-interface SimilarPair {
-  pathA: string;
-  titleA: string;
-  pathB: string;
-  titleB: string;
-  score: number;
-}
-
 export async function executeLocalSimilar(
   db: Store,
   args: Record<string, unknown>,
@@ -519,43 +512,18 @@ export async function executeLocalSimilar(
     if (candidates.length === 0) return `Page not found: ${specificPath}`;
   }
 
-  const pairs: SimilarPair[] = [];
-  const seen = new Set<string>();
-  for (const doc of candidates) {
-    let query = doc.content;
-    if ([...query].length > 500) query = [...query].slice(0, 500).join("");
-    if (!query.trim()) continue;
-    let results;
-    try {
-      results = await db.searchChunks(query, 5, "wiki");
-    } catch {
-      continue;
-    }
-    for (const result of results) {
-      if (result.path === doc.relative_path) continue;
-      if (result.score < 0.3) continue;
-      let a = doc.relative_path;
-      let b = result.path;
-      if (a > b) [a, b] = [b, a];
-      const key = `${a}|${b}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      pairs.push({
-        pathA: a,
-        titleA: pathToTitle(a, wikiDocs),
-        pathB: b,
-        titleB: pathToTitle(b, wikiDocs),
-        score: result.score,
-      });
-    }
-  }
-  pairs.sort((a, b) => b.score - a.score);
+  const pairs = await findSimilarWikiPairs(db, {
+    wikiDocs,
+    candidates: specificPath ? candidates : undefined,
+    limit,
+  });
 
   if (pairs.length === 0) return "未发现明显的内容相似页面。\n";
   let output = `# 发现 ${pairs.length} 对可能相似的页面\n\n`;
   pairs.forEach((pair, index) => {
+    const metricLabel = pair.method === "vector" ? "向量相似度" : "FTS 重叠度";
     output += `${index + 1}. **${pair.titleA}** (\`${pair.pathA}\`) ⟷ **${pair.titleB}** (\`${pair.pathB}\`)\n`;
-    output += `   FTS 重叠度: ${pair.score.toFixed(2)} — 建议检查是否需要合并或补充交叉链接\n\n`;
+    output += `   ${metricLabel}: ${pair.score.toFixed(2)} — 建议检查是否需要合并或补充交叉链接\n\n`;
   });
   return output;
 }
@@ -566,13 +534,6 @@ export function filterBySourceKind(docs: Document[], kind: string): Document[] {
 
 function sortedKeys(map: Map<string, number>): string[] {
   return [...map.keys()].sort();
-}
-
-function pathToTitle(relativePath: string, docs: Document[]): string {
-  for (const doc of docs) {
-    if (doc.relative_path === relativePath) return doc.title || doc.filename;
-  }
-  return path.posix.basename(relativePath);
 }
 
 async function templatesDirExists(workspace: string): Promise<boolean> {

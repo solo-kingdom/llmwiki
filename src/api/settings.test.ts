@@ -400,4 +400,38 @@ describe("settings: hela notifications", () => {
     });
     expect(invalidRes.status).toBe(400);
   });
+
+  it("defaults embedding_min_cosine to 0.48 and validates [0, 1] range", async () => {
+    const config = new Map<string, string>();
+    const store = {
+      spaceId: "default",
+      getConfig: vi.fn(async (key: string) => config.get(key) ?? ""),
+      setConfig: vi.fn(async (key: string, value: string) => {
+        config.set(key, value);
+      }),
+      getAllConfig: vi.fn(async () => Object.fromEntries(config.entries())),
+      createActivityLog: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Store;
+
+    const app = makeApp(store);
+    const initial = await app.request("/api/v1/settings");
+    expect(initial.status).toBe(200);
+    expect(((await initial.json()) as Record<string, unknown>).embedding_min_cosine).toBe(0.48);
+
+    const disable = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ embedding_min_cosine: 0 }),
+    });
+    expect(disable.status).toBe(200);
+    expect(config.get("embedding_min_cosine")).toBe("0");
+    expect(((await disable.json()) as Record<string, unknown>).embedding_min_cosine).toBe(0);
+
+    const bad = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ embedding_min_cosine: 1.5 }),
+    });
+    expect(bad.status).toBe(400);
+  });
 });

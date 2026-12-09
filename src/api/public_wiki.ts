@@ -15,6 +15,7 @@ import {
   writeJson,
   type ApiContext,
 } from "./context.js";
+import { hybridSearchDetailed, normalizeSearchMode } from "./search.js";
 
 function isSpacePublic(space: Space | null | undefined): space is Space {
   return Boolean(
@@ -216,9 +217,36 @@ export function publicWikiApi(ctx: ApiContext) {
       const limit = parseQueryInt(c, "limit", 10);
       const filter = c.req.query("filter") || "wiki";
       const pageTypes = c.req.queries("types") ?? [];
+      let mode = normalizeSearchMode(c.req.query("mode") ?? "");
+      if (mode === "auto") mode = "hybrid";
       try {
+        const canHybrid =
+          mode !== "keyword" &&
+          typeof resolved.db.searchVector === "function" &&
+          typeof (ctx.globalDb ?? ctx.db).getConfig === "function";
+        if (canHybrid) {
+          const detailed = await hybridSearchDetailed(
+            ctx,
+            query,
+            limit,
+            filter,
+            pageTypes,
+            mode,
+            resolved.db,
+          );
+          return writeJson(c, 200, {
+            query,
+            effective_mode: detailed.effectiveMode,
+            ...(detailed.degradedReason ? { degraded_reason: detailed.degradedReason } : {}),
+            results: detailed.results.map(toPublicSearchResult),
+          });
+        }
         const results = await resolved.db.searchChunks(query, limit, filter, pageTypes);
-        return writeJson(c, 200, { query, results: results.map(toPublicSearchResult) });
+        return writeJson(c, 200, {
+          query,
+          effective_mode: "keyword",
+          results: results.map(toPublicSearchResult),
+        });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }

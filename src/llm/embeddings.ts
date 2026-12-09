@@ -7,7 +7,28 @@ export const CONFIG_EMBEDDING_INSTANCE_ID = "embedding_instance_id";
 export const CONFIG_EMBEDDING_MODEL = "embedding_model";
 export const CONFIG_EMBEDDING_DIM = "embedding_dim";
 export const CONFIG_EMBEDDING_AUTO_ENABLED = "embedding_auto_enabled";
+export const CONFIG_EMBEDDING_MIN_COSINE = "embedding_min_cosine";
 export const DEFAULT_EMBEDDING_AUTO_ENABLED = true;
+export const DEFAULT_EMBEDDING_MIN_COSINE = 0.48;
+
+export function parseEmbeddingMinCosine(raw: string, strict = false): number {
+  const clean = raw.trim();
+  if (!clean) return DEFAULT_EMBEDDING_MIN_COSINE;
+  const parsed = Number(clean);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    if (strict) {
+      throw new Error(`${CONFIG_EMBEDDING_MIN_COSINE} must be a number between 0 and 1`);
+    }
+    return DEFAULT_EMBEDDING_MIN_COSINE;
+  }
+  return parsed;
+}
+
+export async function loadEmbeddingMinCosine(db: Store | null): Promise<number> {
+  if (!db || typeof db.getConfig !== "function") return DEFAULT_EMBEDDING_MIN_COSINE;
+  const raw = await db.getConfig(CONFIG_EMBEDDING_MIN_COSINE);
+  return parseEmbeddingMinCosine(raw, false);
+}
 
 export function parseEmbeddingAutoEnabled(raw: string, strict = false): boolean {
   const clean = raw.trim().toLowerCase();
@@ -36,7 +57,13 @@ export async function loadEmbeddingSettings(db: Store | null): Promise<Embedding
   const instanceId = (await db.getConfig(CONFIG_EMBEDDING_INSTANCE_ID)).trim();
   const model = (await db.getConfig(CONFIG_EMBEDDING_MODEL)).trim();
   const dimRaw = await db.getConfig(CONFIG_EMBEDDING_DIM);
-  const settings: EmbeddingSettings = { instanceId, model, dim: 0 };
+  const minCosineRaw = await db.getConfig(CONFIG_EMBEDDING_MIN_COSINE);
+  const settings: EmbeddingSettings = {
+    instanceId,
+    model,
+    dim: 0,
+    minCosine: parseEmbeddingMinCosine(minCosineRaw, false),
+  };
   if (!settings.instanceId || !settings.model) {
     throw new Error(
       `embedding is not configured: set ${CONFIG_EMBEDDING_INSTANCE_ID} and ${CONFIG_EMBEDDING_MODEL} in Settings`,

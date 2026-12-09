@@ -34,7 +34,7 @@ curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
 - `match_type`：`hybrid` / `semantic` 下为 `keyword`（关键词命中，可能同时被向量召回）或 `semantic`（仅向量召回，噪声较多，读 `snippet` 确认）；`match=phrase|regex` 时为 `phrase` / `regex`。
 - `score` 不可跨模式比较：`keyword` 为词面分，`semantic` 为余弦相似度，`hybrid` 为名次融合分（RRF，不是置信度）。
 - 富筛选与排序：`types`、`kinds`、`statuses`、`confidences`、`tags` + `tag_mode=any|all`、`updated_after`、`updated_before`、`archived`（`exclude|include|only`）、`review_overdue=true`、`sort`（`relevance|updated_desc|updated_asc`）、`group_by`（`document|chunk`，默认按文档去重）。
-- 分页与可观测降级：`limit`（1–100）、`offset`、`total`、`has_more`，以及 `effective_mode` 与 `degraded_reason`。`semantic` / `hybrid` 下 `total`、`has_more` 不是相关性或"库里有货"的信号；判断"库里有没有"看正文/片段，或用 `mode=semantic` 看余弦相似度。
+- 分页与可观测降级：`limit`（1–100）、`offset`、`total`、`has_more`、`min_cosine`（`0–1`，覆盖全局 `embedding_min_cosine` 默认 `0.48`，设为 `0` 关闭余弦阈值），以及 `effective_mode` 与 `degraded_reason`。低于余弦阈值的向量命中会被过滤（无关查询在 `mode=semantic` 下直接返回空），但 `hybrid` 关键词侧仍可能因 bigram 命中返回结果，判断"库里有没有"仍应看正文/片段或切 `mode=semantic`。
 - `degraded_reason` 非空 = 向量不可用（或 `match=phrase|regex`）、已退回关键词：多换几种说法或稍后重试。注意 `effective_mode=hybrid` 仅说明向量查询未报错；页面写入或 `reindex` 后向量异步生成，关键词立即可搜，语义命中稍后才出现。
 - 检索会匹配 `aliases`、`symptoms`、`tags` 与元数据 `description`，结果直接附带 `relative_path`、`tags`、`updated_at`、`snippet`、`description`、`version` 及可选 `matched_lines`。
 

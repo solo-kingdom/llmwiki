@@ -43,8 +43,10 @@ import {
   CONFIG_EMBEDDING_AUTO_ENABLED,
   CONFIG_EMBEDDING_DIM,
   CONFIG_EMBEDDING_INSTANCE_ID,
+  CONFIG_EMBEDDING_MIN_COSINE,
   CONFIG_EMBEDDING_MODEL,
   parseEmbeddingAutoEnabled,
+  parseEmbeddingMinCosine,
 } from "../llm/embeddings.js";
 import {
   ArchiveStorageService,
@@ -254,6 +256,7 @@ const ALLOWED_KEYS = new Set([
   CONFIG_EMBEDDING_MODEL,
   CONFIG_EMBEDDING_DIM,
   CONFIG_EMBEDDING_AUTO_ENABLED,
+  CONFIG_EMBEDDING_MIN_COSINE,
   CONFIG_API_TOKEN,
   CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
   CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
@@ -362,6 +365,7 @@ export function settingsApi(ctx: ApiContext) {
       embedding_model: value(CONFIG_EMBEDDING_MODEL),
       embedding_dim: value(CONFIG_EMBEDDING_DIM),
       embedding_auto_enabled: parseEmbeddingAutoEnabled(value(CONFIG_EMBEDDING_AUTO_ENABLED), false),
+      embedding_min_cosine: parseEmbeddingMinCosine(value(CONFIG_EMBEDDING_MIN_COSINE), false),
       embedding_configured: value(CONFIG_EMBEDDING_INSTANCE_ID) !== "" && value(CONFIG_EMBEDDING_MODEL) !== "",
       api_token_set: value(CONFIG_API_TOKEN) !== "",
       api_token_masked: maskKey(value(CONFIG_API_TOKEN)),
@@ -443,6 +447,7 @@ export function settingsApi(ctx: ApiContext) {
           CONFIG_EMBEDDING_MODEL,
           CONFIG_EMBEDDING_DIM,
           CONFIG_EMBEDDING_AUTO_ENABLED,
+          CONFIG_EMBEDDING_MIN_COSINE,
           CONFIG_INGEST_REVIEW_MODE,
           CONFIG_AUTO_REVIEW_INSTANCE_ID,
           CONFIG_AUTO_REVIEW_MODEL,
@@ -641,6 +646,9 @@ export function settingsApi(ctx: ApiContext) {
           }
           if (key === CONFIG_EMBEDDING_AUTO_ENABLED) {
             value = parseEmbeddingAutoEnabled(value, true) ? "true" : "false";
+          }
+          if (key === CONFIG_EMBEDDING_MIN_COSINE) {
+            value = value.trim() === "" ? "" : String(parseEmbeddingMinCosine(value, true));
           }
           if (key === CONFIG_API_TOKEN) {
             value = value.trim();

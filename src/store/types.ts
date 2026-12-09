@@ -155,6 +155,28 @@ export interface SearchOptions {
   case_sensitive?: boolean;
   offset?: number;
   group_by?: "document" | "chunk";
+  min_cosine?: number;
+}
+
+export interface SimilarDocumentPair {
+  doc_a_id: string;
+  path_a: string;
+  title_a: string;
+  doc_b_id: string;
+  path_b: string;
+  title_b: string;
+  score: number;
+}
+
+export interface FindSimilarDocumentsOptions {
+  minCosine?: number;
+  limit?: number;
+  documentIds?: string[];
+}
+
+export interface SimilarDocumentsVectorResult {
+  pairs: SimilarDocumentPair[];
+  embeddedDocs: number;
 }
 
 export interface ArchiveSearchOptions {

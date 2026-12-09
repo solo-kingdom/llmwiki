@@ -79,4 +79,5 @@ export interface EmbeddingSettings {
   instanceId: string;
   model: string;
   dim: number;
+  minCosine?: number;
 }

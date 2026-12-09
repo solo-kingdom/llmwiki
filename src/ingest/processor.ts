@@ -41,6 +41,7 @@ import {
   type IngestJobHints,
   type IngestReview,
 } from "../store/types.js";
+import { findSimilarWikiPairs } from "../engine/similar_pages.js";
 import { NoWikiFilesWrittenError } from "./fileblocks.js";
 import { computeRulesHash, loadWorkspaceRules } from "./prompts.js";
 import { normalizeJobSource } from "./normalize.js";
@@ -1387,28 +1388,12 @@ export class JobProcessor {
     const docs = await this.db.listDocuments();
     const wikiDocs = docs.filter((doc) => doc.source_kind === "wiki");
     if (wikiDocs.length === 0) return "";
-    const pairs: string[] = [];
-    const seen = new Set<string>();
-    for (const doc of wikiDocs) {
-      let query = doc.content;
-      if ([...query].length > 500) query = [...query].slice(0, 500).join("");
-      if (!query.trim()) continue;
-      let results;
-      try {
-        results = await this.db.searchChunks(query, 5, "wiki");
-      } catch {
-        continue;
-      }
-      for (const result of results) {
-        if (result.path === doc.relative_path || result.score < 0.3) continue;
-        const [a, b] = [doc.relative_path, result.path].sort();
-        const key = `${a}|${b}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        pairs.push(`- ${a} ⟷ ${b} (重叠度: ${result.score.toFixed(2)})`);
-      }
-    }
-    if (pairs.length === 0) return "";
+    const similarPairs = await findSimilarWikiPairs(this.db, { wikiDocs });
+    if (similarPairs.length === 0) return "";
+    const pairs = similarPairs.map((pair) => {
+      const label = pair.method === "vector" ? "语义相似度" : "重叠度";
+      return `- ${pair.pathA} ⟷ ${pair.pathB} (${label}: ${pair.score.toFixed(2)})`;
+    });
     return `## 深度整理：检测到 ${pairs.length} 对内容相似页面\n\n${pairs.join("\n")}\n\n请在计划中考虑合并这些相似页面，使用 merge action 并填写 source_paths 和 to_path。`;
   }
 

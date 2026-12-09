@@ -1,3 +1,5 @@
+import type { ApiContext } from "../api/context.js";
+import { hybridSearchDetailed, type EmbeddingClientResolver } from "../api/search.js";
 import type { Store } from "../store/interfaces.js";
 import type { RelatedSubsetEntry, WikiPageBody, WikiRefInput } from "./types.js";
 
@@ -10,6 +12,7 @@ export class ContextResolver {
   constructor(
     private readonly db: Store | null,
     private readonly workspace: string,
+    private readonly resolveEmbeddingClient?: EmbeddingClientResolver,
   ) {}
 
   async resolveRelatedSubset(
@@ -44,7 +47,23 @@ export class ContextResolver {
 
     const query = userQuery.trim();
     if (query) {
-      const hits = await this.db.searchChunks(query, MAX_FTS_SEEDS, "wiki");
+      const canHybrid =
+        typeof this.db.searchVector === "function" &&
+        (Boolean(this.resolveEmbeddingClient) || typeof this.db.getConfig === "function");
+      const hits = canHybrid
+        ? (
+            await hybridSearchDetailed(
+              { db: this.db, globalDb: this.db, workspace: this.workspace } as ApiContext,
+              query,
+              MAX_FTS_SEEDS,
+              "wiki",
+              {},
+              "hybrid",
+              undefined,
+              this.resolveEmbeddingClient,
+            )
+          ).results
+        : await this.db.searchChunks(query, MAX_FTS_SEEDS, "wiki");
       hits.forEach((hit, index) => add(hit.path, hit.title, 0.8 - index * 0.05));
     }
 

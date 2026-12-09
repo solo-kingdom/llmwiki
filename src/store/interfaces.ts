@@ -74,8 +74,10 @@ import type {
   ReferenceSummary,
   ReferenceEntryInput,
   ReferenceEntryView,
+  FindSimilarDocumentsOptions,
   SearchChunk,
   SearchOptions,
+  SimilarDocumentsVectorResult,
   SessionMessageEvent,
   SourceBlob,
   Space,
@@ -154,6 +156,10 @@ export interface IndexStore {
     options?: string[] | SearchOptions,
   ): Promise<SearchChunk[]>;
   chunksMissingEmbedding(model: string, limit: number): Promise<Chunk[]>;
+  findSimilarDocumentsByVector?(
+    model: string,
+    options?: FindSimilarDocumentsOptions,
+  ): Promise<SimilarDocumentsVectorResult>;
 }
 
 export interface RevisionStore {

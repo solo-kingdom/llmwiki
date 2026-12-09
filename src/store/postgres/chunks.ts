@@ -2,7 +2,17 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { wikiPageTypeFromPaths, WIKI_HIDDEN_SUBDIRS } from "../../engine/wiki_org.js";
 import type { IndexStore } from "../interfaces.js";
-import { DEFAULT_SPACE_ID, type Chunk, type MatchedLine, type SearchChunk, type SearchOptions, type SearchSortMode } from "../types.js";
+import {
+  DEFAULT_SPACE_ID,
+  type Chunk,
+  type FindSimilarDocumentsOptions,
+  type MatchedLine,
+  type SearchChunk,
+  type SearchOptions,
+  type SearchSortMode,
+  type SimilarDocumentPair,
+  type SimilarDocumentsVectorResult,
+} from "../types.js";
 import { parseStringArrayJson, todayIsoDate } from "./doc_meta.js";
 import { asNumber, asString, asUtcTimestamp, exec, queryRows } from "./sql.js";
 
@@ -823,6 +833,11 @@ export function chunksRepo(
       const args: unknown[] = [formatVector(vector), model, limit];
       const spaceSql = spaceFilterClause(args);
       const filterSql = buildSearchFilterClause(pathFilter, options, args);
+      let minCosineSql = "";
+      if (typeof options.min_cosine === "number" && Number.isFinite(options.min_cosine) && options.min_cosine > 0) {
+        args.push(Math.min(1, options.min_cosine));
+        minCosineSql = `AND (1 - (ce.embedding <=> $1::vector)) >= $${args.length} `;
+      }
       const orderSql = searchSortOrderClause(options.sort, "chunk_index ASC");
 
       const selectCols = `
@@ -842,7 +857,7 @@ export function chunksRepo(
         FROM chunk_embeddings ce
         JOIN document_chunks dc ON dc.id = ce.chunk_id
         JOIN documents d ON dc.document_id = d.id
-        WHERE ce.model = $2 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' ${spaceSql}${filterSql}`;
+        WHERE ce.model = $2 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' ${spaceSql}${filterSql}${minCosineSql}`;
 
       const sql =
         options.group_by === "chunk"
@@ -893,6 +908,108 @@ export function chunksRepo(
         token_count: asNumber(row[6]),
         header_breadcrumb: asString(row[7]),
       }));
+    },
+
+    async findSimilarDocumentsByVector(
+      model: string,
+      options: FindSimilarDocumentsOptions = {},
+    ): Promise<SimilarDocumentsVectorResult> {
+      const cleanModel = model.trim();
+      if (!cleanModel) return { pairs: [], embeddedDocs: 0 };
+      const minCosine =
+        typeof options.minCosine === "number" && Number.isFinite(options.minCosine)
+          ? Math.max(0, Math.min(1, options.minCosine))
+          : 0.78;
+      const limit =
+        typeof options.limit === "number" && Number.isFinite(options.limit) && options.limit > 0
+          ? Math.floor(options.limit)
+          : 50;
+
+      const hidden = [...WIKI_HIDDEN_SUBDIRS]
+        .map((subdir) => `d.relative_path LIKE 'wiki/${subdir}/%'`)
+        .join(" OR ");
+      const wikiActiveClause = `d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = '' AND d.source_kind = 'wiki' AND NOT (${hidden})`;
+
+      const countArgs: unknown[] = [cleanModel];
+      const countSpaceSql = spaceFilterClause(countArgs);
+      const countRows = await queryRows(
+        pool,
+        `SELECT COUNT(DISTINCT d.id)
+         FROM chunk_embeddings ce
+         JOIN document_chunks dc ON dc.id = ce.chunk_id
+         JOIN documents d ON dc.document_id = d.id
+         WHERE ce.model = $1 AND ${wikiActiveClause} ${countSpaceSql}`,
+        countArgs,
+      );
+      const embeddedDocs = countRows[0] ? asNumber(countRows[0][0]) : 0;
+      if (embeddedDocs < 2) {
+        return { pairs: [], embeddedDocs };
+      }
+
+      const args: unknown[] = [cleanModel, minCosine, limit];
+      const spaceSql = spaceFilterClause(args);
+      const targetIds = (options.documentIds ?? []).map((id) => id.trim()).filter(Boolean);
+      let targetSql = "";
+      if (targetIds.length > 0) {
+        args.push(targetIds);
+        targetSql = `AND (a.doc_id = ANY($${args.length}::text[]) OR b.doc_id = ANY($${args.length}::text[]))`;
+      }
+
+      const rows = await queryRows(
+        pool,
+        `WITH doc_vecs AS (
+           SELECT d.id AS doc_id,
+             COALESCE(d.relative_path, '') AS relative_path,
+             COALESCE(NULLIF(d.title, ''), d.filename) AS title,
+             AVG(ce.embedding) AS embedding
+           FROM chunk_embeddings ce
+           JOIN document_chunks dc ON dc.id = ce.chunk_id
+           JOIN documents d ON dc.document_id = d.id
+           WHERE ce.model = $1 AND ${wikiActiveClause} ${spaceSql}
+           GROUP BY d.id, d.relative_path, d.title, d.filename
+         )
+         SELECT
+           a.doc_id, a.relative_path, a.title,
+           b.doc_id, b.relative_path, b.title,
+           (1 - (a.embedding <=> b.embedding)) AS score
+         FROM doc_vecs a
+         JOIN doc_vecs b ON a.doc_id < b.doc_id
+         WHERE (1 - (a.embedding <=> b.embedding)) >= $2 ${targetSql}
+         ORDER BY score DESC, a.relative_path ASC, b.relative_path ASC
+         LIMIT $3`,
+        args,
+      );
+
+      const pairs: SimilarDocumentPair[] = rows.map((row) => {
+        const docAId = asString(row[0]);
+        const pathA = asString(row[1]);
+        const titleA = asString(row[2]);
+        const docBId = asString(row[3]);
+        const pathB = asString(row[4]);
+        const titleB = asString(row[5]);
+        const score = Number(row[6] ?? 0);
+        if (pathA > pathB) {
+          return {
+            doc_a_id: docBId,
+            path_a: pathB,
+            title_a: titleB,
+            doc_b_id: docAId,
+            path_b: pathA,
+            title_b: titleA,
+            score,
+          };
+        }
+        return {
+          doc_a_id: docAId,
+          path_a: pathA,
+          title_a: titleA,
+          doc_b_id: docBId,
+          path_b: pathB,
+          title_b: titleB,
+          score,
+        };
+      });
+      return { pairs, embeddedDocs };
     },
   };
 }

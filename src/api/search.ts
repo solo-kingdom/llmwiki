@@ -1,5 +1,11 @@
 import type { Context } from "hono";
-import { embeddingClient } from "../llm/embeddings.js";
+import {
+  DEFAULT_EMBEDDING_MIN_COSINE,
+  embeddingClient,
+  parseEmbeddingMinCosine,
+} from "../llm/embeddings.js";
+import type { Client } from "../llm/client.js";
+import type { EmbeddingSettings } from "../llm/types.js";
 import { getAuthContext, hasSpaceRole } from "../server/auth.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
 import { ArchiveValidationError } from "../store/postgres/archives.js";
@@ -43,27 +49,101 @@ export function markMatchType(results: SearchChunk[], kind: string): SearchChunk
   return results.map((result) => ({ ...result, match_type: kind }));
 }
 
-export function fuseSearch(keyword: SearchChunk[], semantic: SearchChunk[], limit: number): SearchChunk[] {
-  const k = 60;
+const SINGLE_IDENTIFIER_RE = /^[A-Za-z0-9_.\-/:]+$/;
+export const DEFAULT_FUSE_K = 30;
+export const DEFAULT_KEYWORD_WEIGHT = 1.0;
+export const DEFAULT_SEMANTIC_WEIGHT = 1.3;
+export const DEFAULT_IDENTIFIER_SEMANTIC_WEIGHT = 0.8;
+export const DEFAULT_EXACT_TITLE_BOOST = 0.5;
+export const DEFAULT_SEMANTIC_ONLY_MIN_COSINE_FLOOR = 0.56;
+export const DEFAULT_SEMANTIC_ONLY_MIN_COSINE_DELTA = 0.08;
+
+export interface FuseSearchOptions {
+  query?: string;
+  minCosine?: number;
+  k?: number;
+  keywordWeight?: number;
+  semanticWeight?: number;
+  identifierSemanticWeight?: number;
+  exactTitleBoost?: number;
+  semanticOnlyMinCosine?: number;
+}
+
+export function isSingleIdentifierQuery(query: string): boolean {
+  const trimmed = query.trim();
+  return trimmed.length >= 2 && trimmed.length <= 64 && SINGLE_IDENTIFIER_RE.test(trimmed);
+}
+
+export function resolveSemanticOnlyMinCosine(minCosine: number): number {
+  if (!Number.isFinite(minCosine) || minCosine <= 0) return 0;
+  return Math.min(1, Math.max(minCosine + DEFAULT_SEMANTIC_ONLY_MIN_COSINE_DELTA, DEFAULT_SEMANTIC_ONLY_MIN_COSINE_FLOOR));
+}
+
+export function fuseSearch(
+  keyword: SearchChunk[],
+  semantic: SearchChunk[],
+  limit: number,
+  options: FuseSearchOptions = {},
+): SearchChunk[] {
+  const k = options.k ?? DEFAULT_FUSE_K;
+  const query = (options.query ?? "").trim();
+  const queryLower = query.toLowerCase();
+  const isIdentifier = query ? isSingleIdentifierQuery(query) : false;
+  const wKw = options.keywordWeight ?? DEFAULT_KEYWORD_WEIGHT;
+  const wSem = isIdentifier
+    ? (options.identifierSemanticWeight ?? DEFAULT_IDENTIFIER_SEMANTIC_WEIGHT)
+    : (options.semanticWeight ?? DEFAULT_SEMANTIC_WEIGHT);
+  const exactBoost = options.exactTitleBoost ?? DEFAULT_EXACT_TITLE_BOOST;
+  const minCosine = options.minCosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
+  const semanticOnlyMinCosine =
+    options.semanticOnlyMinCosine ?? resolveSemanticOnlyMinCosine(minCosine);
+
+  const keywordIds = new Set(keyword.map((item) => item.document_id));
+  const filteredSemantic = semantic.filter((item) => {
+    if (minCosine > 0 && item.score < minCosine) return false;
+    if (keyword.length > 0 && semanticOnlyMinCosine > 0 && !keywordIds.has(item.document_id)) {
+      return item.score >= semanticOnlyMinCosine;
+    }
+    return true;
+  });
+
   interface Entry {
     result: SearchChunk;
     score: number;
     order: number;
   }
   const merged = new Map<string, Entry>();
-  const add = (results: SearchChunk[], kind: string) => {
-    results.forEach((result, rank) => {
-      const tagged = { ...result, match_type: kind };
-      let entry = merged.get(result.document_id);
-      if (!entry) {
-        entry = { result: tagged, score: 0, order: merged.size };
-        merged.set(result.document_id, entry);
+
+  keyword.forEach((result, rank) => {
+    const tagged = { ...result, match_type: "keyword" };
+    let entry = merged.get(result.document_id);
+    if (!entry) {
+      entry = { result: tagged, score: 0, order: merged.size };
+      merged.set(result.document_id, entry);
+    }
+    let delta = wKw / (k + rank + 1);
+    if (exactBoost > 0 && queryLower) {
+      const titleLower = (result.title ?? "").trim().toLowerCase();
+      const pathLower = (result.relative_path || result.path || "").trim().toLowerCase();
+      const exactTitle = titleLower === queryLower || titleLower.includes(queryLower);
+      const exactPath = isIdentifier && pathLower.includes(queryLower);
+      if (exactTitle || exactPath) {
+        delta += exactBoost / (k + 1);
       }
-      entry.score += 1 / (k + rank + 1);
-    });
-  };
-  add(keyword, "keyword");
-  add(semantic, "semantic");
+    }
+    entry.score += delta;
+  });
+
+  filteredSemantic.forEach((result, rank) => {
+    const tagged = { ...result, match_type: "semantic" };
+    let entry = merged.get(result.document_id);
+    if (!entry) {
+      entry = { result: tagged, score: 0, order: merged.size };
+      merged.set(result.document_id, entry);
+    }
+    entry.score += wSem / (k + rank + 1);
+  });
+
   const entries = [...merged.values()].sort((a, b) =>
     a.score === b.score ? a.order - b.order : b.score - a.score,
   );
@@ -75,6 +155,20 @@ export interface SearchReaderPort {
   searchVector: Store["searchVector"];
 }
 
+export type EmbeddingClientResolver = (
+  db: Store,
+) => Promise<{ client: Pick<Client, "embeddings">; settings: EmbeddingSettings }>;
+
+function withMinCosineOption(
+  options: string[] | SearchOptions,
+  minCosine: number,
+): SearchOptions {
+  if (Array.isArray(options)) {
+    return { page_types: options, min_cosine: minCosine };
+  }
+  return { ...options, min_cosine: minCosine };
+}
+
 export async function hybridSearchDetailed(
   ctx: ApiContext,
   query: string,
@@ -83,15 +177,17 @@ export async function hybridSearchDetailed(
   options: string[] | SearchOptions,
   mode: string,
   searchReader?: SearchReaderPort,
+  resolveEmbeddingClient: EmbeddingClientResolver = embeddingClient,
 ): Promise<HybridSearchResult> {
   const reader = searchReader ?? ctx.db;
-  const keyword = await reader.searchChunks(query, limit, pathFilter, options);
   if (mode === "keyword") {
+    const keyword = await reader.searchChunks(query, limit, pathFilter, options);
     return { results: keyword, effectiveMode: "keyword" };
   }
 
   const searchOpts = Array.isArray(options) ? undefined : options;
   if (searchOpts?.match === "phrase" || searchOpts?.match === "regex") {
+    const keyword = await reader.searchChunks(query, limit, pathFilter, options);
     return {
       results: keyword,
       effectiveMode: "keyword",
@@ -99,41 +195,73 @@ export async function hybridSearchDetailed(
     };
   }
 
-  let vectors: number[][] = [];
-  let model = "";
-  try {
-    const { client, settings } = await embeddingClient(ctx.globalDb ?? ctx.db);
-    model = settings.model;
-    vectors = await client.embeddings(settings.model, [query]);
-  } catch (error) {
+  const runVectorSide = async (): Promise<
+    | { ok: true; results: SearchChunk[]; minCosine: number }
+    | { ok: false; reason: string }
+  > => {
+    let vectors: number[][] = [];
+    let model = "";
+    let effectiveMinCosine = searchOpts?.min_cosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
+    try {
+      const { client, settings } = await resolveEmbeddingClient(ctx.globalDb ?? ctx.db);
+      model = settings.model;
+      if (searchOpts?.min_cosine === undefined) {
+        effectiveMinCosine = settings.minCosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
+      }
+      vectors = await client.embeddings(settings.model, [query]);
+    } catch (error) {
+      return {
+        ok: false,
+        reason: `embedding unavailable: ${errorMessage(error)}`,
+      };
+    }
+    if (!vectors.length) {
+      return {
+        ok: false,
+        reason: "embedding returned empty vectors",
+      };
+    }
+
+    try {
+      const vectorOpts = withMinCosineOption(options, effectiveMinCosine);
+      const semantic = await reader.searchVector(vectors[0] ?? [], model, limit, pathFilter, vectorOpts);
+      return { ok: true, results: semantic, minCosine: effectiveMinCosine };
+    } catch (error) {
+      return {
+        ok: false,
+        reason: `vector search failed: ${errorMessage(error)}`,
+      };
+    }
+  };
+
+  if (mode === "semantic") {
+    const vec = await runVectorSide();
+    if (vec.ok) {
+      return { results: markMatchType(vec.results, "semantic"), effectiveMode: "semantic" };
+    }
+    const keyword = await reader.searchChunks(query, limit, pathFilter, options);
     return {
       results: keyword,
       effectiveMode: "keyword",
-      degradedReason: `embedding unavailable: ${errorMessage(error)}`,
-    };
-  }
-  if (!vectors.length) {
-    return {
-      results: keyword,
-      effectiveMode: "keyword",
-      degradedReason: "embedding returned empty vectors",
+      degradedReason: vec.reason,
     };
   }
 
-  let semantic: SearchChunk[];
-  try {
-    semantic = await reader.searchVector(vectors[0] ?? [], model, limit, pathFilter, options);
-  } catch (error) {
+  const [keyword, vec] = await Promise.all([
+    reader.searchChunks(query, limit, pathFilter, options),
+    runVectorSide(),
+  ]);
+  if (!vec.ok) {
     return {
       results: keyword,
       effectiveMode: "keyword",
-      degradedReason: `vector search failed: ${errorMessage(error)}`,
+      degradedReason: vec.reason,
     };
   }
-  if (mode === "semantic") {
-    return { results: markMatchType(semantic, "semantic"), effectiveMode: "semantic" };
-  }
-  return { results: fuseSearch(keyword, semantic, limit), effectiveMode: "hybrid" };
+  return {
+    results: fuseSearch(keyword, vec.results, limit, { query, minCosine: vec.minCosine }),
+    effectiveMode: "hybrid",
+  };
 }
 
 export async function hybridSearch(
@@ -279,6 +407,16 @@ export function searchApi(ctx: ApiContext) {
             : "exclude";
       const reviewOverdue = c.req.query("review_overdue") === "true";
 
+      const rawMinCosine = (c.req.query("min_cosine") ?? "").trim();
+      let minCosineOverride: number | undefined;
+      if (rawMinCosine) {
+        try {
+          minCosineOverride = parseEmbeddingMinCosine(rawMinCosine, true);
+        } catch {
+          return writeError(c, 400, "min_cosine must be a number between 0 and 1");
+        }
+      }
+
       const searchOptions: SearchOptions = {
         page_types: pageTypes,
         experience_kinds: experienceKinds,
@@ -290,6 +428,7 @@ export function searchApi(ctx: ApiContext) {
         ...(tags.length ? { tags, tag_mode: tagMode } : {}),
         ...(updatedAfter ? { updated_after: updatedAfter } : {}),
         ...(updatedBefore ? { updated_before: updatedBefore } : {}),
+        ...(minCosineOverride !== undefined ? { min_cosine: minCosineOverride } : {}),
         sort: rawSort,
         match: rawMatch,
         case_sensitive: caseSensitive,

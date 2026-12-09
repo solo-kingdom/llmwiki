@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { executeLocalStructure, formatFolderTreeForPrompt } from "./diagnostic_tools.js";
+import { executeLocalSimilar, executeLocalStructure, formatFolderTreeForPrompt } from "./diagnostic_tools.js";
 import type { Store } from "../store/interfaces.js";
 
 describe("diagnostic_tools structure", () => {
@@ -79,5 +79,38 @@ describe("diagnostic_tools structure", () => {
     }] as never[];
     const output = formatFolderTreeForPrompt(folders, docs, 80, "enforce");
     expect(output).toContain("legacy：仅用于存量更新");
+  });
+
+  it("uses vector similarity for executeLocalSimilar when embeddings are available", async () => {
+    const db = {
+      listDocuments: vi.fn().mockResolvedValue([
+        { id: "d1", filename: "a.md", title: "Alpha", relative_path: "wiki/a.md", source_kind: "wiki", content: "a" },
+        { id: "d2", filename: "b.md", title: "Beta", relative_path: "wiki/b.md", source_kind: "wiki", content: "b" },
+      ]),
+      getConfig: vi.fn(async (key: string) => {
+        if (key === "embedding_instance_id") return "inst-1";
+        if (key === "embedding_model") return "qwen3-embedding:8b";
+        return "";
+      }),
+      findSimilarDocumentsByVector: vi.fn(async () => ({
+        embeddedDocs: 2,
+        pairs: [
+          {
+            doc_a_id: "d1",
+            path_a: "wiki/a.md",
+            title_a: "Alpha",
+            doc_b_id: "d2",
+            path_b: "wiki/b.md",
+            title_b: "Beta",
+            score: 0.89,
+          },
+        ],
+      })),
+      searchChunks: vi.fn(),
+    } as unknown as Store;
+
+    const out = await executeLocalSimilar(db, {});
+    expect(out).toContain("向量相似度: 0.89");
+    expect(db.searchChunks).not.toHaveBeenCalled();
   });
 });

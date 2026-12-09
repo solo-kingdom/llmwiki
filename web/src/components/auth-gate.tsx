@@ -1,7 +1,6 @@
 import * as React from "react"
-import { ExternalLinkIcon, KeyRoundIcon, ShieldCheckIcon, UserPlusIcon } from "lucide-react"
-import { Actions, Inline, Panel, Stack } from "@/components/blocks/surfaces"
-import { Badge } from "@/components/ui/badge"
+import { ExternalLinkIcon, KeyRoundIcon, UserPlusIcon } from "lucide-react"
+import { Inline, Panel, Stack } from "@/components/blocks/surfaces"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAuth } from "@/context/auth-context"
@@ -151,14 +150,20 @@ export function AuthGate() {
           <form onSubmit={handleSubmit}>
             <Stack gap="lg">
               <Stack gap="xs">
-                <Actions align="between">
-                  <Inline gap="sm">
-                    <ShieldCheckIcon className="llmwiki-tone-indigo" />
+                <div className="flex items-center gap-3">
+                  <img
+                    src="/icon.png"
+                    alt=""
+                    width={40}
+                    height={40}
+                    className="size-10 shrink-0 rounded-xl object-contain shadow-xs"
+                    draggable={false}
+                  />
+                  <div className="min-w-0">
                     <h1 className="llmwiki-auth-title">{title}</h1>
-                  </Inline>
-                  <Badge variant="outline">Session Cookie</Badge>
-                </Actions>
-                <p className="llmwiki-auth-subtitle">{subtitle}</p>
+                    <p className="llmwiki-auth-subtitle mt-0.5">{subtitle}</p>
+                  </div>
+                </div>
               </Stack>
 
               {mode === "credential" ? (
@@ -241,19 +246,16 @@ export function AuthGate() {
                 </p>
               ) : null}
 
-              <Actions align="between">
-                <span className="llmwiki-auth-hint">使用 HttpOnly Cookie 保持会话</span>
-                <Button type="submit" disabled={submitting}>
-                  {mode === "register" ? <UserPlusIcon /> : <KeyRoundIcon />}
-                  {submitting
-                    ? "处理中…"
-                    : mode === "setup"
-                      ? "初始化并登录"
-                      : mode === "register"
-                        ? "注册并登录"
-                        : "登录"}
-                </Button>
-              </Actions>
+              <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+                {mode === "register" ? <UserPlusIcon /> : <KeyRoundIcon />}
+                {submitting
+                  ? "处理中…"
+                  : mode === "setup"
+                    ? "初始化并登录"
+                    : mode === "register"
+                      ? "注册并登录"
+                      : "登录"}
+              </Button>
 
               {oauthProviders.length > 0 && mode === "password" ? (
                 <div className="llmwiki-auth-divider">

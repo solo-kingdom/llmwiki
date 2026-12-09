@@ -42,7 +42,7 @@ export function SettingRow({ label, description, control }: { label: string; des
         <Grid columns={2}>
           <div className="min-w-0">
             <div className="text-sm font-medium">{label}</div>
-            {description !== undefined ? <div className="text-xs text-muted-foreground">{description}</div> : null}
+            {description !== undefined ? <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{description}</div> : null}
           </div>
           <div className="min-w-0 max-sm:w-full">{control}</div>
         </Grid>

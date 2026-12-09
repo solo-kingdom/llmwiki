@@ -305,6 +305,7 @@ export function SpacesSection() {
                           size="icon-sm"
                           variant="ghost"
                           aria-label={`删除空间 ${space.name}`}
+                          title="删除空间"
                           onClick={async () => {
                             const ok = await confirm({
                               title: `删除空间「${space.name}」？`,
@@ -317,7 +318,9 @@ export function SpacesSection() {
                         >
                           <Trash2Icon />
                         </Button>
-                      ) : null}
+                      ) : (
+                        <span className="inline-block size-7 shrink-0" aria-hidden="true" />
+                      )}
                     </Inline>
                   </Row>
                 ))}

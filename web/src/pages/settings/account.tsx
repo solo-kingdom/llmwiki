@@ -49,16 +49,18 @@ export function AccountSection() {
   const [newPassword, setNewPassword] = React.useState("")
   const [confirmPassword, setConfirmPassword] = React.useState("")
 
+  const canManageCredentials = me?.can_manage_credentials !== false
+
   const identitiesQuery = useQuery({
     queryKey: ["my-identities"],
     queryFn: listMyIdentities,
-    enabled: Boolean(user),
+    enabled: Boolean(user) && canManageCredentials,
   })
 
   const myKeysQuery = useQuery({
     queryKey: ["my-api-keys"],
     queryFn: () => listApiKeys(true),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && canManageCredentials,
   })
 
   const saveProfileMut = useMutation({
@@ -252,6 +254,24 @@ export function AccountSection() {
           <EmptyState
             title="未绑定用户会话"
             description="请使用本地账号或 OAuth2 登录后在此管理个人资料、第三方绑定与自有 API Key。"
+          />
+        </Panel>
+      </Section>
+    )
+  }
+
+  if (!canManageCredentials) {
+    return (
+      <Section
+        size="lg"
+        gap="lg"
+        title="个人账号"
+        description={`当前账号：${user.display_name || user.username}（${user.role === "admin" ? "管理员" : "成员"}）`}
+      >
+        <Panel padding="md">
+          <EmptyState
+            title="当前为 API Key 会话"
+            description="出于安全边界，API Key 会话仅用于访问授权空间，不可修改密码、管理第三方身份或签发个人 API Key。请退出后通过本地账号密码或 OAuth2 登录管理账号凭据。"
           />
         </Panel>
       </Section>

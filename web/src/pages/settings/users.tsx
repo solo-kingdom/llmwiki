@@ -178,7 +178,7 @@ export function UsersSection() {
                         {u.status === "disabled" ? <Badge variant="destructive">已禁用</Badge> : null}
                       </Inline>
                       <span className="llmwiki-auth-hint">
-                        默认空间：{u.default_space_id} · 授权空间 {Object.keys(u.space_roles).length} 个 · OAuth {u.identities.length} · Key {u.api_key_count}
+                        默认空间：{u.default_space_id || "default"} · 授权空间 {Object.keys(u.space_roles ?? {}).length} 个 · OAuth {(u.identities ?? []).length} · Key {u.api_key_count ?? 0}
                       </span>
                     </Stack>
                     <Inline gap="xs">

@@ -254,6 +254,7 @@ export function spacesApi(ctx: ApiContext) {
           ingest_review_mode: ingestReviewMode,
           archive_default_sync_policy: archiveDefaultSyncPolicy,
           doc_language: docLanguage,
+          mirror_enabled: Boolean(body.mirror_enabled),
           storage_config: (body.storage_config as SpaceStorageConfig | undefined) ?? {},
           redaction_terms: (body.redaction_terms as string[] | undefined) ?? [],
           notify_policy: notifyPolicy,
@@ -393,6 +394,9 @@ export function spacesApi(ctx: ApiContext) {
         } catch (error) {
           return writeError(c, 400, errorMessage(error));
         }
+      }
+      if (body.mirror_enabled !== undefined) {
+        patch.mirror_enabled = Boolean(body.mirror_enabled);
       }
       if (body.storage_config !== undefined) {
         if (!isPlainObject(body.storage_config)) {

@@ -45,6 +45,7 @@ export interface Space {
   ingest_review_mode?: "" | IngestReviewMode;
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
   doc_language?: "" | DocLanguage;
+  mirror_enabled?: boolean;
   storage_config: SpaceStorageConfig;
   redaction_terms: string[];
   notify_policy: SpaceNotifyPolicy;
@@ -1084,4 +1085,170 @@ export function parseSessionMsgEventsMaxCount(raw: string): number {
     );
   }
   return parsed;
+}
+
+// ---------------------------------------------------------------------------
+// Mirror (System Digital Twin) types
+// ---------------------------------------------------------------------------
+
+export type MirrorCategoryType =
+  | "architecture"
+  | "entities"
+  | "identifiers"
+  | "enums"
+  | "configs"
+  | "data"
+  | "interfaces"
+  | "rules"
+  | "flows";
+
+export type MirrorItemStatusType = "draft" | "verified" | "deprecated";
+
+export type MirrorLinkTargetType = "mirror_item" | "wiki_document" | "archive_file";
+
+export interface MirrorFolder {
+  id: string;
+  space_id: string;
+  category: MirrorCategoryType;
+  path: string;
+  display_name: string;
+  description: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MirrorFolderWithCounts extends MirrorFolder {
+  direct_count: number;
+  total_count: number;
+}
+
+export interface MirrorItem {
+  id: string;
+  space_id: string;
+  category: MirrorCategoryType;
+  folder_path: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  plain: string;
+  aliases: string[];
+  source_ref: string;
+  status: MirrorItemStatusType;
+  verified_at: string;
+  tags: string[];
+  parent_flow_id: string | null;
+  sort_order: number;
+  payload: Record<string, unknown>;
+  markdown_body: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at?: string;
+}
+
+export interface MirrorItemSummary {
+  id: string;
+  space_id: string;
+  category: MirrorCategoryType;
+  folder_path: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  plain: string;
+  aliases: string[];
+  source_ref: string;
+  status: MirrorItemStatusType;
+  verified_at: string;
+  tags: string[];
+  parent_flow_id: string | null;
+  sort_order: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MirrorLink {
+  id: string;
+  space_id: string;
+  source_item_id: string;
+  target_type: MirrorLinkTargetType;
+  target_id: string;
+  relation: string;
+  auto_derived: boolean;
+  meta: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface MirrorLinkView extends MirrorLink {
+  direction: "outgoing" | "incoming";
+  peer_title: string;
+  peer_subtitle?: string;
+  peer_category?: MirrorCategoryType;
+  peer_slug?: string;
+  peer_path?: string;
+}
+
+export interface MirrorSearchOptions {
+  category?: MirrorCategoryType;
+  status?: MirrorItemStatusType;
+  folder?: string;
+  tags?: string[];
+  limit?: number;
+}
+
+export interface MirrorSearchHit {
+  item_id: string;
+  space_id: string;
+  category: MirrorCategoryType;
+  folder_path: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  plain: string;
+  status: MirrorItemStatusType;
+  tags: string[];
+  snippet: string;
+  score: number;
+  updated_at: string;
+}
+
+export interface MirrorCategoryOverview {
+  category: MirrorCategoryType;
+  label: string;
+  description: string;
+  total: number;
+  verified: number;
+  draft: number;
+  deprecated: number;
+}
+
+export interface MirrorOverview {
+  space_id: string;
+  total_items: number;
+  verified_items: number;
+  categories: MirrorCategoryOverview[];
+  top_flows: MirrorItemSummary[];
+  recent_items: MirrorItemSummary[];
+}
+
+export interface MirrorTree {
+  space_id: string;
+  folders: MirrorFolderWithCounts[];
+  items: MirrorItemSummary[];
+}
+
+export interface MoveMirrorFolderResult {
+  category: MirrorCategoryType;
+  from: string;
+  to: string;
+  folders_moved: number;
+  items_moved: number;
+}
+
+export interface DeleteMirrorFolderResult {
+  category: MirrorCategoryType;
+  path: string;
+  folders_deleted: number;
+  items_affected: number;
 }

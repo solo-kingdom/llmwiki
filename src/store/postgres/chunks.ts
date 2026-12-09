@@ -467,14 +467,14 @@ export function chunksRepo(
     const tokens = tokenizeSearchQuery(query);
     const requireAll = options.match === "all_terms";
     const exactLike = `%${escapeLike(query)}%`;
-    const args: unknown[] = [query, limit, exactLike];
+    const args: unknown[] = [limit, exactLike];
     const tokenMatch = buildTokenGroupMatchSql(tokens.groups, ["dc.content", "d.title"], args, requireAll);
-    const exactBoost = `(CASE WHEN d.title ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END) + (CASE WHEN dc.content ILIKE $3 ESCAPE '\\' THEN 0.4 ELSE 0.0 END)`;
+    const exactBoost = `(CASE WHEN d.title ILIKE $2 ESCAPE '\\' THEN 0.8 ELSE 0.0 END) + (CASE WHEN dc.content ILIKE $2 ESCAPE '\\' THEN 0.4 ELSE 0.0 END)`;
     const scoreExpr = tokenMatch.whereSql ? `(${exactBoost} + (${tokenMatch.groupHitExpr}) * 0.2)` : exactBoost;
     const matchExpr =
       requireAll && tokenMatch.whereSql
         ? tokenMatch.whereSql
-        : `(dc.content ILIKE $3 ESCAPE '\\' OR d.title ILIKE $3 ESCAPE '\\' ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
+        : `(dc.content ILIKE $2 ESCAPE '\\' OR d.title ILIKE $2 ESCAPE '\\' ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
     let sql = `
       SELECT d.id, dc.content, dc.page, dc.header_breadcrumb, dc.chunk_index,
         d.filename, d.title, d.path, d.file_type, ${scoreExpr} AS score,
@@ -484,7 +484,7 @@ export function chunksRepo(
       WHERE ${matchExpr} AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' `;
     sql += spaceFilterClause(args);
     sql += buildSearchFilterClause(pathFilter, options, args);
-    sql += `ORDER BY ${options.sort === "updated_desc" ? "d.updated_at DESC, score DESC" : options.sort === "updated_asc" ? "d.updated_at ASC, score DESC" : "score DESC"} LIMIT $2`;
+    sql += `ORDER BY ${options.sort === "updated_desc" ? "d.updated_at DESC, score DESC" : options.sort === "updated_asc" ? "d.updated_at ASC, score DESC" : "score DESC"} LIMIT $1`;
     const rows = await queryRows(pool, sql, args);
     return rows.map(scanSearchChunk);
   }

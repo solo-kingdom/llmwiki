@@ -16,6 +16,7 @@ import { GraphPage } from "./pages/graph"
 import { HelpLayout, HelpSection } from "./pages/help"
 import { JobsPage } from "./pages/jobs"
 import { LogsPage } from "./pages/logs"
+import { MirrorPage } from "./pages/mirror"
 import { ReviewsPage } from "./pages/reviews"
 import { SettingsLayout, AccountSection, ModelsSection, IngestSection, StorageSection, AccessSection, ApiStatsSection, IntegrationsSection, RulesSection, SpacesSection, UsersSection } from "./pages/settings"
 import { TimelinePage } from "./pages/timeline"
@@ -57,6 +58,9 @@ const router = createBrowserRouter([{
     { path: "wiki/graph", element: <GraphPage /> },
     { path: "wiki/folder/*", element: <WikiReaderPage /> },
     { path: "wiki/:id", element: <WikiReaderPage /> },
+    { path: "mirror", element: <MirrorPage /> },
+    { path: "mirror/item/:id", element: <MirrorPage /> },
+    { path: "mirror/:category", element: <MirrorPage /> },
     { path: "archives", element: <ArchivesPage /> },
     { path: "archives/folder/*", element: <ArchivesPage /> },
     { path: "archives/:id", element: <ArchivesPage /> },

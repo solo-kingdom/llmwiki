@@ -17,6 +17,7 @@ import {
   PanelLeftOpenIcon,
   ScrollTextIcon,
   SettingsIcon,
+  SparklesIcon,
   UserCircleIcon,
   type LucideIcon,
   type LucideProps,
@@ -49,7 +50,7 @@ function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   return TintedIcon
 }
 
-function buildNav(pendingReviews: number): NavGroup[] {
+function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
   return [
     {
       items: [
@@ -59,6 +60,9 @@ function buildNav(pendingReviews: number): NavGroup[] {
     {
       label: "知识库",
       items: [
+        ...(mirrorEnabled
+          ? [{ label: "魔镜", to: "/mirror", icon: tinted(SparklesIcon, "llmwiki-tone-violet") }]
+          : []),
         { label: "Wiki", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
         { label: "档案", to: "/archives", icon: tinted(FolderArchiveIcon, "llmwiki-tone-teal") },
         { label: "图谱", to: "/wiki/graph", icon: tinted(NetworkIcon, "llmwiki-tone-violet") },
@@ -240,7 +244,7 @@ function SidebarSessionFooter() {
 }
 
 export function Root() {
-  const { isLoading, authRequired, authenticated, activeSpaceId } = useAuth()
+  const { isLoading, authRequired, authenticated, activeSpaceId, activeSpace } = useAuth()
   const reviewsQuery = useQuery({
     queryKey: ["ingest-reviews", activeSpaceId],
     queryFn: listIngestReviews,
@@ -251,7 +255,11 @@ export function Root() {
     () => (reviewsQuery.data ?? []).filter(isPendingReview).length,
     [reviewsQuery.data],
   )
-  const nav = React.useMemo(() => buildNav(pendingReviews), [pendingReviews])
+  const mirrorEnabled = Boolean(activeSpace?.mirror_enabled)
+  const nav = React.useMemo(
+    () => buildNav(pendingReviews, mirrorEnabled),
+    [pendingReviews, mirrorEnabled],
+  )
   if (isLoading) return <RowsSkeleton rows={6} />
   if (authRequired && !authenticated) return <AuthGate />
   return (

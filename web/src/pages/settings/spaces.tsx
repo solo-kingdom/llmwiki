@@ -41,12 +41,14 @@ export function SpacesSection() {
   const [newKind, setNewKind] = React.useState<"private" | "shared">("private")
   const [newDesc, setNewDesc] = React.useState("")
   const [newNotify, setNewNotify] = React.useState<SpaceNotifyPolicy>("full")
+  const [newMirrorEnabled, setNewMirrorEnabled] = React.useState(false)
 
   const [editing, setEditing] = React.useState<SpaceRecord | null>(null)
   const [editName, setEditName] = React.useState("")
   const [editDesc, setEditDesc] = React.useState("")
   const [editVisibility, setEditVisibility] = React.useState<SpaceVisibility>("private")
   const [editAllowPublic, setEditAllowPublic] = React.useState(false)
+  const [editMirrorEnabled, setEditMirrorEnabled] = React.useState(false)
   const [editNotify, setEditNotify] = React.useState<SpaceNotifyPolicy>("full")
   const [editStructureMode, setEditStructureMode] = React.useState("")
   const [editOpenDomains, setEditOpenDomains] = React.useState("")
@@ -113,6 +115,7 @@ export function SpacesSection() {
         description: newDesc.trim(),
         kind: newKind,
         notify_policy: newNotify,
+        mirror_enabled: newMirrorEnabled,
       }),
     onSuccess: async () => {
       notify.success("空间已创建")
@@ -122,6 +125,7 @@ export function SpacesSection() {
       setNewDesc("")
       setNewKind("private")
       setNewNotify("full")
+      setNewMirrorEnabled(false)
       await invalidateSpaces()
     },
     onError: (err: Error) => notify.error(err, "创建空间失败"),
@@ -152,6 +156,7 @@ export function SpacesSection() {
         ingest_review_mode: editReviewMode,
         archive_default_sync_policy: editArchiveSyncPolicy,
         doc_language: editDocLanguage,
+        mirror_enabled: editMirrorEnabled,
         redaction_terms: terms,
         storage_config,
       })
@@ -195,6 +200,7 @@ export function SpacesSection() {
     setEditDesc(space.description)
     setEditVisibility(space.visibility)
     setEditAllowPublic(space.allow_public)
+    setEditMirrorEnabled(Boolean(space.mirror_enabled))
     setEditNotify(space.notify_policy)
     setEditStructureMode(space.structure_policy_mode ?? "")
     setEditOpenDomains((space.open_auto_folder_domains ?? []).join(", "))
@@ -236,6 +242,9 @@ export function SpacesSection() {
                         <Badge variant={space.kind === "shared" ? "secondary" : "outline"}>
                           {space.kind === "shared" ? "共享" : "私有"}
                         </Badge>
+                        {space.mirror_enabled ? (
+                          <Badge variant="secondary">魔镜</Badge>
+                        ) : null}
                         {space.visibility === "public_readonly" && space.allow_public ? (
                           <Badge variant="secondary">已公开只读</Badge>
                         ) : null}
@@ -398,6 +407,20 @@ export function SpacesSection() {
                 onChange={(e) => setNewDesc(e.target.value)}
               />
             </Stack>
+            <Actions align="between">
+              <Stack gap="xs">
+                <Label htmlFor="create-space-mirror">魔镜空间（系统数字孪生）</Label>
+                <p className="text-xs text-muted-foreground">
+                  开启后在左侧导航展示「魔镜」（1 空间 = 1 魔镜），提供固定 9 大维度与层级 Flow Atlas 图谱。
+                </p>
+              </Stack>
+              <Switch
+                id="create-space-mirror"
+                checked={newMirrorEnabled}
+                onCheckedChange={setNewMirrorEnabled}
+                aria-label="启用魔镜"
+              />
+            </Actions>
           </Stack>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>取消</Button>
@@ -466,6 +489,20 @@ export function SpacesSection() {
                 disabled={editing?.id === "work"}
                 onCheckedChange={setEditAllowPublic}
                 aria-label="允许 Public Wiki"
+              />
+            </Actions>
+            <Actions align="between">
+              <Stack gap="xs">
+                <Label htmlFor="edit-space-mirror">启用魔镜（系统数字孪生）</Label>
+                <p className="text-xs text-muted-foreground">
+                  1 空间 = 1 魔镜；关闭仅隐藏入口，不删除已有魔镜数据。
+                </p>
+              </Stack>
+              <Switch
+                id="edit-space-mirror"
+                checked={editMirrorEnabled}
+                onCheckedChange={setEditMirrorEnabled}
+                aria-label="编辑启用魔镜"
               />
             </Actions>
             <Stack gap="xs">

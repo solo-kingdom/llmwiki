@@ -343,6 +343,28 @@ export function createApp(deps: AppDeps): Hono {
   app.patch("/api/v1/archives/files/:id/content", api.patchArchiveFileContent);
   app.delete("/api/v1/archives/files/:id", api.deleteArchiveFile);
 
+  // Mirror (System Digital Twin: 9 fixed categories + hierarchical Flow Atlas)
+  app.get("/api/v1/mirror/overview", api.getMirrorOverview);
+  app.get("/api/v1/mirror/tree", api.getMirrorTree);
+  app.get("/api/v1/mirror/search", api.searchMirror);
+  app.post("/api/v1/mirror/folders", api.createMirrorFolder);
+  app.patch("/api/v1/mirror/folders", api.updateMirrorFolder);
+  app.post("/api/v1/mirror/folders/move", api.moveMirrorFolder);
+  app.delete("/api/v1/mirror/folders", api.deleteMirrorFolder);
+  app.get("/api/v1/mirror/items", api.listMirrorItems);
+  app.post("/api/v1/mirror/items", api.createMirrorItem);
+  app.post("/api/v1/mirror/items/batch-get", api.batchGetMirrorItems);
+  app.post("/api/v1/mirror/items/batch", api.batchMirrorItems);
+  app.get("/api/v1/mirror/items/by-slug", api.getMirrorItemBySlug);
+  app.get("/api/v1/mirror/items/:id", api.getMirrorItem);
+  app.patch("/api/v1/mirror/items/:id", api.updateMirrorItem);
+  app.delete("/api/v1/mirror/items/:id", api.deleteMirrorItem);
+  app.get("/api/v1/mirror/items/:id/references", api.listMirrorReferences);
+  app.post("/api/v1/mirror/items/:id/links", api.createMirrorLink);
+  app.delete("/api/v1/mirror/items/:id/links/:linkId", api.deleteMirrorLink);
+  app.post("/api/v1/mirror/flows/validate", api.validateMirrorFlow);
+  app.post("/api/v1/mirror/flows/import-spec", api.importMirrorFlowSpec);
+
   // History and revisions
   app.get("/api/v1/history", api.listHistory);
   app.get("/api/v1/history/:id", api.getHistory);

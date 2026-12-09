@@ -687,6 +687,7 @@ export interface SpaceSummary {
   kind: SpaceKind
   visibility: SpaceVisibility
   allow_public: boolean
+  mirror_enabled?: boolean
   sort_order: number
   role: SpaceRole
   mounted_space_ids: string[]
@@ -1556,4 +1557,385 @@ export interface AutoClusterApplyResponse {
   change_set_id: string
   moved_count: number
   rewritten_link_pages: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Mirror (System Digital Twin) & Flow Atlas types
+// ---------------------------------------------------------------------------
+
+export type MirrorCategory =
+  | "architecture"
+  | "entities"
+  | "identifiers"
+  | "enums"
+  | "configs"
+  | "data"
+  | "interfaces"
+  | "rules"
+  | "flows"
+
+export type MirrorItemStatus = "draft" | "verified" | "deprecated"
+export type MirrorLinkTargetType = "mirror_item" | "wiki_document" | "archive_file"
+
+export interface MirrorCategoryMeta {
+  key: MirrorCategory
+  label: string
+  enLabel: string
+  description: string
+  order: number
+}
+
+export interface MirrorFolder {
+  id: string
+  space_id: string
+  category: MirrorCategory
+  path: string
+  display_name: string
+  description: string
+  sort_order: number
+  direct_count?: number
+  total_count?: number
+  created_at: string
+  updated_at: string
+}
+
+export interface MirrorItemSummary {
+  id: string
+  space_id: string
+  category: MirrorCategory
+  folder_path: string
+  slug: string
+  title: string
+  subtitle: string
+  plain: string
+  aliases: string[]
+  source_ref: string
+  status: MirrorItemStatus
+  verified_at: string
+  tags: string[]
+  parent_flow_id: string | null
+  sort_order: number
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface MirrorItem extends MirrorItemSummary {
+  payload: Record<string, unknown>
+  markdown_body: string
+}
+
+export interface MirrorLinkView {
+  id: string
+  space_id: string
+  source_item_id: string
+  target_type: MirrorLinkTargetType
+  target_id: string
+  relation: string
+  auto_derived: boolean
+  meta: Record<string, unknown>
+  created_at: string
+  direction: "outgoing" | "incoming"
+  peer_title: string
+  peer_subtitle?: string
+  peer_category?: MirrorCategory
+  peer_slug?: string
+  peer_path?: string
+}
+
+export interface MirrorHydratedRefSummary {
+  id: string
+  category: MirrorCategory
+  slug: string
+  title: string
+  subtitle: string
+  plain: string
+  status: string
+  source_ref: string
+  verified_at: string
+}
+
+export interface MirrorItemResolved extends MirrorItem {
+  references?: { outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] }
+  hydrated?: {
+    spec: FlowAtlasSpec
+    resolved_items: Record<string, MirrorHydratedRefSummary>
+    drill_down_flows: Record<string, { id: string; slug: string; title: string; subtitle: string }>
+  }
+  breadcrumbs?: Array<{ id: string; slug: string; title: string }>
+  child_flows?: MirrorItemSummary[]
+}
+
+export interface MirrorCategoryOverview {
+  category: MirrorCategory
+  label: string
+  description: string
+  total: number
+  verified: number
+  draft: number
+  deprecated: number
+}
+
+export interface MirrorOverviewResponse {
+  space_id: string
+  total_items: number
+  verified_items: number
+  categories: MirrorCategoryOverview[]
+  top_flows: MirrorItemSummary[]
+  recent_items: MirrorItemSummary[]
+  fixed_categories: MirrorCategoryMeta[]
+}
+
+export interface MirrorTreeResponse {
+  space_id: string
+  folders: MirrorFolder[]
+  items: MirrorItemSummary[]
+  fixed_categories: MirrorCategoryMeta[]
+}
+
+export interface MirrorSearchHit {
+  item_id: string
+  space_id: string
+  space_name?: string
+  category: MirrorCategory
+  folder_path: string
+  slug: string
+  title: string
+  subtitle: string
+  plain: string
+  status: MirrorItemStatus
+  tags: string[]
+  snippet: string
+  score: number
+  updated_at: string
+}
+
+export interface FlowStepSampleBlock {
+  label: string
+  badge?: string
+  tone?: "blue" | "warn" | "ok"
+  code: string
+  note?: string
+}
+
+export interface FlowStepObject {
+  text: string
+  depth?: number
+  tag?: string
+  sample?: {
+    title?: string
+    blocks: FlowStepSampleBlock[]
+  }
+}
+
+export type FlowStep = string | FlowStepObject
+
+export interface FlowAtlasConfigEntry {
+  title: string
+  source: string
+  verifiedAt?: string
+  format?: "json" | "text" | "yaml" | "sql" | "tsv" | "properties"
+  content: string
+  note?: string
+  refItemId?: string
+  refSlug?: string
+}
+
+export interface FlowAtlasSpineItem {
+  title?: string
+  label?: string
+  sub?: string
+  lane?: string
+  x?: number
+  y?: number
+  w?: number
+  h?: number
+  bg?: string
+  fg?: string
+  border?: string
+}
+
+export interface FlowAtlasLane {
+  id: string
+  label: string
+  shortLabel?: string
+  x: number
+  y: number
+  w: number
+  h: number
+  bg?: string
+  border?: string
+  badgeBg?: string
+  badgeFg?: string
+}
+
+export interface FlowAtlasService {
+  id: string
+  name: string
+  tag?: string
+  lane?: string
+  repo?: string
+  desc?: string
+  files?: string[]
+  nodes: string[]
+  x?: number
+  y?: number
+  w?: number
+  h?: number
+  stroke?: string
+  fill?: string
+  badgeBg?: string
+  badgeFg?: string
+  refItemId?: string
+  refSlug?: string
+}
+
+export interface FlowAtlasNode {
+  id: string
+  entity: string
+  name: string
+  subtitle?: string
+  kind: "entity" | "config" | "process" | "hub"
+  lane: string
+  x: number
+  y: number
+  w: number
+  h: number
+  container?: boolean
+  milestone?: boolean
+  plain?: string
+  source?: string
+  desc?: string
+  inputs?: string
+  outputs?: string
+  configRef?: string
+  configRefs?: string[]
+  quickConfigs?: string[]
+  quickEnums?: string[]
+  flow?: FlowStep[]
+  pseudocode?: string
+  details?: string[]
+  code?: string
+  refItemId?: string
+  refCategory?: string
+  refSlug?: string
+  drillDownFlowId?: string
+}
+
+export interface FlowAtlasEdge {
+  id: string
+  from: string
+  to: string
+  name?: string
+  plain?: string
+  label?: string
+  labelPos?: [number, number]
+  points?: Array<[number, number]>
+  color?: string
+  dashed?: boolean
+  radius?: number
+  source?: string
+  desc?: string
+  flow?: FlowStep[]
+  pseudocode?: string
+  details?: string[]
+  code?: string
+}
+
+export interface FlowAtlasConcept {
+  id: string
+  cat: string
+  name: string
+  plain?: string
+  alias?: string
+  source?: string
+  nodes: string[]
+  desc: string
+  configRef?: string
+  configRefs?: string[]
+  code?: string
+  values?: string[][]
+  fromTo?: string
+  why?: string
+  refItemId?: string
+  refCategory?: string
+  refSlug?: string
+}
+
+export interface FlowAtlasLogicExplainer {
+  id: string
+  tab: string
+  tldr: string
+  steps?: Array<{
+    badge?: string
+    title: string
+    body: string
+    code?: string
+    highlight?: boolean
+  }>
+  demos?: Array<{
+    title: string
+    pill?: string
+    pillTone?: string
+    table?: { headers: string[]; rows: string[][] }
+    boxes?: Array<{
+      title: string
+      tone?: "info" | "ok" | "bad" | "warn"
+      body?: string
+      chips?: Array<{ text: string; state?: string }>
+      code?: string
+    }>
+    code?: string
+    foldableConfigs?: Array<{
+      configRef?: string
+      title?: string
+      source?: string
+      content?: string
+      open?: boolean
+    }>
+  }>
+  myths?: Array<{ no: string; yes: string; detail?: string }>
+  jumps?: Array<{ type: "node" | "concept" | "tab"; id: string; label: string }>
+}
+
+export interface FlowAtlasSpec {
+  meta: { title: string; subtitle?: string; width: number; height: number }
+  categories?: Record<string, { label: string; bg?: string; fg?: string }>
+  configs?: Record<string, FlowAtlasConfigEntry>
+  spine?: FlowAtlasSpineItem[]
+  lanes: FlowAtlasLane[]
+  services: FlowAtlasService[]
+  nodes: FlowAtlasNode[]
+  edges: FlowAtlasEdge[]
+  concepts: FlowAtlasConcept[]
+  logicExplainers?: FlowAtlasLogicExplainer[]
+}
+
+export interface FlowValidationResponse {
+  valid: boolean
+  errors: Array<{ severity: "error" | "warning"; code: string; message: string; target?: string }>
+  warnings: Array<{ severity: "error" | "warning"; code: string; message: string; target?: string }>
+  stats: {
+    lanes: number
+    services: number
+    nodes: number
+    edges: number
+    concepts: number
+    configs: number
+    logicExplainers: number
+  }
+}
+
+export interface FlowImportResponse {
+  dry_run: boolean
+  validation: FlowValidationResponse
+  flow_item?: MirrorItem
+  actions: Array<{
+    category: MirrorCategory
+    slug: string
+    title: string
+    action: "create" | "reuse" | "update" | "skip"
+    item_id?: string
+  }>
+  summary: { created: number; reused: number; updated: number; skipped: number }
 }

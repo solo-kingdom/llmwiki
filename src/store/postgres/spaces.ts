@@ -89,7 +89,7 @@ const SPACE_SELECT = `
   storage_config_json, redaction_terms_json, notify_policy, sort_order,
   archived_at, created_at, updated_at,
   open_auto_folder_domains_json, ingest_review_mode, archive_default_sync_policy,
-  doc_language`;
+  doc_language, mirror_enabled`;
 
 function parseArchiveDefaultPolicyValue(raw: string): ArchiveDefaultSyncPolicy {
   const clean = raw.trim().toLowerCase();
@@ -127,6 +127,7 @@ function scanSpace(row: unknown[]): Space {
     ingest_review_mode: ingestReviewMode,
     archive_default_sync_policy: archiveDefaultSyncPolicy,
     doc_language: docLanguage,
+    mirror_enabled: Boolean(row[23]),
     storage_config: parseJsonObject<SpaceStorageConfig>(asString(row[12]), {}),
     redaction_terms: parseJsonStringArray(asString(row[13])),
     notify_policy: notifyRaw === "redacted" || notifyRaw === "mute" ? notifyRaw : "full",
@@ -188,13 +189,15 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
           id, name, description, kind, visibility, allow_public, owner_user_id,
           purpose, rules, prompts_step_appends, rules_supplement, structure_policy_mode,
           open_auto_folder_domains_json, ingest_review_mode, archive_default_sync_policy, doc_language,
+          mirror_enabled,
           storage_config_json, redaction_terms_json, notify_policy, sort_order,
           created_at, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7,
           $8, $9, $10, $11, $12,
           $13, $14, $15, $16,
-          $17, $18, $19, $20,
+          $17,
+          $18, $19, $20, $21,
           ${NOW_TEXT}, ${NOW_TEXT}
         )
         RETURNING ${SPACE_SELECT}`,
@@ -215,6 +218,7 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
           input.ingest_review_mode ?? "",
           input.archive_default_sync_policy ?? "manual",
           input.doc_language ?? "",
+          Boolean(input.mirror_enabled),
           JSON.stringify(input.storage_config ?? {}),
           JSON.stringify(input.redaction_terms ?? []),
           notifyPolicy,
@@ -259,6 +263,7 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
         push("archive_default_sync_policy", patch.archive_default_sync_policy);
       }
       if (patch.doc_language !== undefined) push("doc_language", patch.doc_language);
+      if (patch.mirror_enabled !== undefined) push("mirror_enabled", Boolean(patch.mirror_enabled));
       if (patch.storage_config !== undefined) push("storage_config_json", JSON.stringify(patch.storage_config));
       if (patch.redaction_terms !== undefined) push("redaction_terms_json", JSON.stringify(patch.redaction_terms));
       if (patch.notify_policy !== undefined) push("notify_policy", patch.notify_policy);

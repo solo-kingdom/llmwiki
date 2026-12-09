@@ -1,0 +1,687 @@
+import type { Context } from "hono";
+import { record } from "../activity/index.js";
+import {
+  MIRROR_CATEGORIES,
+  collectFlowSpecRefIds,
+  extractDerivedLinksFromFlowSpec,
+  hydrateFlowSpec,
+  importFlowAtlasSpec,
+  parseMirrorCategory,
+  validateFlowAtlasSpec,
+  type FlowAtlasSpec,
+  type FlowImportConflictStrategy,
+} from "../mirror/index.js";
+import {
+  MirrorConflictError,
+  MirrorNotFoundError,
+  MirrorValidationError,
+} from "../store/postgres/mirror.js";
+import type {
+  FolderDeleteMode,
+  MirrorCategoryType,
+  MirrorItemStatusType,
+  MirrorLinkTargetType,
+} from "../store/types.js";
+import { getID, parseQueryInt, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
+
+const VALID_DELETE_MODES = new Set<FolderDeleteMode>(["empty", "move_to_parent", "cascade"]);
+const VALID_LINK_TARGETS = new Set<MirrorLinkTargetType>(["mirror_item", "wiki_document", "archive_file"]);
+const VALID_CONFLICT_STRATEGIES = new Set<FlowImportConflictStrategy>(["reuse", "update", "skip"]);
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function handleMirrorError(c: Context, err: unknown): Response {
+  if (err instanceof MirrorValidationError) return writeError(c, 400, err.message);
+  if (err instanceof MirrorNotFoundError) return writeError(c, 404, err.message);
+  if (err instanceof MirrorConflictError) return writeError(c, 409, err.message);
+  return writeError(c, 500, errorMessage(err));
+}
+
+function parseOptionalCategory(raw?: string): MirrorCategoryType | undefined {
+  if (!raw?.trim()) return undefined;
+  try {
+    return parseMirrorCategory(raw);
+  } catch (err) {
+    throw new MirrorValidationError(errorMessage(err));
+  }
+}
+
+function parseOptionalStatus(raw?: string): MirrorItemStatusType | undefined {
+  const clean = (raw ?? "").trim().toLowerCase();
+  if (!clean) return undefined;
+  if (clean === "draft" || clean === "verified" || clean === "deprecated") return clean;
+  throw new MirrorValidationError(`invalid status "${raw}"`);
+}
+
+function parseStringArray(val: unknown): string[] | undefined {
+  if (val === undefined) return undefined;
+  if (!Array.isArray(val) || val.some((v) => typeof v !== "string")) {
+    throw new MirrorValidationError("expected an array of strings");
+  }
+  return val as string[];
+}
+
+export function mirrorApi(ctx: ApiContext) {
+  return {
+    async getMirrorOverview(c: Context): Promise<Response> {
+      if (typeof ctx.db.getMirrorOverview !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      try {
+        const overview = await ctx.db.getMirrorOverview();
+        return writeJson(c, 200, { ...overview, fixed_categories: MIRROR_CATEGORIES });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async getMirrorTree(c: Context): Promise<Response> {
+      if (typeof ctx.db.getMirrorTree !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      try {
+        const tree = await ctx.db.getMirrorTree();
+        return writeJson(c, 200, { ...tree, fixed_categories: MIRROR_CATEGORIES });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async createMirrorFolder(c: Context): Promise<Response> {
+      if (typeof ctx.db.createMirrorFolder !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const category = parseOptionalCategory(String(body.category ?? ""));
+        if (!category) throw new MirrorValidationError("category is required");
+        const path = typeof body.path === "string" ? body.path : "";
+        const displayName = typeof body.display_name === "string" ? body.display_name : "";
+        const description = typeof body.description === "string" ? body.description : "";
+        const existOk = body.exist_ok === true;
+        const folder = await ctx.db.createMirrorFolder(category, path, displayName, description, existOk);
+        return writeJson(c, 201, folder);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async updateMirrorFolder(c: Context): Promise<Response> {
+      if (typeof ctx.db.updateMirrorFolder !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const category = parseOptionalCategory(String(body.category ?? ""));
+        if (!category) throw new MirrorValidationError("category is required");
+        const path = typeof body.path === "string" ? body.path : "";
+        const patch: { display_name?: string; description?: string; sort_order?: number } = {};
+        if (typeof body.display_name === "string") patch.display_name = body.display_name;
+        if (typeof body.description === "string") patch.description = body.description;
+        if (typeof body.sort_order === "number") patch.sort_order = body.sort_order;
+        const updated = await ctx.db.updateMirrorFolder(category, path, patch);
+        if (!updated) return writeError(c, 404, "mirror folder not found");
+        return writeJson(c, 200, updated);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async moveMirrorFolder(c: Context): Promise<Response> {
+      if (typeof ctx.db.moveMirrorFolder !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const category = parseOptionalCategory(String(body.category ?? ""));
+        if (!category) throw new MirrorValidationError("category is required");
+        const fromPath = typeof body.from === "string" ? body.from : "";
+        const toPath = typeof body.to === "string" ? body.to : "";
+        const onConflict = body.on_conflict === "merge" ? "merge" : "error";
+        const result = await ctx.db.moveMirrorFolder(category, fromPath, toPath, onConflict);
+        return writeJson(c, 200, result);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async deleteMirrorFolder(c: Context): Promise<Response> {
+      if (typeof ctx.db.deleteMirrorFolder !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = (await readJsonBody<Record<string, unknown>>(c)) ?? {};
+      try {
+        const category = parseOptionalCategory(String(body.category ?? c.req.query("category") ?? ""));
+        if (!category) throw new MirrorValidationError("category is required");
+        const path = typeof body.path === "string" ? body.path : (c.req.query("path") ?? "");
+        const rawMode = String(body.mode ?? c.req.query("mode") ?? "empty") as FolderDeleteMode;
+        if (!VALID_DELETE_MODES.has(rawMode)) {
+          throw new MirrorValidationError("mode must be empty, move_to_parent, or cascade");
+        }
+        const result = await ctx.db.deleteMirrorFolder(category, path, rawMode);
+        return writeJson(c, 200, result);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async listMirrorItems(c: Context): Promise<Response> {
+      if (typeof ctx.db.listMirrorItems !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      try {
+        const category = parseOptionalCategory(c.req.query("category"));
+        const status = parseOptionalStatus(c.req.query("status"));
+        const folderParam = c.req.query("folder");
+        const recursive = c.req.query("recursive") === "1" || c.req.query("recursive") === "true";
+        const tag = c.req.query("tag") || undefined;
+        const parentParam = c.req.query("parent_flow_id");
+        const parentFlowId =
+          parentParam === undefined ? undefined : parentParam === "null" || parentParam === "" ? null : parentParam;
+        const limit = parseQueryInt(c, "limit", 200);
+        const offset = parseQueryInt(c, "offset", 0);
+        const items = await ctx.db.listMirrorItems({
+          category,
+          folder_path: folderParam !== undefined ? folderParam : undefined,
+          recursive,
+          status,
+          tag,
+          parent_flow_id: parentFlowId,
+          limit,
+          offset,
+        });
+        return writeJson(c, 200, { items, total: items.length });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async getMirrorItemBySlug(c: Context): Promise<Response> {
+      if (typeof ctx.db.getMirrorItemBySlug !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      try {
+        const category = parseOptionalCategory(c.req.query("category"));
+        const slug = (c.req.query("slug") ?? "").trim();
+        if (!category || !slug) throw new MirrorValidationError("category and slug are required");
+        const item = await ctx.db.getMirrorItemBySlug(category, slug);
+        if (!item) return writeError(c, 404, "mirror item not found");
+        return writeJson(c, 200, item);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async getMirrorItem(c: Context): Promise<Response> {
+      if (typeof ctx.db.getMirrorItem !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      try {
+        const item = await ctx.db.getMirrorItem(id);
+        if (!item) return writeError(c, 404, "mirror item not found");
+
+        const resolve = c.req.query("resolve") === "1" || c.req.query("resolve") === "true";
+        if (!resolve) {
+          return writeJson(c, 200, item);
+        }
+
+        const references =
+          typeof ctx.db.listMirrorLinks === "function"
+            ? await ctx.db.listMirrorLinks(item.id)
+            : { outgoing: [], incoming: [] };
+
+        let hydrated: Record<string, unknown> | undefined;
+        let breadcrumbs: Array<{ id: string; slug: string; title: string }> | undefined;
+        let childFlows: unknown[] | undefined;
+
+        if (item.category === "flows") {
+          const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
+          if (spec && typeof ctx.db.batchGetMirrorItems === "function") {
+            const refIds = collectFlowSpecRefIds(spec);
+            const refItems = refIds.length > 0 ? await ctx.db.batchGetMirrorItems(refIds) : [];
+            const refMap = new Map(refItems.map((r) => [r.id, r]));
+            const res = hydrateFlowSpec(spec, refMap);
+            hydrated = {
+              spec: res.spec,
+              resolved_items: res.resolvedItems,
+              drill_down_flows: res.drillDownFlows,
+            };
+          }
+          if (typeof ctx.db.getMirrorFlowBreadcrumbs === "function") {
+            breadcrumbs = await ctx.db.getMirrorFlowBreadcrumbs(item.id);
+          }
+          if (typeof ctx.db.listMirrorItems === "function") {
+            childFlows = await ctx.db.listMirrorItems({ category: "flows", parent_flow_id: item.id });
+          }
+        }
+
+        return writeJson(c, 200, {
+          ...item,
+          references,
+          ...(hydrated ? { hydrated } : {}),
+          ...(breadcrumbs ? { breadcrumbs } : {}),
+          ...(childFlows ? { child_flows: childFlows } : {}),
+        });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async batchGetMirrorItems(c: Context): Promise<Response> {
+      if (typeof ctx.db.batchGetMirrorItems !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const ids = parseStringArray(body.ids) ?? [];
+        if (ids.length > 100) throw new MirrorValidationError("at most 100 ids per batch-get");
+        const items = await ctx.db.batchGetMirrorItems(ids);
+        return writeJson(c, 200, { items });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async createMirrorItem(c: Context): Promise<Response> {
+      if (typeof ctx.db.createMirrorItem !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const category = parseOptionalCategory(String(body.category ?? ""));
+        if (!category) throw new MirrorValidationError("category is required");
+        const slug = typeof body.slug === "string" ? body.slug : "";
+        const title = typeof body.title === "string" ? body.title : "";
+        const payload =
+          body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+            ? (body.payload as Record<string, unknown>)
+            : {};
+
+        if (category === "flows" && payload.spec !== undefined) {
+          const check = validateFlowAtlasSpec(payload.spec);
+          if (!check.valid) {
+            return writeJson(c, 400, { error: "invalid flow spec", validation: check });
+          }
+        }
+
+        const created = await ctx.db.createMirrorItem({
+          category,
+          folder_path: typeof body.folder_path === "string" ? body.folder_path : "",
+          slug,
+          title,
+          subtitle: typeof body.subtitle === "string" ? body.subtitle : "",
+          plain: typeof body.plain === "string" ? body.plain : "",
+          aliases: parseStringArray(body.aliases) ?? [],
+          source_ref: typeof body.source_ref === "string" ? body.source_ref : "",
+          status: parseOptionalStatus(typeof body.status === "string" ? body.status : undefined) ?? "draft",
+          verified_at: typeof body.verified_at === "string" ? body.verified_at : "",
+          tags: parseStringArray(body.tags) ?? [],
+          parent_flow_id:
+            typeof body.parent_flow_id === "string"
+              ? body.parent_flow_id
+              : body.parent_flow_id === null
+                ? null
+                : undefined,
+          sort_order: typeof body.sort_order === "number" ? body.sort_order : 0,
+          payload,
+          markdown_body: typeof body.markdown_body === "string" ? body.markdown_body : "",
+        });
+
+        if (created.category === "flows" && typeof ctx.db.syncAutoMirrorLinks === "function") {
+          const spec = (created.payload as { spec?: FlowAtlasSpec }).spec;
+          if (spec) {
+            await ctx.db.syncAutoMirrorLinks(created.id, extractDerivedLinksFromFlowSpec(spec));
+          }
+        }
+
+        record(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "mirror_item_created",
+          message: `创建魔镜条目 [${created.category}] ${created.title}`,
+          resourceType: "mirror_item",
+          resourceId: created.id,
+          source: "api",
+        });
+
+        return writeJson(c, 201, created);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async updateMirrorItem(c: Context): Promise<Response> {
+      if (typeof ctx.db.updateMirrorItem !== "function" || typeof ctx.db.getMirrorItem !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const existing = await ctx.db.getMirrorItem(id);
+        if (!existing) return writeError(c, 404, "mirror item not found");
+
+        const payload =
+          body.payload !== undefined
+            ? body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+              ? (body.payload as Record<string, unknown>)
+              : (() => {
+                  throw new MirrorValidationError("payload must be an object");
+                })()
+            : undefined;
+
+        if (existing.category === "flows" && payload?.spec !== undefined) {
+          const check = validateFlowAtlasSpec(payload.spec);
+          if (!check.valid) {
+            return writeJson(c, 400, { error: "invalid flow spec", validation: check });
+          }
+        }
+
+        const updated = await ctx.db.updateMirrorItem(id, {
+          folder_path: typeof body.folder_path === "string" ? body.folder_path : undefined,
+          slug: typeof body.slug === "string" ? body.slug : undefined,
+          title: typeof body.title === "string" ? body.title : undefined,
+          subtitle: typeof body.subtitle === "string" ? body.subtitle : undefined,
+          plain: typeof body.plain === "string" ? body.plain : undefined,
+          aliases: parseStringArray(body.aliases),
+          source_ref: typeof body.source_ref === "string" ? body.source_ref : undefined,
+          status: parseOptionalStatus(typeof body.status === "string" ? body.status : undefined),
+          verified_at: typeof body.verified_at === "string" ? body.verified_at : undefined,
+          tags: parseStringArray(body.tags),
+          parent_flow_id:
+            body.parent_flow_id === undefined
+              ? undefined
+              : typeof body.parent_flow_id === "string"
+                ? body.parent_flow_id
+                : null,
+          sort_order: typeof body.sort_order === "number" ? body.sort_order : undefined,
+          payload,
+          markdown_body: typeof body.markdown_body === "string" ? body.markdown_body : undefined,
+          expected_version: typeof body.expected_version === "number" ? body.expected_version : undefined,
+        });
+        if (!updated) return writeError(c, 404, "mirror item not found");
+
+        if (updated.category === "flows" && payload?.spec !== undefined && typeof ctx.db.syncAutoMirrorLinks === "function") {
+          const spec = (updated.payload as { spec?: FlowAtlasSpec }).spec;
+          if (spec) {
+            await ctx.db.syncAutoMirrorLinks(updated.id, extractDerivedLinksFromFlowSpec(spec));
+          }
+        }
+
+        return writeJson(c, 200, updated);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async deleteMirrorItem(c: Context): Promise<Response> {
+      if (typeof ctx.db.deleteMirrorItem !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      try {
+        const deleted = await ctx.db.deleteMirrorItem(id);
+        if (!deleted) return writeError(c, 404, "mirror item not found");
+        return writeJson(c, 200, { deleted: true, id });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async batchMirrorItems(c: Context): Promise<Response> {
+      if (
+        typeof ctx.db.createMirrorItem !== "function" ||
+        typeof ctx.db.updateMirrorItem !== "function" ||
+        typeof ctx.db.deleteMirrorItem !== "function" ||
+        typeof ctx.db.getMirrorItemBySlug !== "function"
+      ) {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body || !Array.isArray(body.operations)) {
+        return writeError(c, 400, "operations array is required");
+      }
+      if (body.operations.length > 100) {
+        return writeError(c, 400, "at most 100 operations per batch");
+      }
+      const dryRun = body.dry_run === true;
+      const results: Array<Record<string, unknown>> = [];
+
+      try {
+        for (const rawOp of body.operations) {
+          if (!rawOp || typeof rawOp !== "object") {
+            throw new MirrorValidationError("each operation must be an object");
+          }
+          const op = rawOp as Record<string, unknown>;
+          const action = String(op.action ?? "").trim().toLowerCase();
+          if (action === "upsert") {
+            const category = parseOptionalCategory(String(op.category ?? ""));
+            if (!category) throw new MirrorValidationError("upsert requires category");
+            const slug = String(op.slug ?? "").trim();
+            const title = String(op.title ?? "").trim();
+            const existing = await ctx.db.getMirrorItemBySlug(category, slug);
+            if (existing) {
+              if (dryRun) {
+                results.push({ action: "update", category, slug, id: existing.id });
+              } else {
+                const updated = await ctx.db.updateMirrorItem(existing.id, {
+                  title: title || existing.title,
+                  subtitle: typeof op.subtitle === "string" ? op.subtitle : undefined,
+                  folder_path: typeof op.folder_path === "string" ? op.folder_path : undefined,
+                  plain: typeof op.plain === "string" ? op.plain : undefined,
+                  aliases: parseStringArray(op.aliases),
+                  source_ref: typeof op.source_ref === "string" ? op.source_ref : undefined,
+                  status: parseOptionalStatus(typeof op.status === "string" ? op.status : undefined),
+                  verified_at: typeof op.verified_at === "string" ? op.verified_at : undefined,
+                  tags: parseStringArray(op.tags),
+                  payload:
+                    op.payload && typeof op.payload === "object" && !Array.isArray(op.payload)
+                      ? (op.payload as Record<string, unknown>)
+                      : undefined,
+                  markdown_body: typeof op.markdown_body === "string" ? op.markdown_body : undefined,
+                });
+                results.push({ action: "update", category, slug, id: updated?.id ?? existing.id });
+              }
+            } else {
+              if (dryRun) {
+                results.push({ action: "create", category, slug });
+              } else {
+                const created = await ctx.db.createMirrorItem({
+                  category,
+                  folder_path: typeof op.folder_path === "string" ? op.folder_path : "",
+                  slug,
+                  title,
+                  subtitle: typeof op.subtitle === "string" ? op.subtitle : "",
+                  plain: typeof op.plain === "string" ? op.plain : "",
+                  aliases: parseStringArray(op.aliases) ?? [],
+                  source_ref: typeof op.source_ref === "string" ? op.source_ref : "",
+                  status: parseOptionalStatus(typeof op.status === "string" ? op.status : undefined) ?? "draft",
+                  verified_at: typeof op.verified_at === "string" ? op.verified_at : "",
+                  tags: parseStringArray(op.tags) ?? [],
+                  payload:
+                    op.payload && typeof op.payload === "object" && !Array.isArray(op.payload)
+                      ? (op.payload as Record<string, unknown>)
+                      : {},
+                  markdown_body: typeof op.markdown_body === "string" ? op.markdown_body : "",
+                });
+                results.push({ action: "create", category, slug, id: created.id });
+              }
+            }
+          } else if (action === "delete") {
+            const id = String(op.id ?? "").trim();
+            if (!id) throw new MirrorValidationError("delete requires id");
+            if (dryRun) {
+              results.push({ action: "delete", id });
+            } else {
+              const deleted = await ctx.db.deleteMirrorItem(id);
+              results.push({ action: "delete", id, deleted });
+            }
+          } else {
+            throw new MirrorValidationError(`unsupported batch action: "${action}"`);
+          }
+        }
+        return writeJson(c, 200, { dry_run: dryRun, results });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async listMirrorReferences(c: Context): Promise<Response> {
+      if (typeof ctx.db.listMirrorLinks !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      try {
+        const refs = await ctx.db.listMirrorLinks(id);
+        return writeJson(c, 200, refs);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async createMirrorLink(c: Context): Promise<Response> {
+      if (typeof ctx.db.createMirrorLink !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const sourceId = getID(c);
+      if (!sourceId) return writeError(c, 400, "id is required");
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const targetType = String(body.target_type ?? "mirror_item") as MirrorLinkTargetType;
+        if (!VALID_LINK_TARGETS.has(targetType)) {
+          throw new MirrorValidationError("target_type must be mirror_item, wiki_document, or archive_file");
+        }
+        const targetId = typeof body.target_id === "string" ? body.target_id : "";
+        const relation = typeof body.relation === "string" ? body.relation : "references";
+        const meta =
+          body.meta && typeof body.meta === "object" && !Array.isArray(body.meta)
+            ? (body.meta as Record<string, unknown>)
+            : {};
+        const link = await ctx.db.createMirrorLink({
+          source_item_id: sourceId,
+          target_type: targetType,
+          target_id: targetId,
+          relation,
+          meta,
+        });
+        return writeJson(c, 201, link);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async deleteMirrorLink(c: Context): Promise<Response> {
+      if (typeof ctx.db.deleteMirrorLink !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const linkId = getID(c, "linkId");
+      if (!linkId) return writeError(c, 400, "linkId is required");
+      try {
+        const deleted = await ctx.db.deleteMirrorLink(linkId);
+        if (!deleted) return writeError(c, 404, "mirror link not found");
+        return writeJson(c, 200, { deleted: true, id: linkId });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async validateMirrorFlow(c: Context): Promise<Response> {
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      const spec = body.spec !== undefined ? body.spec : body;
+      const validation = validateFlowAtlasSpec(spec);
+      return writeJson(c, 200, validation);
+    },
+
+    async importMirrorFlowSpec(c: Context): Promise<Response> {
+      if (
+        typeof ctx.db.getMirrorItemBySlug !== "function" ||
+        typeof ctx.db.createMirrorItem !== "function" ||
+        typeof ctx.db.updateMirrorItem !== "function" ||
+        typeof ctx.db.syncAutoMirrorLinks !== "function" ||
+        typeof ctx.db.createMirrorFolder !== "function"
+      ) {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      try {
+        const rawStrategy = String(body.conflict_strategy ?? "reuse") as FlowImportConflictStrategy;
+        if (!VALID_CONFLICT_STRATEGIES.has(rawStrategy)) {
+          throw new MirrorValidationError("conflict_strategy must be reuse, update, or skip");
+        }
+        const result = await importFlowAtlasSpec(
+          {
+            getMirrorItemBySlug: ctx.db.getMirrorItemBySlug.bind(ctx.db),
+            createMirrorItem: ctx.db.createMirrorItem.bind(ctx.db),
+            updateMirrorItem: ctx.db.updateMirrorItem.bind(ctx.db),
+            syncAutoMirrorLinks: ctx.db.syncAutoMirrorLinks.bind(ctx.db),
+            createMirrorFolder: ctx.db.createMirrorFolder.bind(ctx.db),
+          },
+          {
+            spec: body.spec,
+            slug: typeof body.slug === "string" ? body.slug : undefined,
+            title: typeof body.title === "string" ? body.title : undefined,
+            subtitle: typeof body.subtitle === "string" ? body.subtitle : undefined,
+            folder_path: typeof body.folder_path === "string" ? body.folder_path : "",
+            parent_flow_id:
+              body.parent_flow_id === undefined
+                ? undefined
+                : typeof body.parent_flow_id === "string"
+                  ? body.parent_flow_id
+                  : null,
+            status: parseOptionalStatus(typeof body.status === "string" ? body.status : undefined) ?? "verified",
+            verified_at: typeof body.verified_at === "string" ? body.verified_at : "",
+            tags: parseStringArray(body.tags) ?? [],
+            extract_assets: body.extract_assets !== false,
+            conflict_strategy: rawStrategy,
+            dry_run: body.dry_run === true,
+          },
+        );
+        if (!result.validation.valid) {
+          return writeJson(c, 400, result);
+        }
+        return writeJson(c, result.dry_run ? 200 : 201, result);
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async searchMirror(c: Context): Promise<Response> {
+      if (typeof ctx.db.searchMirrorItems !== "function") {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      try {
+        const query = c.req.query("q") ?? "";
+        const category = parseOptionalCategory(c.req.query("category"));
+        const status = parseOptionalStatus(c.req.query("status"));
+        const folder = (c.req.query("folder") ?? "").trim() || undefined;
+        const tag = (c.req.query("tag") ?? "").trim();
+        const limit = parseQueryInt(c, "limit", 30);
+        const hits = await ctx.db.searchMirrorItems(query, {
+          category,
+          status,
+          folder,
+          tags: tag ? [tag] : undefined,
+          limit,
+        });
+        return writeJson(c, 200, { query, results: hits, total: hits.length });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+  };
+}

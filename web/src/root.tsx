@@ -98,19 +98,15 @@ function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
 }
 
 function Brand() {
-  // Brand is an identity asset, not a layout surface: the logo needs its own radius and the
-  // collapsible-icon state needs raw group-data classes, so the layout-class rule is waived here.
-  /* eslint-disable ui-template/no-layout-classes */
   return (
-    <div className="flex min-w-0 items-center gap-2 px-2 py-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-      <img src="/icon.png" alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] object-contain group-data-[collapsible=icon]:size-8" draggable={false} />
+    <div className="flex min-w-0 items-center gap-2.5 px-2 py-1.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+      <img src="/icon.png" alt="" width={34} height={34} className="size-8.5 shrink-0 rounded-[9px] object-contain shadow-xs group-data-[collapsible=icon]:size-8" draggable={false} />
       <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
-        <span className="truncate text-sm font-semibold">知林</span>
-        <span className="truncate text-xs text-muted-foreground">知识库工作台</span>
+        <span className="truncate text-sm font-semibold tracking-[-0.01em]">知林</span>
+        <span className="truncate text-[11.5px] text-muted-foreground">知识库工作台</span>
       </div>
     </div>
   )
-  /* eslint-enable ui-template/no-layout-classes */
 }
 
 function SpaceMenu() {

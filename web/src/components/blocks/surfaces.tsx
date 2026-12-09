@@ -14,7 +14,7 @@
  *            frame bottom. Siblings never draw borders toward each other.
  */
 import * as React from "react"
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 import { PageHeader, type HeaderAction } from "@/components/blocks/page-header"
 import { AppLink } from "@/components/blocks/router"
@@ -219,6 +219,8 @@ export function Split({ side, sideHeader, sideLabel, sideWidth = "md", sidePosit
 }) {
   const [ref, width] = useContainerWidth<HTMLDivElement>()
   const stacked = width > 0 && width < collapseBelow
+  const collapsibleStacked = stacked && sidePosition === "start" && sideHeader !== undefined
+  const [mobileSideOpen, setMobileSideOpen] = React.useState(false)
   const end = sidePosition === "end" && !stacked
   const canResize = !stacked && !end && (resizable ?? true)
   const preset = SPLIT_SIDE_PRESETS[sideWidth]
@@ -234,16 +236,39 @@ export function Split({ side, sideHeader, sideLabel, sideWidth = "md", sidePosit
       ref={ref}
       data-surface="split"
       style={!stacked && !end ? { gridTemplateColumns: `${resize.width}px minmax(0, 1fr)` } : undefined}
-      className={cn("relative min-h-0 min-w-0 flex-1", stacked ? "flex flex-col divide-y" : cn("grid grid-rows-[minmax(0,1fr)]", end && colsEnd))}
+      className={cn("relative min-h-0 min-w-0 flex-1", stacked ? "flex flex-col divide-y divide-border/80" : cn("grid grid-rows-[minmax(0,1fr)]", end && colsEnd))}
     >
       <div data-surface="split-side" aria-label={sideLabel} role="region"
-        className={cn("flex min-w-0 flex-col overflow-hidden", stacked ? "max-h-[40%] shrink-0" : "h-full min-h-0", end ? "order-2 border-l" : (!stacked && "border-r"))}>
-        {sideHeader !== undefined ? (
-          <div data-surface="split-side-header" className="shrink-0 border-b p-3">{sideHeader}</div>
+        className={cn(
+          "flex min-w-0 flex-col overflow-hidden",
+          collapsibleStacked
+            ? (mobileSideOpen ? "max-h-[48%] shrink-0 bg-muted/20" : "shrink-0 bg-muted/20")
+            : stacked
+              ? "max-h-[40%] shrink-0"
+              : "h-full min-h-0",
+          end ? "order-2 border-l border-border/80" : (!stacked && "border-r border-border/80"),
+        )}>
+        {collapsibleStacked ? (
+          <button
+            type="button"
+            onClick={() => setMobileSideOpen((v) => !v)}
+            aria-expanded={mobileSideOpen}
+            className="flex h-10 w-full shrink-0 items-center justify-between gap-2 px-3.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+          >
+            <span>{sideLabel}</span>
+            <ChevronDownIcon className={cn("size-4 shrink-0 transition-transform duration-150", mobileSideOpen && "rotate-180")} />
+          </button>
         ) : null}
-        <ScrollRegion name="side">
-          <div className="p-3">{side}</div>
-        </ScrollRegion>
+        {(!collapsibleStacked || mobileSideOpen) ? (
+          <>
+            {sideHeader !== undefined ? (
+              <div data-surface="split-side-header" className={cn("shrink-0 border-b border-border/80 px-3 py-2.5", collapsibleStacked && "border-t border-border/60")}>{sideHeader}</div>
+            ) : null}
+            <ScrollRegion name="side">
+              <div className="p-3">{side}</div>
+            </ScrollRegion>
+          </>
+        ) : null}
       </div>
       <div data-surface="split-main" className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", !stacked && "h-full", end && "order-1", resize.dragging && "pointer-events-none select-none")}>
         <ScrollRegion name="main">{children}</ScrollRegion>
@@ -277,11 +302,11 @@ export function Panel({ title, description, actions, padding = "md", tone = "car
 }) {
   const head = title !== undefined || description !== undefined || actions !== undefined
   return (
-    <section data-surface="panel" className={cn("min-w-0 overflow-clip rounded-lg border", tone === "card" ? "bg-card" : "bg-muted/40")}>
+    <section data-surface="panel" className={cn("min-w-0 overflow-clip rounded-xl border border-border/85 shadow-xs", tone === "card" ? "bg-card" : "bg-muted/35 shadow-none")}>
       {head ? (
-        <div className="flex min-w-0 items-center gap-3 border-b px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-3 border-b border-border/75 px-4 py-3">
           <div className="min-w-0 flex-1">
-            {title !== undefined ? <h2 className="truncate text-sm font-medium">{title}</h2> : null}
+            {title !== undefined ? <h2 className="truncate text-sm font-semibold tracking-[-0.01em]">{title}</h2> : null}
             {description !== undefined ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
           </div>
           {actions !== undefined ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}

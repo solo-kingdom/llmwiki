@@ -105,7 +105,7 @@ export function PageHeader({
 
   if (!hasToolbar) {
     return (
-      <header ref={ref} className={cn("@container/header flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3", className)}>
+      <header ref={ref} className={cn("@container/header flex h-12 shrink-0 items-center gap-2 border-b border-border/80 bg-background/95 px-4 backdrop-blur-xs", className)}>
         {sidebarTrigger ? <SidebarTrigger className="-ml-1" /> : null}
         {leading}
         {breadcrumbBlock}
@@ -115,20 +115,20 @@ export function PageHeader({
   }
 
   return (
-    <header ref={ref} className={cn("@container/header flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b bg-background px-3 py-1.5", className)}>
-      <div className="order-1 flex min-w-0 flex-1 items-center gap-2 @4xl/header:flex-initial">
+    <header ref={ref} className={cn("@container/header flex min-h-12 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border/80 bg-background/95 px-4 py-1.5 backdrop-blur-xs", className)}>
+      <div className="order-1 flex min-w-0 flex-1 items-center gap-2 @3xl/header:flex-initial">
         {sidebarTrigger ? <SidebarTrigger className="-ml-1 shrink-0" /> : null}
         {leading}
         {breadcrumbBlock}
       </div>
       <div
         data-slot="page-header-toolbar"
-        className="order-3 flex min-w-0 basis-full flex-wrap items-center gap-2 @4xl/header:order-2 @4xl/header:flex-1 @4xl/header:basis-auto @4xl/header:border-l @4xl/header:pl-3 [&>[data-surface=toolbar]]:flex-1"
+        className="order-3 flex min-w-0 basis-full flex-wrap items-center gap-2 @3xl/header:order-2 @3xl/header:flex-1 @3xl/header:basis-auto @3xl/header:border-l @3xl/header:border-border/70 @3xl/header:pl-3 [&>[data-surface=toolbar]]:flex-1"
       >
         {toolbar}
       </div>
       {hasTrailing ? (
-        <div className="order-2 flex shrink-0 items-center gap-1 @4xl/header:order-3">
+        <div className="order-2 flex shrink-0 items-center gap-1 @3xl/header:order-3">
           {trailingControls}
         </div>
       ) : null}

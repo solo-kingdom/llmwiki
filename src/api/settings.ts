@@ -40,9 +40,11 @@ import {
   sessionToolLoopMaxRoundsForResponse,
 } from "../mcp/tool_loop_settings.js";
 import {
+  CONFIG_EMBEDDING_AUTO_ENABLED,
   CONFIG_EMBEDDING_DIM,
   CONFIG_EMBEDDING_INSTANCE_ID,
   CONFIG_EMBEDDING_MODEL,
+  parseEmbeddingAutoEnabled,
 } from "../llm/embeddings.js";
 import {
   ArchiveStorageService,
@@ -251,6 +253,7 @@ const ALLOWED_KEYS = new Set([
   CONFIG_EMBEDDING_INSTANCE_ID,
   CONFIG_EMBEDDING_MODEL,
   CONFIG_EMBEDDING_DIM,
+  CONFIG_EMBEDDING_AUTO_ENABLED,
   CONFIG_API_TOKEN,
   CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
   CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
@@ -358,6 +361,7 @@ export function settingsApi(ctx: ApiContext) {
       embedding_instance_id: value(CONFIG_EMBEDDING_INSTANCE_ID),
       embedding_model: value(CONFIG_EMBEDDING_MODEL),
       embedding_dim: value(CONFIG_EMBEDDING_DIM),
+      embedding_auto_enabled: parseEmbeddingAutoEnabled(value(CONFIG_EMBEDDING_AUTO_ENABLED), false),
       embedding_configured: value(CONFIG_EMBEDDING_INSTANCE_ID) !== "" && value(CONFIG_EMBEDDING_MODEL) !== "",
       api_token_set: value(CONFIG_API_TOKEN) !== "",
       api_token_masked: maskKey(value(CONFIG_API_TOKEN)),
@@ -438,6 +442,7 @@ export function settingsApi(ctx: ApiContext) {
           CONFIG_EMBEDDING_INSTANCE_ID,
           CONFIG_EMBEDDING_MODEL,
           CONFIG_EMBEDDING_DIM,
+          CONFIG_EMBEDDING_AUTO_ENABLED,
           CONFIG_INGEST_REVIEW_MODE,
           CONFIG_AUTO_REVIEW_INSTANCE_ID,
           CONFIG_AUTO_REVIEW_MODEL,
@@ -634,6 +639,9 @@ export function settingsApi(ctx: ApiContext) {
               throw new Error("embedding_dim must be an integer between 1 and 8192");
             }
           }
+          if (key === CONFIG_EMBEDDING_AUTO_ENABLED) {
+            value = parseEmbeddingAutoEnabled(value, true) ? "true" : "false";
+          }
           if (key === CONFIG_API_TOKEN) {
             value = value.trim();
             validateApiToken(value);
@@ -763,6 +771,15 @@ export function settingsApi(ctx: ApiContext) {
         } catch (error) {
           return writeError(c, 500, errorMessage(error));
         }
+      }
+
+      if (
+        CONFIG_EMBEDDING_INSTANCE_ID in req ||
+        CONFIG_EMBEDDING_MODEL in req ||
+        CONFIG_EMBEDDING_DIM in req ||
+        CONFIG_EMBEDDING_AUTO_ENABLED in req
+      ) {
+        ctx.wakeEmbeddingWorker?.({ resetBackoff: true });
       }
 
       return getSettings(c);

@@ -33,6 +33,7 @@ export interface AppDeps {
   lockMgr?: PageLockManager | null;
   mcpServer?: McpServer | null;
   statsCollector?: ApiStatsCollector | null;
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null;
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -45,6 +46,7 @@ export function createApp(deps: AppDeps): Hono {
     publicWikiEnabled: deps.publicWiki,
     harnessMgr,
     flagToken: deps.token,
+    wakeEmbeddingWorker: deps.wakeEmbeddingWorker ?? null,
   });
   const api = createApi(apiCtx);
   const cookieSecretFallback = randomBytes(32).toString("hex");

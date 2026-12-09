@@ -121,11 +121,22 @@ program
 
 program
   .command("embed")
-  .description("Backfill chunk embeddings with the configured embedding model")
-  .option("--batch <n>", "Chunks per embedding request", "32")
-  .action(async (opts: { batch?: string }) => {
-    const batch = Number.parseInt(String(opts.batch ?? "32"), 10);
-    await runEmbed(Number.isFinite(batch) ? batch : 32, databaseUrl());
+  .description("Backfill chunk embeddings across all spaces (or specified spaces) with the configured embedding model")
+  .option("--batch <n>", "Chunks per embedding request (env: LLMWIKI_EMBED_BATCH)")
+  .option(
+    "--space <id>",
+    "Target space ID(s); repeatable or comma-separated; omit or pass 'all' for all spaces (env: LLMWIKI_EMBED_SPACES)",
+    (value: string, prev: string[]) => [...prev, value],
+    [] as string[],
+  )
+  .action(async (opts: { batch?: string; space?: string[] }) => {
+    const parsedBatch = opts.batch !== undefined ? Number.parseInt(String(opts.batch), 10) : undefined;
+    const spaces = opts.space && opts.space.length > 0 ? opts.space : undefined;
+    await runEmbed({
+      batchSize: parsedBatch !== undefined && Number.isFinite(parsedBatch) ? parsedBatch : undefined,
+      spaces,
+      databaseUrl: databaseUrl(),
+    });
   });
 
 program

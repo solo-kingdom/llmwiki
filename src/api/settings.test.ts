@@ -352,4 +352,52 @@ describe("settings: hela notifications", () => {
     });
     expect(bad.status).toBe(400);
   });
+
+  it("defaults embedding_auto_enabled to true, validates updates, and wakes embedding worker", async () => {
+    const config = new Map<string, string>();
+    const wakeEmbeddingWorker = vi.fn();
+    const store = {
+      spaceId: "default",
+      getConfig: vi.fn(async (key: string) => config.get(key) ?? ""),
+      setConfig: vi.fn(async (key: string, value: string) => {
+        config.set(key, value);
+      }),
+      getAllConfig: vi.fn(async () => Object.fromEntries(config.entries())),
+      createActivityLog: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Store;
+
+    const app = createApp({
+      db: store,
+      token: "",
+      publicWiki: true,
+      noMcp: true,
+      mcpAllowWrite: false,
+      workspace: "",
+      webRoot: "/tmp/nonexistent-web",
+      skillsRoot: path.resolve(process.cwd(), "skills"),
+      wakeEmbeddingWorker,
+    });
+
+    const initial = await app.request("/api/v1/settings");
+    expect(initial.status).toBe(200);
+    const initialBody = (await initial.json()) as Record<string, unknown>;
+    expect(initialBody.embedding_auto_enabled).toBe(true);
+
+    const disableRes = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ embedding_auto_enabled: false }),
+    });
+    expect(disableRes.status).toBe(200);
+    expect(config.get("embedding_auto_enabled")).toBe("false");
+    expect(((await disableRes.json()) as Record<string, unknown>).embedding_auto_enabled).toBe(false);
+    expect(wakeEmbeddingWorker).toHaveBeenCalledWith({ resetBackoff: true });
+
+    const invalidRes = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ embedding_auto_enabled: "maybe" }),
+    });
+    expect(invalidRes.status).toBe(400);
+  });
 });

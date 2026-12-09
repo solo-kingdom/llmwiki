@@ -62,12 +62,15 @@ export interface JobProcessorOptions {
   createPipeline?: (lockManager: PageLockManager, db?: Store) => Pipeline;
   /** Internal override so space-scoped sub-runners keep the parent lease runner ID. */
   runnerId?: string;
+  /** Optional callback triggered after a job succeeds and writes wiki pages. */
+  onPagesChanged?: () => void;
 }
 
 export class JobProcessor {
   private readonly lockManager: PageLockManager;
   private readonly createPipeline: (lockManager: PageLockManager, db?: Store) => Pipeline;
   private readonly runnerId: string;
+  private readonly onPagesChanged: (() => void) | undefined;
   private running = false;
   private timer: NodeJS.Timeout | null = null;
   private readonly inFlight = new Set<Promise<void>>();
@@ -82,6 +85,7 @@ export class JobProcessor {
     this.createPipeline =
       options.createPipeline ?? ((lockManager, jobDb) => new Pipeline(workspace, jobDb ?? db, null, lockManager));
     this.runnerId = options.runnerId ?? `${hostname() || "local"}-${process.pid}-${randomUUID().slice(0, 8)}`;
+    this.onPagesChanged = options.onPagesChanged;
   }
 
   start(pollIntervalMs = 3000): void {
@@ -181,6 +185,7 @@ export class JobProcessor {
         lockManager: spaceLockMgr,
         createPipeline: (lm) => this.createPipeline(lm, spaceDb),
         runnerId: this.runnerId,
+        onPagesChanged: this.onPagesChanged,
       });
       await scopedRunner.runClaimedJob(job);
       return;
@@ -490,6 +495,7 @@ export class JobProcessor {
       logIngestJob(this.db, updated, "succeeded", "processor");
       this.logSessionArchiveOutcome(updated, "archive_succeeded", "success");
     }
+    this.onPagesChanged?.();
   }
 
   private async recoverStaleJobs(): Promise<void> {

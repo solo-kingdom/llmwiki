@@ -9,6 +9,7 @@ import { Inline, Panel, Row, Rows, Section, Stack } from "@/components/blocks/su
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import { useApp } from "@/context/app-context"
 import {
   checkProviderInstance,
@@ -52,6 +53,7 @@ function OptionalModelBindingSection({
   onClear,
   onSelectInstance,
   onSelectModel,
+  extraRows,
 }: {
   title: string
   description: string
@@ -72,6 +74,7 @@ function OptionalModelBindingSection({
   onClear: () => void
   onSelectInstance: (instanceId: string) => void
   onSelectModel: (instanceId: string, modelId: string) => void
+  extraRows?: React.ReactNode
 }) {
   const catalogNames = useCatalogModelNames(binding.instance?.catalog_id)
   const selectedInstanceValue = binding.missingInstance
@@ -184,6 +187,7 @@ function OptionalModelBindingSection({
               </Select>
             }
           />
+          {extraRows}
         </Rows>
       </Panel>
     </Section>
@@ -516,6 +520,22 @@ export function ModelsSection() {
         }
         onSelectModel={(instId, modelId) =>
           save.mutate({ embedding_instance_id: instId, embedding_model: modelId })
+        }
+        extraRows={
+          <SettingRow
+            label="自动生成向量"
+            description="默认开启；文档新增、更新或摄入完成后由服务端后台异步生成 chunk 向量，覆盖全部空间"
+            control={
+              <Switch
+                aria-label="自动生成向量"
+                checked={
+                  settings.embedding_auto_enabled !== false &&
+                  settings.embedding_auto_enabled !== "false"
+                }
+                onCheckedChange={(value) => save.mutate({ embedding_auto_enabled: value })}
+              />
+            }
+          />
         }
       />
     </>

@@ -1,37 +1,40 @@
-import { embeddingClient } from "../llm/embeddings.js";
-import type { ChunkEmbedding } from "../store/types.js";
+import {
+  backfillMissingEmbeddings,
+  DEFAULT_EMBED_BATCH_SIZE,
+  parseEnvBatchSize,
+  parseSpaceFilter,
+} from "../llm/embed_backfill.js";
 import { openCliStore } from "./workspace.js";
 
-export async function runEmbed(batchSize: number, databaseUrl?: string): Promise<void> {
-  const batch = batchSize > 0 ? batchSize : 32;
-  const store = await openCliStore(databaseUrl);
+export interface RunEmbedOptions {
+  batchSize?: number;
+  spaces?: string | string[] | null;
+  databaseUrl?: string;
+}
+
+export async function runEmbed(options: RunEmbedOptions = {}): Promise<void> {
+  const batchSize =
+    typeof options.batchSize === "number" && Number.isFinite(options.batchSize) && options.batchSize > 0
+      ? Math.floor(options.batchSize)
+      : parseEnvBatchSize(process.env.LLMWIKI_EMBED_BATCH, DEFAULT_EMBED_BATCH_SIZE);
+  const spaces =
+    options.spaces !== undefined
+      ? parseSpaceFilter(options.spaces)
+      : parseSpaceFilter(process.env.LLMWIKI_EMBED_SPACES);
+
+  const store = await openCliStore(options.databaseUrl);
   try {
-    const { client, settings } = await embeddingClient(store);
-    let total = 0;
-    for (;;) {
-      const chunks = await store.chunksMissingEmbedding(settings.model, batch);
-      if (chunks.length === 0) break;
-      const inputs = chunks.map((chunk) => chunk.content);
-      const vectors = await client.embeddings(settings.model, inputs);
-      const embeddings: ChunkEmbedding[] = chunks.map((chunk, index) => {
-        const vector = vectors[index] ?? [];
-        if (settings.dim > 0 && vector.length !== settings.dim) {
-          throw new Error(
-            `embedding dimension mismatch: got ${vector.length}, configured ${settings.dim}`,
-          );
-        }
-        return {
-          chunk_id: chunk.id,
-          model: settings.model,
-          dim: vector.length,
-          embedding: vector,
-        };
-      });
-      await store.storeChunkEmbeddings(embeddings);
-      total += embeddings.length;
-      console.error(`embedded ${total} chunk(s)`);
-    }
-    console.log(`Embedded ${total} chunk(s) with ${settings.model}`);
+    const result = await backfillMissingEmbeddings(store, {
+      batchSize,
+      spaces,
+      onBatch: ({ spaceId, spaceTotal, grandTotal }) => {
+        console.error(`[${spaceId}] embedded ${spaceTotal} chunk(s) (total ${grandTotal})`);
+      },
+    });
+    const summary = result.spaces.map((id) => `${id}=${result.bySpace[id] ?? 0}`).join(", ");
+    console.log(
+      `Embedded ${result.total} chunk(s) across ${result.spaces.length} space(s) [${summary}] with ${result.model}`,
+    );
   } finally {
     await store.close();
   }

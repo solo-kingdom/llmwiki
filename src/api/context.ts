@@ -40,6 +40,7 @@ export interface ApiContext {
   publicWikiEnabled: boolean;
   harnessMgr: HarnessManager | null;
   flagToken: string;
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null;
 }
 
 export interface ApiDeps {
@@ -49,6 +50,7 @@ export interface ApiDeps {
   publicWikiEnabled?: boolean;
   harnessMgr?: HarnessManager | null;
   flagToken?: string;
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null;
 }
 
 export function createApiContext(deps: ApiDeps): ApiContext {
@@ -61,6 +63,7 @@ export function createApiContext(deps: ApiDeps): ApiContext {
     publicWikiEnabled: deps.publicWikiEnabled ?? false,
     harnessMgr: deps.harnessMgr ?? null,
     flagToken: deps.flagToken ?? "",
+    wakeEmbeddingWorker: deps.wakeEmbeddingWorker ?? null,
   };
 }
 
@@ -176,6 +179,7 @@ export async function applyPageWrite(
   const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, norm.entries]]);
   await storeReferenceEntries(ctx.db, extracted);
   await rebuildReferences(ctx.db, [doc.relative_path]);
+  ctx.wakeEmbeddingWorker?.();
 }
 
 export async function applyPageDelete(ctx: ApiContext, kind: string, summary: string, relPath: string): Promise<void> {

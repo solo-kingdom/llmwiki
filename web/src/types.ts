@@ -480,6 +480,7 @@ export interface Settings {
   embedding_instance_id?: string
   embedding_model?: string
   embedding_dim?: string | number
+  embedding_auto_enabled?: boolean | string
   embedding_configured?: boolean
   harnix_settings?: HarnixSettings
   acp_agents_json?: string

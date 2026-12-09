@@ -12,6 +12,7 @@ import { McpServer } from "../mcp/server.js";
 import { defaultToolPolicy } from "../mcp/policy.js";
 import { createAuditAdapter, registerTools } from "../mcp/tools.js";
 import { openDatabase } from "../db/pool.js";
+import { EmbeddingWorker } from "../llm/embed_worker.js";
 import { loadSnapshot } from "../llm/provider_snapshot.js";
 import { CATALOG_SYNC_INTERVAL_MS, isCatalogStale, syncModelsDev } from "../llm/provider_sync.js";
 import { openStore } from "../store/postgres/db.js";
@@ -67,6 +68,8 @@ export async function runServe(options: ServeOptions): Promise<void> {
     const statsCollector = new ApiStatsCollector(store);
     statsCollector.start(true);
 
+    const embeddingWorker = new EmbeddingWorker(store);
+
     const app = createApp({
       db: store,
       token: options.token,
@@ -80,11 +83,16 @@ export async function runServe(options: ServeOptions): Promise<void> {
       lockMgr,
       mcpServer,
       statsCollector,
+      wakeEmbeddingWorker: (opts) => embeddingWorker.wake(opts),
     });
 
     // Jobs and the HTTP API write the same wiki pages, so they queue on one lock manager.
-    const processor = new JobProcessor(store, workspace, { lockManager: lockMgr });
+    const processor = new JobProcessor(store, workspace, {
+      lockManager: lockMgr,
+      onPagesChanged: () => embeddingWorker.wake(),
+    });
     processor.start(2000);
+    embeddingWorker.start();
 
     void new ArchiveStorageService(store, workspace)
       .backfillSearchableText(200)
@@ -135,6 +143,8 @@ export async function runServe(options: ServeOptions): Promise<void> {
       logger.info(`received ${signal}, shutting down`);
       clearInterval(trimTimer);
       clearInterval(catalogSyncTimer);
+      embeddingWorker.stop();
+      await embeddingWorker.idle();
       await statsCollector.stop();
       processor.stop();
       await harnessManager.closeAll();

@@ -59,7 +59,7 @@ curl -fsS "$APP_API_BASE/skills/<name>.zh.md" # 各阶段中文文档（英文�
 | 正文 | `GET/PUT/PATCH /api/v1/documents/:id/content` | 读取、整篇替换或局部原子 `edits[]` 补丁（支持 `dry_run` 与乐观锁） |
 | 生命周期与批量 | `POST /api/v1/documents/:id/{move,archive,reopen}`、`POST /api/v1/documents/{batch,batch-get,bulk-delete}` | 单 `change_set` 原子批处理（支持 `dry_run`）与批量读 `batch-get` |
 | 空间与鉴权 | `GET /api/v1/auth/me`、`GET/POST/PATCH/DELETE /api/v1/spaces*`、`GET/PUT /api/v1/spaces/:id/mounts` | 当前会话权限、空间管理、共享空间只读挂载 |
-| 搜索 | `GET /api/v1/search?q=&scope=&mode=&match=&include_mounts=&spaces=` | Wiki/档案/联合检索与权限内跨空间联合检索（结果标注 `space_id` / `space_name`） |
+| 搜索 | `GET /api/v1/search?q=&scope=&mode=&match=&include_mounts=&spaces=` | Wiki/档案/联合检索与权限内跨空间联合检索；`mode=hybrid\|keyword\|semantic`（默认 `hybrid`，详见 `llmwiki-query`；结果标注 `space_id` / `space_name`） |
 | 跨空间提炼 | `POST /api/v1/documents/:id/promote` | 跨空间脱敏 `preview` 与单向无溯源 `apply` |
 | 图谱与检查 | `GET /api/v1/graph`、`GET /api/v1/graph/{backlinks/:id,forward/:id,uncited,stale}`、`GET /api/v1/lint` | 知识图谱与健康检查 |
 | 摄取 | `GET/POST /api/v1/ingest/jobs*`（`/text`、`/conversation` 支持 `?wait=30s` 短等待同步返回终态，上限 55s）、`GET/POST /api/v1/ingest/sessions*`、`GET/POST /api/v1/ingest/reviews*` | 摄取任务、对话会话、审阅计划 |
@@ -94,7 +94,7 @@ PostgreSQL             页面、目录树、版本、规则、搜索、图谱、
 
 ## 硬规则
 
-1. **先读后写。** 用 `GET /api/v1/documents?source_kind=wiki` 和搜索接口确认现状，不要新建与已有页面重复的内容。
+1. **先读后写。** 用 `GET /api/v1/search?mode=semantic`（看余弦相似度，向量不可用时退回关键词）和 `GET /api/v1/documents?source_kind=wiki` 查重确认现状，不要新建与已有页面语义重复的内容。
 2. **一个页面一个真相。** 局部修改优先走 `PATCH /api/v1/documents/{id}/content`（`edits[]` + `expected_version`/`expected_content_hash` 或 `If-Match`）；整篇重写走 `PUT /api/v1/documents/{id}/content`；多页协同改动走 `POST /api/v1/documents/batch`（先 `dry_run: true`）。
 3. **frontmatter 必填**：`title`、`date`（`YYYY-MM-DD`）、`type`；`experience`/`ledger` 必填 `status`；建议填 `confidence`（`high|medium|low`）与 `sources`。
 4. **不编造。** 知识库没有依据就明说，改为摄取来源，不要靠猜填空；`draft` / `deprecated` / 已归档页不作为现行真理。

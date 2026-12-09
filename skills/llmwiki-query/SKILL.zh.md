@@ -18,6 +18,7 @@ metadata:
 curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
   --data-urlencode "q=注意力机制" \
   --data-urlencode "scope=wiki" \
+  --data-urlencode "mode=hybrid" \
   --data-urlencode "limit=10" \
   --data-urlencode "offset=0" \
   --data-urlencode "filter=wiki" \
@@ -27,17 +28,21 @@ curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
 
 - `q` 必填，空值返回 `400`。
 - `scope`（`wiki|archives|all`，默认 `wiki`）：可只查 Wiki、只查档案（返回 `archive_results` / `archive_total`）或并行联合检索。
-- `filter=wiki`（默认）只查 wiki 页面并跳过 `wiki/sources/`；`filter=sources` 只查原始材料；`filter=wiki/<子目录>` 或 `folder=<子目录>` 按目录前缀缩小范围。
-- `match`（`fuzzy|all_terms|phrase|regex`，默认 `fuzzy`）与 `case_sensitive=true|false`：`phrase` 与 `regex`（非法正则返回 `400`）会返回 `matched_lines: [{line, text}]`。
+- `mode`（`hybrid|keyword|semantic`，默认 `hybrid`）：`hybrid` 关键词 + 向量融合，适合一般提问；`semantic` 只走向量，适合换了说法的口语化问法和查重；`keyword` 适合标识符、报错码、命令名——这类查询在 `hybrid` 下精确命中可能被挤到第 2–3 位。
+- `filter=wiki`（默认）只查业务 wiki 页面并跳过 `wiki/sources/`；`filter=wiki/sources` 查 `wiki/sources/` 下的来源摘要页（`filter=sources` 仅匹配 `source_kind!=wiki` 的非 wiki 旧来源记录，搜不到 `wiki/sources/`）；`filter=wiki/<子目录>` 按目录前缀缩小范围，`folder=<子目录>` 在当前 `filter` 允许的范围内进一步筛选（默认 `filter=wiki` 下 `folder=sources` 同样被排除）。
+- `match`（`fuzzy|all_terms|phrase|regex`，默认 `fuzzy`）与 `case_sensitive=true|false`：`phrase` 与 `regex`（非法正则返回 `400`）只走关键词，`effective_mode` 变为 `keyword`，并返回 `matched_lines: [{line, text}]`。
+- `match_type`：`hybrid` / `semantic` 下为 `keyword`（关键词命中，可能同时被向量召回）或 `semantic`（仅向量召回，噪声较多，读 `snippet` 确认）；`match=phrase|regex` 时为 `phrase` / `regex`。
+- `score` 不可跨模式比较：`keyword` 为词面分，`semantic` 为余弦相似度，`hybrid` 为名次融合分（RRF，不是置信度）。
 - 富筛选与排序：`types`、`kinds`、`statuses`、`confidences`、`tags` + `tag_mode=any|all`、`updated_after`、`updated_before`、`archived`（`exclude|include|only`）、`review_overdue=true`、`sort`（`relevance|updated_desc|updated_asc`）、`group_by`（`document|chunk`，默认按文档去重）。
-- 分页与可观测降级：`limit`（1–100）、`offset`、`total`、`has_more`，以及 `effective_mode` 与 `degraded_reason`（hybrid 降级为 keyword 时透出原因）。
+- 分页与可观测降级：`limit`（1–100）、`offset`、`total`、`has_more`，以及 `effective_mode` 与 `degraded_reason`。`semantic` / `hybrid` 下 `total`、`has_more` 不是相关性或"库里有货"的信号；判断"库里有没有"看正文/片段，或用 `mode=semantic` 看余弦相似度。
+- `degraded_reason` 非空 = 向量不可用（或 `match=phrase|regex`）、已退回关键词：多换几种说法或稍后重试。注意 `effective_mode=hybrid` 仅说明向量查询未报错；页面写入或 `reindex` 后向量异步生成，关键词立即可搜，语义命中稍后才出现。
 - 检索会匹配 `aliases`、`symptoms`、`tags` 与元数据 `description`，结果直接附带 `relative_path`、`tags`、`updated_at`、`snippet`、`description`、`version` 及可选 `matched_lines`。
 
 会影响结论的检索特性：
 
-- FTS5 对拉丁词效果好，中文召回偏弱：中文词和它的英文/别名都要试过，才能说"没有覆盖"。
-- title、filename、path 也参与匹配。
-- 一种说法查不到不等于不存在：先换词，再看 `GET /api/v1/documents?source_kind=source` 里有没有原始材料。
+- 关键词检索基于 PostgreSQL 全文检索 + trigram（`pg_trgm`），配合向量检索后中英文都可直接用自然语言提问；标识符、报错码、命令名优先用 `mode=keyword`。
+- `title`、`filename`、`path` 也参与匹配。
+- 一种说法查不到不等于不存在：先换 1–2 种说法（或用 `mode=semantic` 看余弦相似度），再搜 `filter=wiki/sources`（或列 `GET /api/v1/documents?folder=sources`），必要时查 `scope=archives`。
 
 ## 读页面
 

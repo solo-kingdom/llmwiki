@@ -17,6 +17,7 @@ Answer from the vault, never from memory. `$LLMWIKI_URL` and the optional auth h
 curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
   --data-urlencode "q=attention mechanism" \
   --data-urlencode "scope=wiki" \
+  --data-urlencode "mode=hybrid" \
   --data-urlencode "limit=10" \
   --data-urlencode "offset=0" \
   --data-urlencode "filter=wiki" \
@@ -26,17 +27,21 @@ curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
 
 - `q` is required; an empty `q` returns `400`.
 - `scope` (`wiki|archives|all`, default `wiki`): searches Wiki pages, raw Archives (`archive_results` / `archive_total`), or both in parallel.
-- `filter=wiki` (default) searches wiki pages only and skips hidden dirs (`wiki/sources/`); `filter=sources` searches source material; `filter=wiki/<subpath>` or `folder=<subpath>` narrows to a folder prefix.
-- `match` (`fuzzy|all_terms|phrase|regex`, default `fuzzy`) and `case_sensitive=true|false`: exact `phrase` and `regex` (invalid regex returns `400`) return `matched_lines: [{line, text}]`.
+- `mode` (`hybrid|keyword|semantic`, default `hybrid`): `hybrid` fuses keyword + vector results for general questions; `semantic` uses vectors only and fits paraphrased queries and deduplication; `keyword` fits identifiers, error codes, and command names — exact hits can drop to rank 2–3 under `hybrid`.
+- `filter=wiki` (default) searches business wiki pages and skips hidden dirs (`wiki/sources/`); use `filter=wiki/sources` to search source summaries under `wiki/sources/` (`filter=sources` only matches legacy non-wiki `source_kind!=wiki` rows and will not return `wiki/sources/`); `filter=wiki/<subpath>` narrows by path prefix, while `folder=<subpath>` filters inside the active `filter` scope (under the default `filter=wiki`, `folder=sources` is still excluded).
+- `match` (`fuzzy|all_terms|phrase|regex`, default `fuzzy`) and `case_sensitive=true|false`: exact `phrase` and `regex` (invalid regex returns `400`) run keyword-only (`effective_mode` becomes `keyword`) and return `matched_lines: [{line, text}]`.
+- `match_type`: under `hybrid` / `semantic`, `keyword` (matched by keyword, possibly also recalled by vector) or `semantic` (vector-only hit — noisier, confirm via `snippet`); under `match=phrase|regex`, `phrase` or `regex`.
+- `score` is not comparable across modes: `keyword` is a lexical score, `semantic` is cosine similarity, and `hybrid` is an RRF rank-fusion score (not a confidence score).
 - Rich filters: `types`, `kinds`, `statuses`, `confidences`, `tags` + `tag_mode=any|all`, `updated_after`, `updated_before`, `archived` (`exclude|include|only`, default `exclude`), `review_overdue=true`, `sort` (`relevance|updated_desc|updated_asc`), `group_by` (`document|chunk`, default `document`).
-- Pagination & mode observability: `limit` (1–100), `offset`, `total`, `has_more`, plus `effective_mode` and `degraded_reason` when hybrid falls back to keyword.
+- Pagination & mode observability: `limit` (1–100), `offset`, `total`, `has_more`, plus `effective_mode` and `degraded_reason`. Under `semantic` / `hybrid`, `total` and `has_more` are not relevance or vault-coverage signals; judge whether the vault covers a topic by reading content/snippets, or check cosine similarity with `mode=semantic`.
+- A non-empty `degraded_reason` means vector search was unavailable (or `match=phrase|regex`) and fell back to keyword: try alternative phrasings or retry later. Note `effective_mode=hybrid` only means the vector query itself did not error; embeddings are generated asynchronously after page writes or `reindex`, so keyword hits appear immediately while semantic hits catch up later.
 - Search also matches `aliases`, `symptoms`, `tags`, and metadata `description`. Each chunk carries `relative_path`, `tags`, `updated_at`, `snippet`, `description`, `version`, and optional `matched_lines`.
 
 Search behaviour that matters:
 
-- FTS5 handles Latin terms; CJK recall is weaker, so try the Chinese term and its English/alias variant before concluding "not covered".
-- Metadata (title, filename, path) is matched too.
-- Zero results from one phrasing is not proof of absence: broaden, then check `GET /api/v1/documents?source_kind=source` for raw material.
+- Keyword search uses PostgreSQL full-text search + trigram (`pg_trgm`); combined with vector recall, natural-language queries work directly in both Chinese and English. Prefer `mode=keyword` for identifiers, error codes, and command names.
+- Metadata (`title`, `filename`, `path`) is matched too.
+- Zero results from one phrasing is not proof of absence: try 1–2 alternative phrasings (or `mode=semantic` to inspect cosine similarity), then search `filter=wiki/sources` (or list `GET /api/v1/documents?folder=sources`), and check `scope=archives` when raw material may exist.
 
 ## Read pages
 

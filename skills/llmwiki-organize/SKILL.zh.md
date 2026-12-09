@@ -52,8 +52,8 @@ Lint 会强制检查的规则：
 ## 新建页面
 
 ```bash
-# 1. 已经存在吗
-curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" --data-urlencode "q=<主题>" --data-urlencode "limit=5"
+# 1. 已经存在吗（优先 mode=semantic 看余弦相似度防语义重复；降级时补关键词）
+curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" --data-urlencode "q=<主题>" --data-urlencode "mode=semantic" --data-urlencode "limit=5"
 
 # 2. 写入（路径决定类型：wiki/** 是 wiki 页，其他都是 source）
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/documents" \

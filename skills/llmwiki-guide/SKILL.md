@@ -40,7 +40,7 @@ Read the workspace payload before anything else:
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/reindex"
 ```
 
-Response: `{"indexed": <n>, "status": "ok"}`. It is synchronous, and the server kills any non-streaming request after 60s — on a large vault a timeout does not necessarily mean the run failed. Check `GET /api/v1/workspace` counts and `GET /api/v1/lint` before retrying. Reindex rebuilds chunks and reference graphs from PostgreSQL documents (folder overviews are computed dynamically from PostgreSQL).
+Response: `{"indexed": <n>, "status": "ok"}`. It is synchronous, and the server kills any non-streaming request after 60s — on a large vault a timeout does not necessarily mean the run failed. Check `GET /api/v1/workspace` counts and `GET /api/v1/lint` before retrying. Reindex rebuilds chunks and reference graphs from PostgreSQL documents (folder overviews are computed dynamically from PostgreSQL). Note that rebuilding chunks cascades deletion of existing chunk embeddings (`chunk_embeddings`), which are then recomputed asynchronously in the background when `embedding_auto_enabled` is enabled (this can take a while on large vaults; during recomputation `effective_mode` may still report `hybrid` while semantic recall is incomplete).
 
 ## 3. Configure the model used by ingest and sessions
 
@@ -59,7 +59,7 @@ curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/settings" \
   -d '{"job_instance_id":"<instance_id>","job_model":"<model id>"}'
 ```
 
-`PUT /api/v1/settings` is a partial update: send only the keys you change. Accepted keys include `job_instance_id`, `job_model`, `job_parallel_enabled`, `job_max_concurrent`, `temperature`, `max_tokens`, `chunk_size`, `chunk_overlap`, `doc_language` (`zh`/`en`, global default under Settings → Ingest; per-space override via `PATCH /api/v1/spaces/:id` under Settings → Spaces), `ui_language`, `rules_supplement`, `embedding_instance_id`, `embedding_model`, `embedding_dim`, `default_agent_kind`, `default_acp_agent_id`. Unknown keys are ignored — verify by re-reading settings.
+`PUT /api/v1/settings` is a partial update: send only the keys you change. Accepted keys include `job_instance_id`, `job_model`, `job_parallel_enabled`, `job_max_concurrent`, `temperature`, `max_tokens`, `chunk_size`, `chunk_overlap`, `doc_language` (`zh`/`en`, global default under Settings → Ingest; per-space override via `PATCH /api/v1/spaces/:id` under Settings → Spaces), `ui_language`, `rules_supplement`, `embedding_instance_id`, `embedding_model`, `embedding_dim`, `embedding_auto_enabled`, `default_agent_kind`, `default_acp_agent_id`. Unknown keys are ignored — verify by re-reading settings.
 
 `GET` on provider instances returns `api_key_masked` only, never the key. `PUT /api/v1/provider-instances/{id}` replaces fields, including the key.
 

@@ -51,8 +51,8 @@ Rules the linter enforces:
 ## Create a page
 
 ```bash
-# 1. does it already exist?
-curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" --data-urlencode "q=<topic>" --data-urlencode "limit=5"
+# 1. does it already exist? (prefer mode=semantic to inspect cosine similarity for duplicates; fall back to keyword if degraded)
+curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" --data-urlencode "q=<topic>" --data-urlencode "mode=semantic" --data-urlencode "limit=5"
 
 # 2. write it (path → kind is derived: wiki/** is a wiki page, anything else is a source)
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/documents" \

@@ -58,7 +58,7 @@ If a file-based `llm-wiki` skill is also installed, the two cover different targ
 | Content | `GET/PUT/PATCH /api/v1/documents/:id/content` | Read, full replace, or atomic `edits[]` patch (`dry_run` + optimistic lock) |
 | Lifecycle & Batch | `POST /api/v1/documents/:id/{move,archive,reopen}`, `POST /api/v1/documents/{batch,batch-get,bulk-delete}` | Atomic multi-op `batch` (single `change_set`, `dry_run`) & `batch-get` |
 | Spaces & Auth | `GET /api/v1/auth/me`, `GET /api/v1/spaces?writable=1`, `GET/POST/PATCH/DELETE /api/v1/spaces*`, `GET/PUT /api/v1/spaces/:id/mounts` | Session permissions, space CRUD (`{spaces:[...]}`), shared readonly mounts |
-| Search | `GET /api/v1/search?q=&scope=&mode=&match=&include_mounts=&spaces=` | Unified Wiki/Archive/All & permission-scoped federated search (`space_id`/`space_name` tagged) |
+| Search | `GET /api/v1/search?q=&scope=&mode=&match=&include_mounts=&spaces=` | Unified Wiki/Archive/All & permission-scoped federated search; `mode=hybrid\|keyword\|semantic` (default `hybrid`, see `llmwiki-query`; results tagged with `space_id`/`space_name`) |
 | Promote | `POST /api/v1/documents/:id/promote` | Cross-space sanitized `preview` & one-way `apply` (no private backpointers) |
 | Graph & Lint | `GET /api/v1/graph`, `GET /api/v1/graph/{backlinks/:id,forward/:id,uncited,stale}`, `GET /api/v1/lint` | Knowledge graph and vault health checks |
 | Ingest | `GET/POST /api/v1/ingest/jobs*`, `POST /api/v1/ingest/jobs/text/batch`, `POST /api/v1/ingest/jobs/batch-get`, `GET/POST /api/v1/ingest/sessions*`, `GET/POST /api/v1/ingest/reviews*` | Ingest jobs (`mode: "full"\|"direct"`), batch submit/get, interactive sessions, review plans |
@@ -98,7 +98,7 @@ Read the stage skill before starting its task; each one lists the exact payloads
 
 ## Hard rules
 
-1. **Read before you write.** `GET /api/v1/documents?source_kind=wiki` and the search endpoint tell you what exists; never create a page that duplicates an existing one without merging.
+1. **Read before you write.** Check `GET /api/v1/search?mode=semantic` (inspect cosine similarity; fall back to keyword if degraded) and `GET /api/v1/documents?source_kind=wiki` to see what exists; never create a page that semantically duplicates an existing one without merging.
 2. **One page, one truth.** Prefer `PATCH /api/v1/documents/{id}/content` (`edits[]` + `expected_version`/`expected_content_hash` or `If-Match`) for targeted edits; use `PUT /api/v1/documents/{id}/content` for full rewrites, and `POST /api/v1/documents/batch` (`dry_run: true` first) for multi-page changes.
 3. **Frontmatter is mandatory** on wiki pages: `title`, `date` (`YYYY-MM-DD`), `type`; `status` is required for `experience`/`ledger`; include `confidence` (`high|medium|low`) and `sources`.
 4. **No silent inventing.** If the vault lacks the evidence, say so and ingest a source instead of guessing; never present `draft`, `deprecated`, or archived pages as current truth.

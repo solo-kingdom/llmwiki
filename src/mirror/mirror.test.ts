@@ -462,5 +462,38 @@ describe("flow importer & hydrator", () => {
     expect(hydratedEnum.values).toHaveLength(3);
     expect(hydratedEnum.values![2]).toEqual(["3", "REFUNDED", "已退款"]);
     expect(hydrated.resolvedItems[enumId]?.slug).toBe("order-status");
+
+    // 5. Updating entity/identifier/rule markdown_body and code live-hydrates into concepts
+    const entityConcept = wiredSpec.concepts.find((c) => c.refCategory === "entities");
+    const idConcept = wiredSpec.concepts.find((c) => c.refCategory === "identifiers");
+    const ruleConcept = wiredSpec.concepts.find((c) => c.refCategory === "rules");
+    expect(entityConcept?.refItemId).toBeTruthy();
+    expect(idConcept?.refItemId).toBeTruthy();
+    expect(ruleConcept?.refItemId).toBeTruthy();
+
+    await store.updateMirrorItem(entityConcept!.refItemId!, {
+      markdown_body: "更新后的实体详细说明",
+      payload: { kind: "domain", schemaCode: "struct OrderV2 { id: i64 }", fields: [] },
+    });
+    await store.updateMirrorItem(idConcept!.refItemId!, {
+      markdown_body: "",
+      payload: { kind: "id", mappingNotes: "雪花 ID v2 换算规则", confusionWarnings: [] },
+    });
+    await store.updateMirrorItem(ruleConcept!.refItemId!, {
+      markdown_body: "更新后的规则说明",
+      payload: { ruleKind: "transform", fromTo: "A -> B -> C", why: "新风控策略", pseudocode: "if amount > 100 { verify() }" },
+    });
+
+    const hydrated2 = hydrateFlowSpec(wiredSpec, store.items);
+    const hEnt = hydrated2.spec.concepts.find((c) => c.id === entityConcept!.id)!;
+    const hId = hydrated2.spec.concepts.find((c) => c.id === idConcept!.id)!;
+    const hRule = hydrated2.spec.concepts.find((c) => c.id === ruleConcept!.id)!;
+    expect(hEnt.desc).toBe("更新后的实体详细说明");
+    expect(hEnt.code).toBe("struct OrderV2 { id: i64 }");
+    expect(hId.desc).toBe("雪花 ID v2 换算规则");
+    expect(hRule.desc).toBe("更新后的规则说明");
+    expect(hRule.fromTo).toBe("A -> B -> C");
+    expect(hRule.why).toBe("新风控策略");
+    expect(hRule.code).toBe("if amount > 100 { verify() }");
   });
 });

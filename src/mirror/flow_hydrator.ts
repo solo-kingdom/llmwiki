@@ -2,8 +2,10 @@ import type { MirrorCategory } from "./categories.js";
 import type {
   ArchitecturePayload,
   ConfigsPayload,
+  EntitiesPayload,
   EnumsPayload,
   FlowAtlasSpec,
+  IdentifiersPayload,
   RulesPayload,
 } from "./payload_schema.js";
 import type { MirrorItem } from "../store/types.js";
@@ -219,6 +221,7 @@ export function hydrateFlowSpec(
     const refItem = concept.refItemId ? itemsById.get(concept.refItemId) : undefined;
     if (!refItem) return concept;
     recordResolved(refItem);
+    const liveDesc = refItem.markdown_body?.trim() ? refItem.markdown_body : concept.desc;
     const base = {
       ...concept,
       refCategory: refItem.category,
@@ -226,7 +229,22 @@ export function hydrateFlowSpec(
       plain: refItem.plain || concept.plain,
       source: refItem.source_ref || concept.source,
       alias: refItem.aliases.length > 0 ? refItem.aliases.join(", ") : concept.alias,
+      desc: liveDesc,
     };
+    if (refItem.category === "entities") {
+      const payload = refItem.payload as EntitiesPayload;
+      return {
+        ...base,
+        code: payload.schemaCode?.trim() ? payload.schemaCode : base.code,
+      };
+    }
+    if (refItem.category === "identifiers") {
+      const payload = refItem.payload as IdentifiersPayload;
+      return {
+        ...base,
+        desc: refItem.markdown_body?.trim() || payload.mappingNotes?.trim() || base.desc,
+      };
+    }
     if (refItem.category === "enums") {
       const payload = refItem.payload as EnumsPayload;
       if (payload.values?.length) {
@@ -242,6 +260,15 @@ export function hydrateFlowSpec(
         ...base,
         fromTo: payload.fromTo || base.fromTo,
         why: payload.why || base.why,
+        code: payload.pseudocode?.trim() ? payload.pseudocode : base.code,
+      };
+    }
+    if (refItem.category === "configs") {
+      const payload = refItem.payload as ConfigsPayload;
+      return {
+        ...base,
+        desc: refItem.markdown_body?.trim() || payload.note?.trim() || base.desc,
+        code: payload.content?.trim() ? payload.content : base.code,
       };
     }
     return base;

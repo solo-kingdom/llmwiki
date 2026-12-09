@@ -9,6 +9,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   GitBranchIcon,
+  GitForkIcon,
   Link2Icon,
   PencilIcon,
   PlusIcon,
@@ -21,10 +22,10 @@ import { useConfirm } from "@/components/blocks/confirm"
 import { Time } from "@/components/blocks/format"
 import { Markdown } from "@/components/blocks/markdown"
 import { notify } from "@/components/blocks/notify"
+import type { HeaderAction } from "@/components/blocks/page-header"
 import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import {
-  Actions,
   Body,
   Inline,
   NavItem,
@@ -36,14 +37,23 @@ import {
   Section,
   Split,
   Stack,
+  Toolbar,
 } from "@/components/blocks/surfaces"
 import { FlowAtlasSpecEditor } from "@/components/flow-atlas/flow-atlas-spec-editor"
 import { FlowAtlasViewer } from "@/components/flow-atlas/flow-atlas-viewer"
 import { useSearchShortcut } from "@/components/search-modal"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useAuth } from "@/context/auth-context"
 import {
   deleteMirrorItem,
@@ -614,6 +624,16 @@ export function MirrorPage() {
     )
   }
 
+  const handleDeleteItem = async (item: MirrorItem) => {
+    const ok = await confirm({
+      title: `删除「${item.title}」？`,
+      description: "删除后将同步移除该条目的正反向关联记录。",
+      confirmLabel: "删除",
+      destructive: true,
+    })
+    if (ok) deleteItemMut.mutate(item.id)
+  }
+
   const renderItemDetail = () => {
     if (itemQuery.isLoading) return <RowsSkeleton rows={6} />
     if (itemQuery.isError || !itemQuery.data) {
@@ -621,19 +641,8 @@ export function MirrorPage() {
     }
 
     const item = itemQuery.data
-    const catMeta = getMirrorCategoryUi(item.category)
     const outgoing = item.references?.outgoing ?? []
     const incoming = item.references?.incoming ?? []
-
-    const handleDelete = async () => {
-      const ok = await confirm({
-        title: `删除「${item.title}」？`,
-        description: "删除后将同步移除该条目的正反向关联记录。",
-        confirmLabel: "删除",
-        destructive: true,
-      })
-      if (ok) deleteItemMut.mutate(item.id)
-    }
 
     if (item.category === "flows") {
       const spec = (item.hydrated?.spec ??
@@ -645,97 +654,13 @@ export function MirrorPage() {
           edges: [],
           concepts: [],
         }) as FlowAtlasSpec
-      const breadcrumbs = item.breadcrumbs ?? []
-      const childFlows = item.child_flows ?? []
 
       const hasNotes = Boolean(item.markdown_body.trim())
 
       return (
         <div className={`mirror-flow-layout ${hasNotes ? "mirror-flow-has-notes" : ""}`}>
-          <div className="mirror-flow-header">
-            <Stack gap="xs">
-              <div className="mirror-breadcrumb-bar">
-                <AppLink to="/mirror">魔镜</AppLink>
-                <span>/</span>
-                <AppLink to="/mirror/flows">流程</AppLink>
-                {breadcrumbs.map((b) => (
-                  <React.Fragment key={b.id}>
-                    <span>/</span>
-                    {b.id === item.id ? (
-                      <span className="font-medium text-foreground">{b.title}</span>
-                    ) : (
-                      <AppLink to={`/mirror/item/${b.id}`}>{b.title}</AppLink>
-                    )}
-                  </React.Fragment>
-                ))}
-              </div>
-              <Inline gap="sm">
-                <h2 className="text-lg font-semibold">{item.title}</h2>
-                <Badge variant={item.status === "verified" ? "secondary" : "outline"}>
-                  {mirrorStatusLabel(item.status)}
-                </Badge>
-                {item.verified_at ? (
-                  <span className="text-xs text-muted-foreground">核实于 {item.verified_at}</span>
-                ) : null}
-              </Inline>
-            </Stack>
-            <Inline gap="xs">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  setItemDialog({
-                    open: true,
-                    mode: "edit",
-                    category: "flows",
-                    editingItem: item,
-                  })
-                }
-              >
-                <PencilIcon />
-                <span>属性</span>
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setLinkDialogOpen(true)}>
-                <Link2Icon />
-                <span>关联</span>
-              </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => void handleDelete()} aria-label="删除流程">
-                <Trash2Icon />
-              </Button>
-            </Inline>
-          </div>
-
-          {childFlows.length > 0 ? (
-            <div className="mirror-flow-children">
-              <span className="text-xs text-muted-foreground">下级子流程：</span>
-              {childFlows.map((cf) => (
-                <Button
-                  key={cf.id}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => navigate(`/mirror/item/${cf.id}`)}
-                >
-                  <CornerDownRightIcon />
-                  <span>{cf.title}</span>
-                </Button>
-              ))}
-            </div>
-          ) : null}
-
-          <Tabs
-            className="mirror-flow-tabs"
-            value={flowViewTab}
-            onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links")}
-          >
-            <TabsList>
-              <TabsTrigger value="canvas">Flow Atlas 交互图谱</TabsTrigger>
-              <TabsTrigger value="spec">Spec 校验编辑</TabsTrigger>
-              <TabsTrigger value="links">关联清单 ({outgoing.length + incoming.length})</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="canvas" className="mirror-flow-canvas-tab">
+          {flowViewTab === "canvas" ? (
+            <div className="mirror-flow-canvas-tab">
               <FlowAtlasViewer
                 spec={spec}
                 resolvedItems={item.hydrated?.resolved_items}
@@ -744,23 +669,21 @@ export function MirrorPage() {
                 onOpenMirrorItem={(targetId) => navigate(`/mirror/item/${targetId}`)}
                 onDrillDownFlow={(targetFlowId) => navigate(`/mirror/item/${targetFlowId}`)}
               />
-            </TabsContent>
+            </div>
+          ) : null}
 
-            <TabsContent value="spec">
-              <FlowAtlasSpecEditor
-                key={`${item.id}:${item.version}`}
-                spec={(item.payload as { spec?: FlowAtlasSpec }).spec ?? spec}
-                saving={saveFlowSpecMut.isPending}
-                onSave={async (nextSpec) => {
-                  await saveFlowSpecMut.mutateAsync({ item, nextSpec })
-                }}
-              />
-            </TabsContent>
+          {flowViewTab === "spec" ? (
+            <FlowAtlasSpecEditor
+              key={`${item.id}:${item.version}`}
+              spec={(item.payload as { spec?: FlowAtlasSpec }).spec ?? spec}
+              saving={saveFlowSpecMut.isPending}
+              onSave={async (nextSpec) => {
+                await saveFlowSpecMut.mutateAsync({ item, nextSpec })
+              }}
+            />
+          ) : null}
 
-            <TabsContent value="links">
-              {renderLinksPanel(item.id, outgoing, incoming)}
-            </TabsContent>
-          </Tabs>
+          {flowViewTab === "links" ? renderLinksPanel(item.id, outgoing, incoming) : null}
 
           {hasNotes ? (
             <Section title="补充说明">
@@ -774,66 +697,24 @@ export function MirrorPage() {
     // Non-flow structured asset view (8 fixed categories)
     return (
       <Stack gap="lg">
-        <Actions align="between">
-          <Stack gap="xs">
-            <div className="mirror-breadcrumb-bar">
-              <AppLink to="/mirror">魔镜</AppLink>
-              <span>/</span>
-              <AppLink to={`/mirror/${item.category}`}>{catMeta.label}</AppLink>
-              {item.folder_path ? (
-                <>
-                  <span>/</span>
-                  <span>{item.folder_path}</span>
-                </>
-              ) : null}
-              <span>/</span>
-              <span className="font-mono">{item.slug}</span>
-            </div>
-            <Inline gap="sm">
-              <h2 className="text-lg font-semibold">{item.title}</h2>
-              {item.subtitle ? <span className="text-sm text-muted-foreground">{item.subtitle}</span> : null}
-              <Badge variant={item.status === "verified" ? "secondary" : "outline"}>
-                {mirrorStatusLabel(item.status)}
-              </Badge>
-            </Inline>
-          </Stack>
-
-          <Inline gap="xs">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                setItemDialog({
-                  open: true,
-                  mode: "edit",
-                  category: item.category,
-                  editingItem: item,
-                })
-              }
-            >
-              <PencilIcon />
-              <span>编辑</span>
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => setLinkDialogOpen(true)}>
-              <Link2Icon />
-              <span>关联</span>
-            </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => void handleDelete()} aria-label="删除条目">
-              <Trash2Icon />
-            </Button>
-          </Inline>
-        </Actions>
-
         {item.plain ? <div className="fa-plain-box">{item.plain}</div> : null}
 
         <div className="mirror-meta-bar">
-          {item.source_ref ? <span>出处：<code>{item.source_ref}</code></span> : null}
+          {item.folder_path ? <span>目录：{item.folder_path}</span> : null}
+          <span>
+            标识：<code>{item.slug}</code>
+          </span>
+          {item.source_ref ? (
+            <span>
+              出处：<code>{item.source_ref}</code>
+            </span>
+          ) : null}
           {item.aliases.length > 0 ? <span>别名：{item.aliases.join(" / ")}</span> : null}
-          {item.verified_at ? <span>核实于 {item.verified_at}</span> : null}
           <span>v{item.version}</span>
           {item.tags.map((t) => (
-            <Badge key={t} variant="outline">{t}</Badge>
+            <Badge key={t} variant="outline">
+              {t}
+            </Badge>
           ))}
         </div>
 
@@ -972,8 +853,178 @@ export function MirrorPage() {
     )
   }
 
+  const activeItem = activeItemId ? itemQuery.data ?? null : null
+
+  const headerProps = (() => {
+    if (activeItemId) {
+      if (!activeItem) {
+        const summary = allItems.find((i) => i.id === activeItemId)
+        return {
+          title: summary?.title ?? "加载中…",
+          breadcrumbs: [{ label: "魔镜", to: "/mirror" }],
+        }
+      }
+
+      if (activeItem.category === "flows") {
+        const ancestors = (activeItem.breadcrumbs ?? []).filter((b) => b.id !== activeItem.id)
+        const childFlows = activeItem.child_flows ?? []
+        const linkCount = (activeItem.references?.outgoing?.length ?? 0) + (activeItem.references?.incoming?.length ?? 0)
+
+        const actions: HeaderAction[] = [
+          {
+            label: "属性",
+            icon: <PencilIcon />,
+            onSelect: () =>
+              setItemDialog({
+                open: true,
+                mode: "edit",
+                category: "flows",
+                editingItem: activeItem,
+              }),
+          },
+          {
+            label: "关联",
+            icon: <Link2Icon />,
+            onSelect: () => setLinkDialogOpen(true),
+          },
+          {
+            label: "删除流程",
+            icon: <Trash2Icon />,
+            destructive: true,
+            onSelect: () => void handleDeleteItem(activeItem),
+          },
+        ]
+
+        return {
+          title: activeItem.title,
+          breadcrumbs: [
+            { label: "魔镜", to: "/mirror" },
+            { label: "流程", to: "/mirror/flows" },
+            ...ancestors.map((b) => ({ label: b.title, to: `/mirror/item/${b.id}` })),
+          ],
+          toolbar: (
+            <Toolbar
+              end={
+                <Inline gap="xs">
+                  <Tabs value={flowViewTab} onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links")}>
+                    <TabsList>
+                      <TabsTrigger value="canvas">交互图谱</TabsTrigger>
+                      <TabsTrigger value="spec">Spec 编辑</TabsTrigger>
+                      <TabsTrigger value="links">关联清单 ({linkCount})</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                  {childFlows.length > 0 ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`下级子流程（${childFlows.length}）`}
+                          title={`下级子流程（${childFlows.length}）`}
+                        >
+                          <GitForkIcon />
+                          <span className="text-xs tabular-nums text-muted-foreground">{childFlows.length}</span>
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-auto max-w-md">
+                        <DropdownMenuLabel>下级子流程（{childFlows.length}）</DropdownMenuLabel>
+                        <DropdownMenuSeparator />
+                        {childFlows.map((cf) => (
+                          <DropdownMenuItem key={cf.id} onSelect={() => navigate(`/mirror/item/${cf.id}`)}>
+                            <CornerDownRightIcon />
+                            <span className="truncate">{cf.title}</span>
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : null}
+                </Inline>
+              }
+            >
+              <Badge variant={activeItem.status === "verified" ? "secondary" : "outline"} className="llmwiki-mirror-header-meta">
+                {mirrorStatusLabel(activeItem.status)}
+              </Badge>
+              {activeItem.verified_at ? (
+                <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
+                  核实于 {activeItem.verified_at}
+                </span>
+              ) : null}
+            </Toolbar>
+          ),
+          actions,
+        }
+      }
+
+      const catMeta = getMirrorCategoryUi(activeItem.category)
+      const actions: HeaderAction[] = [
+        {
+          label: "编辑",
+          icon: <PencilIcon />,
+          onSelect: () =>
+            setItemDialog({
+              open: true,
+              mode: "edit",
+              category: activeItem.category,
+              editingItem: activeItem,
+            }),
+        },
+        {
+          label: "关联",
+          icon: <Link2Icon />,
+          onSelect: () => setLinkDialogOpen(true),
+        },
+        {
+          label: "删除条目",
+          icon: <Trash2Icon />,
+          destructive: true,
+          onSelect: () => void handleDeleteItem(activeItem),
+        },
+      ]
+
+      return {
+        title: activeItem.title,
+        breadcrumbs: [
+          { label: "魔镜", to: "/mirror" },
+          { label: catMeta.label, to: `/mirror/${activeItem.category}` },
+        ],
+        toolbar: (
+          <Toolbar>
+            <Badge variant={activeItem.status === "verified" ? "secondary" : "outline"} className="llmwiki-mirror-header-meta">
+              {mirrorStatusLabel(activeItem.status)}
+            </Badge>
+            {activeItem.subtitle ? (
+              <span className="truncate text-xs text-muted-foreground">{activeItem.subtitle}</span>
+            ) : null}
+            {activeItem.verified_at ? (
+              <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
+                核实于 {activeItem.verified_at}
+              </span>
+            ) : null}
+          </Toolbar>
+        ),
+        actions,
+      }
+    }
+
+    if (activeCategory) {
+      return {
+        title: getMirrorCategoryUi(activeCategory).label,
+        breadcrumbs: [{ label: "魔镜", to: "/mirror" }],
+      }
+    }
+
+    return { title: "魔镜" }
+  })()
+
   return (
-    <Page title="魔镜" layout="fill">
+    <Page
+      title={headerProps.title}
+      breadcrumbs={headerProps.breadcrumbs}
+      toolbar={headerProps.toolbar}
+      actions={headerProps.actions}
+      layout="fill"
+    >
       <Split
         sideLabel="魔镜目录树"
         sideWidth="lg"

@@ -1194,3 +1194,35 @@ button.llmwiki-stat-pill:focus-visible {
 .llmwiki-auth-mode-links {
   padding-top: 0.25rem;
 }
+
+/* ---------- Header breadcrumb truncation & compact Mirror toolbar ---------- */
+header [data-slot="breadcrumb-page"] {
+  min-width: 0;
+  overflow: hidden;
+}
+
+@container header (min-width: 56rem) {
+  header:has(.llmwiki-mirror-header-meta) > :first-child {
+    flex: 1 1 0%;
+    min-width: 8rem;
+  }
+
+  header:has(.llmwiki-mirror-header-meta) > [data-slot="page-header-toolbar"] {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+  }
+
+  header:has(.llmwiki-mirror-header-meta) [data-surface="toolbar"] {
+    flex-wrap: nowrap;
+  }
+}
+
+header [data-slot="page-header-toolbar"] [data-slot="tabs-list"] {
+  height: 1.75rem;
+  padding: 2px;
+}
+
+header [data-slot="page-header-toolbar"] [data-slot="tabs-trigger"] {
+  padding-inline: 0.5rem;
+  font-size: 0.75rem;
+}

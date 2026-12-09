@@ -95,7 +95,7 @@ const columns: ColumnDef<IngestJob, unknown>[] = [
     cell: ({ row }) => (
       <span className="llmwiki-cell-lead">
         <JobSourceIcon inputType={row.original.input_type} />
-        <span className="truncate">{row.original.source_path || "—"}</span>
+        <span className="truncate" title={row.original.source_path || undefined}>{row.original.source_path || "—"}</span>
       </span>
     ),
   },
@@ -327,35 +327,8 @@ export function JobsPage() {
       layout="fill"
       actions={[{ label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => { void jobsQuery.refetch() } }]}
       toolbar={
-        <Toolbar
-          end={
-            jobsQuery.data !== undefined ? (
-              <span className="llmwiki-stat-pills" role="group" aria-label="按状态筛选">
-                <StatusFilterButton label="全部" count={knownTotal} tone="muted" pressed={status === ""} onClick={() => setStatus("")}>
-                  <ListIcon aria-hidden="true" />
-                </StatusFilterButton>
-                <StatusFilterButton label="运行中" count={activeCount} tone="sky" pressed={status === "queued,running"} onClick={() => chooseStatus("queued,running")}>
-                  <Loader2Icon className={counts.running > 0 ? "animate-spin" : undefined} aria-hidden="true" />
-                </StatusFilterButton>
-                <StatusFilterButton label="成功" count={counts.succeeded} tone="emerald" pressed={status === "succeeded"} onClick={() => chooseStatus("succeeded")}>
-                  <CheckCircle2Icon aria-hidden="true" />
-                </StatusFilterButton>
-                <StatusFilterButton label="失败" count={counts.failed} tone="rose" pressed={status === "failed"} onClick={() => chooseStatus("failed")}>
-                  <XCircleIcon aria-hidden="true" />
-                </StatusFilterButton>
-                <StatusFilterButton label="已取消" count={counts.cancelled} tone="amber" pressed={status === "cancelled"} onClick={() => chooseStatus("cancelled")}>
-                  <BanIcon aria-hidden="true" />
-                </StatusFilterButton>
-                {settledCount > 0 ? (
-                  <StatusFilterButton label="已收口" count={settledCount} tone="muted" pressed={status === "superseded,dismissed"} onClick={() => chooseStatus("superseded,dismissed")}>
-                    <CheckCircle2Icon aria-hidden="true" />
-                  </StatusFilterButton>
-                ) : null}
-              </span>
-            ) : undefined
-          }
-        >
-          <InputGroup className="h-7 w-48 max-w-full sm:w-52">
+        <Toolbar>
+          <InputGroup className="h-7 w-48 max-w-full sm:w-56">
             <InputGroupAddon><SearchIcon /></InputGroupAddon>
             <InputGroupInput
               aria-label="搜索任务"
@@ -374,6 +347,32 @@ export function JobsPage() {
       }
     >
       <div className="llmwiki-jobs-shell">
+        {jobsQuery.data !== undefined ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="llmwiki-stat-pills" role="group" aria-label="按状态筛选">
+              <StatusFilterButton label="全部" count={knownTotal} tone="muted" pressed={status === ""} onClick={() => setStatus("")}>
+                <ListIcon aria-hidden="true" />
+              </StatusFilterButton>
+              <StatusFilterButton label="运行中" count={activeCount} tone="sky" pressed={status === "queued,running"} onClick={() => chooseStatus("queued,running")}>
+                <Loader2Icon className={counts.running > 0 ? "animate-spin" : undefined} aria-hidden="true" />
+              </StatusFilterButton>
+              <StatusFilterButton label="成功" count={counts.succeeded} tone="emerald" pressed={status === "succeeded"} onClick={() => chooseStatus("succeeded")}>
+                <CheckCircle2Icon aria-hidden="true" />
+              </StatusFilterButton>
+              <StatusFilterButton label="失败" count={counts.failed} tone="rose" pressed={status === "failed"} onClick={() => chooseStatus("failed")}>
+                <XCircleIcon aria-hidden="true" />
+              </StatusFilterButton>
+              <StatusFilterButton label="已取消" count={counts.cancelled} tone="amber" pressed={status === "cancelled"} onClick={() => chooseStatus("cancelled")}>
+                <BanIcon aria-hidden="true" />
+              </StatusFilterButton>
+              {settledCount > 0 ? (
+                <StatusFilterButton label="已收口" count={settledCount} tone="muted" pressed={status === "superseded,dismissed"} onClick={() => chooseStatus("superseded,dismissed")}>
+                  <CheckCircle2Icon aria-hidden="true" />
+                </StatusFilterButton>
+              ) : null}
+            </span>
+          </div>
+        ) : null}
         {jobsQuery.error !== null ? <p className="text-sm text-destructive">{jobsQuery.error.message}</p> : null}
         {jobsQuery.isLoading ? <p className="text-sm text-muted-foreground">加载中…</p> : null}
         {jobsQuery.error === null && !jobsQuery.isLoading && jobs.length === 0 ? (

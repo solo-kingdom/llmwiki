@@ -304,13 +304,14 @@ export function ReviewsPage() {
                     <button
                       type="button"
                       className={cn(
-                        "min-w-0 flex-1 truncate text-left text-sm hover:text-brand",
+                        "inline-flex min-h-6 min-w-0 flex-1 items-center truncate text-left text-sm hover:text-brand",
                         isSelected && "font-semibold text-brand",
                       )}
+                      title={reviewDisplayTitle(review)}
                       aria-pressed={isSelected}
                       onClick={() => setPicked({ key: queryReviewId, id: review.id })}
                     >
-                      {reviewDisplayTitle(review)}
+                      <span className="truncate">{reviewDisplayTitle(review)}</span>
                     </button>
                     <span className="text-xs text-muted-foreground">
                       {review.review_mode === "auto" ? "自动评审" : "人工评审"}
@@ -362,59 +363,78 @@ export function ReviewsPage() {
                   {plans.isLoading ? <RowsSkeleton rows={4} /> : null}
                   {latestPlan?.plan_markdown ? <Markdown>{latestPlan.plan_markdown}</Markdown> : <EmptyState title="暂无计划" />}
                 </Section>
-                <Stack gap="xs">
-                  <Label htmlFor="review-feedback-input">评审反馈</Label>
-                  <Textarea
-                    id="review-feedback-input"
-                    aria-label="评审反馈"
-                    placeholder="写下修改意见，例如：把行动项拆到独立的 query 页（若拒绝也可在此填写原因）"
-                    value={feedback}
-                    onChange={(event) => setFeedback(event.target.value)}
-                  />
-                </Stack>
-                <Inline>
-                  <Button
-                    size="sm"
-                    onClick={() => sendFeedback.mutate()}
-                    disabled={feedback.trim() === "" || sendFeedback.isPending}
-                  >
-                    <SendIcon />提交反馈
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => replan.mutate()} disabled={replan.isPending}>
-                    <RotateCcwIcon />重新规划
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: "批准并应用该计划？",
-                        description: "批准后会写入 wiki 页面并生成变更集。",
-                        confirmLabel: "批准并应用",
-                      })
-                      if (ok) approve.mutate()
-                    }}
-                    disabled={approve.isPending || reviewDetail.status !== "ready_for_review"}
-                  >
-                    <CheckIcon />批准并应用
-                  </Button>
-                  {canReject ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={async () => {
-                        const ok = await confirm({
-                          title: "拒绝 / 忽略该审阅单？",
-                          description: "拒绝后该审阅单将标记为已取消，不会写入 wiki 页面。",
-                          confirmLabel: "确认拒绝",
-                        })
-                        if (ok) reject.mutate()
-                      }}
-                      disabled={reject.isPending}
-                    >
-                      <XCircleIcon />拒绝 / 忽略
-                    </Button>
-                  ) : null}
-                </Inline>
+                {reviewDetail.status === "succeeded" || reviewDetail.status === "cancelled" || reviewDetail.status === "failed" ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/35 px-3.5 py-2.5 text-xs text-muted-foreground">
+                    <span>
+                      {reviewDetail.status === "succeeded"
+                        ? "该归档评审已批准并应用完成。"
+                        : reviewDetail.status === "cancelled"
+                          ? "该归档评审已取消 / 拒绝。"
+                          : "该归档评审执行失败，可按需重新规划。"}
+                    </span>
+                    {reviewDetail.status === "failed" ? (
+                      <Button size="xs" variant="outline" onClick={() => replan.mutate()} disabled={replan.isPending}>
+                        <RotateCcwIcon />重新规划
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <>
+                    <Stack gap="xs">
+                      <Label htmlFor="review-feedback-input">评审反馈</Label>
+                      <Textarea
+                        id="review-feedback-input"
+                        aria-label="评审反馈"
+                        placeholder="写下修改意见，例如：把行动项拆到独立的 query 页（若拒绝也可在此填写原因）"
+                        value={feedback}
+                        onChange={(event) => setFeedback(event.target.value)}
+                      />
+                    </Stack>
+                    <Inline>
+                      <Button
+                        size="sm"
+                        onClick={() => sendFeedback.mutate()}
+                        disabled={feedback.trim() === "" || sendFeedback.isPending}
+                      >
+                        <SendIcon />提交反馈
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => replan.mutate()} disabled={replan.isPending}>
+                        <RotateCcwIcon />重新规划
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: "批准并应用该计划？",
+                            description: "批准后会写入 wiki 页面并生成变更集。",
+                            confirmLabel: "批准并应用",
+                          })
+                          if (ok) approve.mutate()
+                        }}
+                        disabled={approve.isPending || reviewDetail.status !== "ready_for_review"}
+                      >
+                        <CheckIcon />批准并应用
+                      </Button>
+                      {canReject ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: "拒绝 / 忽略该审阅单？",
+                              description: "拒绝后该审阅单将标记为已取消，不会写入 wiki 页面。",
+                              confirmLabel: "确认拒绝",
+                            })
+                            if (ok) reject.mutate()
+                          }}
+                          disabled={reject.isPending}
+                        >
+                          <XCircleIcon />拒绝 / 忽略
+                        </Button>
+                      ) : null}
+                    </Inline>
+                  </>
+                )}
               </Stack>
             </Panel>
           ) : null}

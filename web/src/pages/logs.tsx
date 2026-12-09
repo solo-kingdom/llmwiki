@@ -6,7 +6,6 @@ import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { Toolbar, Page } from "@/components/blocks/surfaces"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { clearActivityLogs, listActivityLogs } from "@/lib/api"
 import type { ActivityLog } from "@/types"
@@ -89,12 +88,10 @@ export function LogsPage() {
               {LEVELS.map((item) => <SelectItem key={item} value={item}>{item === "all" ? "全部级别" : item}</SelectItem>)}
             </SelectContent>
           </Select>
-          <Button size="sm" variant="outline" onClick={() => setLimit((value) => Math.min(value + 200, 500))} disabled={limit >= 500}>
-            <ChevronsDownIcon />加载更多
-          </Button>
         </Toolbar>
       }
       actions={[
+        { label: "加载更多", icon: <ChevronsDownIcon />, disabled: limit >= 500, onSelect: () => setLimit((value) => Math.min(value + 200, 500)) },
         { label: "刷新", icon: <RefreshCwIcon />, iconOnly: true, onSelect: () => void logs.refetch() },
         { label: "导出", icon: <DownloadIcon />, iconOnly: true, onSelect: exportLogs },
         {
@@ -112,6 +109,7 @@ export function LogsPage() {
           })(),
         },
       ]}
+      inlineMax={3}
     >
       {logs.isError ? (
         <ErrorState error={logs.error} onRetry={() => void logs.refetch()} />

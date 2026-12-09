@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams } from "react-router"
 import {
@@ -46,7 +46,6 @@ import { AppLink } from "@/components/blocks/router"
 import { Body, Inline, Page, ScrollRegion, Stack } from "@/components/blocks/surfaces"
 import { EmptyState } from "@/components/blocks/state-boundary"
 import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupTextarea } from "@/components/ui/input-group"
@@ -213,10 +212,10 @@ function ChatPane({ sessionId, onCreate, creating }: { sessionId: string | undef
 function ModelPicker({ session }: { session: IngestSession }) {
   const { instances } = useApp()
   const queryClient = useQueryClient()
-  const [instanceId, setInstanceId] = useState(session.llm_instance_id || instances[0]?.id || "")
-  useEffect(() => {
-    setInstanceId(session.llm_instance_id || instances[0]?.id || "")
-  }, [session.id, session.llm_instance_id, instances])
+  const defaultInstanceId = session.llm_instance_id || instances[0]?.id || ""
+  const [pickedInstance, setPickedInstance] = useState<{ key: string; id: string } | null>(null)
+  const instanceKey = `${session.id}:${defaultInstanceId}`
+  const instanceId = pickedInstance?.key === instanceKey ? pickedInstance.id : defaultInstanceId
   const instance = instances.find((item) => item.id === instanceId)
   const configuredModels = instance?.models ?? []
   const catalogId = instance?.catalog_id ?? ""
@@ -248,8 +247,9 @@ function ModelPicker({ session }: { session: IngestSession }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button size="icon-sm" variant="ghost" aria-label="模型设置" title="模型设置">
+        <Button size="sm" variant="ghost" aria-label="模型设置" title={selectedModel ? `模型：${selectedModel}` : "模型设置"} className="max-w-44 text-xs text-muted-foreground hover:text-foreground">
           <CpuIcon className="llmwiki-tone-indigo" />
+          <span className="truncate">{selectedModel || "模型"}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-64">
@@ -258,7 +258,7 @@ function ModelPicker({ session }: { session: IngestSession }) {
           <Select
             value={selectedInstanceId}
             onValueChange={(value) => {
-              setInstanceId(value)
+              setPickedInstance({ key: instanceKey, id: value })
               const nextInst = instances.find((item) => item.id === value)
               const nextModels = nextInst?.models ?? []
               const nextModel = nextModels.includes(session.llm_model)
@@ -326,8 +326,9 @@ function HarnessPicker({ session }: { session: IngestSession }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button size="icon-sm" variant="ghost" aria-label="Harness 设置" title={`Harness: ${currentKind}`} disabled={archived}>
+        <Button size="sm" variant="ghost" aria-label="Harness 设置" title={`Harness: ${currentKind}`} disabled={archived} className="text-xs text-muted-foreground hover:text-foreground">
           <BotIcon className="llmwiki-tone-violet" />
+          <span>{currentKind === "pi" ? "Pi" : currentKind === "acp" ? "ACP" : "Native"}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-64">
@@ -470,32 +471,6 @@ function MessageView({ message, onRetry }: { message: IngestSessionMessage; onRe
         <Button size="sm" variant="ghost" onClick={onRetry}><RotateCcwIcon />重试</Button>
       ) : null}
     </Turn>
-  )
-}
-
-function SessionAction({ label, icon, onSelect, destructive = false, disabled = false }: {
-  label: string
-  icon: ReactNode
-  onSelect: () => void
-  destructive?: boolean
-  disabled?: boolean
-}) {
-  return (
-    <Tooltip delayDuration={600}>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={label}
-          disabled={disabled}
-          onClick={onSelect}
-          className={destructive ? "text-destructive hover:text-destructive" : undefined}
-        >
-          {icon}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
-    </Tooltip>
   )
 }
 
@@ -671,30 +646,29 @@ function Conversation({ session }: { session: IngestSession }) {
       title={session.title || "新对话"}
       layout="fill"
       leading={<ListPaneTrigger />}
-      primary={(
-        <>
-          <SessionAction label="重命名" icon={<PencilIcon />} onSelect={() => setRenaming({ id: session.id, title: session.title || "" })} />
-          <SessionAction label="归档" icon={<ArchiveIcon />} onSelect={() => archive.mutate()} />
-          <SessionAction label="刷新" icon={<RotateCcwIcon />} onSelect={() => { void messagesQuery.refetch() }} />
-          <SessionAction
-            label="删除"
-            icon={<Trash2Icon />}
-            destructive
-            disabled={remove.isPending}
-            onSelect={async () => {
-              const ok = await confirm({
-                title: `删除会话「${session.title || "未命名对话"}」？`,
-                description: "会话消息会一并删除，已归档的评审不受影响。",
-                confirmLabel: "删除",
-                destructive: true,
-              })
-              if (ok) remove.mutate()
-            }}
-          />
-        </>
-      )}
+      inlineMax={3}
+      actions={[
+        { label: "重命名", icon: <PencilIcon />, iconOnly: true, onSelect: () => setRenaming({ id: session.id, title: session.title || "" }) },
+        { label: "归档", icon: <ArchiveIcon />, iconOnly: true, onSelect: () => archive.mutate() },
+        { label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => { void messagesQuery.refetch() } },
+        {
+          label: "删除会话",
+          icon: <Trash2Icon />,
+          destructive: true,
+          disabled: remove.isPending,
+          onSelect: () => void (async () => {
+            const ok = await confirm({
+              title: `删除会话「${session.title || "未命名对话"}」？`,
+              description: "会话消息会一并删除，已归档的评审不受影响。",
+              confirmLabel: "删除",
+              destructive: true,
+            })
+            if (ok) remove.mutate()
+          })(),
+        },
+      ]}
     >
-      <ScrollRegion name="conversation" follow>
+      <ScrollRegion name="conversation" follow={sending || messages.length > 1}>
         <Body width="reading">
           {messages.length === 0 ? (
             <Transcript label="对话"><TranscriptEmpty>发一条消息开始整理你的知识库。</TranscriptEmpty></Transcript>

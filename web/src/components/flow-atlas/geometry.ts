@@ -15,6 +15,101 @@ export interface Rect {
   h: number
 }
 
+export function estTextWidth(text: string, fontSize: number): number {
+  let total = 0
+  for (const ch of String(text || "")) {
+    const code = ch.charCodeAt(0)
+    if (code > 0x2e7f || "→←↔×·—–…".includes(ch)) {
+      total += fontSize * 1.02
+    } else if (ch >= "A" && ch <= "Z") {
+      total += fontSize * 0.64
+    } else if (" iltfrjI1.,:;|!".includes(ch)) {
+      total += fontSize * 0.36
+    } else {
+      total += fontSize * 0.56
+    }
+  }
+  return total
+}
+
+export function fitTextToWidth(
+  raw: string,
+  maxWidth: number,
+  baseFontSize: number,
+  minFontSize = Math.max(8.5, baseFontSize - 1.5),
+): { text: string; fontSize: number; truncated: boolean } {
+  const text = String(raw || "")
+  if (!text || maxWidth <= 0) return { text: "", fontSize: baseFontSize, truncated: false }
+  if (estTextWidth(text, baseFontSize) <= maxWidth) {
+    return { text, fontSize: baseFontSize, truncated: false }
+  }
+  if (minFontSize < baseFontSize) {
+    const ratio = maxWidth / Math.max(1, estTextWidth(text, baseFontSize))
+    const shrunk = Math.max(minFontSize, Math.floor(baseFontSize * ratio * 2) / 2)
+    if (estTextWidth(text, shrunk) <= maxWidth) {
+      return { text, fontSize: shrunk, truncated: false }
+    }
+  }
+  const fs = minFontSize
+  const ellipsisW = estTextWidth("…", fs)
+  const budget = Math.max(0, maxWidth - ellipsisW)
+  let acc = 0
+  let out = ""
+  for (const ch of text) {
+    const w = estTextWidth(ch, fs)
+    if (acc + w > budget) break
+    out += ch
+    acc += w
+  }
+  return { text: out ? `${out}…` : "…", fontSize: fs, truncated: true }
+}
+
+export function formatByteSize(raw: string): string {
+  const bytes = new TextEncoder().encode(String(raw || "")).length
+  return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`
+}
+
+export function countLines(raw: string): number {
+  if (!raw) return 0
+  return raw.split("\n").length
+}
+
+export type InlineToken =
+  | { type: "text"; value: string }
+  | { type: "code"; value: string }
+  | { type: "bold"; value: string }
+  | { type: "br" }
+
+export function parseInlineTokens(raw: string): InlineToken[] {
+  const out: InlineToken[] = []
+  const lines = String(raw || "").split("\n")
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*/g
+  lines.forEach((line, lineIdx) => {
+    if (lineIdx > 0) out.push({ type: "br" })
+    let last = 0
+    re.lastIndex = 0
+    let m: RegExpExecArray | null = re.exec(line)
+    while (m !== null) {
+      if (m.index > last) out.push({ type: "text", value: line.slice(last, m.index) })
+      if (m[1] !== undefined) out.push({ type: "code", value: m[1] })
+      else if (m[2] !== undefined) out.push({ type: "bold", value: m[2] })
+      last = m.index + m[0].length
+      m = re.exec(line)
+    }
+    if (last < line.length) out.push({ type: "text", value: line.slice(last) })
+  })
+  return out
+}
+
+export function resolveEdgeMarkerId(color?: string): string {
+  const c = (color || "").trim().toLowerCase()
+  if (c === "#ea580c" || c === "#f97316" || c === "#c2410c" || c === "#d97706") return "fa-arrow-orange"
+  if (c === "#0891b2" || c === "#0f766e" || c === "#0d9488" || c === "#14b8a6") return "fa-arrow-teal"
+  if (c === "#2563eb" || c === "#3b82f6" || c === "#1d4ed8") return "fa-arrow-blue"
+  if (c === "#4f46e5" || c === "#6366f1" || c === "#4338ca") return "fa-arrow-indigo"
+  return "fa-arrow"
+}
+
 export function roundedPolylinePath(pts: Array<[number, number]>, radius = 14): string {
   if (pts.length < 2) return ""
   if (pts.length === 2) {
@@ -223,6 +318,34 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+const STOP_SYMBOL_TOKENS = new Set([
+  "id",
+  "txt",
+  "go",
+  "php",
+  "proto",
+  "html",
+  "conf",
+  "yaml",
+  "yml",
+  "key",
+  "value",
+  "type",
+  "status",
+  "name",
+  "url",
+  "code",
+  "json",
+  "mysql",
+  "mongo",
+  "apollo",
+  "config",
+  "option",
+  "final",
+  "raw",
+  "map",
+])
+
 export function buildSymbolMatcher(concepts: FlowAtlasConcept[]): SymbolMatcher {
   const tokenToConceptId = new Map<string, string>()
   const tokens: string[] = []
@@ -230,6 +353,7 @@ export function buildSymbolMatcher(concepts: FlowAtlasConcept[]): SymbolMatcher 
     const clean = tok.trim()
     if (clean.length < 3) return
     const key = clean.toLowerCase()
+    if (STOP_SYMBOL_TOKENS.has(key)) return
     if (tokenToConceptId.has(key)) return
     tokenToConceptId.set(key, id)
     tokens.push(clean)
@@ -237,6 +361,10 @@ export function buildSymbolMatcher(concepts: FlowAtlasConcept[]): SymbolMatcher 
 
   for (const c of concepts) {
     register(c.name, c.id)
+    if (c.name && c.name.includes("(")) {
+      const base = c.name.split("(")[0]?.trim() ?? ""
+      if (base.length >= 3) register(base, c.id)
+    }
     if (c.cat !== "transform" && c.alias) {
       for (const part of c.alias.split(/[,，、;]+/)) {
         const trimmed = part.trim()
@@ -251,7 +379,7 @@ export function buildSymbolMatcher(concepts: FlowAtlasConcept[]): SymbolMatcher 
   tokens.sort((a, b) => b.length - a.length)
   const pattern = tokens.map(escapeRegExp).join("|")
   return {
-    regex: new RegExp(`(${pattern})`, "gi"),
+    regex: new RegExp(`(?<![A-Za-z0-9_])(${pattern})(?![A-Za-z0-9_])`, "gi"),
     tokenToConceptId,
   }
 }
@@ -291,10 +419,10 @@ export function prettyJson(raw: string): string {
   return raw
 }
 
-export const DEFAULT_FLOW_CATEGORIES: Record<string, { label: string }> = {
-  entity: { label: "实体" },
-  config: { label: "配置" },
-  id: { label: "ID" },
-  enum: { label: "枚举" },
-  transform: { label: "转换" },
+export const DEFAULT_FLOW_CATEGORIES: Record<string, { label: string; bg?: string; fg?: string }> = {
+  entity: { label: "实体", bg: "#dbeafe", fg: "#1d4ed8" },
+  config: { label: "配置", bg: "#fef3c7", fg: "#b45309" },
+  id: { label: "ID", bg: "#e0e7ff", fg: "#3730a3" },
+  enum: { label: "枚举", bg: "#ccfbf1", fg: "#0f766e" },
+  transform: { label: "转换", bg: "#ffedd5", fg: "#c2410c" },
 }

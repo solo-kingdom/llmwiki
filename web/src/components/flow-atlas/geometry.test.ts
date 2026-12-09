@@ -4,7 +4,13 @@ import {
   bestLabelPos,
   buildSymbolMatcher,
   computeServiceRect,
+  countLines,
   deriveNodeQuickMap,
+  estTextWidth,
+  fitTextToWidth,
+  formatByteSize,
+  parseInlineTokens,
+  resolveEdgeMarkerId,
   roundedPolylinePath,
   tokenizeWithSymbols,
 } from "./geometry"
@@ -55,5 +61,37 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
     const segs = tokenizeWithSymbols("检查 OrderStatus 是否有效 (order_status)", matcher)
     const matchedIds = segs.filter((s) => s.conceptId).map((s) => s.conceptId)
     expect(matchedIds).toEqual(["c1", "c1"])
+  })
+
+  it("estimates CJK vs ASCII text width and fits long labels without overflow", () => {
+    const cjkW = estTextWidth("中文服务名", 12)
+    const asciiW = estTextWidth("abcde", 12)
+    expect(cjkW).toBeGreaterThan(asciiW)
+
+    const shortFit = fitTextToWidth("Short", 120, 12, 9.5)
+    expect(shortFit).toEqual({ text: "Short", fontSize: 12, truncated: false })
+
+    const longFit = fitTextToWidth("SuperLongServiceName · 超长中文服务名称溢出截断测试", 100, 12, 9.5)
+    expect(longFit.truncated).toBe(true)
+    expect(longFit.text.endsWith("…")).toBe(true)
+    expect(estTextWidth(longFit.text, longFit.fontSize)).toBeLessThanOrEqual(101)
+  })
+
+  it("parses inline markdown tokens, formats byte sizes, and maps edge marker ids", () => {
+    const tokens = parseInlineTokens("调用 `sync_job` 后 **落库**\n完成")
+    expect(tokens).toEqual([
+      { type: "text", value: "调用 " },
+      { type: "code", value: "sync_job" },
+      { type: "text", value: " 后 " },
+      { type: "bold", value: "落库" },
+      { type: "br" },
+      { type: "text", value: "完成" },
+    ])
+    expect(formatByteSize("abc")).toBe("3 B")
+    expect(formatByteSize("a".repeat(2048))).toBe("2.0 KB")
+    expect(countLines("a\nb\nc")).toBe(3)
+    expect(resolveEdgeMarkerId("#ea580c")).toBe("fa-arrow-orange")
+    expect(resolveEdgeMarkerId("#0891b2")).toBe("fa-arrow-teal")
+    expect(resolveEdgeMarkerId("#64748b")).toBe("fa-arrow")
   })
 })

@@ -648,9 +648,11 @@ export function MirrorPage() {
       const breadcrumbs = item.breadcrumbs ?? []
       const childFlows = item.child_flows ?? []
 
+      const hasNotes = Boolean(item.markdown_body.trim())
+
       return (
-        <Stack gap="md">
-          <Actions align="between">
+        <div className={`mirror-flow-layout ${hasNotes ? "mirror-flow-has-notes" : ""}`}>
+          <div className="mirror-flow-header">
             <Stack gap="xs">
               <div className="mirror-breadcrumb-bar">
                 <AppLink to="/mirror">魔镜</AppLink>
@@ -702,10 +704,10 @@ export function MirrorPage() {
                 <Trash2Icon />
               </Button>
             </Inline>
-          </Actions>
+          </div>
 
           {childFlows.length > 0 ? (
-            <Inline gap="xs">
+            <div className="mirror-flow-children">
               <span className="text-xs text-muted-foreground">下级子流程：</span>
               {childFlows.map((cf) => (
                 <Button
@@ -719,17 +721,21 @@ export function MirrorPage() {
                   <span>{cf.title}</span>
                 </Button>
               ))}
-            </Inline>
+            </div>
           ) : null}
 
-          <Tabs value={flowViewTab} onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links")}>
+          <Tabs
+            className="mirror-flow-tabs"
+            value={flowViewTab}
+            onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links")}
+          >
             <TabsList>
               <TabsTrigger value="canvas">Flow Atlas 交互图谱</TabsTrigger>
               <TabsTrigger value="spec">Spec 校验编辑</TabsTrigger>
               <TabsTrigger value="links">关联清单 ({outgoing.length + incoming.length})</TabsTrigger>
             </TabsList>
 
-            <TabsContent value="canvas">
+            <TabsContent value="canvas" className="mirror-flow-canvas-tab">
               <FlowAtlasViewer
                 spec={spec}
                 resolvedItems={item.hydrated?.resolved_items}
@@ -756,12 +762,12 @@ export function MirrorPage() {
             </TabsContent>
           </Tabs>
 
-          {item.markdown_body.trim() ? (
+          {hasNotes ? (
             <Section title="补充说明">
               <Markdown>{item.markdown_body}</Markdown>
             </Section>
           ) : null}
-        </Stack>
+        </div>
       )
     }
 

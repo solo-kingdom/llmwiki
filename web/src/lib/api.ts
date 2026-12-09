@@ -2,6 +2,18 @@ import type {
   ArchiveFilter,
   AutoClusterApplyResponse,
   AutoClusterPlanResponse,
+  FlowImportResponse,
+  FlowValidationResponse,
+  MirrorCategory,
+  MirrorFolder,
+  MirrorItem,
+  MirrorItemResolved,
+  MirrorItemStatus,
+  MirrorLinkTargetType,
+  MirrorLinkView,
+  MirrorOverviewResponse,
+  MirrorSearchHit,
+  MirrorTreeResponse,
   Document,
   DocumentListItem,
   FolderOverviewData,
@@ -1588,6 +1600,7 @@ export function createSpace(payload: {
   ingest_review_mode?: string
   archive_default_sync_policy?: string
   doc_language?: string
+  mirror_enabled?: boolean
 }): Promise<SpaceSummary> {
   return request<SpaceSummary>("/api/v1/spaces", {
     method: "POST",
@@ -1608,6 +1621,7 @@ export function updateSpace(
     ingest_review_mode: string
     archive_default_sync_policy: string
     doc_language: string
+    mirror_enabled: boolean
     redaction_terms: string[]
     storage_config: { local_dir?: string; s3_prefix?: string }
   }>,
@@ -1684,5 +1698,193 @@ export function applyAutoCluster(payload: {
   return request<AutoClusterApplyResponse>("/api/v1/organize/auto-cluster/apply", {
     method: "POST",
     body: JSON.stringify(payload),
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Mirror (System Digital Twin) API
+// ---------------------------------------------------------------------------
+
+export function getMirrorOverview(): Promise<MirrorOverviewResponse> {
+  return request<MirrorOverviewResponse>("/api/v1/mirror/overview")
+}
+
+export function getMirrorTree(): Promise<MirrorTreeResponse> {
+  return request<MirrorTreeResponse>("/api/v1/mirror/tree")
+}
+
+export function searchMirrorItems(params: {
+  q: string
+  category?: MirrorCategory
+  status?: MirrorItemStatus
+  folder?: string
+  tag?: string
+  limit?: number
+}): Promise<{ query: string; results: MirrorSearchHit[]; total: number }> {
+  const sp = new URLSearchParams()
+  if (params.q) sp.set("q", params.q)
+  if (params.category) sp.set("category", params.category)
+  if (params.status) sp.set("status", params.status)
+  if (params.folder) sp.set("folder", params.folder)
+  if (params.tag) sp.set("tag", params.tag)
+  if (params.limit !== undefined) sp.set("limit", String(params.limit))
+  return request(`/api/v1/mirror/search?${sp.toString()}`)
+}
+
+export function createMirrorFolder(body: {
+  category: MirrorCategory
+  path: string
+  display_name?: string
+  description?: string
+  exist_ok?: boolean
+}): Promise<MirrorFolder> {
+  return request("/api/v1/mirror/folders", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function updateMirrorFolder(body: {
+  category: MirrorCategory
+  path: string
+  display_name?: string
+  description?: string
+  sort_order?: number
+}): Promise<MirrorFolder> {
+  return request("/api/v1/mirror/folders", {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  })
+}
+
+export function moveMirrorFolder(body: {
+  category: MirrorCategory
+  from: string
+  to: string
+  on_conflict?: "error" | "merge"
+}): Promise<{ category: MirrorCategory; from: string; to: string; folders_moved: number; items_moved: number }> {
+  return request("/api/v1/mirror/folders/move", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function deleteMirrorFolder(
+  category: MirrorCategory,
+  path: string,
+  mode: FolderDeleteMode = "empty",
+): Promise<{ category: MirrorCategory; path: string; folders_deleted: number; items_affected: number }> {
+  const sp = new URLSearchParams({ category, path, mode })
+  return request(`/api/v1/mirror/folders?${sp.toString()}`, { method: "DELETE" })
+}
+
+export function getMirrorItem(id: string, resolve = true): Promise<MirrorItemResolved> {
+  const qs = resolve ? "?resolve=1" : ""
+  return request<MirrorItemResolved>(`/api/v1/mirror/items/${encodeURIComponent(id)}${qs}`)
+}
+
+export function createMirrorItem(body: {
+  category: MirrorCategory
+  folder_path?: string
+  slug: string
+  title: string
+  subtitle?: string
+  plain?: string
+  aliases?: string[]
+  source_ref?: string
+  status?: MirrorItemStatus
+  verified_at?: string
+  tags?: string[]
+  parent_flow_id?: string | null
+  payload?: Record<string, unknown>
+  markdown_body?: string
+}): Promise<MirrorItem> {
+  return request("/api/v1/mirror/items", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function updateMirrorItem(
+  id: string,
+  patch: Partial<{
+    folder_path: string
+    slug: string
+    title: string
+    subtitle: string
+    plain: string
+    aliases: string[]
+    source_ref: string
+    status: MirrorItemStatus
+    verified_at: string
+    tags: string[]
+    parent_flow_id: string | null
+    payload: Record<string, unknown>
+    markdown_body: string
+    expected_version: number
+  }>,
+): Promise<MirrorItem> {
+  return request(`/api/v1/mirror/items/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  })
+}
+
+export function deleteMirrorItem(id: string): Promise<{ deleted: boolean; id: string }> {
+  return request(`/api/v1/mirror/items/${encodeURIComponent(id)}`, { method: "DELETE" })
+}
+
+export function listMirrorReferences(
+  id: string,
+): Promise<{ outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] }> {
+  return request(`/api/v1/mirror/items/${encodeURIComponent(id)}/references`)
+}
+
+export function createMirrorLink(
+  sourceItemId: string,
+  body: {
+    target_type: MirrorLinkTargetType
+    target_id: string
+    relation?: string
+    meta?: Record<string, unknown>
+  },
+): Promise<{ id: string }> {
+  return request(`/api/v1/mirror/items/${encodeURIComponent(sourceItemId)}/links`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function deleteMirrorLink(sourceItemId: string, linkId: string): Promise<{ deleted: boolean; id: string }> {
+  return request(
+    `/api/v1/mirror/items/${encodeURIComponent(sourceItemId)}/links/${encodeURIComponent(linkId)}`,
+    { method: "DELETE" },
+  )
+}
+
+export function validateMirrorFlowSpec(spec: unknown): Promise<FlowValidationResponse> {
+  return request("/api/v1/mirror/flows/validate", {
+    method: "POST",
+    body: JSON.stringify({ spec }),
+  })
+}
+
+export function importMirrorFlowSpec(body: {
+  spec: unknown
+  slug?: string
+  title?: string
+  subtitle?: string
+  folder_path?: string
+  parent_flow_id?: string | null
+  status?: MirrorItemStatus
+  verified_at?: string
+  tags?: string[]
+  extract_assets?: boolean
+  conflict_strategy?: "reuse" | "update" | "skip"
+  dry_run?: boolean
+}): Promise<FlowImportResponse> {
+  return request("/api/v1/mirror/flows/import-spec", {
+    method: "POST",
+    body: JSON.stringify(body),
   })
 }

@@ -46,6 +46,7 @@ interface VisibleSpaceSummary {
   kind: "private" | "shared";
   visibility: "private" | "public_readonly";
   allow_public: boolean;
+  mirror_enabled: boolean;
   sort_order: number;
   role: SpaceRole;
   mounted_space_ids: string[];
@@ -142,6 +143,7 @@ async function buildAuthMePayload(
             kind: "private" as const,
             visibility: "private" as const,
             allow_public: false,
+            mirror_enabled: false,
             sort_order: 0,
           },
         ];
@@ -168,6 +170,7 @@ async function buildAuthMePayload(
       kind: space.kind,
       visibility: space.visibility,
       allow_public: space.allow_public,
+      mirror_enabled: Boolean(space.mirror_enabled),
       sort_order: space.sort_order,
       role,
       mounted_space_ids: mountedSpaceIds,

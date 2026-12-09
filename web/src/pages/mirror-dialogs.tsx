@@ -1,0 +1,791 @@
+import * as React from "react"
+import { useMutation, useQuery } from "@tanstack/react-query"
+import { UploadIcon } from "lucide-react"
+import { notify } from "@/components/blocks/notify"
+import { Inline, Stack } from "@/components/blocks/surfaces"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Command,
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  createMirrorFolder,
+  createMirrorItem,
+  createMirrorLink,
+  importMirrorFlowSpec,
+  searchMirrorItems,
+  updateMirrorItem,
+} from "@/lib/api"
+import type {
+  FlowImportResponse,
+  MirrorCategory,
+  MirrorItem,
+  MirrorItemStatus,
+  MirrorItemSummary,
+  MirrorLinkTargetType,
+} from "@/types"
+import {
+  MIRROR_CATEGORY_LIST,
+  defaultPayloadForCategory,
+  getMirrorCategoryUi,
+  slugifyForMirror,
+} from "./mirror-meta"
+
+export interface ItemFormDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  mode: "create" | "edit"
+  initialCategory: MirrorCategory
+  initialFolder?: string
+  editingItem?: MirrorItem | null
+  allFlows: MirrorItemSummary[]
+  onSaved: (item: MirrorItem) => void
+}
+
+export function MirrorItemFormDialog({
+  open,
+  onOpenChange,
+  mode,
+  initialCategory,
+  initialFolder = "",
+  editingItem,
+  allFlows,
+  onSaved,
+}: ItemFormDialogProps) {
+  const [category, setCategory] = React.useState<MirrorCategory>(editingItem?.category ?? initialCategory)
+  const [title, setTitle] = React.useState(editingItem?.title ?? "")
+  const [slug, setSlug] = React.useState(editingItem?.slug ?? "")
+  const [subtitle, setSubtitle] = React.useState(editingItem?.subtitle ?? "")
+  const [folderPath, setFolderPath] = React.useState(editingItem?.folder_path ?? initialFolder)
+  const [plain, setPlain] = React.useState(editingItem?.plain ?? "")
+  const [aliases, setAliases] = React.useState((editingItem?.aliases ?? []).join(", "))
+  const [sourceRef, setSourceRef] = React.useState(editingItem?.source_ref ?? "")
+  const [status, setStatus] = React.useState<MirrorItemStatus>(editingItem?.status ?? "draft")
+  const [verifiedAt, setVerifiedAt] = React.useState(editingItem?.verified_at ?? "")
+  const [tags, setTags] = React.useState((editingItem?.tags ?? []).join(", "))
+  const [parentFlowId, setParentFlowId] = React.useState<string>(editingItem?.parent_flow_id ?? "__none__")
+  const [payloadJson, setPayloadJson] = React.useState(() =>
+    JSON.stringify(
+      editingItem?.payload ?? defaultPayloadForCategory(editingItem?.category ?? initialCategory),
+      null,
+      2,
+    ),
+  )
+  const [markdownBody, setMarkdownBody] = React.useState(editingItem?.markdown_body ?? "")
+  const [jsonErr, setJsonErr] = React.useState<string | null>(null)
+
+  const saveMut = useMutation({
+    mutationFn: async () => {
+      let parsedPayload: Record<string, unknown>
+      try {
+        parsedPayload = JSON.parse(payloadJson || "{}") as Record<string, unknown>
+        setJsonErr(null)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Payload JSON 格式错误"
+        setJsonErr(msg)
+        throw new Error(msg)
+      }
+      const cleanAliases = aliases.split(/[,，]+/).map((s) => s.trim()).filter(Boolean)
+      const cleanTags = tags.split(/[,，]+/).map((s) => s.trim()).filter(Boolean)
+      const resolvedParent = category === "flows" ? (parentFlowId === "__none__" ? null : parentFlowId) : null
+
+      if (mode === "edit" && editingItem) {
+        return updateMirrorItem(editingItem.id, {
+          slug: slug.trim() || editingItem.slug,
+          title: title.trim(),
+          subtitle: subtitle.trim(),
+          folder_path: folderPath.trim(),
+          plain: plain.trim(),
+          aliases: cleanAliases,
+          source_ref: sourceRef.trim(),
+          status,
+          verified_at: verifiedAt.trim(),
+          tags: cleanTags,
+          parent_flow_id: resolvedParent,
+          payload: parsedPayload,
+          markdown_body: markdownBody,
+          expected_version: editingItem.version,
+        })
+      }
+
+      const finalSlug = slug.trim() || slugifyForMirror(title.trim())
+      return createMirrorItem({
+        category,
+        folder_path: folderPath.trim(),
+        slug: finalSlug,
+        title: title.trim(),
+        subtitle: subtitle.trim(),
+        plain: plain.trim(),
+        aliases: cleanAliases,
+        source_ref: sourceRef.trim(),
+        status,
+        verified_at: verifiedAt.trim(),
+        tags: cleanTags,
+        parent_flow_id: resolvedParent,
+        payload: parsedPayload,
+        markdown_body: markdownBody,
+      })
+    },
+    onSuccess: (saved) => {
+      notify.success(mode === "edit" ? "已保存更改" : "已创建魔镜条目")
+      onOpenChange(false)
+      onSaved(saved)
+    },
+    onError: (err: Error) => notify.error(err, "保存失败"),
+  })
+
+  const availableParentFlows = allFlows.filter((f) => f.id !== editingItem?.id)
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="fa-dialog-medium max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{mode === "edit" ? `编辑：${editingItem?.title}` : "新建魔镜条目"}</DialogTitle>
+          <DialogDescription>
+            清晰填写大白话说明、结构化字段与出处；流程条目可在创建后进入 Flow Atlas 交互视图或校验编辑 Spec。
+          </DialogDescription>
+        </DialogHeader>
+
+        <Stack gap="md">
+          <div className="mirror-form-grid">
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-cat">所属维度</Label>
+              <Select
+                value={category}
+                disabled={mode === "edit"}
+                onValueChange={(v) => {
+                  const nextCat = v as MirrorCategory
+                  setCategory(nextCat)
+                  if (mode === "create") {
+                    setPayloadJson(JSON.stringify(defaultPayloadForCategory(nextCat, title), null, 2))
+                  }
+                }}
+              >
+                <SelectTrigger id="mirror-item-cat" aria-label="所属维度">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MIRROR_CATEGORY_LIST.map((c) => (
+                    <SelectItem key={c.key} value={c.key}>
+                      {c.label}（{c.enLabel}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-status">核实状态</Label>
+              <Select value={status} onValueChange={(v) => setStatus(v as MirrorItemStatus)}>
+                <SelectTrigger id="mirror-item-status" aria-label="核实状态">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="draft">草稿（draft）</SelectItem>
+                  <SelectItem value="verified">已核实（verified）</SelectItem>
+                  <SelectItem value="deprecated">已废弃（deprecated）</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-title">名称 / 标题（必填）</Label>
+              <Input
+                id="mirror-item-title"
+                value={title}
+                onChange={(e) => {
+                  const next = e.target.value
+                  setTitle(next)
+                  if (mode === "create" && !slug) {
+                    setSlug(slugifyForMirror(next))
+                  }
+                }}
+                placeholder="例如：OrderDraft / OrderStatus / 支付路由配置"
+              />
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-slug">Slug 标识（唯一）</Label>
+              <Input
+                id="mirror-item-slug"
+                value={slug}
+                onChange={(e) => setSlug(e.target.value)}
+                placeholder="order-draft"
+              />
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-sub">副标题 / 中文简称</Label>
+              <Input
+                id="mirror-item-sub"
+                value={subtitle}
+                onChange={(e) => setSubtitle(e.target.value)}
+                placeholder="例如：待支付订单对象"
+              />
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-folder">子目录路径（可选）</Label>
+              <Input
+                id="mirror-item-folder"
+                value={folderPath}
+                onChange={(e) => setFolderPath(e.target.value)}
+                placeholder="例如：trade/payment（留空直挂维度根下）"
+              />
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-source">物理出处（代码路径 / 表名 / 配置中心）</Label>
+              <Input
+                id="mirror-item-source"
+                value={sourceRef}
+                onChange={(e) => setSourceRef(e.target.value)}
+                placeholder="例如：order-service/model/order.go"
+              />
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-verified">核实日期</Label>
+              <Input
+                id="mirror-item-verified"
+                value={verifiedAt}
+                onChange={(e) => setVerifiedAt(e.target.value)}
+                placeholder="YYYY-MM-DD"
+              />
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-aliases">代码 / 表别名（逗号分隔）</Label>
+              <Input
+                id="mirror-item-aliases"
+                value={aliases}
+                onChange={(e) => setAliases(e.target.value)}
+                placeholder="order_draft, t_order"
+              />
+            </Stack>
+
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-tags">标签（逗号分隔）</Label>
+              <Input
+                id="mirror-item-tags"
+                value={tags}
+                onChange={(e) => setTags(e.target.value)}
+                placeholder="trade, core"
+              />
+            </Stack>
+          </div>
+
+          {category === "flows" ? (
+            <Stack gap="xs">
+              <Label htmlFor="mirror-item-parent-flow">上级父流程（构建 L0 → L1 → L2 层级树）</Label>
+              <Select value={parentFlowId} onValueChange={setParentFlowId}>
+                <SelectTrigger id="mirror-item-parent-flow" aria-label="上级父流程">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">无（顶层 L0 流程）</SelectItem>
+                  {availableParentFlows.map((f) => (
+                    <SelectItem key={f.id} value={f.id}>
+                      {f.title}（{f.slug}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Stack>
+          ) : null}
+
+          <Stack gap="xs">
+            <Label htmlFor="mirror-item-plain">大白话说明（推荐 1–3 句人话讲清是什么、归谁控、易混点）</Label>
+            <Textarea
+              id="mirror-item-plain"
+              rows={2}
+              value={plain}
+              onChange={(e) => setPlain(e.target.value)}
+              placeholder="用一句话说明该对象在系统里的真实作用…"
+            />
+          </Stack>
+
+          <Stack gap="xs">
+            <Label htmlFor="mirror-item-payload">结构化 Payload（JSON，按维度强校验）</Label>
+            {jsonErr ? <div className="fa-bad-box">{jsonErr}</div> : null}
+            <Textarea
+              id="mirror-item-payload"
+              rows={10}
+              className="font-mono text-xs"
+              value={payloadJson}
+              onChange={(e) => setPayloadJson(e.target.value)}
+            />
+          </Stack>
+
+          <Stack gap="xs">
+            <Label htmlFor="mirror-item-md">补充说明（Markdown）</Label>
+            <Textarea
+              id="mirror-item-md"
+              rows={4}
+              value={markdownBody}
+              onChange={(e) => setMarkdownBody(e.target.value)}
+              placeholder="可选：演进历史、注意事项、排查口诀…"
+            />
+          </Stack>
+        </Stack>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            disabled={!title.trim() || saveMut.isPending}
+            onClick={() => saveMut.mutate()}
+          >
+            {saveMut.isPending ? "保存中…" : "保存"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function MirrorFolderDialog({
+  open,
+  onOpenChange,
+  initialCategory,
+  onCreated,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  initialCategory: MirrorCategory
+  onCreated: () => void
+}) {
+  const [category, setCategory] = React.useState<MirrorCategory>(initialCategory)
+  const [path, setPath] = React.useState("")
+  const [displayName, setDisplayName] = React.useState("")
+  const [description, setDescription] = React.useState("")
+
+  const createMut = useMutation({
+    mutationFn: () =>
+      createMirrorFolder({
+        category,
+        path: path.trim(),
+        display_name: displayName.trim(),
+        description: description.trim(),
+        exist_ok: false,
+      }),
+    onSuccess: () => {
+      notify.success("已创建子目录")
+      setPath("")
+      setDisplayName("")
+      setDescription("")
+      onOpenChange(false)
+      onCreated()
+    },
+    onError: (err: Error) => notify.error(err, "创建目录失败"),
+  })
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>新建子目录</DialogTitle>
+          <DialogDescription>在 9 个固定一级维度下建立多级子目录以清晰分组。</DialogDescription>
+        </DialogHeader>
+        <Stack gap="md">
+          <Stack gap="xs">
+            <Label htmlFor="mf-cat">所属固定维度</Label>
+            <Select value={category} onValueChange={(v) => setCategory(v as MirrorCategory)}>
+              <SelectTrigger id="mf-cat">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {MIRROR_CATEGORY_LIST.map((c) => (
+                  <SelectItem key={c.key} value={c.key}>
+                    {c.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Stack>
+          <Stack gap="xs">
+            <Label htmlFor="mf-path">目录路径（必填，如 trade 或 trade/payment）</Label>
+            <Input id="mf-path" value={path} onChange={(e) => setPath(e.target.value)} placeholder="trade/payment" />
+          </Stack>
+          <Stack gap="xs">
+            <Label htmlFor="mf-name">中文显示名（可选）</Label>
+            <Input id="mf-name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="交易与支付" />
+          </Stack>
+          <Stack gap="xs">
+            <Label htmlFor="mf-desc">目录说明（可选）</Label>
+            <Input id="mf-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="收什么 / 不收什么" />
+          </Stack>
+        </Stack>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button type="button" disabled={!path.trim() || createMut.isPending} onClick={() => createMut.mutate()}>
+            {createMut.isPending ? "创建中…" : "创建"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function MirrorImportFlowDialog({
+  open,
+  onOpenChange,
+  allFlows,
+  onImported,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  allFlows: MirrorItemSummary[]
+  onImported: (flowItemId: string) => void
+}) {
+  const [rawJson, setRawJson] = React.useState("")
+  const [slug, setSlug] = React.useState("")
+  const [folderPath, setFolderPath] = React.useState("")
+  const [parentFlowId, setParentFlowId] = React.useState("__none__")
+  const [strategy, setStrategy] = React.useState<"reuse" | "update" | "skip">("reuse")
+  const [preview, setPreview] = React.useState<FlowImportResponse | null>(null)
+  const [parseErr, setParseErr] = React.useState<string | null>(null)
+
+  const runImport = useMutation({
+    mutationFn: async (dryRun: boolean) => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(rawJson)
+        setParseErr(null)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "JSON 解析失败"
+        setParseErr(msg)
+        throw new Error(msg)
+      }
+      return importMirrorFlowSpec({
+        spec: parsed,
+        ...(slug.trim() ? { slug: slug.trim() } : {}),
+        folder_path: folderPath.trim(),
+        parent_flow_id: parentFlowId === "__none__" ? null : parentFlowId,
+        extract_assets: true,
+        conflict_strategy: strategy,
+        dry_run: dryRun,
+      })
+    },
+    onSuccess: (res) => {
+      setPreview(res)
+      if (!res.dry_run && res.flow_item) {
+        notify.success(`已导入流程「${res.flow_item.title}」（新建 ${res.summary.created} / 复用 ${res.summary.reused}）`)
+        onOpenChange(false)
+        onImported(res.flow_item.id)
+      }
+    },
+    onError: (err: Error) => notify.error(err, "导入失败"),
+  })
+
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const text = await file.text()
+    setRawJson(text)
+    setPreview(null)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="fa-dialog-medium max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>导入 Flow Atlas Spec（flow-spec.json）</DialogTitle>
+          <DialogDescription>
+            自动校验并把服务、配置、实体、枚举、标识、规则去重沉淀至魔镜对应维度，同时生成实时联动的 Flow Atlas 流程页。
+          </DialogDescription>
+        </DialogHeader>
+        <Stack gap="md">
+          <div className="mirror-form-grid">
+            <Stack gap="xs">
+              <Label htmlFor="imp-slug">流程 Slug（可选，留空按标题生成）</Label>
+              <Input id="imp-slug" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="order-payment-e2e" />
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="imp-folder">目标子目录（可选）</Label>
+              <Input id="imp-folder" value={folderPath} onChange={(e) => setFolderPath(e.target.value)} placeholder="trade" />
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="imp-parent">上级父流程（可选）</Label>
+              <Select value={parentFlowId} onValueChange={setParentFlowId}>
+                <SelectTrigger id="imp-parent">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">无（顶层 L0 流程）</SelectItem>
+                  {allFlows.map((f) => (
+                    <SelectItem key={f.id} value={f.id}>
+                      {f.title}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="imp-strategy">同名资产冲突策略</Label>
+              <Select value={strategy} onValueChange={(v) => setStrategy(v as "reuse" | "update" | "skip")}>
+                <SelectTrigger id="imp-strategy">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="reuse">复用已有资产（推荐）</SelectItem>
+                  <SelectItem value="update">用导入内容覆盖更新</SelectItem>
+                  <SelectItem value="skip">跳过冲突项</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
+          </div>
+
+          <Inline gap="xs">
+            <Label htmlFor="imp-file" className="text-xs text-muted-foreground">
+              从本地选择 .json 文件：
+            </Label>
+            <Input id="imp-file" type="file" accept=".json,application/json" onChange={(e) => void handleFile(e)} />
+          </Inline>
+
+          <Stack gap="xs">
+            <Label htmlFor="imp-json">flow-spec.json 正文</Label>
+            {parseErr ? <div className="fa-bad-box">{parseErr}</div> : null}
+            <Textarea
+              id="imp-json"
+              rows={12}
+              className="font-mono text-xs"
+              value={rawJson}
+              onChange={(e) => setRawJson(e.target.value)}
+              placeholder='{"meta":{"title":"..."},"lanes":[...],"nodes":[...],"edges":[...],"concepts":[...]}'
+            />
+          </Stack>
+
+          {preview ? (
+            <div className={preview.validation.valid ? "fa-ok-box" : "fa-bad-box"}>
+              <div className="text-xs font-semibold">
+                {preview.dry_run ? "预演结果：" : "导入完成："}
+                新建 {preview.summary.created} · 复用 {preview.summary.reused} · 更新 {preview.summary.updated} · 跳过{" "}
+                {preview.summary.skipped}
+              </div>
+              {preview.validation.errors.map((e, i) => (
+                <div key={i}>[{e.code}] {e.message}</div>
+              ))}
+            </div>
+          ) : null}
+        </Stack>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!rawJson.trim() || runImport.isPending}
+            onClick={() => runImport.mutate(true)}
+          >
+            预演（Dry Run）
+          </Button>
+          <Button
+            type="button"
+            disabled={!rawJson.trim() || runImport.isPending}
+            onClick={() => runImport.mutate(false)}
+          >
+            <UploadIcon />
+            <span>{runImport.isPending ? "导入中…" : "确认导入"}</span>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function MirrorLinkDialog({
+  open,
+  onOpenChange,
+  sourceItemId,
+  allItems,
+  onLinked,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  sourceItemId: string
+  allItems: MirrorItemSummary[]
+  onLinked: () => void
+}) {
+  const [targetType, setTargetType] = React.useState<MirrorLinkTargetType>("mirror_item")
+  const [targetId, setTargetId] = React.useState("")
+  const [relation, setRelation] = React.useState("references")
+
+  const linkMut = useMutation({
+    mutationFn: () =>
+      createMirrorLink(sourceItemId, {
+        target_type: targetType,
+        target_id: targetId.trim(),
+        relation: relation.trim() || "references",
+      }),
+    onSuccess: () => {
+      notify.success("已添加关联")
+      setTargetId("")
+      onOpenChange(false)
+      onLinked()
+    },
+    onError: (err: Error) => notify.error(err, "添加关联失败"),
+  })
+
+  const peerCandidates = allItems.filter((i) => i.id !== sourceItemId)
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>添加关联</DialogTitle>
+          <DialogDescription>将当前魔镜条目关联到其他魔镜资产、Wiki 排障/经验页或原始档案。</DialogDescription>
+        </DialogHeader>
+        <Stack gap="md">
+          <Stack gap="xs">
+            <Label htmlFor="ml-type">目标类型</Label>
+            <Select
+              value={targetType}
+              onValueChange={(v) => {
+                setTargetType(v as MirrorLinkTargetType)
+                setTargetId("")
+              }}
+            >
+              <SelectTrigger id="ml-type">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="mirror_item">魔镜资产 / 流程</SelectItem>
+                <SelectItem value="wiki_document">Wiki 页面（如排障/ADR）</SelectItem>
+                <SelectItem value="archive_file">原始档案文件</SelectItem>
+              </SelectContent>
+            </Select>
+          </Stack>
+
+          {targetType === "mirror_item" ? (
+            <Stack gap="xs">
+              <Label htmlFor="ml-peer">选择目标魔镜条目</Label>
+              <Select value={targetId} onValueChange={setTargetId}>
+                <SelectTrigger id="ml-peer">
+                  <SelectValue placeholder="选择一个条目…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {peerCandidates.map((item) => (
+                    <SelectItem key={item.id} value={item.id}>
+                      [{getMirrorCategoryUi(item.category).label}] {item.title}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Stack>
+          ) : (
+            <Stack gap="xs">
+              <Label htmlFor="ml-id">目标 ID</Label>
+              <Input
+                id="ml-id"
+                value={targetId}
+                onChange={(e) => setTargetId(e.target.value)}
+                placeholder="输入 Wiki 文档 ID 或档案文件 ID"
+              />
+            </Stack>
+          )}
+
+          <Stack gap="xs">
+            <Label htmlFor="ml-rel">关系标签</Label>
+            <Input
+              id="ml-rel"
+              value={relation}
+              onChange={(e) => setRelation(e.target.value)}
+              placeholder="references / related_wiki / uses_config"
+            />
+          </Stack>
+        </Stack>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button type="button" disabled={!targetId.trim() || linkMut.isPending} onClick={() => linkMut.mutate()}>
+            {linkMut.isPending ? "保存中…" : "添加"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function MirrorSearchDialog({
+  open,
+  onOpenChange,
+  onSelectItem,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onSelectItem: (itemId: string) => void
+}) {
+  const [query, setQuery] = React.useState("")
+  const searchQuery = useQuery({
+    queryKey: ["mirror-search", query],
+    queryFn: () => searchMirrorItems({ q: query, limit: 30 }),
+    enabled: open,
+  })
+
+  const results = searchQuery.data?.results ?? []
+
+  return (
+    <CommandDialog open={open} onOpenChange={onOpenChange}>
+      <Command shouldFilter={false}>
+        <CommandInput
+          value={query}
+          onValueChange={setQuery}
+          placeholder="搜索魔镜实体、枚举、配置、数据、架构、接口、规则、流程…"
+        />
+        <CommandList>
+          <CommandEmpty>{searchQuery.isLoading ? "检索中…" : "未找到匹配的魔镜条目"}</CommandEmpty>
+          {results.length > 0 ? (
+            <CommandGroup heading={`匹配结果（${results.length}）`}>
+              {results.map((hit) => (
+                <CommandItem
+                  key={hit.item_id}
+                  value={hit.item_id}
+                  onSelect={() => {
+                    onOpenChange(false)
+                    onSelectItem(hit.item_id)
+                  }}
+                >
+                  <Stack gap="xs">
+                    <Inline gap="xs">
+                      <Badge variant="outline">{getMirrorCategoryUi(hit.category).label}</Badge>
+                      <span className="text-sm font-medium">{hit.title}</span>
+                      <span className="font-mono text-xs text-muted-foreground">{hit.slug}</span>
+                    </Inline>
+                    {hit.snippet ? (
+                      <span className="text-xs text-muted-foreground truncate">{hit.snippet}</span>
+                    ) : null}
+                  </Stack>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ) : null}
+        </CommandList>
+      </Command>
+    </CommandDialog>
+  )
+}

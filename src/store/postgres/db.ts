@@ -15,6 +15,7 @@ import { ingestCacheRepo } from "./ingest_cache.js";
 import { ingestReviewsRepo } from "./ingest_reviews.js";
 import { ingestSessionsRepo } from "./ingest_sessions.js";
 import { migrate } from "./migrations.js";
+import { mirrorRepo } from "./mirror.js";
 import { oauthRepo } from "./oauth.js";
 import { providersRepo } from "./providers.js";
 import { referenceEntriesRepo } from "./reference_entries.js";
@@ -47,6 +48,7 @@ function buildScopedStore(pool: Pool, spaceId: string, isRoot: boolean): Store {
     ...apiKeysRepo(pool),
     ...apiAccessLogsRepo(pool),
     ...spacesRepo(pool),
+    ...mirrorRepo(pool, normalizedSpace),
     ...usersRepo(pool),
     ...oauthRepo(pool),
     forSpace: (nextSpaceId: string) => buildScopedStore(pool, nextSpaceId, false),
@@ -64,11 +66,13 @@ export function createMultiSpaceReadStore(pool: Pool, spaceIds: string[]): Multi
   const cleanIds = [...new Set(spaceIds.map((id) => id.trim()).filter(Boolean))];
   const chunks = chunksRepo(pool, cleanIds);
   const archives = archivesRepo(pool, cleanIds);
+  const mirror = mirrorRepo(pool, cleanIds);
   return {
     spaceIds: cleanIds,
     searchChunks: chunks.searchChunks,
     searchVector: chunks.searchVector,
     searchArchiveFiles: archives.searchArchiveFiles,
+    searchMirrorItems: mirror.searchMirrorItems,
   };
 }
 

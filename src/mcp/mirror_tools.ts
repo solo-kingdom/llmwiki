@@ -1,0 +1,431 @@
+import {
+  MIRROR_CATEGORY_KEYS,
+  collectFlowSpecRefIds,
+  extractDerivedLinksFromFlowSpec,
+  hydrateFlowSpec,
+  importFlowAtlasSpec,
+  parseMirrorCategory,
+  validateFlowAtlasSpec,
+  type FlowAtlasSpec,
+  type FlowImportConflictStrategy,
+} from "../mirror/index.js";
+import type { Store } from "../store/interfaces.js";
+import type { MirrorLinkTargetType, SpaceRole } from "../store/types.js";
+import { resolveMcpSpace } from "./tools.js";
+import type { McpCallContext, Tool, ToolHandler } from "./types.js";
+
+const READONLY_MIRROR_TOOLS = new Set([
+  "mirror_tree",
+  "mirror_read",
+  "mirror_search",
+  "mirror_references",
+]);
+
+export function registerMirrorTools(
+  register: (tool: Tool, handler: ToolHandler) => void,
+  rootDb: Store,
+): void {
+  const reg = (
+    tool: Tool,
+    fn: (args: Record<string, unknown>, db: Store) => Promise<string>,
+  ) => {
+    const props = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+    const scopedTool: Tool = {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          space: { type: "string", description: "Optional target space ID (1 Space = 1 Mirror)" },
+          ...props,
+        },
+      },
+    };
+    const requiredRole: SpaceRole = READONLY_MIRROR_TOOLS.has(tool.name) ? "r" : "rw";
+    register(scopedTool, async (args: Record<string, unknown>, callCtx?: McpCallContext) => {
+      const resolved = resolveMcpSpace(rootDb, args, callCtx, requiredRole);
+      if (resolved.error) return resolved.error;
+      try {
+        return await fn(args, resolved.db);
+      } catch (err) {
+        return `Error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    });
+  };
+
+  reg(
+    {
+      name: "mirror_tree",
+      description:
+        "Return the Mirror digital-twin overview and directory tree (9 fixed top-level categories: architecture, entities, identifiers, enums, configs, data, interfaces, rules, flows).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          category: {
+            type: "string",
+            enum: [...MIRROR_CATEGORY_KEYS],
+            description: "Optional filter to a single fixed category",
+          },
+        },
+      },
+    },
+    async (args, db) => {
+      if (typeof db.getMirrorTree !== "function") return "Error: mirror not supported";
+      const tree = await db.getMirrorTree();
+      const cat = typeof args.category === "string" && args.category.trim()
+        ? parseMirrorCategory(args.category)
+        : undefined;
+      const folders = cat ? tree.folders.filter((f) => f.category === cat) : tree.folders;
+      const items = cat ? tree.items.filter((i) => i.category === cat) : tree.items;
+      return JSON.stringify({ space_id: tree.space_id, folders, items }, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_read",
+      description:
+        "Read a Mirror item by id or by (category + slug). For flows, set resolve=true to hydrate referenced entities/enums/configs/services and drill-down breadcrumbs.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Mirror item ID" },
+          category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS] },
+          slug: { type: "string", description: "Item slug within category" },
+          resolve: { type: "boolean", description: "Hydrate references and flow breadcrumbs" },
+        },
+      },
+    },
+    async (args, db) => {
+      if (typeof db.getMirrorItem !== "function" || typeof db.getMirrorItemBySlug !== "function") {
+        return "Error: mirror not supported";
+      }
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      const item = id
+        ? await db.getMirrorItem(id)
+        : typeof args.category === "string" && typeof args.slug === "string"
+          ? await db.getMirrorItemBySlug(parseMirrorCategory(args.category), args.slug)
+          : null;
+      if (!item) return "Error: mirror item not found";
+      if (args.resolve !== true) return JSON.stringify(item, null, 2);
+
+      const references = typeof db.listMirrorLinks === "function" ? await db.listMirrorLinks(item.id) : { outgoing: [], incoming: [] };
+      let hydrated: unknown;
+      let breadcrumbs: unknown;
+      if (item.category === "flows") {
+        const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
+        if (spec && typeof db.batchGetMirrorItems === "function") {
+          const refIds = collectFlowSpecRefIds(spec);
+          const refItems = refIds.length > 0 ? await db.batchGetMirrorItems(refIds) : [];
+          hydrated = hydrateFlowSpec(spec, new Map(refItems.map((r) => [r.id, r])));
+        }
+        if (typeof db.getMirrorFlowBreadcrumbs === "function") {
+          breadcrumbs = await db.getMirrorFlowBreadcrumbs(item.id);
+        }
+      }
+      return JSON.stringify({ ...item, references, hydrated, breadcrumbs }, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_search",
+      description: "Search across Mirror digital-twin items by keyword, category, status, folder, or tag.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Search keyword" },
+          category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS] },
+          status: { type: "string", enum: ["draft", "verified", "deprecated"] },
+          folder: { type: "string" },
+          tag: { type: "string" },
+          limit: { type: "number" },
+        },
+      },
+    },
+    async (args, db) => {
+      if (typeof db.searchMirrorItems !== "function") return "Error: mirror not supported";
+      const hits = await db.searchMirrorItems(String(args.query ?? ""), {
+        category: typeof args.category === "string" && args.category.trim() ? parseMirrorCategory(args.category) : undefined,
+        status: typeof args.status === "string" && args.status.trim() ? (args.status as "draft" | "verified" | "deprecated") : undefined,
+        folder: typeof args.folder === "string" ? args.folder : undefined,
+        tags: typeof args.tag === "string" && args.tag.trim() ? [args.tag.trim()] : undefined,
+        limit: typeof args.limit === "number" ? args.limit : 20,
+      });
+      return JSON.stringify({ total: hits.length, results: hits }, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_references",
+      description: "List outgoing links and incoming backlinks (referencing flows, nodes, Wiki pages, archives) for a Mirror item.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Mirror item ID" },
+        },
+        required: ["id"],
+      },
+    },
+    async (args, db) => {
+      if (typeof db.listMirrorLinks !== "function") return "Error: mirror not supported";
+      const refs = await db.listMirrorLinks(String(args.id ?? ""));
+      return JSON.stringify(refs, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_upsert",
+      description:
+        "Create or update a Mirror item (by id or category+slug). Validates category payload and FlowAtlasSpec, and syncs flow references automatically.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Existing item ID to update (optional)" },
+          category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS] },
+          slug: { type: "string" },
+          title: { type: "string" },
+          subtitle: { type: "string" },
+          folder_path: { type: "string" },
+          plain: { type: "string", description: "Plain-language 1-3 sentence explanation" },
+          aliases: { type: "array", items: { type: "string" } },
+          source_ref: { type: "string", description: "Source code / table / config location" },
+          status: { type: "string", enum: ["draft", "verified", "deprecated"] },
+          verified_at: { type: "string", description: "YYYY-MM-DD" },
+          tags: { type: "array", items: { type: "string" } },
+          parent_flow_id: { type: "string", description: "Parent flow item ID for hierarchical flows" },
+          payload: { type: "object", description: "Category-specific structured payload" },
+          markdown_body: { type: "string" },
+          expected_version: { type: "number" },
+        },
+        required: ["category", "slug", "title"],
+      },
+    },
+    async (args, db) => {
+      if (
+        typeof db.createMirrorItem !== "function" ||
+        typeof db.updateMirrorItem !== "function" ||
+        typeof db.getMirrorItemBySlug !== "function"
+      ) {
+        return "Error: mirror not supported";
+      }
+      const category = parseMirrorCategory(String(args.category ?? ""));
+      const slug = String(args.slug ?? "");
+      const title = String(args.title ?? "");
+      const payload = (args.payload && typeof args.payload === "object" ? args.payload : {}) as Record<string, unknown>;
+      if (category === "flows" && payload.spec !== undefined) {
+        const check = validateFlowAtlasSpec(payload.spec);
+        if (!check.valid) return JSON.stringify({ error: "invalid flow spec", validation: check }, null, 2);
+      }
+
+      const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : "";
+      const existing = id ? await db.getMirrorItem?.(id) : await db.getMirrorItemBySlug(category, slug);
+
+      const saved = existing
+        ? await db.updateMirrorItem(existing.id, {
+            slug,
+            title,
+            subtitle: typeof args.subtitle === "string" ? args.subtitle : undefined,
+            folder_path: typeof args.folder_path === "string" ? args.folder_path : undefined,
+            plain: typeof args.plain === "string" ? args.plain : undefined,
+            aliases: Array.isArray(args.aliases) ? (args.aliases as string[]) : undefined,
+            source_ref: typeof args.source_ref === "string" ? args.source_ref : undefined,
+            status: typeof args.status === "string" ? (args.status as "draft" | "verified" | "deprecated") : undefined,
+            verified_at: typeof args.verified_at === "string" ? args.verified_at : undefined,
+            tags: Array.isArray(args.tags) ? (args.tags as string[]) : undefined,
+            parent_flow_id: typeof args.parent_flow_id === "string" ? args.parent_flow_id : undefined,
+            payload: args.payload !== undefined ? payload : undefined,
+            markdown_body: typeof args.markdown_body === "string" ? args.markdown_body : undefined,
+            expected_version: typeof args.expected_version === "number" ? args.expected_version : undefined,
+          })
+        : await db.createMirrorItem({
+            category,
+            slug,
+            title,
+            subtitle: typeof args.subtitle === "string" ? args.subtitle : "",
+            folder_path: typeof args.folder_path === "string" ? args.folder_path : "",
+            plain: typeof args.plain === "string" ? args.plain : "",
+            aliases: Array.isArray(args.aliases) ? (args.aliases as string[]) : [],
+            source_ref: typeof args.source_ref === "string" ? args.source_ref : "",
+            status: typeof args.status === "string" ? (args.status as "draft" | "verified" | "deprecated") : "draft",
+            verified_at: typeof args.verified_at === "string" ? args.verified_at : "",
+            tags: Array.isArray(args.tags) ? (args.tags as string[]) : [],
+            parent_flow_id: typeof args.parent_flow_id === "string" ? args.parent_flow_id : null,
+            payload,
+            markdown_body: typeof args.markdown_body === "string" ? args.markdown_body : "",
+          });
+
+      if (saved && saved.category === "flows" && typeof db.syncAutoMirrorLinks === "function") {
+        const spec = (saved.payload as { spec?: FlowAtlasSpec }).spec;
+        if (spec) {
+          await db.syncAutoMirrorLinks(saved.id, extractDerivedLinksFromFlowSpec(spec));
+        }
+      }
+      return JSON.stringify(saved, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_delete",
+      description: "Soft-delete a Mirror item and clean up its links.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Mirror item ID" },
+        },
+        required: ["id"],
+      },
+    },
+    async (args, db) => {
+      if (typeof db.deleteMirrorItem !== "function") return "Error: mirror not supported";
+      const ok = await db.deleteMirrorItem(String(args.id ?? ""));
+      return JSON.stringify({ deleted: ok, id: args.id });
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_folder",
+      description: "Create, update, move, or delete a custom subfolder under one of the 9 fixed Mirror categories.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["create", "update", "move", "delete"] },
+          category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS] },
+          path: { type: "string" },
+          to: { type: "string", description: "Target path when action=move" },
+          display_name: { type: "string" },
+          description: { type: "string" },
+          exist_ok: { type: "boolean" },
+          mode: { type: "string", enum: ["empty", "move_to_parent", "cascade"] },
+        },
+        required: ["action", "category", "path"],
+      },
+    },
+    async (args, db) => {
+      const action = String(args.action ?? "");
+      const category = parseMirrorCategory(String(args.category ?? ""));
+      const path = String(args.path ?? "");
+      if (action === "create") {
+        const res = await db.createMirrorFolder?.(
+          category,
+          path,
+          String(args.display_name ?? ""),
+          String(args.description ?? ""),
+          args.exist_ok !== false,
+        );
+        return JSON.stringify(res, null, 2);
+      }
+      if (action === "update") {
+        const res = await db.updateMirrorFolder?.(category, path, {
+          display_name: typeof args.display_name === "string" ? args.display_name : undefined,
+          description: typeof args.description === "string" ? args.description : undefined,
+        });
+        return JSON.stringify(res, null, 2);
+      }
+      if (action === "move") {
+        const res = await db.moveMirrorFolder?.(category, path, String(args.to ?? ""), "merge");
+        return JSON.stringify(res, null, 2);
+      }
+      if (action === "delete") {
+        const mode = (args.mode === "move_to_parent" || args.mode === "cascade" ? args.mode : "empty") as
+          | "empty"
+          | "move_to_parent"
+          | "cascade";
+        const res = await db.deleteMirrorFolder?.(category, path, mode);
+        return JSON.stringify(res, null, 2);
+      }
+      return `Error: unsupported action "${action}"`;
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_link",
+      description: "Create or delete a manual link between a Mirror item and another Mirror item, Wiki document, or Archive file.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["create", "delete"] },
+          source_item_id: { type: "string" },
+          target_type: { type: "string", enum: ["mirror_item", "wiki_document", "archive_file"] },
+          target_id: { type: "string" },
+          relation: { type: "string" },
+          link_id: { type: "string", description: "Link ID when action=delete" },
+        },
+        required: ["action"],
+      },
+    },
+    async (args, db) => {
+      if (args.action === "delete") {
+        const ok = await db.deleteMirrorLink?.(String(args.link_id ?? ""));
+        return JSON.stringify({ deleted: Boolean(ok), id: args.link_id });
+      }
+      const link = await db.createMirrorLink?.({
+        source_item_id: String(args.source_item_id ?? ""),
+        target_type: String(args.target_type ?? "mirror_item") as MirrorLinkTargetType,
+        target_id: String(args.target_id ?? ""),
+        relation: typeof args.relation === "string" ? args.relation : "references",
+      });
+      return JSON.stringify(link, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_import_flow_spec",
+      description:
+        "Import a standard flow-atlas flow-spec.json into the Mirror: validates, extracts & deduplicates services/configs/entities/enums/identifiers/rules into their fixed categories, wires refItemId back into the flow, and saves it.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          spec: { type: "object", description: "Standard flow-spec.json object" },
+          slug: { type: "string" },
+          title: { type: "string" },
+          folder_path: { type: "string" },
+          parent_flow_id: { type: "string" },
+          extract_assets: { type: "boolean" },
+          conflict_strategy: { type: "string", enum: ["reuse", "update", "skip"] },
+          dry_run: { type: "boolean" },
+        },
+        required: ["spec"],
+      },
+    },
+    async (args, db) => {
+      if (
+        typeof db.getMirrorItemBySlug !== "function" ||
+        typeof db.createMirrorItem !== "function" ||
+        typeof db.updateMirrorItem !== "function" ||
+        typeof db.syncAutoMirrorLinks !== "function" ||
+        typeof db.createMirrorFolder !== "function"
+      ) {
+        return "Error: mirror not supported";
+      }
+      const res = await importFlowAtlasSpec(
+        {
+          getMirrorItemBySlug: db.getMirrorItemBySlug.bind(db),
+          createMirrorItem: db.createMirrorItem.bind(db),
+          updateMirrorItem: db.updateMirrorItem.bind(db),
+          syncAutoMirrorLinks: db.syncAutoMirrorLinks.bind(db),
+          createMirrorFolder: db.createMirrorFolder.bind(db),
+        },
+        {
+          spec: args.spec,
+          slug: typeof args.slug === "string" ? args.slug : undefined,
+          title: typeof args.title === "string" ? args.title : undefined,
+          folder_path: typeof args.folder_path === "string" ? args.folder_path : "",
+          parent_flow_id: typeof args.parent_flow_id === "string" ? args.parent_flow_id : undefined,
+          extract_assets: args.extract_assets !== false,
+          conflict_strategy:
+            args.conflict_strategy === "update" || args.conflict_strategy === "skip"
+              ? (args.conflict_strategy as FlowImportConflictStrategy)
+              : "reuse",
+          dry_run: args.dry_run === true,
+        },
+      );
+      return JSON.stringify(res, null, 2);
+    },
+  );
+}

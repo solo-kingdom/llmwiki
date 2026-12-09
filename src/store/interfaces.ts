@@ -33,6 +33,7 @@ import type {
   ChunkEmbedding,
   DeleteArchiveFolderResult,
   DeleteFolderResult,
+  DeleteMirrorFolderResult,
   Document,
   FolderDeleteMode,
   GraphData,
@@ -46,10 +47,24 @@ import type {
   IngestSessionMessage,
   IngestSessionReference,
   ListDocumentsFilter,
+  MirrorCategoryType,
+  MirrorFolder,
+  MirrorFolderWithCounts,
+  MirrorItem,
+  MirrorItemStatusType,
+  MirrorItemSummary,
+  MirrorLink,
+  MirrorLinkTargetType,
+  MirrorLinkView,
+  MirrorOverview,
+  MirrorSearchHit,
+  MirrorSearchOptions,
+  MirrorTree,
   ModelInfo,
   MoveArchiveFolderResult,
   MoveDocumentResult,
   MoveFolderResult,
+  MoveMirrorFolderResult,
   PageRevision,
   PageWrite,
   ProviderInfo,
@@ -531,6 +546,7 @@ export interface SpaceUpdatePatch {
   ingest_review_mode?: string;
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
   doc_language?: "" | DocLanguage;
+  mirror_enabled?: boolean;
   storage_config?: SpaceStorageConfig;
   redaction_terms?: string[];
   notify_policy?: SpaceNotifyPolicy;
@@ -558,6 +574,7 @@ export interface SpaceManagementStore {
     ingest_review_mode?: string;
     archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
     doc_language?: "" | DocLanguage;
+    mirror_enabled?: boolean;
     storage_config?: SpaceStorageConfig;
     redaction_terms?: string[];
     notify_policy?: SpaceNotifyPolicy;
@@ -589,6 +606,116 @@ export interface MultiSpaceReadStore {
     query: string,
     options?: ArchiveSearchOptions,
   ): Promise<ArchiveSearchHit[]>;
+  searchMirrorItems?(
+    query: string,
+    options?: MirrorSearchOptions,
+  ): Promise<MirrorSearchHit[]>;
+}
+
+export interface MirrorItemCreateInput {
+  id?: string;
+  category: MirrorCategoryType;
+  folder_path?: string;
+  slug: string;
+  title: string;
+  subtitle?: string;
+  plain?: string;
+  aliases?: string[];
+  source_ref?: string;
+  status?: MirrorItemStatusType;
+  verified_at?: string;
+  tags?: string[];
+  parent_flow_id?: string | null;
+  sort_order?: number;
+  payload?: Record<string, unknown>;
+  markdown_body?: string;
+}
+
+export interface MirrorItemUpdatePatch {
+  folder_path?: string;
+  slug?: string;
+  title?: string;
+  subtitle?: string;
+  plain?: string;
+  aliases?: string[];
+  source_ref?: string;
+  status?: MirrorItemStatusType;
+  verified_at?: string;
+  tags?: string[];
+  parent_flow_id?: string | null;
+  sort_order?: number;
+  payload?: Record<string, unknown>;
+  markdown_body?: string;
+  expected_version?: number;
+}
+
+export interface MirrorItemListFilter {
+  category?: MirrorCategoryType;
+  folder_path?: string;
+  recursive?: boolean;
+  status?: MirrorItemStatusType;
+  tag?: string;
+  parent_flow_id?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface MirrorStore {
+  getMirrorOverview?(): Promise<MirrorOverview>;
+  getMirrorTree?(): Promise<MirrorTree>;
+  listMirrorFolders?(category?: MirrorCategoryType): Promise<MirrorFolderWithCounts[]>;
+  createMirrorFolder?(
+    category: MirrorCategoryType,
+    path: string,
+    displayName?: string,
+    description?: string,
+    existOk?: boolean,
+  ): Promise<MirrorFolder>;
+  updateMirrorFolder?(
+    category: MirrorCategoryType,
+    path: string,
+    patch: { display_name?: string; description?: string; sort_order?: number },
+  ): Promise<MirrorFolder | null>;
+  moveMirrorFolder?(
+    category: MirrorCategoryType,
+    fromPath: string,
+    toPath: string,
+    onConflict?: "error" | "merge",
+  ): Promise<MoveMirrorFolderResult>;
+  deleteMirrorFolder?(
+    category: MirrorCategoryType,
+    path: string,
+    mode?: FolderDeleteMode,
+  ): Promise<DeleteMirrorFolderResult>;
+
+  listMirrorItems?(filter?: MirrorItemListFilter): Promise<MirrorItemSummary[]>;
+  getMirrorItem?(id: string): Promise<MirrorItem | null>;
+  getMirrorItemBySlug?(category: MirrorCategoryType, slug: string): Promise<MirrorItem | null>;
+  batchGetMirrorItems?(ids: string[]): Promise<MirrorItem[]>;
+  createMirrorItem?(input: MirrorItemCreateInput): Promise<MirrorItem>;
+  updateMirrorItem?(id: string, patch: MirrorItemUpdatePatch): Promise<MirrorItem | null>;
+  deleteMirrorItem?(id: string): Promise<boolean>;
+  searchMirrorItems?(query: string, options?: MirrorSearchOptions): Promise<MirrorSearchHit[]>;
+
+  listMirrorLinks?(itemId: string): Promise<{ outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] }>;
+  createMirrorLink?(input: {
+    source_item_id: string;
+    target_type: MirrorLinkTargetType;
+    target_id: string;
+    relation?: string;
+    meta?: Record<string, unknown>;
+  }): Promise<MirrorLink>;
+  deleteMirrorLink?(linkId: string): Promise<boolean>;
+  syncAutoMirrorLinks?(
+    sourceItemId: string,
+    links: Array<{
+      target_type: MirrorLinkTargetType;
+      target_id: string;
+      relation: string;
+      meta?: Record<string, unknown>;
+    }>,
+  ): Promise<void>;
+  getMirrorFlowBreadcrumbs?(flowId: string): Promise<Array<{ id: string; slug: string; title: string }>>;
 }
 
 export interface UserStore {
@@ -689,6 +816,7 @@ export interface Store
     IngestCacheStore,
     ApiAccessStatsStore,
     SpaceManagementStore,
+    MirrorStore,
     UserStore,
     OAuthStore {
   readonly spaceId?: string;

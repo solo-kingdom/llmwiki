@@ -9,6 +9,8 @@ import {
   type ArchiveFilter,
   type ArchiveSearchHit,
   type ArchiveSearchOptions,
+  type MirrorCategoryType,
+  type MirrorSearchHit,
   type SearchChunk,
   type SearchMatchMode,
   type SearchOptions,
@@ -16,7 +18,7 @@ import {
 } from "../store/types.js";
 import { writeError, writeJson, type ApiContext } from "./context.js";
 
-const VALID_SEARCH_SCOPES = new Set(["wiki", "archives", "all"]);
+const VALID_SEARCH_SCOPES = new Set(["wiki", "archives", "mirror", "all"]);
 const VALID_MATCH_MODES = new Set<SearchMatchMode>(["fuzzy", "all_terms", "phrase", "regex"]);
 const VALID_SORT_MODES = new Set<SearchSortMode>(["relevance", "updated_desc", "updated_asc"]);
 
@@ -228,9 +230,9 @@ export function searchApi(ctx: ApiContext) {
 
       const rawScope = (c.req.query("scope") ?? "wiki").trim().toLowerCase();
       if (!VALID_SEARCH_SCOPES.has(rawScope)) {
-        return writeError(c, 400, "scope must be wiki, archives, or all");
+        return writeError(c, 400, "scope must be wiki, archives, mirror, or all");
       }
-      const scope = rawScope as "wiki" | "archives" | "all";
+      const scope = rawScope as "wiki" | "archives" | "mirror" | "all";
 
       const rawMatch = (c.req.query("match") ?? "fuzzy").trim().toLowerCase() as SearchMatchMode;
       if (!VALID_MATCH_MODES.has(rawMatch)) {
@@ -359,14 +361,17 @@ export function searchApi(ctx: ApiContext) {
 
       let searchReader: SearchReaderPort = ctx.db;
       let archiveSearchReader: { searchArchiveFiles?: Store["searchArchiveFiles"] } = ctx.db;
+      let mirrorSearchReader: { searchMirrorItems?: Store["searchMirrorItems"] } = ctx.db;
       if (effectiveSpaceIds.length > 1 && typeof rootDb.forSpaces === "function") {
         const multiDb = rootDb.forSpaces(effectiveSpaceIds);
         searchReader = multiDb;
         archiveSearchReader = multiDb;
+        mirrorSearchReader = multiDb;
       } else if (effectiveSpaceIds.length === 1 && effectiveSpaceIds[0] !== currentSpaceId) {
         const singleDb = scopedStore(rootDb, effectiveSpaceIds[0]!);
         searchReader = singleDb;
         archiveSearchReader = singleDb;
+        mirrorSearchReader = singleDb;
       }
 
       const fallbackSpaceId = effectiveSpaceIds[0] ?? currentSpaceId;
@@ -387,18 +392,38 @@ export function searchApi(ctx: ApiContext) {
         };
       };
 
+      const annotateMirror = (hit: MirrorSearchHit): MirrorSearchHit & { space_name: string } => {
+        const sid = hit.space_id || fallbackSpaceId;
+        return {
+          ...hit,
+          space_id: sid,
+          space_name: spaceNames.get(sid) || sid,
+        };
+      };
+
       try {
         const wikiPromise =
-          scope === "archives"
+          scope === "archives" || scope === "mirror"
             ? Promise.resolve<HybridSearchResult>({ results: [], effectiveMode: mode })
             : hybridSearchDetailed(ctx, query, fetchLimit, filter, searchOptions, mode, searchReader);
 
         const archivePromise =
-          scope === "wiki" || typeof archiveSearchReader.searchArchiveFiles !== "function"
+          scope === "wiki" || scope === "mirror" || typeof archiveSearchReader.searchArchiveFiles !== "function"
             ? Promise.resolve<ArchiveSearchHit[]>([])
             : archiveSearchReader.searchArchiveFiles(query.trim(), archiveOpts);
 
-        const [wikiRes, allArchives] = await Promise.all([wikiPromise, archivePromise]);
+        const mirrorCategoryRaw = (c.req.query("mirror_category") ?? c.req.query("category") ?? "").trim() || undefined;
+        const mirrorPromise =
+          (scope !== "mirror" && scope !== "all") || typeof mirrorSearchReader.searchMirrorItems !== "function"
+            ? Promise.resolve<MirrorSearchHit[]>([])
+            : mirrorSearchReader.searchMirrorItems(query.trim(), {
+                category: mirrorCategoryRaw as MirrorCategoryType | undefined,
+                folder: folder || undefined,
+                tags: tags.length ? tags : undefined,
+                limit: fetchLimit,
+              });
+
+        const [wikiRes, allArchives, allMirror] = await Promise.all([wikiPromise, archivePromise, mirrorPromise]);
 
         let wikiItems = attachSearchSnippets(wikiRes.results, query).map(annotateWiki);
         if (rawSort === "updated_desc") {
@@ -408,10 +433,13 @@ export function searchApi(ctx: ApiContext) {
         }
 
         const annotatedArchives = allArchives.map(annotateArchive);
+        const annotatedMirror = allMirror.map(annotateMirror);
         const wikiTotal = wikiItems.length;
         const wikiPage = wikiItems.slice(offset, offset + limit);
         const archiveTotal = annotatedArchives.length;
         const archivePage = annotatedArchives.slice(offset, offset + limit);
+        const mirrorTotal = annotatedMirror.length;
+        const mirrorPage = annotatedMirror.slice(offset, offset + limit);
 
         if (scope === "archives") {
           return writeJson(c, 200, {
@@ -429,6 +457,22 @@ export function searchApi(ctx: ApiContext) {
           });
         }
 
+        if (scope === "mirror") {
+          return writeJson(c, 200, {
+            query,
+            scope,
+            space_id: currentSpaceId,
+            searched_spaces: effectiveSpaceIds,
+            results: [],
+            mirror_results: mirrorPage,
+            total: 0,
+            mirror_total: mirrorTotal,
+            limit,
+            offset,
+            has_more: offset + mirrorPage.length < mirrorTotal,
+          });
+        }
+
         const payload: Record<string, unknown> = {
           query,
           scope,
@@ -443,12 +487,16 @@ export function searchApi(ctx: ApiContext) {
           offset,
           has_more:
             scope === "all"
-              ? offset + wikiPage.length < wikiTotal || offset + archivePage.length < archiveTotal
+              ? offset + wikiPage.length < wikiTotal ||
+                offset + archivePage.length < archiveTotal ||
+                offset + mirrorPage.length < mirrorTotal
               : offset + wikiPage.length < wikiTotal,
         };
         if (scope === "all") {
           payload["archive_results"] = archivePage;
           payload["archive_total"] = archiveTotal;
+          payload["mirror_results"] = mirrorPage;
+          payload["mirror_total"] = mirrorTotal;
         }
         return writeJson(c, 200, payload);
       } catch (error) {

@@ -46,6 +46,7 @@ import {
   resolveDocumentByIdOrPath,
 } from "./local_tools.js";
 import { registerArchiveTools } from "./archive_tools.js";
+import { registerMirrorTools } from "./mirror_tools.js";
 import type { AuditDb } from "./server.js";
 import { McpServer } from "./server.js";
 import type { McpCallContext, Tool, ToolHandler } from "./types.js";
@@ -497,6 +498,7 @@ export function registerTools(
   );
 
   registerArchiveTools(register, workspace, db);
+  registerMirrorTools(register, db);
 
   register(
     {

@@ -1,0 +1,108 @@
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { openStore } from "./db.js";
+import type { Store } from "../interfaces.js";
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+
+describe.skipIf(!databaseUrl)("postgres mirror integration (migration v22)", () => {
+  let pool: Pool;
+  let rootStore: Store;
+  const spaceId = `mirror-${randomUUID().slice(0, 8)}`;
+
+  beforeAll(async () => {
+    pool = new Pool({ connectionString: databaseUrl });
+    rootStore = await openStore(pool);
+    await rootStore.createSpace!({
+      id: spaceId,
+      name: "PG Mirror Integration",
+      mirror_enabled: true,
+    });
+  });
+
+  afterAll(async () => {
+    if (!pool) return;
+    await pool.query("DELETE FROM spaces WHERE id = $1", [spaceId]);
+    await pool.end();
+  });
+
+  it("persists spaces.mirror_enabled, folders, items, hierarchical flows, search, and links", async () => {
+    const space = await rootStore.getSpace!(spaceId);
+    expect(space?.mirror_enabled).toBe(true);
+
+    const db = rootStore.forSpace!(spaceId);
+
+    // Folders
+    const folder = await db.createMirrorFolder!("entities", "trade/order", "交易订单", "核心订单实体");
+    expect(folder.path).toBe("trade/order");
+
+    // Items + optimistic lock
+    const entity = await db.createMirrorItem!({
+      category: "entities",
+      folder_path: "trade/order",
+      slug: "order-draft",
+      title: "OrderDraft",
+      subtitle: "待支付订单",
+      plain: "下单后生成的待支付订单实体",
+      aliases: ["t_order"],
+      status: "verified",
+      verified_at: "2026-12-09",
+      tags: ["trade"],
+      payload: { kind: "domain", primaryKey: "order_id", fields: [{ name: "order_id", type: "int64", desc: "主键" }] },
+    });
+    expect(entity.version).toBe(1);
+
+    const updated = await db.updateMirrorItem!(entity.id, {
+      plain: "更新后的大白话",
+      expected_version: 1,
+    });
+    expect(updated?.version).toBe(2);
+
+    await expect(
+      db.updateMirrorItem!(entity.id, { plain: "stale", expected_version: 1 }),
+    ).rejects.toThrow(/version conflict/);
+
+    // Hierarchical flows + breadcrumbs + cycle rejection
+    const l0 = await db.createMirrorItem!({
+      category: "flows",
+      slug: "trade-l0",
+      title: "交易主流程 L0",
+      status: "verified",
+      payload: { spec: { meta: { title: "L0", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+    });
+    const l1 = await db.createMirrorItem!({
+      category: "flows",
+      slug: "trade-l1",
+      title: "支付子流程 L1",
+      parent_flow_id: l0.id,
+      status: "verified",
+      payload: { spec: { meta: { title: "L1", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+    });
+
+    const crumbs = await db.getMirrorFlowBreadcrumbs!(l1.id);
+    expect(crumbs.map((c) => c.slug)).toEqual(["trade-l0", "trade-l1"]);
+
+    await expect(db.updateMirrorItem!(l0.id, { parent_flow_id: l1.id })).rejects.toThrow(/cycle/);
+
+    // Auto-derived links + backlinks
+    await db.syncAutoMirrorLinks!(l0.id, [
+      { target_type: "mirror_item", target_id: entity.id, relation: "uses_entity", meta: { nodeId: "n_order" } },
+    ]);
+    const refs = await db.listMirrorLinks!(entity.id);
+    expect(refs.incoming).toHaveLength(1);
+    expect(refs.incoming[0]?.source_item_id).toBe(l0.id);
+
+    // Search & overview & tree
+    const hits = await db.searchMirrorItems!("OrderDraft");
+    expect(hits.some((h) => h.item_id === entity.id)).toBe(true);
+
+    const overview = await db.getMirrorOverview!();
+    expect(overview.total_items).toBe(3);
+    expect(overview.top_flows.map((f) => f.id)).toContain(l0.id);
+
+    const tree = await db.getMirrorTree!();
+    expect(tree.folders.length).toBeGreaterThanOrEqual(2);
+    expect(tree.items).toHaveLength(3);
+  });
+});

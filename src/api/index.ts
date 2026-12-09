@@ -12,6 +12,7 @@ import { historyApi } from "./history.js";
 import { ingestJobsApi } from "./ingest_jobs.js";
 import { ingestReviewsApi } from "./ingest_reviews.js";
 import { ingestSessionsApi } from "./ingest_sessions.js";
+import { mirrorApi } from "./mirror.js";
 import { organizeApi } from "./organize.js";
 import { promoteApi } from "./promote.js";
 import { providersApi } from "./providers.js";
@@ -56,6 +57,7 @@ export function createApi(ctx: ApiContext) {
     ...apiKeysApi(ctx),
     ...apiStatsApi(ctx),
     ...wrapSpaceScoped(ctx, archivesApi),
+    ...wrapSpaceScoped(ctx, mirrorApi),
     ...wrapSpaceScoped(ctx, organizeApi),
     ...wrapSpaceScoped(ctx, promoteApi),
     ...spacesApi(ctx),

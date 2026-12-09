@@ -1,0 +1,1069 @@
+import * as React from "react"
+import { useParams, useSearchParams } from "react-router"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CornerDownRightIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  GitBranchIcon,
+  Link2Icon,
+  PencilIcon,
+  PlusIcon,
+  SearchIcon,
+  SparklesIcon,
+  Trash2Icon,
+  UploadIcon,
+} from "lucide-react"
+import { useConfirm } from "@/components/blocks/confirm"
+import { Time } from "@/components/blocks/format"
+import { Markdown } from "@/components/blocks/markdown"
+import { notify } from "@/components/blocks/notify"
+import { AppLink, useAppNavigate } from "@/components/blocks/router"
+import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
+import {
+  Actions,
+  Body,
+  Inline,
+  NavItem,
+  NavList,
+  Page,
+  Panel,
+  Row,
+  Rows,
+  Section,
+  Split,
+  Stack,
+} from "@/components/blocks/surfaces"
+import { FlowAtlasSpecEditor } from "@/components/flow-atlas/flow-atlas-spec-editor"
+import { FlowAtlasViewer } from "@/components/flow-atlas/flow-atlas-viewer"
+import { useSearchShortcut } from "@/components/search-modal"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useAuth } from "@/context/auth-context"
+import {
+  deleteMirrorItem,
+  deleteMirrorLink,
+  getMirrorItem,
+  getMirrorOverview,
+  getMirrorTree,
+  updateMirrorItem,
+  updateSpace,
+} from "@/lib/api"
+import type {
+  FlowAtlasSpec,
+  MirrorCategory,
+  MirrorFolder,
+  MirrorItem,
+  MirrorItemStatus,
+  MirrorItemSummary,
+} from "@/types"
+import {
+  MirrorFolderDialog,
+  MirrorImportFlowDialog,
+  MirrorItemFormDialog,
+  MirrorLinkDialog,
+  MirrorSearchDialog,
+} from "./mirror-dialogs"
+import {
+  MIRROR_CATEGORY_LIST,
+  getMirrorCategoryUi,
+  isMirrorCategoryKey,
+  mirrorStatusLabel,
+} from "./mirror-meta"
+import { MirrorPayloadView } from "./mirror-payload-view"
+
+function buildFlowHierarchy(flows: MirrorItemSummary[]) {
+  const byParent = new Map<string, MirrorItemSummary[]>()
+  const idSet = new Set(flows.map((f) => f.id))
+  for (const f of flows) {
+    const parentKey = f.parent_flow_id && idSet.has(f.parent_flow_id) ? f.parent_flow_id : "__root__"
+    const list = byParent.get(parentKey) ?? []
+    list.push(f)
+    byParent.set(parentKey, list)
+  }
+  return byParent
+}
+
+export function MirrorPage() {
+  const params = useParams<{ category?: string; id?: string }>()
+  const [searchParams] = useSearchParams()
+  const navigate = useAppNavigate()
+  const confirm = useConfirm()
+  const queryClient = useQueryClient()
+  const { activeSpace, activeSpaceId } = useAuth()
+
+  const activeItemId = params.id ?? null
+  const activeCategory: MirrorCategory | null = isMirrorCategoryKey(params.category) ? params.category : null
+  const focusNodeParam = searchParams.get("node")
+
+  const [expandedCats, setExpandedCats] = React.useState<Record<string, boolean>>(() => ({
+    flows: true,
+    entities: true,
+    configs: true,
+    enums: true,
+  }))
+  const [expandedFolders, setExpandedFolders] = React.useState<Record<string, boolean>>({})
+  const [statusFilter, setStatusFilter] = React.useState<"all" | MirrorItemStatus>("all")
+  const [flowViewTab, setFlowViewTab] = React.useState<"canvas" | "spec" | "links">("canvas")
+
+  const [searchOpen, setSearchOpen] = React.useState(false)
+  const [itemDialog, setItemDialog] = React.useState<{
+    open: boolean
+    mode: "create" | "edit"
+    category: MirrorCategory
+    folder?: string
+    editingItem?: MirrorItem | null
+  }>({ open: false, mode: "create", category: "entities" })
+  const [folderDialogOpen, setFolderDialogOpen] = React.useState(false)
+  const [importDialogOpen, setImportDialogOpen] = React.useState(false)
+  const [linkDialogOpen, setLinkDialogOpen] = React.useState(false)
+
+  useSearchShortcut(() => setSearchOpen(true))
+
+  const mirrorEnabled = Boolean(activeSpace?.mirror_enabled)
+
+  const enableMirrorMut = useMutation({
+    mutationFn: () => updateSpace(activeSpaceId, { mirror_enabled: true }),
+    onSuccess: async () => {
+      notify.success("已为当前空间启用魔镜")
+      await queryClient.invalidateQueries({ queryKey: ["auth-me"] })
+      await queryClient.invalidateQueries({ queryKey: ["spaces"] })
+    },
+    onError: (err: Error) => notify.error(err, "启用魔镜失败"),
+  })
+
+  const treeQuery = useQuery({
+    queryKey: ["mirror-tree", activeSpaceId],
+    queryFn: getMirrorTree,
+    enabled: mirrorEnabled,
+  })
+
+  const overviewQuery = useQuery({
+    queryKey: ["mirror-overview", activeSpaceId],
+    queryFn: getMirrorOverview,
+    enabled: mirrorEnabled && !activeItemId && !activeCategory,
+  })
+
+  const itemQuery = useQuery({
+    queryKey: ["mirror-item", activeSpaceId, activeItemId],
+    queryFn: () => getMirrorItem(activeItemId!, true),
+    enabled: mirrorEnabled && Boolean(activeItemId),
+  })
+
+  const invalidateMirror = React.useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: ["mirror-tree", activeSpaceId] })
+    await queryClient.invalidateQueries({ queryKey: ["mirror-overview", activeSpaceId] })
+    if (activeItemId) {
+      await queryClient.invalidateQueries({ queryKey: ["mirror-item", activeSpaceId, activeItemId] })
+    }
+  }, [queryClient, activeSpaceId, activeItemId])
+
+  const deleteItemMut = useMutation({
+    mutationFn: (id: string) => deleteMirrorItem(id),
+    onSuccess: async () => {
+      notify.success("已删除魔镜条目")
+      await invalidateMirror()
+      navigate("/mirror")
+    },
+    onError: (err: Error) => notify.error(err, "删除失败"),
+  })
+
+  const saveFlowSpecMut = useMutation({
+    mutationFn: ({ item, nextSpec }: { item: MirrorItem; nextSpec: FlowAtlasSpec }) =>
+      updateMirrorItem(item.id, {
+        payload: { spec: nextSpec },
+        expected_version: item.version,
+      }),
+    onSuccess: async () => {
+      notify.success("Flow Atlas Spec 已校验并保存")
+      await invalidateMirror()
+    },
+    onError: (err: Error) => notify.error(err, "保存 Spec 失败"),
+  })
+
+  const unlinkMut = useMutation({
+    mutationFn: ({ sourceId, linkId }: { sourceId: string; linkId: string }) =>
+      deleteMirrorLink(sourceId, linkId),
+    onSuccess: async () => {
+      notify.success("已移除关联")
+      await invalidateMirror()
+    },
+    onError: (err: Error) => notify.error(err, "移除关联失败"),
+  })
+
+  const allItems = React.useMemo(() => treeQuery.data?.items ?? [], [treeQuery.data?.items])
+  const allFolders = React.useMemo(() => treeQuery.data?.folders ?? [], [treeQuery.data?.folders])
+  const allFlows = React.useMemo(() => allItems.filter((i) => i.category === "flows"), [allItems])
+  const flowHierarchy = React.useMemo(() => buildFlowHierarchy(allFlows), [allFlows])
+
+  const itemsByCategory = React.useMemo(() => {
+    const map = new Map<MirrorCategory, MirrorItemSummary[]>()
+    for (const c of MIRROR_CATEGORY_LIST) map.set(c.key, [])
+    for (const item of allItems) {
+      const list = map.get(item.category) ?? []
+      list.push(item)
+      map.set(item.category, list)
+    }
+    return map
+  }, [allItems])
+
+  const foldersByCategory = React.useMemo(() => {
+    const map = new Map<MirrorCategory, MirrorFolder[]>()
+    for (const c of MIRROR_CATEGORY_LIST) map.set(c.key, [])
+    for (const f of allFolders) {
+      const list = map.get(f.category) ?? []
+      list.push(f)
+      map.set(f.category, list)
+    }
+    return map
+  }, [allFolders])
+
+  if (!mirrorEnabled) {
+    return (
+      <Page title="魔镜">
+        <Body>
+          <EmptyState
+            title="当前空间尚未启用魔镜"
+            description="采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或在「设置 › 空间管理」新建专用魔镜空间。"
+            action={
+              <Inline gap="sm">
+                <Button
+                  type="button"
+                  disabled={enableMirrorMut.isPending}
+                  onClick={() => enableMirrorMut.mutate()}
+                >
+                  <SparklesIcon />
+                  <span>{enableMirrorMut.isPending ? "启用中…" : `为「${activeSpace?.name ?? activeSpaceId}」启用魔镜`}</span>
+                </Button>
+                <Button type="button" variant="outline" asChild>
+                  <AppLink to="/settings/spaces">前往空间管理</AppLink>
+                </Button>
+              </Inline>
+            }
+          />
+        </Body>
+      </Page>
+    )
+  }
+
+  const renderFlowTreeNodes = (parentId: string, depth: number): React.ReactNode => {
+    const children = flowHierarchy.get(parentId) ?? []
+    return children.map((flow) => {
+      const subChildren = flowHierarchy.get(flow.id) ?? []
+      return (
+        <React.Fragment key={flow.id}>
+          <NavItem
+            active={activeItemId === flow.id}
+            depth={depth + 1}
+            onSelect={() => navigate(`/mirror/item/${flow.id}`)}
+            icon={<GitBranchIcon className="size-3.5 text-muted-foreground" />}
+            trailing={
+              subChildren.length > 0 ? (
+                <span className="text-xs text-muted-foreground">{subChildren.length}</span>
+              ) : undefined
+            }
+          >
+            {flow.title}
+          </NavItem>
+          {subChildren.length > 0 ? renderFlowTreeNodes(flow.id, depth + 1) : null}
+        </React.Fragment>
+      )
+    })
+  }
+
+  const renderLeftTree = () => (
+    <NavList label="魔镜目录树">
+      <NavItem
+        active={!activeCategory && !activeItemId}
+        onSelect={() => navigate("/mirror")}
+        icon={<SparklesIcon className="size-4 llmwiki-tone-violet" />}
+        trailing={<span className="text-xs text-muted-foreground">{allItems.length}</span>}
+      >
+        魔镜总览
+      </NavItem>
+
+      {MIRROR_CATEGORY_LIST.map((cat) => {
+        const Icon = cat.icon
+        const catItems = itemsByCategory.get(cat.key) ?? []
+        const catFolders = foldersByCategory.get(cat.key) ?? []
+        const isOpen = Boolean(expandedCats[cat.key]) || activeCategory === cat.key || itemQuery.data?.category === cat.key
+        const directItems = catItems.filter((i) => !i.folder_path)
+
+        return (
+          <React.Fragment key={cat.key}>
+            <NavItem
+              active={activeCategory === cat.key && !activeItemId}
+              onSelect={() => {
+                setExpandedCats((prev) => ({ ...prev, [cat.key]: !prev[cat.key] }))
+                navigate(`/mirror/${cat.key}`)
+              }}
+              icon={
+                <Inline gap="xs">
+                  {isOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
+                  <Icon className={`size-4 ${cat.toneClass}`} />
+                </Inline>
+              }
+              trailing={<span className="text-xs text-muted-foreground">{catItems.length}</span>}
+            >
+              {cat.label}
+            </NavItem>
+
+            {isOpen ? (
+              cat.key === "flows" ? (
+                renderFlowTreeNodes("__root__", 0)
+              ) : (
+                <>
+                  {catFolders.map((folder) => {
+                    const fKey = `${cat.key}|${folder.path}`
+                    const fOpen = Boolean(expandedFolders[fKey])
+                    const folderItems = catItems.filter((i) => i.folder_path === folder.path)
+                    return (
+                      <React.Fragment key={folder.id}>
+                        <NavItem
+                          depth={1}
+                          onSelect={() => setExpandedFolders((prev) => ({ ...prev, [fKey]: !prev[fKey] }))}
+                          icon={
+                            <Inline gap="xs">
+                              {fOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
+                              <FolderIcon className="size-3.5 text-muted-foreground" />
+                            </Inline>
+                          }
+                          trailing={<span className="text-xs text-muted-foreground">{folderItems.length}</span>}
+                        >
+                          {folder.display_name || folder.path}
+                        </NavItem>
+                        {fOpen
+                          ? folderItems.map((item) => (
+                              <NavItem
+                                key={item.id}
+                                depth={2}
+                                active={activeItemId === item.id}
+                                onSelect={() => navigate(`/mirror/item/${item.id}`)}
+                              >
+                                {item.title}
+                              </NavItem>
+                            ))
+                          : null}
+                      </React.Fragment>
+                    )
+                  })}
+                  {directItems.map((item) => (
+                    <NavItem
+                      key={item.id}
+                      depth={1}
+                      active={activeItemId === item.id}
+                      onSelect={() => navigate(`/mirror/item/${item.id}`)}
+                    >
+                      {item.title}
+                    </NavItem>
+                  ))}
+                </>
+              )
+            ) : null}
+          </React.Fragment>
+        )
+      })}
+    </NavList>
+  )
+
+  const renderOverview = () => {
+    const overview = overviewQuery.data
+    if (overviewQuery.isLoading) return <RowsSkeleton rows={5} />
+    if (overviewQuery.isError) return <ErrorState title="加载魔镜总览失败" error={overviewQuery.error} />
+
+    return (
+      <Stack gap="lg">
+        <Section
+          size="lg"
+          title={`${activeSpace?.name ?? activeSpaceId} · 魔镜数字孪生`}
+          description="固定 9 大结构化维度统一组织系统模型，并由原生 Flow Atlas 按层级串联全链路业务流程。"
+          actions={
+            <Inline gap="xs">
+              <Button type="button" size="sm" variant="outline" onClick={() => setImportDialogOpen(true)}>
+                <UploadIcon />
+                <span>导入 Flow Atlas</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setItemDialog({ open: true, mode: "create", category: "entities" })}
+              >
+                <PlusIcon />
+                <span>新建条目</span>
+              </Button>
+            </Inline>
+          }
+        >
+          <div className="mirror-overview-grid">
+            {MIRROR_CATEGORY_LIST.map((cat) => {
+              const Icon = cat.icon
+              const stats = overview?.categories.find((c) => c.category === cat.key)
+              return (
+                <button
+                  key={cat.key}
+                  type="button"
+                  className="mirror-cat-card"
+                  onClick={() => navigate(`/mirror/${cat.key}`)}
+                >
+                  <div className="mirror-cat-card-head">
+                    <Inline gap="xs">
+                      <Icon className={`size-4 ${cat.toneClass}`} />
+                      <span className="text-sm font-semibold">{cat.label}</span>
+                    </Inline>
+                    <Badge variant="secondary">{stats?.total ?? 0}</Badge>
+                  </div>
+                  <span className="text-xs text-muted-foreground">{cat.description}</span>
+                  {stats && stats.total > 0 ? (
+                    <span className="text-xs text-muted-foreground">
+                      已核实 {stats.verified} · 草稿 {stats.draft}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+        </Section>
+
+        <Section
+          title="顶层业务流程（L0 Flow Atlas）"
+          description="点击进入全功能交互图谱，从顶层节点逐级下钻子流程。"
+        >
+          {overview && overview.top_flows.length > 0 ? (
+            <Panel padding="none">
+              <Rows label="顶层流程">
+                {overview.top_flows.map((flow) => (
+                  <Row key={flow.id}>
+                    <div className="min-w-0 flex-1">
+                      <Inline gap="xs">
+                        <GitBranchIcon className="size-4 llmwiki-tone-indigo" />
+                        <AppLink to={`/mirror/item/${flow.id}`} className="text-sm font-medium">
+                          {flow.title}
+                        </AppLink>
+                        <Badge variant="outline">{mirrorStatusLabel(flow.status)}</Badge>
+                      </Inline>
+                      {flow.plain ? (
+                        <div className="truncate text-xs text-muted-foreground">{flow.plain}</div>
+                      ) : null}
+                    </div>
+                    <Button type="button" size="sm" variant="outline" onClick={() => navigate(`/mirror/item/${flow.id}`)}>
+                      打开图谱
+                    </Button>
+                  </Row>
+                ))}
+              </Rows>
+            </Panel>
+          ) : (
+            <EmptyState
+              title="暂无流程"
+              description="可直接导入现有 flow-spec.json，自动去重拆解服务/配置/实体/枚举并生成交互式 Flow Atlas。"
+              action={
+                <Button type="button" size="sm" onClick={() => setImportDialogOpen(true)}>
+                  <UploadIcon />
+                  <span>导入 flow-spec.json</span>
+                </Button>
+              }
+            />
+          )}
+        </Section>
+
+        {overview && overview.recent_items.length > 0 ? (
+          <Section title="最近更新">
+            <Panel padding="none">
+              <Rows label="最近更新">
+                {overview.recent_items.map((item) => (
+                  <Row key={item.id}>
+                    <div className="min-w-0 flex-1">
+                      <Inline gap="xs">
+                        <Badge variant="outline">{getMirrorCategoryUi(item.category).label}</Badge>
+                        <AppLink to={`/mirror/item/${item.id}`} className="text-sm font-medium">
+                          {item.title}
+                        </AppLink>
+                        <span className="font-mono text-xs text-muted-foreground">{item.slug}</span>
+                      </Inline>
+                      {item.plain ? (
+                        <div className="truncate text-xs text-muted-foreground">{item.plain}</div>
+                      ) : null}
+                    </div>
+                    <span className="text-xs text-muted-foreground">
+                      <Time value={item.updated_at} />
+                    </span>
+                  </Row>
+                ))}
+              </Rows>
+            </Panel>
+          </Section>
+        ) : null}
+      </Stack>
+    )
+  }
+
+  const renderCategoryView = (category: MirrorCategory) => {
+    const meta = getMirrorCategoryUi(category)
+    const rawItems = itemsByCategory.get(category) ?? []
+    const items = statusFilter === "all" ? rawItems : rawItems.filter((i) => i.status === statusFilter)
+
+    return (
+      <Stack gap="md">
+        <Section
+          size="lg"
+          title={`${meta.label}（${meta.enLabel}）`}
+          description={meta.description}
+          actions={
+            <Inline gap="xs">
+              <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as "all" | MirrorItemStatus)}>
+                <SelectTrigger size="sm" aria-label="状态筛选">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部状态</SelectItem>
+                  <SelectItem value="verified">已核实</SelectItem>
+                  <SelectItem value="draft">草稿</SelectItem>
+                  <SelectItem value="deprecated">已废弃</SelectItem>
+                </SelectContent>
+              </Select>
+              {category === "flows" ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => setImportDialogOpen(true)}>
+                  <UploadIcon />
+                  <span>导入 flow-spec.json</span>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setItemDialog({ open: true, mode: "create", category })}
+              >
+                <PlusIcon />
+                <span>新建{meta.label}</span>
+              </Button>
+            </Inline>
+          }
+        >
+          {items.length === 0 ? (
+            <EmptyState
+              title={`暂无${meta.label}条目`}
+              description={meta.description}
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setItemDialog({ open: true, mode: "create", category })}
+                >
+                  <PlusIcon />
+                  <span>新建第一个{meta.label}</span>
+                </Button>
+              }
+            />
+          ) : (
+            <Panel padding="none">
+              <Rows label={`${meta.label}列表`}>
+                {items.map((item) => (
+                  <Row key={item.id}>
+                    <div className="min-w-0 flex-1">
+                      <Inline gap="xs">
+                        <AppLink to={`/mirror/item/${item.id}`} className="text-sm font-medium">
+                          {item.title}
+                        </AppLink>
+                        {item.subtitle ? (
+                          <span className="text-xs text-muted-foreground">{item.subtitle}</span>
+                        ) : null}
+                        <span className="font-mono text-xs text-muted-foreground">{item.slug}</span>
+                        <Badge variant={item.status === "verified" ? "secondary" : "outline"}>
+                          {mirrorStatusLabel(item.status)}
+                        </Badge>
+                        {item.folder_path ? <Badge variant="outline">{item.folder_path}</Badge> : null}
+                      </Inline>
+                      {item.plain ? (
+                        <div className="truncate text-xs text-muted-foreground">{item.plain}</div>
+                      ) : null}
+                    </div>
+                    <span className="text-xs text-muted-foreground">
+                      <Time value={item.updated_at} />
+                    </span>
+                  </Row>
+                ))}
+              </Rows>
+            </Panel>
+          )}
+        </Section>
+      </Stack>
+    )
+  }
+
+  const renderItemDetail = () => {
+    if (itemQuery.isLoading) return <RowsSkeleton rows={6} />
+    if (itemQuery.isError || !itemQuery.data) {
+      return <ErrorState title="未找到该魔镜条目" error={itemQuery.error ?? new Error("not found")} />
+    }
+
+    const item = itemQuery.data
+    const catMeta = getMirrorCategoryUi(item.category)
+    const outgoing = item.references?.outgoing ?? []
+    const incoming = item.references?.incoming ?? []
+
+    const handleDelete = async () => {
+      const ok = await confirm({
+        title: `删除「${item.title}」？`,
+        description: "删除后将同步移除该条目的正反向关联记录。",
+        confirmLabel: "删除",
+        destructive: true,
+      })
+      if (ok) deleteItemMut.mutate(item.id)
+    }
+
+    if (item.category === "flows") {
+      const spec = (item.hydrated?.spec ??
+        (item.payload as { spec?: FlowAtlasSpec }).spec ?? {
+          meta: { title: item.title, width: 1680, height: 680 },
+          lanes: [],
+          services: [],
+          nodes: [],
+          edges: [],
+          concepts: [],
+        }) as FlowAtlasSpec
+      const breadcrumbs = item.breadcrumbs ?? []
+      const childFlows = item.child_flows ?? []
+
+      return (
+        <Stack gap="md">
+          <Actions align="between">
+            <Stack gap="xs">
+              <div className="mirror-breadcrumb-bar">
+                <AppLink to="/mirror">魔镜</AppLink>
+                <span>/</span>
+                <AppLink to="/mirror/flows">流程</AppLink>
+                {breadcrumbs.map((b) => (
+                  <React.Fragment key={b.id}>
+                    <span>/</span>
+                    {b.id === item.id ? (
+                      <span className="font-medium text-foreground">{b.title}</span>
+                    ) : (
+                      <AppLink to={`/mirror/item/${b.id}`}>{b.title}</AppLink>
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+              <Inline gap="sm">
+                <h2 className="text-lg font-semibold">{item.title}</h2>
+                <Badge variant={item.status === "verified" ? "secondary" : "outline"}>
+                  {mirrorStatusLabel(item.status)}
+                </Badge>
+                {item.verified_at ? (
+                  <span className="text-xs text-muted-foreground">核实于 {item.verified_at}</span>
+                ) : null}
+              </Inline>
+            </Stack>
+            <Inline gap="xs">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setItemDialog({
+                    open: true,
+                    mode: "edit",
+                    category: "flows",
+                    editingItem: item,
+                  })
+                }
+              >
+                <PencilIcon />
+                <span>属性</span>
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setLinkDialogOpen(true)}>
+                <Link2Icon />
+                <span>关联</span>
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => void handleDelete()} aria-label="删除流程">
+                <Trash2Icon />
+              </Button>
+            </Inline>
+          </Actions>
+
+          {childFlows.length > 0 ? (
+            <Inline gap="xs">
+              <span className="text-xs text-muted-foreground">下级子流程：</span>
+              {childFlows.map((cf) => (
+                <Button
+                  key={cf.id}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigate(`/mirror/item/${cf.id}`)}
+                >
+                  <CornerDownRightIcon />
+                  <span>{cf.title}</span>
+                </Button>
+              ))}
+            </Inline>
+          ) : null}
+
+          <Tabs value={flowViewTab} onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links")}>
+            <TabsList>
+              <TabsTrigger value="canvas">Flow Atlas 交互图谱</TabsTrigger>
+              <TabsTrigger value="spec">Spec 校验编辑</TabsTrigger>
+              <TabsTrigger value="links">关联清单 ({outgoing.length + incoming.length})</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="canvas">
+              <FlowAtlasViewer
+                spec={spec}
+                resolvedItems={item.hydrated?.resolved_items}
+                drillDownFlows={item.hydrated?.drill_down_flows}
+                initialFocusNodeId={focusNodeParam}
+                onOpenMirrorItem={(targetId) => navigate(`/mirror/item/${targetId}`)}
+                onDrillDownFlow={(targetFlowId) => navigate(`/mirror/item/${targetFlowId}`)}
+              />
+            </TabsContent>
+
+            <TabsContent value="spec">
+              <FlowAtlasSpecEditor
+                key={`${item.id}:${item.version}`}
+                spec={(item.payload as { spec?: FlowAtlasSpec }).spec ?? spec}
+                saving={saveFlowSpecMut.isPending}
+                onSave={async (nextSpec) => {
+                  await saveFlowSpecMut.mutateAsync({ item, nextSpec })
+                }}
+              />
+            </TabsContent>
+
+            <TabsContent value="links">
+              {renderLinksPanel(item.id, outgoing, incoming)}
+            </TabsContent>
+          </Tabs>
+
+          {item.markdown_body.trim() ? (
+            <Section title="补充说明">
+              <Markdown>{item.markdown_body}</Markdown>
+            </Section>
+          ) : null}
+        </Stack>
+      )
+    }
+
+    // Non-flow structured asset view (8 fixed categories)
+    return (
+      <Stack gap="lg">
+        <Actions align="between">
+          <Stack gap="xs">
+            <div className="mirror-breadcrumb-bar">
+              <AppLink to="/mirror">魔镜</AppLink>
+              <span>/</span>
+              <AppLink to={`/mirror/${item.category}`}>{catMeta.label}</AppLink>
+              {item.folder_path ? (
+                <>
+                  <span>/</span>
+                  <span>{item.folder_path}</span>
+                </>
+              ) : null}
+              <span>/</span>
+              <span className="font-mono">{item.slug}</span>
+            </div>
+            <Inline gap="sm">
+              <h2 className="text-lg font-semibold">{item.title}</h2>
+              {item.subtitle ? <span className="text-sm text-muted-foreground">{item.subtitle}</span> : null}
+              <Badge variant={item.status === "verified" ? "secondary" : "outline"}>
+                {mirrorStatusLabel(item.status)}
+              </Badge>
+            </Inline>
+          </Stack>
+
+          <Inline gap="xs">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setItemDialog({
+                  open: true,
+                  mode: "edit",
+                  category: item.category,
+                  editingItem: item,
+                })
+              }
+            >
+              <PencilIcon />
+              <span>编辑</span>
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => setLinkDialogOpen(true)}>
+              <Link2Icon />
+              <span>关联</span>
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => void handleDelete()} aria-label="删除条目">
+              <Trash2Icon />
+            </Button>
+          </Inline>
+        </Actions>
+
+        {item.plain ? <div className="fa-plain-box">{item.plain}</div> : null}
+
+        <div className="mirror-meta-bar">
+          {item.source_ref ? <span>出处：<code>{item.source_ref}</code></span> : null}
+          {item.aliases.length > 0 ? <span>别名：{item.aliases.join(" / ")}</span> : null}
+          {item.verified_at ? <span>核实于 {item.verified_at}</span> : null}
+          <span>v{item.version}</span>
+          {item.tags.map((t) => (
+            <Badge key={t} variant="outline">{t}</Badge>
+          ))}
+        </div>
+
+        <Section title="结构化定义">
+          <MirrorPayloadView category={item.category} payload={item.payload} />
+        </Section>
+
+        {item.markdown_body.trim() ? (
+          <Section title="详细说明">
+            <Markdown>{item.markdown_body}</Markdown>
+          </Section>
+        ) : null}
+
+        <Section title={`双向关联与引用流程（${incoming.length + outgoing.length}）`}>
+          {renderLinksPanel(item.id, outgoing, incoming)}
+        </Section>
+      </Stack>
+    )
+  }
+
+  const renderLinksPanel = (
+    itemId: string,
+    outgoing: NonNullable<typeof itemQuery.data>["references"] extends infer R
+      ? R extends { outgoing: infer O }
+        ? O
+        : never
+      : never,
+    incoming: NonNullable<typeof itemQuery.data>["references"] extends infer R
+      ? R extends { incoming: infer I }
+        ? I
+        : never
+      : never,
+  ) => {
+    if (outgoing.length === 0 && incoming.length === 0) {
+      return (
+        <EmptyState
+          title="暂无关联记录"
+          description="当某条 Flow Atlas 引用此资产时会自动生成反向引用；你也可以手动关联 Wiki 排障页或原始档案。"
+          action={
+            <Button type="button" size="sm" variant="outline" onClick={() => setLinkDialogOpen(true)}>
+              <Link2Icon />
+              <span>添加关联</span>
+            </Button>
+          }
+        />
+      )
+    }
+    return (
+      <Stack gap="md">
+        {incoming.length > 0 ? (
+          <Stack gap="xs">
+            <span className="text-xs font-semibold text-muted-foreground">被引用（反向链接 · {incoming.length}）</span>
+            <Panel padding="none">
+              <Rows label="反向引用">
+                {incoming.map((link) => {
+                  const nodeId = typeof link.meta?.nodeId === "string" ? link.meta.nodeId : ""
+                  const targetUrl = nodeId
+                    ? `/mirror/item/${link.source_item_id}?node=${encodeURIComponent(nodeId)}`
+                    : `/mirror/item/${link.source_item_id}`
+                  return (
+                    <Row key={link.id}>
+                      <div className="min-w-0 flex-1">
+                        <Inline gap="xs">
+                          <Badge variant="secondary">
+                            {link.peer_category ? getMirrorCategoryUi(link.peer_category).label : "魔镜"}
+                          </Badge>
+                          <AppLink to={targetUrl} className="text-sm font-medium">
+                            {link.peer_title}
+                          </AppLink>
+                          <Badge variant="outline">{link.relation}</Badge>
+                          {nodeId ? <span className="font-mono text-xs text-muted-foreground">节点: {nodeId}</span> : null}
+                        </Inline>
+                      </div>
+                      <Button type="button" size="sm" variant="ghost" onClick={() => navigate(targetUrl)}>
+                        <ArrowUpRightIcon />
+                        <span>{nodeId ? "定位节点" : "查看"}</span>
+                      </Button>
+                    </Row>
+                  )
+                })}
+              </Rows>
+            </Panel>
+          </Stack>
+        ) : null}
+
+        {outgoing.length > 0 ? (
+          <Stack gap="xs">
+            <span className="text-xs font-semibold text-muted-foreground">关联目标（正向链接 · {outgoing.length}）</span>
+            <Panel padding="none">
+              <Rows label="正向引用">
+                {outgoing.map((link) => {
+                  const href =
+                    link.target_type === "wiki_document"
+                      ? `/wiki/${link.target_id}`
+                      : link.target_type === "archive_file"
+                        ? `/archives/${link.target_id}`
+                        : `/mirror/item/${link.target_id}`
+                  return (
+                    <Row key={link.id}>
+                      <div className="min-w-0 flex-1">
+                        <Inline gap="xs">
+                          <Badge variant="outline">
+                            {link.target_type === "wiki_document"
+                              ? "Wiki"
+                              : link.target_type === "archive_file"
+                                ? "档案"
+                                : link.peer_category
+                                  ? getMirrorCategoryUi(link.peer_category).label
+                                  : "魔镜"}
+                          </Badge>
+                          <AppLink to={href} className="text-sm font-medium">
+                            {link.peer_title}
+                          </AppLink>
+                          <Badge variant="secondary">{link.relation}</Badge>
+                        </Inline>
+                      </div>
+                      {!link.auto_derived ? (
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          onClick={() => unlinkMut.mutate({ sourceId: itemId, linkId: link.id })}
+                          aria-label="移除关联"
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      ) : null}
+                    </Row>
+                  )
+                })}
+              </Rows>
+            </Panel>
+          </Stack>
+        ) : null}
+      </Stack>
+    )
+  }
+
+  return (
+    <Page title="魔镜">
+      <Split
+        sideLabel="魔镜目录树"
+        storageKey="llmwiki:mirror:split"
+        sideHeader={
+          <Actions align="between">
+            <span className="text-xs font-semibold text-muted-foreground">魔镜目录树</span>
+            <Inline gap="xs">
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setSearchOpen(true)}
+                aria-label="搜索魔镜"
+                title="搜索魔镜 (Cmd+K)"
+              >
+                <SearchIcon />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setFolderDialogOpen(true)}
+                aria-label="新建子目录"
+                title="新建子目录"
+              >
+                <FolderPlusIcon />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setImportDialogOpen(true)}
+                aria-label="导入 Flow Atlas"
+                title="导入 flow-spec.json"
+              >
+                <UploadIcon />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                onClick={() =>
+                  setItemDialog({
+                    open: true,
+                    mode: "create",
+                    category: activeCategory ?? "entities",
+                  })
+                }
+                aria-label="新建条目"
+                title="新建条目"
+              >
+                <PlusIcon />
+              </Button>
+            </Inline>
+          </Actions>
+        }
+        side={treeQuery.isLoading ? <RowsSkeleton rows={9} /> : renderLeftTree()}
+      >
+        <Body width="full">
+          {activeItemId
+            ? renderItemDetail()
+            : activeCategory
+              ? renderCategoryView(activeCategory)
+              : renderOverview()}
+        </Body>
+      </Split>
+
+      {itemDialog.open ? (
+        <MirrorItemFormDialog
+          key={`${itemDialog.mode}:${itemDialog.editingItem?.id ?? itemDialog.category}`}
+          open={itemDialog.open}
+          onOpenChange={(open) => setItemDialog((prev) => ({ ...prev, open }))}
+          mode={itemDialog.mode}
+          initialCategory={itemDialog.category}
+          initialFolder={itemDialog.folder ?? ""}
+          editingItem={itemDialog.editingItem ?? null}
+          allFlows={allFlows}
+          onSaved={async (saved) => {
+            await invalidateMirror()
+            navigate(`/mirror/item/${saved.id}`)
+          }}
+        />
+      ) : null}
+
+      <MirrorFolderDialog
+        open={folderDialogOpen}
+        onOpenChange={setFolderDialogOpen}
+        initialCategory={activeCategory ?? "entities"}
+        onCreated={() => void invalidateMirror()}
+      />
+
+      <MirrorImportFlowDialog
+        open={importDialogOpen}
+        onOpenChange={setImportDialogOpen}
+        allFlows={allFlows}
+        onImported={async (flowId) => {
+          await invalidateMirror()
+          navigate(`/mirror/item/${flowId}`)
+        }}
+      />
+
+      {activeItemId ? (
+        <MirrorLinkDialog
+          open={linkDialogOpen}
+          onOpenChange={setLinkDialogOpen}
+          sourceItemId={activeItemId}
+          allItems={allItems}
+          onLinked={() => void invalidateMirror()}
+        />
+      ) : null}
+
+      <MirrorSearchDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        onSelectItem={(itemId) => navigate(`/mirror/item/${itemId}`)}
+      />
+    </Page>
+  )
+}

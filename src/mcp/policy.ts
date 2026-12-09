@@ -57,6 +57,10 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "batch_read",
       "list_spaces",
       "ingest_job_status",
+      "mirror_tree",
+      "mirror_read",
+      "mirror_search",
+      "mirror_references",
     ]),
     writeTools: new Set([
       "write",
@@ -77,6 +81,11 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "archive_batch",
       "ingest_text",
       "promote",
+      "mirror_upsert",
+      "mirror_delete",
+      "mirror_folder",
+      "mirror_link",
+      "mirror_import_flow_spec",
     ]),
   };
 }

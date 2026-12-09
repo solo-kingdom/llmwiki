@@ -4,7 +4,7 @@ import { BookOpenIcon, CircleHelpIcon, FolderTreeIcon, HeartPulseIcon, LayersIco
 import { Markdown } from "@/components/blocks/markdown"
 import { useUrlState } from "@/components/blocks/router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
-import { Page, Panel } from "@/components/blocks/surfaces"
+import { Panel } from "@/components/blocks/surfaces"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { helpChapterTitle, helpChapters } from "@/content/help/chapters"
 
@@ -58,10 +58,14 @@ export function HelpLayout() {
   })
 
   return (
-    <Page
+    <SectionLayout
       title="帮助"
-      layout="fill"
-      primary={
+      titleIcon={<CircleHelpIcon className="llmwiki-tone-rose" aria-hidden="true" />}
+      items={items}
+      label="帮助章节"
+      width="reading"
+      keepSearch
+      pagePrimary={
         <Tabs value={activeLang} onValueChange={setLang}>
           <TabsList>
             <TabsTrigger value="zh">简体中文</TabsTrigger>
@@ -70,10 +74,8 @@ export function HelpLayout() {
         </Tabs>
       }
     >
-      <SectionLayout items={items} label="帮助章节" width="reading" keepSearch>
-        <Outlet />
-      </SectionLayout>
-    </Page>
+      <Outlet />
+    </SectionLayout>
   )
 }
 

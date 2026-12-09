@@ -4,6 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
+  BookOpenIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CompassIcon,
@@ -30,7 +31,7 @@ import {
 import { Markdown } from "@/components/blocks/markdown"
 import { ReferencesBlock } from "@/components/blocks/references-block"
 import { AppLink, useAppNavigate } from "@/components/blocks/router"
-import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, Section, Split, Stack } from "@/components/blocks/surfaces"
+import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, ScrollRegion, Section, Split, SplitSideTrigger, Stack } from "@/components/blocks/surfaces"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Time } from "@/components/blocks/format"
@@ -663,7 +664,37 @@ function useWikiPane({
     }))
   }
 
-  const sideHeader = (
+  const sideTitle = (
+    <>
+      <BookOpenIcon className="llmwiki-tone-indigo" aria-hidden="true" />
+      <span className="truncate">知识</span>
+    </>
+  )
+
+  const sideActions = (
+    <>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label="搜索 Wiki"
+        title="搜索 Wiki (⌘K)"
+        onClick={onOpenSearch}
+      >
+        <SearchIcon />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label="新建目录"
+        title="新建目录"
+        onClick={() => setDialogState({ kind: "create-folder", parentPath: "" })}
+      >
+        <FolderPlusIcon />
+      </Button>
+    </>
+  )
+
+  const sideSubheader = (
     <div className="llmwiki-tree-header">
       <Select value={typeFilter} onValueChange={onTypeFilterChange}>
         <SelectTrigger aria-label="按页面类型筛选" className="shrink-0">
@@ -684,15 +715,6 @@ function useWikiPane({
         </SelectContent>
       </Select>
       <div className="llmwiki-tree-header-actions">
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="搜索 Wiki"
-          title="搜索 Wiki (⌘K)"
-          onClick={onOpenSearch}
-        >
-          <SearchIcon />
-        </Button>
         {onShowArchivedChange ? (
           <Button
             size="icon-sm"
@@ -705,15 +727,6 @@ function useWikiPane({
             <ArchiveIcon />
           </Button>
         ) : null}
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="新建目录"
-          title="新建目录"
-          onClick={() => setDialogState({ kind: "create-folder", parentPath: "" })}
-        >
-          <FolderPlusIcon />
-        </Button>
         <Button size="icon-sm" variant="ghost" aria-label="定位当前页面" title="定位当前页面" onClick={locateCurrent}>
           <LocateFixedIcon />
         </Button>
@@ -792,7 +805,7 @@ function useWikiPane({
     </Stack>
   )
 
-  return { sideHeader, side }
+  return { sideTitle, sideActions, sideSubheader, side }
 }
 
 function stripFrontmatter(content: string): string {
@@ -861,20 +874,10 @@ function Reader({
   docId,
   folders,
   documents,
-  typeFilter,
-  onTypeFilterChange,
-  showArchived = false,
-  onShowArchivedChange,
-  onOpenSearch,
 }: {
   docId: string
   folders: WikiFolder[]
   documents: DocumentListItem[]
-  typeFilter: string
-  onTypeFilterChange: (value: string) => void
-  showArchived?: boolean | undefined
-  onShowArchivedChange?: ((v: boolean) => void) | undefined
-  onOpenSearch: () => void
 }) {
   const queryClient = useQueryClient()
   const navigate = useAppNavigate()
@@ -1004,8 +1007,8 @@ function Reader({
   }
   const articleRef = React.useRef<HTMLDivElement>(null)
   const [measureRef, containerWidth] = useContainerWidth<HTMLDivElement>()
-  // Rail needs the page width minus the list pane (18rem) to still leave a ≥900px article column.
-  const narrow = containerWidth > 0 && containerWidth < 1180
+  // Rail needs the reader column itself to still leave a comfortable reading column beside the 14rem outline.
+  const narrow = containerWidth > 0 && containerWidth < 840
 
   // Heading ids + outline come from the rendered DOM: code fences never produce headings, and the ids are
   // exactly what jumpTo() can find. h3/h4 are this page's section levels (h1 demoted, title h1 stripped).
@@ -1062,23 +1065,30 @@ function Reader({
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })
   }
 
-  const wikiPane = useWikiPane({
-    folders,
-    documents,
-    currentId: docId,
-    typeFilter,
-    onTypeFilterChange,
-    showArchived,
-    onShowArchivedChange,
-    onOpenSearch,
-  })
-
   const { allowPromote, visibleSpaces, activeSpaceId } = useAuth()
   const [promoteDoc, setPromoteDoc] = React.useState<PromoteTargetDoc | null>(null)
 
-  if (documentQuery.isLoading) return <RowsSkeleton rows={8} />
-  if (documentQuery.isError) return <ErrorState error={documentQuery.error} onRetry={() => void documentQuery.refetch()} />
-  if (!doc) return <EmptyState title="页面不存在" description="链接可能已失效，或该内容已被删除。" />
+  if (documentQuery.isLoading) {
+    return (
+      <Page title="加载中…" leading={<SplitSideTrigger />} width="reading">
+        <RowsSkeleton rows={8} />
+      </Page>
+    )
+  }
+  if (documentQuery.isError) {
+    return (
+      <Page title="加载失败" leading={<SplitSideTrigger />} width="reading">
+        <ErrorState error={documentQuery.error} onRetry={() => void documentQuery.refetch()} />
+      </Page>
+    )
+  }
+  if (!doc) {
+    return (
+      <Page title="页面不存在" leading={<SplitSideTrigger />} width="reading">
+        <EmptyState title="页面不存在" description="链接可能已失效，或该内容已被删除。" />
+      </Page>
+    )
+  }
 
   const tocEntries = outline.map((item) => (
     <NavItem key={item.id} indent={item.level === 3} active={activeId === item.id} onSelect={() => jumpTo(item.id)}>
@@ -1356,6 +1366,7 @@ function Reader({
     <Page
       title={doc.title || doc.filename}
       layout="fill"
+      leading={<SplitSideTrigger />}
       breadcrumbs={breadcrumbs}
       inlineMax={5}
       actions={[
@@ -1381,30 +1392,24 @@ function Reader({
       ]}
     >
       <div ref={measureRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <Split
-          sideLabel="Wiki 页面"
-          sideWidth="lg"
-          collapseBelow={900}
-          sideHeader={wikiPane.sideHeader}
-          side={wikiPane.side}
-        >
-          {!narrow && !tocHidden && outline.length > 0 ? (
-            <Split
-              sideLabel="目录"
-              sideWidth="md"
-              sidePosition="end"
-              collapseBelow={720}
-              side={
-                <Stack gap="xs">
-                  <span className="text-xs font-medium text-muted-foreground">目录</span>
-                  <NavList label="目录">{tocEntries}</NavList>
-                </Stack>
-              }
-            >
-              {content}
-            </Split>
-          ) : content}
-        </Split>
+        {!narrow && !tocHidden && outline.length > 0 ? (
+          <Split
+            sideLabel="目录"
+            sideWidth="md"
+            sidePosition="end"
+            collapseBelow={720}
+            side={
+              <Stack gap="xs">
+                <span className="text-xs font-medium text-muted-foreground">目录</span>
+                <NavList label="目录">{tocEntries}</NavList>
+              </Stack>
+            }
+          >
+            {content}
+          </Split>
+        ) : (
+          <ScrollRegion name="main">{content}</ScrollRegion>
+        )}
       </div>
       {infoDialog}
       {backlinksDialog}
@@ -1428,35 +1433,10 @@ function Reader({
   )
 }
 
-function GlobalOverviewView({
-  folders,
-  documents,
-  typeFilter,
-  onTypeFilterChange,
-  showArchived,
-  onShowArchivedChange,
-  onOpenSearch,
-}: {
-  folders: WikiFolder[]
-  documents: DocumentListItem[]
-  typeFilter: string
-  onTypeFilterChange: (value: string) => void
-  showArchived: boolean
-  onShowArchivedChange: (v: boolean) => void
-  onOpenSearch: () => void
-}) {
+function GlobalOverviewView() {
   const { activeSpaceId } = useAuth()
   const { settings } = useApp()
   const lang: UiLang = resolveUiLang(settings?.ui_language)
-  const wikiPane = useWikiPane({
-    folders,
-    documents,
-    typeFilter,
-    onTypeFilterChange,
-    showArchived,
-    onShowArchivedChange,
-    onOpenSearch,
-  })
   const overviewQuery = useQuery({
     queryKey: ["wiki-overview", "root", activeSpaceId],
     queryFn: () => getFolderOverview(),
@@ -1465,14 +1445,13 @@ function GlobalOverviewView({
   const data = overviewQuery.data
 
   return (
-    <Page title={lang === "en" ? "Wiki Overview" : "Wiki 全局总览"} layout="fill" breadcrumbs={[{ label: "知识", to: "/wiki" }]}>
-      <Split
-        sideLabel="Wiki 页面"
-        sideWidth="lg"
-        collapseBelow={900}
-        sideHeader={wikiPane.sideHeader}
-        side={wikiPane.side}
-      >
+    <Page
+      title={lang === "en" ? "Wiki Overview" : "Wiki 全局总览"}
+      icon={<CompassIcon className="llmwiki-tone-indigo" aria-hidden="true" />}
+      leading={<SplitSideTrigger />}
+      layout="fill"
+    >
+      <ScrollRegion name="main">
         <Body width="full" align="start">
           {overviewQuery.isLoading ? (
             <RowsSkeleton rows={6} />
@@ -1563,43 +1542,15 @@ function GlobalOverviewView({
             </Stack>
           )}
         </Body>
-      </Split>
+      </ScrollRegion>
     </Page>
   )
 }
 
-function FolderOverviewView({
-  folderPath,
-  folders,
-  documents,
-  typeFilter,
-  onTypeFilterChange,
-  showArchived,
-  onShowArchivedChange,
-  onOpenSearch,
-}: {
-  folderPath: string
-  folders: WikiFolder[]
-  documents: DocumentListItem[]
-  typeFilter: string
-  onTypeFilterChange: (value: string) => void
-  showArchived: boolean
-  onShowArchivedChange: (v: boolean) => void
-  onOpenSearch: () => void
-}) {
+function FolderOverviewView({ folderPath }: { folderPath: string }) {
   const { activeSpaceId } = useAuth()
   const { settings } = useApp()
   const lang: UiLang = resolveUiLang(settings?.ui_language)
-  const wikiPane = useWikiPane({
-    folders,
-    documents,
-    currentFolderPath: folderPath,
-    typeFilter,
-    onTypeFilterChange,
-    showArchived,
-    onShowArchivedChange,
-    onOpenSearch,
-  })
   const overviewQuery = useQuery({
     queryKey: ["wiki-overview", "folder", activeSpaceId, folderPath],
     queryFn: () => getFolderOverview(folderPath),
@@ -1619,15 +1570,10 @@ function FolderOverviewView({
     <Page
       title={data?.folder.display_name || folderPath}
       breadcrumbs={breadcrumbs}
+      leading={<SplitSideTrigger />}
       layout="fill"
     >
-      <Split
-        sideLabel="Wiki 页面"
-        sideWidth="lg"
-        collapseBelow={900}
-        sideHeader={wikiPane.sideHeader}
-        side={wikiPane.side}
-      >
+      <ScrollRegion name="main">
         <Body width="full" align="start">
           {overviewQuery.isLoading ? (
             <RowsSkeleton rows={6} />
@@ -1712,7 +1658,7 @@ function FolderOverviewView({
             </Stack>
           )}
         </Body>
-      </Split>
+      </ScrollRegion>
     </Page>
   )
 }
@@ -1738,6 +1684,18 @@ export function WikiReaderPage() {
   const folders = React.useMemo(() => treeQuery.data?.folders ?? [], [treeQuery.data])
   const documents = React.useMemo(() => treeQuery.data?.documents ?? [], [treeQuery.data])
 
+  const wikiPane = useWikiPane({
+    folders,
+    documents,
+    currentId: id,
+    currentFolderPath: id === undefined && folderPath ? folderPath : undefined,
+    typeFilter,
+    onTypeFilterChange: setTypeFilter,
+    showArchived,
+    onShowArchivedChange: setShowArchived,
+    onOpenSearch: () => setSearchOpen(true),
+  })
+
   if (treeQuery.isLoading) return <RowsSkeleton rows={8} />
   if (treeQuery.isError) return <ErrorState error={treeQuery.error} onRetry={() => void treeQuery.refetch()} />
 
@@ -1754,52 +1712,27 @@ export function WikiReaderPage() {
     />
   )
 
-  if (id === undefined && folderPath) {
-    return (
-      <>
-        <FolderOverviewView
-          folderPath={folderPath}
-          folders={folders}
-          documents={documents}
-          typeFilter={typeFilter}
-          onTypeFilterChange={setTypeFilter}
-          showArchived={showArchived}
-          onShowArchivedChange={setShowArchived}
-          onOpenSearch={() => setSearchOpen(true)}
-        />
-        {searchDialog}
-      </>
-    )
-  }
-
-  if (id === undefined) {
-    return (
-      <>
-        <GlobalOverviewView
-          folders={folders}
-          documents={documents}
-          typeFilter={typeFilter}
-          onTypeFilterChange={setTypeFilter}
-          showArchived={showArchived}
-          onShowArchivedChange={setShowArchived}
-          onOpenSearch={() => setSearchOpen(true)}
-        />
-        {searchDialog}
-      </>
-    )
-  }
   return (
     <>
-      <Reader
-        docId={id}
-        folders={folders}
-        documents={documents}
-        typeFilter={typeFilter}
-        onTypeFilterChange={setTypeFilter}
-        showArchived={showArchived}
-        onShowArchivedChange={setShowArchived}
-        onOpenSearch={() => setSearchOpen(true)}
-      />
+      <Split
+        sideLabel="Wiki 页面"
+        sideWidth="lg"
+        collapseBelow={900}
+        collapsible
+        mainScroll={false}
+        sideTitle={wikiPane.sideTitle}
+        sideActions={wikiPane.sideActions}
+        sideSubheader={wikiPane.sideSubheader}
+        side={wikiPane.side}
+      >
+        {id !== undefined ? (
+          <Reader docId={id} folders={folders} documents={documents} />
+        ) : folderPath ? (
+          <FolderOverviewView folderPath={folderPath} />
+        ) : (
+          <GlobalOverviewView />
+        )}
+      </Split>
       {searchDialog}
     </>
   )

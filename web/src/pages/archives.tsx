@@ -8,6 +8,7 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   FoldVerticalIcon,
+  FolderArchiveIcon,
   FolderIcon,
   FolderInputIcon,
   FolderPlusIcon,
@@ -27,7 +28,7 @@ import { Markdown } from "@/components/blocks/markdown"
 import { notify } from "@/components/blocks/notify"
 import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, Section, Split, Stack } from "@/components/blocks/surfaces"
+import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, ScrollRegion, Section, Split, SplitSideTrigger, Stack } from "@/components/blocks/surfaces"
 import { ArchiveSearchDialog, useSearchShortcut } from "@/components/search-modal"
 import { useApp } from "@/context/app-context"
 import { Badge } from "@/components/ui/badge"
@@ -588,7 +589,40 @@ function useArchivePane({
     }))
   }
 
-  const sideHeader = (
+  const sideTitle = (
+    <>
+      <FolderArchiveIcon className="llmwiki-tone-teal" aria-hidden="true" />
+      <span className="truncate">档案</span>
+    </>
+  )
+
+  const sideActions = (
+    <>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label="搜索档案"
+        title="搜索档案 (⌘K)"
+        onClick={onOpenSearch}
+      >
+        <SearchIcon />
+      </Button>
+      <Button size="icon-sm" variant="ghost" aria-label="上传文件" title="上传文件" onClick={() => onTriggerUpload("")}>
+        <UploadIcon />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label="新建目录"
+        title="新建目录"
+        onClick={() => onOpenDialog({ kind: "new-folder", parentPath: "" })}
+      >
+        <FolderPlusIcon />
+      </Button>
+    </>
+  )
+
+  const sideSubheader = (
     <div className="llmwiki-tree-header">
       <Select value={kindFilter} onValueChange={onKindFilterChange}>
         <SelectTrigger aria-label="按类型筛选" className="shrink-0">
@@ -604,27 +638,6 @@ function useArchivePane({
         </SelectContent>
       </Select>
       <div className="llmwiki-tree-header-actions">
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="搜索档案"
-          title="搜索档案 (⌘K)"
-          onClick={onOpenSearch}
-        >
-          <SearchIcon />
-        </Button>
-        <Button size="icon-sm" variant="ghost" aria-label="上传文件" title="上传文件" onClick={() => onTriggerUpload("")}>
-          <UploadIcon />
-        </Button>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="新建目录"
-          title="新建目录"
-          onClick={() => onOpenDialog({ kind: "new-folder", parentPath: "" })}
-        >
-          <FolderPlusIcon />
-        </Button>
         <Button size="icon-sm" variant="ghost" aria-label="定位当前文件" title="定位当前文件" onClick={locateCurrent}>
           <LocateFixedIcon />
         </Button>
@@ -699,22 +712,18 @@ function useArchivePane({
     </Stack>
   )
 
-  return { sideHeader, side }
+  return { sideTitle, sideActions, sideSubheader, side }
 }
 
 function ArchiveFileReader({
   fileId,
   folders,
   lang,
-  sideHeader,
-  side,
   onOpenDialog,
 }: {
   fileId: string
   folders: ArchiveFolder[]
   lang: UiLang
-  sideHeader: React.ReactNode
-  side: React.ReactNode
   onOpenDialog: (state: ArchiveDialogState) => void
 }) {
   const navigate = useAppNavigate()
@@ -800,23 +809,19 @@ function ArchiveFileReader({
 
   if (detailQuery.isLoading) {
     return (
-      <Page title="档案" layout="fill">
-        <Split sideLabel="档案文件树" sideWidth="lg" collapseBelow={900} sideHeader={sideHeader} side={side}>
-          <RowsSkeleton rows={8} />
-        </Split>
+      <Page title="加载中…" icon={<FolderArchiveIcon className="llmwiki-tone-teal" aria-hidden="true" />} leading={<SplitSideTrigger />}>
+        <RowsSkeleton rows={8} />
       </Page>
     )
   }
 
   if (detailQuery.isError || !file) {
     return (
-      <Page title="档案" layout="fill">
-        <Split sideLabel="档案文件树" sideWidth="lg" collapseBelow={900} sideHeader={sideHeader} side={side}>
-          <ErrorState
-            error={detailQuery.error ?? new Error("档案文件不存在")}
-            onRetry={() => void detailQuery.refetch()}
-          />
-        </Split>
+      <Page title="加载失败" icon={<FolderArchiveIcon className="llmwiki-tone-teal" aria-hidden="true" />} leading={<SplitSideTrigger />}>
+        <ErrorState
+          error={detailQuery.error ?? new Error("档案文件不存在")}
+          onRetry={() => void detailQuery.refetch()}
+        />
       </Page>
     )
   }
@@ -828,6 +833,7 @@ function ArchiveFileReader({
     <Page
       title={displayTitle}
       breadcrumbs={breadcrumbs}
+      leading={<SplitSideTrigger />}
       layout="fill"
       actions={[
         ...(file.kind === "markdown" || file.kind === "html"
@@ -891,7 +897,7 @@ function ArchiveFileReader({
         },
       ]}
     >
-      <Split sideLabel="档案文件树" sideWidth="lg" collapseBelow={900} sideHeader={sideHeader} side={side}>
+      <ScrollRegion name="main">
         <Body width="full" align="start">
           <Stack gap="md">
             {(file.sync_status === "failed" || file.sync_status === "review_pending" || viewMode === "edit") && (
@@ -979,7 +985,7 @@ function ArchiveFileReader({
             )}
           </Stack>
         </Body>
-      </Split>
+      </ScrollRegion>
 
       <Dialog open={infoOpen} onOpenChange={setInfoOpen}>
         <DialogContent className="sm:max-w-lg">
@@ -1077,8 +1083,6 @@ function ArchiveFolderView({
   files,
   kindFilter,
   lang,
-  sideHeader,
-  side,
   onTriggerUpload,
   onOpenDialog,
 }: {
@@ -1087,8 +1091,6 @@ function ArchiveFolderView({
   files: ArchiveFile[]
   kindFilter: string
   lang: UiLang
-  sideHeader: React.ReactNode
-  side: React.ReactNode
   onTriggerUpload: (folderPath: string) => void
   onOpenDialog: (state: ArchiveDialogState) => void
 }) {
@@ -1178,6 +1180,7 @@ function ArchiveFolderView({
     <Page
       title={title}
       breadcrumbs={breadcrumbs}
+      leading={<SplitSideTrigger />}
       layout="fill"
       actions={[
         { label: "上传到此目录", icon: <UploadIcon />, onSelect: () => onTriggerUpload(folderPath) },
@@ -1197,7 +1200,7 @@ function ArchiveFolderView({
           : []),
       ]}
     >
-      <Split sideLabel="档案文件树" sideWidth="lg" collapseBelow={900} sideHeader={sideHeader} side={side}>
+      <ScrollRegion name="main">
         <Body width="full" align="start">
           {!folderExists ? (
             <EmptyState
@@ -1293,7 +1296,7 @@ function ArchiveFolderView({
             </Stack>
           )}
         </Body>
-      </Split>
+      </ScrollRegion>
     </Page>
   )
 }
@@ -1388,62 +1391,66 @@ export function ArchivesPage() {
         }}
       />
 
-      {id ? (
-        <ArchiveFileReader
-          key={id}
-          fileId={id}
-          folders={folders}
-          lang={lang}
-          sideHeader={pane.sideHeader}
-          side={pane.side}
-          onOpenDialog={setDialogState}
-        />
-      ) : currentFolderPath ? (
-        <ArchiveFolderView
-          folderPath={currentFolderPath}
-          folders={folders}
-          files={files}
-          kindFilter={kindFilter}
-          lang={lang}
-          sideHeader={pane.sideHeader}
-          side={pane.side}
-          onTriggerUpload={triggerUpload}
-          onOpenDialog={setDialogState}
-        />
-      ) : (
-        <Page
-          title="档案"
-          layout="fill"
-          actions={[
-            { label: "上传文件", icon: <UploadIcon />, onSelect: () => triggerUpload("") },
-            {
-              label: "新建目录",
-              icon: <FolderPlusIcon />,
-              onSelect: () => setDialogState({ kind: "new-folder", parentPath: "" }),
-            },
-          ]}
-        >
-          <Split
-            sideLabel="档案文件树"
-            sideWidth="lg"
-            collapseBelow={900}
-            sideHeader={pane.sideHeader}
-            side={pane.side}
+      <Split
+        sideLabel="档案文件树"
+        sideWidth="lg"
+        collapseBelow={900}
+        collapsible
+        mainScroll={false}
+        sideTitle={pane.sideTitle}
+        sideActions={pane.sideActions}
+        sideSubheader={pane.sideSubheader}
+        side={pane.side}
+      >
+        {id ? (
+          <ArchiveFileReader
+            key={id}
+            fileId={id}
+            folders={folders}
+            lang={lang}
+            onOpenDialog={setDialogState}
+          />
+        ) : currentFolderPath ? (
+          <ArchiveFolderView
+            folderPath={currentFolderPath}
+            folders={folders}
+            files={files}
+            kindFilter={kindFilter}
+            lang={lang}
+            onTriggerUpload={triggerUpload}
+            onOpenDialog={setDialogState}
+          />
+        ) : (
+          <Page
+            title="档案"
+            icon={<FolderArchiveIcon className="llmwiki-tone-teal" aria-hidden="true" />}
+            leading={<SplitSideTrigger />}
+            layout="fill"
+            actions={[
+              { label: "上传文件", icon: <UploadIcon />, onSelect: () => triggerUpload("") },
+              {
+                label: "新建目录",
+                icon: <FolderPlusIcon />,
+                onSelect: () => setDialogState({ kind: "new-folder", parentPath: "" }),
+              },
+            ]}
           >
-            <Body width="full" align="start">
-              <EmptyState
-                title="选择一个档案文件"
-                description="从左侧目录树选择目录或文件，或直接拖拽文件到此处上传。"
-                action={
-                  <Button size="sm" variant="outline" onClick={() => triggerUpload("")}>
-                    <UploadIcon />上传文件
-                  </Button>
-                }
-              />
-            </Body>
-          </Split>
-        </Page>
-      )}
+            <ScrollRegion name="main">
+              <Body width="full" align="start">
+                <EmptyState
+                  title="选择一个档案文件"
+                  description="从左侧目录树选择目录或文件，或直接拖拽文件到此处上传。"
+                  action={
+                    <Button size="sm" variant="outline" onClick={() => triggerUpload("")}>
+                      <UploadIcon />上传文件
+                    </Button>
+                  }
+                />
+              </Body>
+            </ScrollRegion>
+          </Page>
+        )}
+      </Split>
 
       <ArchiveTreeDialogs state={dialogState} folders={folders} lang={lang} onClose={() => setDialogState(null)} />
       <ArchiveSearchDialog

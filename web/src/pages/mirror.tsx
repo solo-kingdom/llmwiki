@@ -34,8 +34,10 @@ import {
   Panel,
   Row,
   Rows,
+  ScrollRegion,
   Section,
   Split,
+  SplitSideTrigger,
   Stack,
   Toolbar,
 } from "@/components/blocks/surfaces"
@@ -854,7 +856,13 @@ export function MirrorPage() {
 
   const activeItem = activeItemId ? itemQuery.data ?? null : null
 
-  const headerProps = (() => {
+  const headerProps: {
+    title: string
+    icon?: React.ReactNode
+    breadcrumbs?: { label: string; to: string }[]
+    toolbar?: React.ReactNode
+    actions?: HeaderAction[]
+  } = (() => {
     if (activeItemId) {
       if (!activeItem) {
         const summary = allItems.find((i) => i.id === activeItemId)
@@ -1007,90 +1015,107 @@ export function MirrorPage() {
     }
 
     if (activeCategory) {
+      const catMeta = getMirrorCategoryUi(activeCategory)
+      const CatIcon = catMeta.icon
       return {
-        title: getMirrorCategoryUi(activeCategory).label,
+        title: catMeta.label,
+        icon: <CatIcon className={catMeta.toneClass} aria-hidden="true" />,
         breadcrumbs: [{ label: "魔镜", to: "/mirror" }],
       }
     }
 
-    return { title: "魔镜" }
+    return {
+      title: "魔镜总览",
+      icon: <SparklesIcon className="llmwiki-tone-violet" aria-hidden="true" />,
+    }
   })()
 
   return (
-    <Page
-      title={headerProps.title}
-      breadcrumbs={headerProps.breadcrumbs}
-      toolbar={headerProps.toolbar}
-      actions={headerProps.actions}
-      layout="fill"
-    >
+    <>
       <Split
         sideLabel="魔镜目录树"
         sideWidth="lg"
         collapseBelow={900}
+        collapsible
+        mainScroll={false}
         storageKey="llmwiki:mirror:split"
-        sideHeader={
-          <div className="llmwiki-tree-header">
-            <span className="min-w-0 flex-1 truncate text-xs font-semibold text-muted-foreground">魔镜目录树</span>
-            <div className="llmwiki-tree-header-actions">
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                onClick={() => setSearchOpen(true)}
-                aria-label="搜索魔镜"
-                title="搜索魔镜 (Cmd+K)"
-              >
-                <SearchIcon />
-              </Button>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                onClick={() => setFolderDialogOpen(true)}
-                aria-label="新建子目录"
-                title="新建子目录"
-              >
-                <FolderPlusIcon />
-              </Button>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                onClick={() => setImportDialogOpen(true)}
-                aria-label="导入 Flow Atlas"
-                title="导入 flow-spec.json"
-              >
-                <UploadIcon />
-              </Button>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                onClick={() =>
-                  setItemDialog({
-                    open: true,
-                    mode: "create",
-                    category: activeCategory ?? "entities",
-                  })
-                }
-                aria-label="新建条目"
-                title="新建条目"
-              >
-                <PlusIcon />
-              </Button>
-            </div>
-          </div>
-        }
+        sideTitle={(
+          <>
+            <SparklesIcon className="llmwiki-tone-violet" aria-hidden="true" />
+            <span className="truncate">魔镜</span>
+          </>
+        )}
+        sideActions={(
+          <>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setSearchOpen(true)}
+              aria-label="搜索魔镜"
+              title="搜索魔镜 (Cmd+K)"
+            >
+              <SearchIcon />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setFolderDialogOpen(true)}
+              aria-label="新建子目录"
+              title="新建子目录"
+            >
+              <FolderPlusIcon />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setImportDialogOpen(true)}
+              aria-label="导入 Flow Atlas"
+              title="导入 flow-spec.json"
+            >
+              <UploadIcon />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={() =>
+                setItemDialog({
+                  open: true,
+                  mode: "create",
+                  category: activeCategory ?? "entities",
+                })
+              }
+              aria-label="新建条目"
+              title="新建条目"
+            >
+              <PlusIcon />
+            </Button>
+          </>
+        )}
         side={treeQuery.isLoading ? <RowsSkeleton rows={9} /> : renderLeftTree()}
       >
-        <Body width="full" align="start">
-          {activeItemId
-            ? renderItemDetail()
-            : activeCategory
-              ? renderCategoryView(activeCategory)
-              : renderOverview()}
-        </Body>
+        <Page
+          title={headerProps.title}
+          icon={headerProps.icon}
+          breadcrumbs={headerProps.breadcrumbs}
+          toolbar={headerProps.toolbar}
+          actions={headerProps.actions}
+          leading={<SplitSideTrigger />}
+          layout="fill"
+        >
+          <ScrollRegion name="main">
+            <Body width="full" align="start">
+              {activeItemId
+                ? renderItemDetail()
+                : activeCategory
+                  ? renderCategoryView(activeCategory)
+                  : renderOverview()}
+            </Body>
+          </ScrollRegion>
+        </Page>
       </Split>
 
       {itemDialog.open ? (
@@ -1142,6 +1167,6 @@ export function MirrorPage() {
         onOpenChange={setSearchOpen}
         onSelectItem={(itemId) => navigate(`/mirror/item/${itemId}`)}
       />
-    </Page>
+    </>
   )
 }

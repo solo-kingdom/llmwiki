@@ -71,3 +71,27 @@ export function clearStoredSideWidth(key: string): void {
     /* storage unavailable */
   }
 }
+
+export function storageKeyForSplitCollapsed(key: string): string {
+  return `llmwiki:split-collapsed:${key}`
+}
+
+export function readStoredSideCollapsed(key: string): boolean {
+  try {
+    return window.localStorage.getItem(storageKeyForSplitCollapsed(key)) === "1"
+  } catch {
+    return false
+  }
+}
+
+export function writeStoredSideCollapsed(key: string, collapsed: boolean): void {
+  try {
+    if (collapsed) {
+      window.localStorage.setItem(storageKeyForSplitCollapsed(key), "1")
+    } else {
+      window.localStorage.removeItem(storageKeyForSplitCollapsed(key))
+    }
+  } catch {
+    /* storage unavailable */
+  }
+}

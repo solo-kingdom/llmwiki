@@ -4,9 +4,12 @@ import {
   clearStoredSideWidth,
   effectiveMaxWidth,
   LIST_DETAIL_SIDE_PRESET,
+  readStoredSideCollapsed,
   readStoredSideWidth,
   SPLIT_SIDE_PRESETS,
   storageKeyForSplit,
+  storageKeyForSplitCollapsed,
+  writeStoredSideCollapsed,
   writeStoredSideWidth,
 } from "./split-width"
 
@@ -72,5 +75,17 @@ describe("split-width", () => {
 
     clearStoredSideWidth("Wiki 页面")
     expect(readStoredSideWidth("Wiki 页面")).toBeNull()
+  })
+
+  it("persists and reads collapsed state", () => {
+    expect(readStoredSideCollapsed("Wiki 页面")).toBe(false)
+
+    writeStoredSideCollapsed("Wiki 页面", true)
+    expect(window.localStorage.getItem(storageKeyForSplitCollapsed("Wiki 页面"))).toBe("1")
+    expect(readStoredSideCollapsed("Wiki 页面")).toBe(true)
+
+    writeStoredSideCollapsed("Wiki 页面", false)
+    expect(window.localStorage.getItem(storageKeyForSplitCollapsed("Wiki 页面"))).toBeNull()
+    expect(readStoredSideCollapsed("Wiki 页面")).toBe(false)
   })
 })

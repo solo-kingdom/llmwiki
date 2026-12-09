@@ -25,9 +25,11 @@ export type HeaderAction = {
 }
 
 export function PageHeader({
-  title, breadcrumbs = [], primary, actions = [], inlineMax = 2, sidebarTrigger = true, leading, toolbar, className,
+  title, icon, breadcrumbs = [], primary, actions = [], inlineMax = 2, sidebarTrigger = true, leading, toolbar, className,
 }: {
   title: string
+  /** Optional 16px leading icon beside the page title (for top-level or split detail headers). */
+  icon?: React.ReactNode | undefined
   breadcrumbs?: { label: string; to: string }[] | undefined
   /** The single most important action (a <Button> or a link styled as one). */
   primary?: React.ReactNode | undefined
@@ -98,7 +100,14 @@ export function PageHeader({
             <BreadcrumbSeparator className="hidden @lg/header:inline-flex" />
           </React.Fragment>
         ))}
-        <BreadcrumbItem className="min-w-0"><BreadcrumbPage><h1 className="truncate text-sm font-medium">{title}</h1></BreadcrumbPage></BreadcrumbItem>
+        <BreadcrumbItem className="min-w-0">
+          <BreadcrumbPage>
+            <h1 className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-sm font-medium [&_svg]:size-4 [&_svg]:shrink-0">
+              {icon}
+              <span className="truncate">{title}</span>
+            </h1>
+          </BreadcrumbPage>
+        </BreadcrumbItem>
       </BreadcrumbList>
     </Breadcrumb>
   )

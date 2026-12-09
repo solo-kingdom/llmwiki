@@ -1267,15 +1267,23 @@ header [data-slot="breadcrumb-page"] {
   overflow: hidden;
 }
 
-@container header (min-width: 56rem) {
+@container header (min-width: 40rem) {
   header:has(.llmwiki-mirror-header-meta) > :first-child {
     flex: 1 1 0%;
     min-width: 8rem;
   }
 
   header:has(.llmwiki-mirror-header-meta) > [data-slot="page-header-toolbar"] {
+    order: 2;
     flex: 0 1 auto;
+    flex-basis: auto;
     flex-wrap: nowrap;
+    border-left: 1px solid var(--border);
+    padding-left: 0.75rem;
+  }
+
+  header:has(.llmwiki-mirror-header-meta) > :nth-child(3) {
+    order: 3;
   }
 
   header:has(.llmwiki-mirror-header-meta) [data-surface="toolbar"] {

@@ -1,56 +1,32 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { CrosshairIcon, ExternalLinkIcon, InfoIcon, ListIcon, RotateCcwIcon, ScanIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
+import { CrosshairIcon, ExternalLinkIcon, InfoIcon, NetworkIcon, RotateCcwIcon, ScanIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
 import { AppLink } from "@/components/blocks/router"
-import { Inline, NavItem, NavList, Page, Properties, Split, Stack, Toolbar } from "@/components/blocks/surfaces"
+import { Inline, NavItem, NavList, Page, Properties, Split, SplitSideTrigger, Stack, Toolbar } from "@/components/blocks/surfaces"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { EmptyState, ErrorState } from "@/components/blocks/state-boundary"
 import { Num } from "@/components/blocks/format"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
-import { ScrollRegion } from "@/components/blocks/surfaces"
-import { useIsMobile } from "@/hooks/use-mobile"
 import { getKnowledgeGraph } from "@/lib/api"
 import type { GraphNode } from "@/types"
 import { KnowledgeGraphCanvas, type KnowledgeGraphCanvasHandle } from "@/components/graph/knowledge-graph-canvas"
 import { buildAdjacency, filterGraphNodes, getNeighborhood } from "@/components/graph/graph-model"
 
-interface NodeBrowserProps {
+interface NodeBrowserListProps {
   nodes: GraphNode[]
+  filtered: GraphNode[]
   totalNodes: number
   selectedId: string | null
-  query: string
-  limit: string
-  onQueryChange: (value: string) => void
-  onLimitChange: (value: string) => void
   onSelect: (nodeId: string) => void
 }
 
-function NodeBrowser({ nodes, totalNodes, selectedId, query, limit, onQueryChange, onLimitChange, onSelect }: NodeBrowserProps) {
-  const filtered = React.useMemo(() => filterGraphNodes(nodes, query), [nodes, query])
+function NodeBrowserList({ nodes, filtered, totalNodes, selectedId, onSelect }: NodeBrowserListProps) {
   return (
     <Stack gap="sm">
-      <Input
-        value={query}
-        onChange={(event) => onQueryChange(event.target.value)}
-        placeholder="搜索标题或路径"
-        aria-label="搜索图谱节点"
-      />
-      <Toolbar end={<span className="text-xs text-muted-foreground"><Num value={filtered.length} /></span>}>
-        <Select value={limit} onValueChange={onLimitChange}>
-          <SelectTrigger size="sm" aria-label="节点上限"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="50">最多 50 个节点</SelectItem>
-            <SelectItem value="100">最多 100 个节点</SelectItem>
-            <SelectItem value="200">最多 200 个节点</SelectItem>
-            <SelectItem value="500">最多 500 个节点</SelectItem>
-          </SelectContent>
-        </Select>
-      </Toolbar>
       {filtered.length === 0 ? (
         <EmptyState title="没有匹配节点" description={nodes.length === 0 ? "暂无可视化节点" : "换一个标题或路径关键词"} />
       ) : (
@@ -83,15 +59,14 @@ export function GraphPage() {
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [focused, setFocused] = React.useState(false)
   const [detailOpen, setDetailOpen] = React.useState(false)
-  const [listOpen, setListOpen] = React.useState(false)
   const canvasRef = React.useRef<KnowledgeGraphCanvasHandle>(null)
-  const isMobile = useIsMobile()
   const graph = useQuery({
     queryKey: ["knowledge-graph", limit],
     queryFn: () => getKnowledgeGraph({ limit: Number.parseInt(limit, 10) }),
   })
   const nodes = React.useMemo(() => graph.data?.nodes ?? [], [graph.data?.nodes])
   const edges = React.useMemo(() => graph.data?.edges ?? [], [graph.data?.edges])
+  const filteredNodes = React.useMemo(() => filterGraphNodes(nodes, query), [nodes, query])
   const adjacency = React.useMemo(() => buildAdjacency(nodes, edges), [nodes, edges])
   const selected = nodes.find((node) => node.id === selectedId)
   const activeSelectedId = selected?.id ?? null
@@ -99,23 +74,44 @@ export function GraphPage() {
 
   const selectFromBrowser = (nodeId: string) => {
     setSelectedId(nodeId)
-    setListOpen(false)
     canvasRef.current?.centerOn(nodeId)
   }
 
-  const browser = (
-    <NodeBrowser
+  const browserFilters = (
+    <Stack gap="sm">
+      <Input
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="搜索标题或路径"
+        aria-label="搜索图谱节点"
+      />
+      <Toolbar end={<span className="text-xs text-muted-foreground"><Num value={filteredNodes.length} /></span>}>
+        <Select
+          value={limit}
+          onValueChange={(value) => {
+            setLimit(value)
+            setSelectedId(null)
+            setFocused(false)
+          }}
+        >
+          <SelectTrigger size="sm" aria-label="节点上限"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="50">最多 50 个节点</SelectItem>
+            <SelectItem value="100">最多 100 个节点</SelectItem>
+            <SelectItem value="200">最多 200 个节点</SelectItem>
+            <SelectItem value="500">最多 500 个节点</SelectItem>
+          </SelectContent>
+        </Select>
+      </Toolbar>
+    </Stack>
+  )
+
+  const browserList = (
+    <NodeBrowserList
       nodes={nodes}
+      filtered={filteredNodes}
       totalNodes={graph.data?.total_nodes ?? nodes.length}
       selectedId={selectedId}
-      query={query}
-      limit={limit}
-      onQueryChange={setQuery}
-      onLimitChange={(value) => {
-        setLimit(value)
-        setSelectedId(null)
-        setFocused(false)
-      }}
       onSelect={selectFromBrowser}
     />
   )
@@ -169,11 +165,6 @@ export function GraphPage() {
           onSelect={setSelectedId}
         />
         <div className="graph-summary">
-          {isMobile ? (
-            <Button variant="ghost" size="sm" onClick={() => setListOpen(true)} aria-label="打开节点列表">
-              <ListIcon />节点
-            </Button>
-          ) : null}
           <span aria-live="polite">
             {focused && selected ? <><Num value={neighborhood.size} /> 个关联节点</> : <><Num value={nodes.length} /> / <Num value={graph.data?.total_nodes ?? nodes.length} /> 节点</>}
           </span>
@@ -211,33 +202,34 @@ export function GraphPage() {
   }
 
   return (
-    <Page
-      title="知识图谱"
-      layout="fill"
-      actions={[
-        { label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => void graph.refetch() },
-        ...(selected ? [{ label: "节点详情", icon: <InfoIcon />, iconOnly: true, onSelect: () => setDetailOpen(true) }] : []),
-      ]}
-    >
-      {isMobile ? stage : (
-        <Split sideLabel="图谱节点" sideWidth="md" side={browser}>
-          {stage}
-        </Split>
+    <Split
+      sideLabel="图谱节点"
+      sideWidth="md"
+      collapseBelow={900}
+      collapsible
+      mainScroll={false}
+      sideTitle={(
+        <>
+          <NetworkIcon className="llmwiki-tone-violet" aria-hidden="true" />
+          <span className="truncate">图谱节点</span>
+        </>
       )}
-      {isMobile ? (
-        <Sheet open={listOpen} onOpenChange={setListOpen}>
-          <SheetContent side="left">
-            <SheetHeader>
-              <SheetTitle>图谱节点</SheetTitle>
-              <SheetDescription>搜索并定位知识节点</SheetDescription>
-            </SheetHeader>
-            <div className="graph-sheet-body">
-              <ScrollRegion name="graph-nodes" label="图谱节点列表">{browser}</ScrollRegion>
-            </div>
-          </SheetContent>
-        </Sheet>
-      ) : null}
-      {detailDialog}
-    </Page>
+      sideSubheader={browserFilters}
+      side={browserList}
+    >
+      <Page
+        title="知识图谱"
+        icon={<NetworkIcon className="llmwiki-tone-violet" aria-hidden="true" />}
+        layout="fill"
+        leading={<SplitSideTrigger />}
+        actions={[
+          { label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => void graph.refetch() },
+          ...(selected ? [{ label: "节点详情", icon: <InfoIcon />, iconOnly: true, onSelect: () => setDetailOpen(true) }] : []),
+        ]}
+      >
+        {stage}
+        {detailDialog}
+      </Page>
+    </Split>
   )
 }

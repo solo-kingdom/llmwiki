@@ -7,13 +7,13 @@ import {
   LayersIcon,
   PlugIcon,
   ScrollTextIcon,
+  SettingsIcon,
   UserCircleIcon,
   UsersIcon,
 } from "lucide-react"
 import { Navigate, Outlet, useLocation } from "react-router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
 import { ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Page } from "@/components/blocks/surfaces"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 
@@ -56,10 +56,15 @@ export function SettingsLayout() {
   if (error) return <ErrorState error={error} onRetry={() => void refresh()} />
   if (settings === undefined) return <RowsSkeleton rows={10} />
   return (
-    <Page title="设置" layout="fill">
-      <SectionLayout items={visibleSections} label="设置分区" width="narrow" align="center">
-        <Outlet />
-      </SectionLayout>
-    </Page>
+    <SectionLayout
+      title="设置"
+      titleIcon={<SettingsIcon className="llmwiki-tone-slate" aria-hidden="true" />}
+      items={visibleSections}
+      label="设置分区"
+      width="narrow"
+      align="center"
+    >
+      <Outlet />
+    </SectionLayout>
   )
 }

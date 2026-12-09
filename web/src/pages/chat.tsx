@@ -40,7 +40,7 @@ import {
   Turn,
 } from "@/components/blocks/conversation"
 import { Time } from "@/components/blocks/format"
-import { ListDetailLayout, ListPaneTrigger, PaneHeader, PaneSection } from "@/components/blocks/list-detail"
+import { ListDetailLayout, ListPaneCloseButton, ListPaneTrigger, PaneHeader, PaneSection } from "@/components/blocks/list-detail"
 import { Markdown } from "@/components/blocks/markdown"
 import { AppLink } from "@/components/blocks/router"
 import { Body, Inline, Page, ScrollRegion, Stack } from "@/components/blocks/surfaces"
@@ -137,15 +137,18 @@ function ChatPane({ sessionId, onCreate, creating }: { sessionId: string | undef
       <PaneHeader>
         <div className="llmwiki-chat-pane-title">
           <MessageSquareIcon className="size-4 shrink-0 llmwiki-tone-sky" aria-hidden="true" />
-          <span className="truncate text-sm font-medium">会话</span>
+          <span className="truncate text-sm font-semibold">会话</span>
           {sessions.length > 0 ? <span className="llmwiki-chat-count">{sessions.length}</span> : null}
         </div>
-        <Button size="sm" variant="ghost" disabled={creating} onClick={onCreate}>
-          <PlusIcon />新对话
-        </Button>
+        <div className="llmwiki-tree-header-actions">
+          <Button size="icon-sm" variant="ghost" aria-label="新对话" title="新对话" disabled={creating} onClick={onCreate}>
+            <PlusIcon />
+          </Button>
+          <ListPaneCloseButton />
+        </div>
       </PaneHeader>
       {sessions.length > 0 ? (
-        <PaneSection>
+        <PaneSection bordered>
           <InputGroup>
             <InputGroupAddon><SearchIcon /></InputGroupAddon>
             <InputGroupInput
@@ -669,6 +672,7 @@ function Conversation({ session }: { session: IngestSession }) {
   return (
     <Page
       title={session.title || "新对话"}
+      icon={<MessageSquareIcon className="llmwiki-tone-sky" aria-hidden="true" />}
       layout="fill"
       leading={<ListPaneTrigger />}
       primary={(
@@ -801,30 +805,36 @@ export function ChatPage() {
 
   const session = sessionQuery.data?.session
   return (
-    <ListDetailLayout label="会话列表" pane={<ChatPane sessionId={id} creating={create.isPending} onCreate={() => create.mutate()} />}>
+    <ListDetailLayout
+      label="会话列表"
+      detailScroll={false}
+      pane={<ChatPane sessionId={id} creating={create.isPending} onCreate={() => create.mutate()} />}
+    >
       {session !== undefined ? (
         <Conversation session={session} />
       ) : (
-        <Page title={id === undefined ? "对话" : "加载中…"} layout="fill">
-          <Body width="reading">
-            {sessionQuery.error !== null ? (
-              <p className="text-sm text-destructive">{sessionQuery.error.message}</p>
-            ) : id === undefined ? (
-              <EmptyState
-                title="开始一次对话"
-                description="选择一个会话，或新建一个来整理知识库。"
-                action={
-                  <Inline gap="sm">
-                    <ListPaneTrigger />
-                    <Button onClick={() => create.mutate()} disabled={create.isPending}><PlusIcon />新对话</Button>
-                    <Button variant="outline" asChild><AppLink to="/jobs">查看任务</AppLink></Button>
-                  </Inline>
-                }
-              />
-            ) : (
-              <p className="text-sm text-muted-foreground">正在加载会话…</p>
-            )}
-          </Body>
+        <Page
+          title={id === undefined ? "对话" : "加载中…"}
+          icon={<MessageSquareIcon className="llmwiki-tone-sky" aria-hidden="true" />}
+          leading={<ListPaneTrigger />}
+          width="reading"
+        >
+          {sessionQuery.error !== null ? (
+            <p className="text-sm text-destructive">{sessionQuery.error.message}</p>
+          ) : id === undefined ? (
+            <EmptyState
+              title="开始一次对话"
+              description="选择一个会话，或新建一个来整理知识库。"
+              action={
+                <Inline gap="sm">
+                  <Button onClick={() => create.mutate()} disabled={create.isPending}><PlusIcon />新对话</Button>
+                  <Button variant="outline" asChild><AppLink to="/jobs">查看任务</AppLink></Button>
+                </Inline>
+              }
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">正在加载会话…</p>
+          )}
         </Page>
       )}
     </ListDetailLayout>

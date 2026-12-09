@@ -14,13 +14,15 @@
  *            frame bottom. Siblings never draw borders toward each other.
  */
 import * as React from "react"
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronRightIcon, PanelLeftCloseIcon, PanelLeftOpenIcon } from "lucide-react"
 import { cn } from "cn"
 import { PageHeader, type HeaderAction } from "@/components/blocks/page-header"
-import { AppLink } from "@/components/blocks/router"
+import { AppLink, useAppPathname } from "@/components/blocks/router"
 import { SplitResizeHandle, useResizableSideWidth } from "@/components/blocks/split-resize"
 import { useContainerWidth } from "@/components/blocks/use-container-width"
-import { SPLIT_SIDE_PRESETS } from "@/lib/split-width"
+import { Button } from "@/components/ui/button"
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import { readStoredSideCollapsed, SPLIT_SIDE_PRESETS, writeStoredSideCollapsed } from "@/lib/split-width"
 
 type Width = "narrow" | "reading" | "form" | "full"
 const maxWidth: Record<Width, string> = { narrow: "max-w-2xl", reading: "max-w-3xl", form: "max-w-4xl", full: "" }
@@ -37,8 +39,9 @@ export function Body({ width = "full", gap = "lg", align = "center", children }:
  * full-bleed surface that declares its own regions (Split, SectionLayout, ListDetailLayout) or a conversation
  * (ScrollRegion + ComposerDock).
  */
-export function Page({ title, breadcrumbs, primary, actions, inlineMax, leading, toolbar, width = "full", gap = "lg", layout = "padded", children }: {
+export function Page({ title, icon, breadcrumbs, primary, actions, inlineMax, leading, toolbar, width = "full", gap = "lg", layout = "padded", children }: {
   title: string
+  icon?: React.ReactNode | undefined
   breadcrumbs?: { label: string; to: string }[] | undefined
   primary?: React.ReactNode | undefined
   actions?: HeaderAction[] | undefined
@@ -53,7 +56,7 @@ export function Page({ title, breadcrumbs, primary, actions, inlineMax, leading,
 }) {
   return (
     <div data-surface="page" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <PageHeader title={title} breadcrumbs={breadcrumbs} primary={primary} actions={actions} inlineMax={inlineMax} leading={leading} toolbar={toolbar} />
+      <PageHeader title={title} icon={icon} breadcrumbs={breadcrumbs} primary={primary} actions={actions} inlineMax={inlineMax} leading={leading} toolbar={toolbar} />
       {layout === "padded"
         ? <ScrollRegion><Body width={width} gap={gap}>{children}</Body></ScrollRegion>
         : <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>}
@@ -198,21 +201,90 @@ export function ScrollRegion({ name = "main", label, follow = false, children }:
   )
 }
 
+type SplitSideState = {
+  hidden: boolean
+  label: string
+  open: () => void
+}
+const SplitSideContext = React.createContext<SplitSideState | null>(null)
+
+/** Opens or expands the Split's side column; renders nothing while the side column is visible on desktop. */
+export function SplitSideTrigger() {
+  const state = React.useContext(SplitSideContext)
+  if (state === null || !state.hidden) return null
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={`展开${state.label}`}
+      title={`展开${state.label}`}
+      onClick={state.open}
+      className="shrink-0 text-muted-foreground hover:text-foreground"
+    >
+      <PanelLeftOpenIcon />
+    </Button>
+  )
+}
+
+function CloseSheetOnRouteChange({ onNavigate }: { onNavigate: () => void }) {
+  const pathname = useAppPathname()
+  const prevRef = React.useRef(pathname)
+  React.useEffect(() => {
+    if (prevRef.current !== pathname) {
+      prevRef.current = pathname
+      onNavigate()
+    }
+  }, [pathname, onNavigate])
+  return null
+}
+
 /**
  * Split — side column + main column, each its own scroll region, divider drawn by the container (full height,
- * meets the header rule above and the frame edge below). Below `collapseBelow` px it stacks: side on top, main scrolls.
- * Optional `sideHeader` stays fixed above the side scroll region so its bottom border runs flush to the divider and
- * the scrollbar begins beneath it.
+ * meets the header rule above and the frame edge below). Below `collapseBelow` px it stacks (or becomes a Sheet
+ * when `collapsible` is enabled).
+ *
+ * Independent dual-header mode: pass `sideTitle` (and optionally `sideActions` / `sideSubheader`), `collapsible`,
+ * and `mainScroll={false}`, then place a `<Page leading={<SplitSideTrigger />} ...>` inside `children`. Both the
+ * side column header and the main column PageHeader share the same 48px (`h-12`) rule and full-height divider.
  *
  * Padding contract: the side column carries `p-3`; the main column carries none. Content placed in `main`
  * must own its padding (a `Body`, or a full-bleed surface such as a canvas) — a bordered `Panel` dropped
  * straight into `main` puts its border against the divider and the header rule, reading as a double line.
  */
-export function Split({ side, sideHeader, sideLabel, sideWidth = "md", sidePosition = "start", collapseBelow = 720, resizable, storageKey, children }: {
-  side: React.ReactNode; sideHeader?: React.ReactNode | undefined; sideLabel: string; sideWidth?: "sm" | "md" | "lg" | undefined
+export function Split({
+  side,
+  sideHeader,
+  sideTitle,
+  sideActions,
+  sideSubheader,
+  sideLabel,
+  sideWidth = "md",
+  sidePosition = "start",
+  collapseBelow = 720,
+  collapsible = false,
+  mainScroll = true,
+  resizable,
+  storageKey,
+  children,
+}: {
+  side: React.ReactNode
+  sideHeader?: React.ReactNode | undefined
+  /** Independent 48px side header title slot (left side); aligns with PageHeader across the divider. */
+  sideTitle?: React.ReactNode | undefined
+  /** Independent 48px side header action slot (right side, before the collapse button). */
+  sideActions?: React.ReactNode | undefined
+  /** Optional fixed filter/tool strip below the side header and above the side scroll region. */
+  sideSubheader?: React.ReactNode | undefined
+  sideLabel: string
+  sideWidth?: "sm" | "md" | "lg" | undefined
   /** "end" puts the side column after the main column (e.g. a document outline rail); stacked mode keeps side first. */
   sidePosition?: "start" | "end" | undefined
   collapseBelow?: number | undefined
+  /** Allow collapsing the side column on desktop (and turn it into a Sheet below `collapseBelow`). */
+  collapsible?: boolean | undefined
+  /** When false, children manage their own header + ScrollRegion (e.g. a full `<Page>`). Default true. */
+  mainScroll?: boolean | undefined
   resizable?: boolean | undefined
   storageKey?: string | undefined
   children: React.ReactNode
@@ -220,50 +292,173 @@ export function Split({ side, sideHeader, sideLabel, sideWidth = "md", sidePosit
   const [ref, width] = useContainerWidth<HTMLDivElement>()
   const stacked = width > 0 && width < collapseBelow
   const end = sidePosition === "end" && !stacked
-  const canResize = !stacked && !end && (resizable ?? true)
+  const effectiveStorageKey = storageKey ?? sideLabel
+  const [desktopCollapsed, setDesktopCollapsed] = React.useState<boolean>(
+    () => (collapsible ? readStoredSideCollapsed(effectiveStorageKey) : false),
+  )
+  const [sheetOpen, setSheetOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!collapsible) return
+    setDesktopCollapsed(readStoredSideCollapsed(effectiveStorageKey))
+  }, [collapsible, effectiveStorageKey])
+
+  const setCollapsed = React.useCallback(
+    (next: boolean) => {
+      setDesktopCollapsed(next)
+      writeStoredSideCollapsed(effectiveStorageKey, next)
+    },
+    [effectiveStorageKey],
+  )
+
+  const useSheet = collapsible && !end && stacked
+  const sideHiddenDesktop = collapsible && !end && !stacked && desktopCollapsed
+  const canResize = !stacked && !end && !sideHiddenDesktop && (resizable ?? true)
   const preset = SPLIT_SIDE_PRESETS[sideWidth]
   const resize = useResizableSideWidth({
     ...preset,
     containerWidth: width,
-    storageKey: storageKey ?? sideLabel,
+    storageKey: effectiveStorageKey,
     enabled: canResize,
   })
   const colsEnd = { sm: "grid-cols-[minmax(0,1fr)_12rem]", md: "grid-cols-[minmax(0,1fr)_14rem]", lg: "grid-cols-[minmax(0,1fr)_18rem]" }[sideWidth]
-  return (
-    <div
-      ref={ref}
-      data-surface="split"
-      style={!stacked && !end ? { gridTemplateColumns: `${resize.width}px minmax(0, 1fr)` } : undefined}
-      className={cn("relative min-h-0 min-w-0 flex-1", stacked ? "flex flex-col divide-y" : cn("grid grid-rows-[minmax(0,1fr)]", end && colsEnd))}
-    >
-      <div data-surface="split-side" aria-label={sideLabel} role="region"
-        className={cn("flex min-w-0 flex-col overflow-hidden", stacked ? "max-h-[40%] shrink-0" : "h-full min-h-0", end ? "order-2 border-l" : (!stacked && "border-r"))}>
-        {sideHeader !== undefined ? (
-          <div data-surface="split-side-header" className="shrink-0 border-b p-3">{sideHeader}</div>
-        ) : null}
-        <ScrollRegion name="side">
-          <div className="p-3">{side}</div>
-        </ScrollRegion>
-      </div>
-      <div data-surface="split-main" className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", !stacked && "h-full", end && "order-1", resize.dragging && "pointer-events-none select-none")}>
-        <ScrollRegion name="main">{children}</ScrollRegion>
-      </div>
-      {canResize ? (
-        <SplitResizeHandle
-          label={sideLabel}
-          width={resize.width}
-          minWidth={resize.minWidth}
-          maxWidth={resize.maxWidth}
-          dragging={resize.dragging}
-          onPointerDown={resize.onPointerDown}
-          onPointerMove={resize.onPointerMove}
-          onPointerUp={resize.onPointerUp}
-          onPointerCancel={resize.onPointerCancel}
-          onDoubleClick={resize.onDoubleClick}
-          onKeyDown={resize.onKeyDown}
-        />
+
+  const hasIndependentHeader = sideTitle !== undefined || sideActions !== undefined
+  const renderSideBody = (inSheet: boolean) => (
+    <>
+      {hasIndependentHeader ? (
+        <div
+          data-surface="split-side-header"
+          className={cn(
+            "flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3",
+            inSheet && "pr-10",
+          )}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold text-foreground [&_svg]:size-4 [&_svg]:shrink-0">
+            {sideTitle}
+          </div>
+          {sideActions !== undefined || (collapsible && !inSheet) ? (
+            <div className="flex shrink-0 items-center gap-0.5">
+              {sideActions}
+              {collapsible && !inSheet ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`收起${sideLabel}`}
+                  title={`收起${sideLabel}`}
+                  onClick={() => setCollapsed(true)}
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                >
+                  <PanelLeftCloseIcon />
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : sideHeader !== undefined ? (
+        <div data-surface="split-side-header" className="shrink-0 border-b p-3">{sideHeader}</div>
       ) : null}
-    </div>
+      {sideSubheader !== undefined ? (
+        <div data-surface="split-side-subheader" className="shrink-0 border-b px-3 py-2">{sideSubheader}</div>
+      ) : null}
+      <ScrollRegion name="side">
+        <div className="p-3">{side}</div>
+      </ScrollRegion>
+    </>
+  )
+
+  const closeSheet = React.useCallback(() => setSheetOpen(false), [])
+  const openSide = React.useCallback(() => {
+    if (useSheet) setSheetOpen(true)
+    else setCollapsed(false)
+  }, [useSheet, setCollapsed])
+
+  const sideState = React.useMemo<SplitSideState>(
+    () => ({ hidden: useSheet || sideHiddenDesktop, label: sideLabel, open: openSide }),
+    [useSheet, sideHiddenDesktop, sideLabel, openSide],
+  )
+
+  const useGrid = !stacked && !sideHiddenDesktop
+
+  return (
+    <SplitSideContext.Provider value={sideState}>
+      <div
+        ref={ref}
+        data-surface="split"
+        style={useGrid && !end ? { gridTemplateColumns: `${resize.width}px minmax(0, 1fr)` } : undefined}
+        className={cn(
+          "relative min-h-0 min-w-0 flex-1",
+          useGrid
+            ? cn("grid grid-rows-[minmax(0,1fr)]", end && colsEnd)
+            : cn("flex flex-col", stacked && !useSheet && "divide-y"),
+        )}
+      >
+        {useSheet ? (
+          <>
+            {sheetOpen ? <CloseSheetOnRouteChange onNavigate={closeSheet} /> : null}
+            <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+              <SheetContent side="left" className="w-80 max-w-[85vw] gap-0 p-0">
+                <SheetTitle className="sr-only">{sideLabel}</SheetTitle>
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{renderSideBody(true)}</div>
+              </SheetContent>
+            </Sheet>
+          </>
+        ) : sideHiddenDesktop ? null : (
+          <aside
+            data-surface="split-side"
+            aria-label={sideLabel}
+            className={cn(
+              "flex min-w-0 flex-col overflow-hidden",
+              stacked ? "max-h-[40%] shrink-0" : "h-full min-h-0",
+              end ? "order-2 border-l" : (!stacked && "border-r"),
+            )}
+          >
+            {renderSideBody(false)}
+          </aside>
+        )}
+        {mainScroll ? (
+          <div
+            data-surface="split-main"
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+              useGrid && "h-full",
+              end && "order-1",
+              resize.dragging && "pointer-events-none select-none",
+            )}
+          >
+            <ScrollRegion name="main">{children}</ScrollRegion>
+          </div>
+        ) : (
+          <div
+            data-surface="split-pane-main"
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+              useGrid && "h-full",
+              end && "order-1",
+              resize.dragging && "pointer-events-none select-none",
+            )}
+          >
+            {children}
+          </div>
+        )}
+        {canResize ? (
+          <SplitResizeHandle
+            label={sideLabel}
+            width={resize.width}
+            minWidth={resize.minWidth}
+            maxWidth={resize.maxWidth}
+            dragging={resize.dragging}
+            onPointerDown={resize.onPointerDown}
+            onPointerMove={resize.onPointerMove}
+            onPointerUp={resize.onPointerUp}
+            onPointerCancel={resize.onPointerCancel}
+            onDoubleClick={resize.onDoubleClick}
+            onKeyDown={resize.onKeyDown}
+          />
+        ) : null}
+      </div>
+    </SplitSideContext.Provider>
   )
 }
 

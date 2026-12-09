@@ -6,7 +6,7 @@
  */
 import * as React from "react"
 import { useLocation } from "react-router"
-import { ListIcon } from "lucide-react"
+import { PanelLeftCloseIcon, PanelLeftOpenIcon } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
@@ -14,12 +14,31 @@ import { AppLink, useIsActive } from "@/components/blocks/router"
 import { SplitResizeHandle, useResizableSideWidth } from "@/components/blocks/split-resize"
 import { ScrollRegion } from "@/components/blocks/surfaces"
 import { useContainerWidth } from "@/components/blocks/use-container-width"
-import { LIST_DETAIL_SIDE_PRESET } from "@/lib/split-width"
+import { LIST_DETAIL_SIDE_PRESET, readStoredSideCollapsed, writeStoredSideCollapsed } from "@/lib/split-width"
 
-type PaneState = { collapsed: boolean; label: string; open: () => void }
+type PaneState = {
+  /** True when the pane is currently hidden (either narrow sheet mode or desktop collapsed). */
+  collapsed: boolean
+  /** True when rendered inside the narrow Sheet drawer. */
+  inSheet: boolean
+  /** True when desktop collapse is enabled. */
+  collapsible: boolean
+  label: string
+  open: () => void
+  close: () => void
+}
 const PaneContext = React.createContext<PaneState | null>(null)
 
-export function ListDetailLayout({ pane, label, children, breakpoint = 900, resizable, storageKey }: {
+export function ListDetailLayout({
+  pane,
+  label,
+  children,
+  breakpoint = 900,
+  collapsible = true,
+  detailScroll = true,
+  resizable,
+  storageKey,
+}: {
   /** Pane content: header (title + create action), search, RecencyList / empty state. */
   pane: React.ReactNode
   /** Accessible name of the pane, e.g. "对话列表". */
@@ -27,44 +46,84 @@ export function ListDetailLayout({ pane, label, children, breakpoint = 900, resi
   children: React.ReactNode
   /** Container width (px) under which the pane becomes a sheet. */
   breakpoint?: number | undefined
+  /** Allow collapsing the pane on desktop (persisted per storageKey). Default true. */
+  collapsible?: boolean | undefined
+  /** When false, children manage their own header + ScrollRegion (e.g. a full `<Page>`). Default true. */
+  detailScroll?: boolean | undefined
   resizable?: boolean | undefined
   storageKey?: string | undefined
 }) {
   const [ref, width] = useContainerWidth<HTMLDivElement>()
-  const collapsed = width > 0 && width < breakpoint
-  const canResize = !collapsed && (resizable ?? true)
+  const narrow = width > 0 && width < breakpoint
+  const effectiveStorageKey = storageKey ?? label
+  const [desktopCollapsed, setDesktopCollapsed] = React.useState<boolean>(
+    () => (collapsible ? readStoredSideCollapsed(effectiveStorageKey) : false),
+  )
+
+  React.useEffect(() => {
+    if (!collapsible) return
+    setDesktopCollapsed(readStoredSideCollapsed(effectiveStorageKey))
+  }, [collapsible, effectiveStorageKey])
+
+  const setCollapsed = React.useCallback(
+    (next: boolean) => {
+      setDesktopCollapsed(next)
+      writeStoredSideCollapsed(effectiveStorageKey, next)
+    },
+    [effectiveStorageKey],
+  )
+
+  const sideHiddenDesktop = collapsible && !narrow && desktopCollapsed
+  const canResize = !narrow && !sideHiddenDesktop && (resizable ?? true)
   const resize = useResizableSideWidth({
     ...LIST_DETAIL_SIDE_PRESET,
     containerWidth: width,
-    storageKey: storageKey ?? label,
+    storageKey: effectiveStorageKey,
     enabled: canResize,
   })
   const [sheet, setSheet] = React.useState(false)
   const { pathname } = useLocation()
   React.useEffect(() => setSheet(false), [pathname])
-  const state = React.useMemo(() => ({ collapsed, label, open: () => setSheet(true) }), [collapsed, label])
+
+  const open = React.useCallback(() => {
+    if (narrow) setSheet(true)
+    else setCollapsed(false)
+  }, [narrow, setCollapsed])
+
+  const close = React.useCallback(() => {
+    if (narrow) setSheet(false)
+    else setCollapsed(true)
+  }, [narrow, setCollapsed])
+
+  const state = React.useMemo<PaneState>(
+    () => ({ collapsed: narrow || sideHiddenDesktop, inSheet: narrow, collapsible, label, open, close }),
+    [narrow, sideHiddenDesktop, collapsible, label, open, close],
+  )
+
+  const useGrid = !narrow && !sideHiddenDesktop
+
   return (
     <PaneContext.Provider value={state}>
       <div
         ref={ref}
         data-surface="split"
-        style={!collapsed ? { gridTemplateColumns: `${resize.width}px minmax(0, 1fr)` } : undefined}
-        className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", !collapsed && "grid grid-rows-[minmax(0,1fr)]")}
+        style={useGrid ? { gridTemplateColumns: `${resize.width}px minmax(0, 1fr)` } : undefined}
+        className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", useGrid && "grid grid-rows-[minmax(0,1fr)]")}
       >
-        {collapsed ? (
+        {narrow ? (
           <Sheet open={sheet} onOpenChange={setSheet}>
-            <SheetContent side="left" className="w-72 gap-0 p-0">
+            <SheetContent side="left" className="w-80 max-w-[85vw] gap-0 p-0">
               <SheetTitle className="sr-only">{label}</SheetTitle>
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{pane}</div>
             </SheetContent>
           </Sheet>
-        ) : (
+        ) : sideHiddenDesktop ? null : (
           <aside aria-label={label} data-surface="split-side" className="flex min-h-0 flex-col overflow-hidden border-r">
             {pane}
           </aside>
         )}
         <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", resize.dragging && "pointer-events-none select-none")}>
-          <ScrollRegion name="detail">{children}</ScrollRegion>
+          {detailScroll ? <ScrollRegion name="detail">{children}</ScrollRegion> : children}
         </div>
         {canResize ? (
           <SplitResizeHandle
@@ -86,11 +145,42 @@ export function ListDetailLayout({ pane, label, children, breakpoint = 900, resi
   )
 }
 
-/** Opens the pane sheet; renders nothing while the pane is visible. */
+/** Opens or expands the pane; renders nothing while the pane is visible on desktop. */
 export function ListPaneTrigger() {
   const state = React.useContext(PaneContext)
   if (state === null || !state.collapsed) return null
-  return <Button variant="ghost" size="icon-sm" aria-label={state.label} onClick={state.open}><ListIcon /></Button>
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={`展开${state.label}`}
+      title={`展开${state.label}`}
+      onClick={state.open}
+      className="shrink-0 text-muted-foreground hover:text-foreground"
+    >
+      <PanelLeftOpenIcon />
+    </Button>
+  )
+}
+
+/** Collapses the pane on desktop; renders nothing inside the narrow Sheet (Sheet provides its own close button). */
+export function ListPaneCloseButton() {
+  const state = React.useContext(PaneContext)
+  if (state === null || !state.collapsible || state.inSheet) return null
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={`收起${state.label}`}
+      title={`收起${state.label}`}
+      onClick={state.close}
+      className="shrink-0 text-muted-foreground hover:text-foreground"
+    >
+      <PanelLeftCloseIcon />
+    </Button>
+  )
 }
 
 export type RecencyItem = { id: string; to: string; label: string; time?: string | undefined; menu?: React.ReactNode | undefined }
@@ -150,11 +240,22 @@ export function RecencyList({ items, labels = DEFAULT_LABELS, className }: {
  *  Lives outside the pane scroll region (`PaneSection grow`), so its rule runs flush to the divider and the
  *  scrollbar starts below it. */
 export function PaneHeader({ children }: { children: React.ReactNode }) {
-  return <div data-surface="pane-header" className="flex h-12 shrink-0 items-center gap-2 border-b bg-background px-2">{children}</div>
+  const state = React.useContext(PaneContext)
+  return (
+    <div
+      data-surface="pane-header"
+      className={cn(
+        "flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3",
+        state?.inSheet && "pr-10",
+      )}
+    >
+      {children}
+    </div>
+  )
 }
 
 /** Pane body block (search, filters, the list). `grow` owns the pane's scroll region so preceding sections stay fixed. */
-export function PaneSection({ grow = false, children }: { grow?: boolean | undefined; children: React.ReactNode }) {
+export function PaneSection({ grow = false, bordered = false, children }: { grow?: boolean | undefined; bordered?: boolean | undefined; children: React.ReactNode }) {
   if (grow) {
     return (
       <ScrollRegion name="pane">
@@ -162,5 +263,5 @@ export function PaneSection({ grow = false, children }: { grow?: boolean | undef
       </ScrollRegion>
     )
   }
-  return <div className="flex min-w-0 shrink-0 flex-col gap-2 p-2">{children}</div>
+  return <div className={cn("flex min-w-0 shrink-0 flex-col gap-2 px-3 py-2", bordered && "border-b")}>{children}</div>
 }

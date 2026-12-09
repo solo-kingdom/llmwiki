@@ -5,9 +5,10 @@
  */
 import * as React from "react"
 import { cn } from "cn"
-import { AppLink, useAppSearch, useIsActive } from "@/components/blocks/router"
+import type { HeaderAction } from "@/components/blocks/page-header"
+import { AppLink, pickActive, useAppPathname, useAppSearch, useIsActive } from "@/components/blocks/router"
 import { useContainerWidth } from "@/components/blocks/use-container-width"
-import { Body, Split } from "@/components/blocks/surfaces"
+import { Body, Page, ScrollRegion, Split, SplitSideTrigger } from "@/components/blocks/surfaces"
 
 export type SectionNavItem = {
   label: string
@@ -33,19 +34,101 @@ function Entry({ item, vertical, keepSearch }: { item: SectionNavItem; vertical:
 
 /**
  * SectionLayout — Split with the section nav as side column and a padded Body as content.
- * Put it in `<Page layout="fill">`: nav and content are two scroll regions; the divider runs header rule → frame bottom.
- * `width="narrow"` + `align="center"` is the settings shape: a centered ≤42rem column beside the nav.
+ *
+ * When `title` is provided, renders the full-height independent dual-header split (side header + PageHeader on the
+ * right column, collapsible on desktop and Sheet on narrow viewports) directly inside the shell frame.
+ * Otherwise stays backwards-compatible inside an outer `<Page layout="fill">`.
  */
-export function SectionLayout({ items, label, width = "form", align = "start", children, breakpoint = 720, keepSearch = false }: {
-  items: SectionNavItem[]; label: string; width?: "narrow" | "reading" | "form" | "full" | undefined; align?: "start" | "center" | undefined; children: React.ReactNode; breakpoint?: number | undefined
+export function SectionLayout({
+  title,
+  titleIcon,
+  pageTitle,
+  pageIcon,
+  pagePrimary,
+  pageActions,
+  items,
+  label,
+  width = "form",
+  align = "start",
+  children,
+  breakpoint = 720,
+  keepSearch = false,
+  storageKey,
+}: {
+  /** Independent side header title (e.g. "设置", "帮助"). Enables dual-header full-height layout. */
+  title?: string | undefined
+  /** Optional leading 16px icon for the side header. */
+  titleIcon?: React.ReactNode | undefined
+  /** Optional explicit title for the right content header; defaults to the active section label. */
+  pageTitle?: string | undefined
+  /** Optional explicit icon for the right content header; defaults to the active section icon. */
+  pageIcon?: React.ReactNode | undefined
+  /** Right content header primary control (e.g. language switcher Tabs). */
+  pagePrimary?: React.ReactNode | undefined
+  /** Right content header actions. */
+  pageActions?: HeaderAction[] | undefined
+  items: SectionNavItem[]
+  label: string
+  width?: "narrow" | "reading" | "form" | "full" | undefined
+  align?: "start" | "center" | undefined
+  children: React.ReactNode
+  breakpoint?: number | undefined
   /** Keep the current query string when switching sections (for example `?lang=en`). */
   keepSearch?: boolean | undefined
+  storageKey?: string | undefined
 }) {
+  const pathname = useAppPathname()
   const [ref, measured] = useContainerWidth<HTMLDivElement>()
   const vertical = measured === 0 || measured >= breakpoint
+
+  if (title !== undefined) {
+    const activeTo = pickActive(pathname, items.map((item) => item.to))
+    const activeItem = items.find((item) => item.to === activeTo)
+    const resolvedTitle = pageTitle ?? activeItem?.label ?? title
+    const resolvedIcon = pageIcon !== undefined ? pageIcon : activeItem?.icon
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <Split
+          sideLabel={label}
+          sideWidth="sm"
+          collapseBelow={breakpoint}
+          storageKey={storageKey ?? label}
+          collapsible
+          mainScroll={false}
+          sideTitle={(
+            <>
+              {titleIcon}
+              <span className="truncate">{title}</span>
+            </>
+          )}
+          side={
+            <nav aria-label={label} className="flex flex-col gap-0.5">
+              {items.map((item) => <Entry key={item.to} item={item} vertical keepSearch={keepSearch} />)}
+            </nav>
+          }
+        >
+          <Page
+            title={resolvedTitle}
+            icon={resolvedIcon}
+            primary={pagePrimary}
+            actions={pageActions}
+            leading={<SplitSideTrigger />}
+            layout="fill"
+          >
+            <div data-surface="split-main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <ScrollRegion name="main">
+                <Body width={width} align={align}>{children}</Body>
+              </ScrollRegion>
+            </div>
+          </Page>
+        </Split>
+      </div>
+    )
+  }
+
   return (
     <div ref={ref} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <Split sideLabel={label} sideWidth="sm" collapseBelow={breakpoint} side={
+      <Split sideLabel={label} sideWidth="sm" collapseBelow={breakpoint} storageKey={storageKey ?? label} side={
         <nav aria-label={label} className={cn(vertical ? "flex flex-col gap-0.5" : "-mx-1 flex gap-1 overflow-x-auto px-1 [scrollbar-width:none]")}>
           {items.map((item) => <Entry key={item.to} item={item} vertical={vertical} keepSearch={keepSearch} />)}
         </nav>

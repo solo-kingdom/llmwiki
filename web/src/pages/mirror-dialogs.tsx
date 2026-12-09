@@ -1,19 +1,9 @@
 import * as React from "react"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation } from "@tanstack/react-query"
 import { UploadIcon } from "lucide-react"
 import { notify } from "@/components/blocks/notify"
 import { Inline, Stack } from "@/components/blocks/surfaces"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  Command,
-  CommandDialog,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command"
 import {
   Dialog,
   DialogContent,
@@ -31,7 +21,6 @@ import {
   createMirrorItem,
   createMirrorLink,
   importMirrorFlowSpec,
-  searchMirrorItems,
   updateMirrorItem,
 } from "@/lib/api"
 import type {
@@ -728,64 +717,5 @@ export function MirrorLinkDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  )
-}
-
-export function MirrorSearchDialog({
-  open,
-  onOpenChange,
-  onSelectItem,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onSelectItem: (itemId: string) => void
-}) {
-  const [query, setQuery] = React.useState("")
-  const searchQuery = useQuery({
-    queryKey: ["mirror-search", query],
-    queryFn: () => searchMirrorItems({ q: query, limit: 30 }),
-    enabled: open,
-  })
-
-  const results = searchQuery.data?.results ?? []
-
-  return (
-    <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <Command shouldFilter={false}>
-        <CommandInput
-          value={query}
-          onValueChange={setQuery}
-          placeholder="搜索魔镜实体、枚举、配置、数据、架构、接口、规则、流程…"
-        />
-        <CommandList>
-          <CommandEmpty>{searchQuery.isLoading ? "检索中…" : "未找到匹配的魔镜条目"}</CommandEmpty>
-          {results.length > 0 ? (
-            <CommandGroup heading={`匹配结果（${results.length}）`}>
-              {results.map((hit) => (
-                <CommandItem
-                  key={hit.item_id}
-                  value={hit.item_id}
-                  onSelect={() => {
-                    onOpenChange(false)
-                    onSelectItem(hit.item_id)
-                  }}
-                >
-                  <Stack gap="xs">
-                    <Inline gap="xs">
-                      <Badge variant="outline">{getMirrorCategoryUi(hit.category).label}</Badge>
-                      <span className="text-sm font-medium">{hit.title}</span>
-                      <span className="font-mono text-xs text-muted-foreground">{hit.slug}</span>
-                    </Inline>
-                    {hit.snippet ? (
-                      <span className="text-xs text-muted-foreground truncate">{hit.snippet}</span>
-                    ) : null}
-                  </Stack>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          ) : null}
-        </CommandList>
-      </Command>
-    </CommandDialog>
   )
 }

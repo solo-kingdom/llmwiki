@@ -7,9 +7,17 @@ import { Badge } from "@/components/ui/badge"
 import { Command, CommandDialog, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Kbd } from "@/components/ui/kbd"
 import { useAuth } from "@/context/auth-context"
-import { searchArchiveFiles, searchDocuments } from "@/lib/api"
+import { searchArchiveFiles, searchDocuments, searchMirrorItems } from "@/lib/api"
 import { WikiFileIcon } from "@/lib/file-icons"
-import { buildContentSnippet, splitHighlightSegments } from "@/lib/search-snippet"
+import {
+  buildContentSnippet,
+  formatMirrorHitPath,
+  nextMirrorCategoryFilter,
+  resolveMirrorHitSnippet,
+  splitHighlightSegments,
+  type MirrorCategoryFilter,
+} from "@/lib/search-snippet"
+import { MIRROR_CATEGORY_LIST, getMirrorCategoryUi } from "@/pages/mirror-meta"
 import type { ArchiveSearchHit, DocumentListItem, SearchChunk } from "@/types"
 
 function useDebounced<T>(value: T, delay = 220): T {
@@ -97,6 +105,8 @@ function SearchModalShell({
   query,
   onQueryChange,
   scopeBar,
+  filterBar,
+  fetching,
   children,
 }: {
   open: boolean
@@ -107,6 +117,8 @@ function SearchModalShell({
   query: string
   onQueryChange: (value: string) => void
   scopeBar: React.ReactNode
+  filterBar?: React.ReactNode
+  fetching?: boolean
   children: React.ReactNode
 }) {
   return (
@@ -125,7 +137,10 @@ function SearchModalShell({
           autoFocus
         />
         <div className="llmwiki-search-scope-bar">{scopeBar}</div>
-        <CommandList className="llmwiki-search-list">{children}</CommandList>
+        {filterBar ? <div className="llmwiki-search-filter-bar">{filterBar}</div> : null}
+        <CommandList className="llmwiki-search-list" data-fetching={fetching ? "true" : "false"}>
+          {children}
+        </CommandList>
         <div className="llmwiki-search-footer">
           <div className="llmwiki-search-footer-hints">
             <span className="llmwiki-search-footer-hint">
@@ -157,16 +172,19 @@ function SearchEmptyBlock({
   icon,
   title,
   description,
+  action,
 }: {
   icon: React.ReactNode
   title: string
   description: string
+  action?: React.ReactNode
 }) {
   return (
     <div className="llmwiki-search-empty">
       <div className="llmwiki-search-empty-icon">{icon}</div>
       <div className="llmwiki-search-empty-title">{title}</div>
       <div className="llmwiki-search-empty-desc">{description}</div>
+      {action ? <div className="llmwiki-search-empty-action">{action}</div> : null}
     </div>
   )
 }
@@ -470,6 +488,199 @@ export function ArchiveSearchDialog({
                 {hit.snippet ? (
                   <div className="llmwiki-search-snippet">
                     <HighlightText text={hit.snippet} query={debounced} />
+                  </div>
+                ) : null}
+              </div>
+            </CommandItem>
+          )
+        })
+      )}
+    </SearchModalShell>
+  )
+}
+
+export function MirrorSearchDialog({
+  open,
+  onOpenChange,
+  onSelectItem,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onSelectItem: (itemId: string) => void
+}) {
+  const { activeSpace, activeSpaceId } = useAuth()
+  const [query, setQuery] = React.useState("")
+  const [categoryFilter, setCategoryFilter] = React.useState<MirrorCategoryFilter>("all")
+
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        setQuery("")
+        setCategoryFilter("all")
+      }
+      onOpenChange(nextOpen)
+    },
+    [onOpenChange],
+  )
+
+  const debounced = useDebounced(query.trim(), 180)
+  const search = useQuery({
+    queryKey: ["mirror-modal-search", activeSpaceId, debounced, categoryFilter],
+    queryFn: () =>
+      searchMirrorItems({
+        q: debounced,
+        ...(categoryFilter === "all" ? {} : { category: categoryFilter }),
+        limit: 30,
+      }),
+    enabled: open,
+    placeholderData: keepPreviousData,
+  })
+
+  const hits = search.data?.results ?? []
+  const hasQuery = debounced.length > 0
+  const activeCategoryMeta = categoryFilter === "all" ? null : getMirrorCategoryUi(categoryFilter)
+
+  return (
+    <SearchModalShell
+      open={open}
+      onOpenChange={handleOpenChange}
+      title="搜索魔镜"
+      description="按标题、标识、摘要或结构化内容检索魔镜条目，并支持按 9 大类型筛选"
+      placeholder="搜索魔镜标题、标识、摘要或正文内容…"
+      query={query}
+      onQueryChange={setQuery}
+      fetching={search.isFetching}
+      scopeBar={
+        <>
+          <div className="llmwiki-search-scope-group">
+            <span className="llmwiki-search-scope-pill">
+              {activeSpace?.name ? `${activeSpace.name} · 魔镜` : "魔镜资产"}
+            </span>
+            {activeCategoryMeta ? (
+              <button
+                type="button"
+                className="llmwiki-search-scope-action"
+                data-active="true"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setCategoryFilter("all")}
+                title="点击恢复全部类型"
+              >
+                类型：{activeCategoryMeta.label} ×
+              </button>
+            ) : null}
+          </div>
+          <span>
+            {search.isFetching && hits.length === 0 ? "检索中…" : `${hits.length} 条结果`}
+          </span>
+        </>
+      }
+      filterBar={
+        <div className="llmwiki-search-filter-group" role="radiogroup" aria-label="按类型筛选魔镜条目">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={categoryFilter === "all"}
+            className="llmwiki-search-filter-chip"
+            data-active={categoryFilter === "all" ? "true" : "false"}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setCategoryFilter("all")}
+          >
+            全部
+          </button>
+          {MIRROR_CATEGORY_LIST.map((cat) => {
+            const Icon = cat.icon
+            const selected = categoryFilter === cat.key
+            return (
+              <button
+                key={cat.key}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className="llmwiki-search-filter-chip"
+                data-active={selected ? "true" : "false"}
+                title={`${cat.label}：${cat.description}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setCategoryFilter((prev) => nextMirrorCategoryFilter(prev, cat.key))}
+              >
+                <Icon className={selected ? undefined : cat.toneClass} />
+                <span>{cat.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      }
+    >
+      {search.isError ? (
+        <ErrorState error={search.error} onRetry={() => void search.refetch()} />
+      ) : search.isLoading || (search.isFetching && hits.length === 0) ? (
+        <RowsSkeleton rows={4} />
+      ) : hits.length === 0 ? (
+        <SearchEmptyBlock
+          icon={<FileSearchIcon />}
+          title={
+            activeCategoryMeta
+              ? `没有匹配的「${activeCategoryMeta.label}」条目`
+              : "没有匹配的魔镜条目"
+          }
+          description={
+            hasQuery
+              ? activeCategoryMeta
+                ? `未在「${activeCategoryMeta.label}」中找到包含“${debounced}”的条目`
+                : `未找到包含“${debounced}”的标题、标识或摘要内容`
+              : activeCategoryMeta
+                ? `当前空间暂无「${activeCategoryMeta.label}」类型的魔镜条目`
+                : "当前空间暂无魔镜条目，可先在目录树新建条目或导入流程"
+          }
+          action={
+            activeCategoryMeta ? (
+              <button
+                type="button"
+                className="llmwiki-search-scope-action"
+                data-active="true"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setCategoryFilter("all")}
+              >
+                查看全部类型
+              </button>
+            ) : null
+          }
+        />
+      ) : (
+        hits.map((hit) => {
+          const catUi = getMirrorCategoryUi(hit.category)
+          const Icon = catUi.icon
+          const pathLine = formatMirrorHitPath(hit)
+          const snippet = resolveMirrorHitSnippet(hit, debounced)
+          return (
+            <CommandItem
+              key={hit.item_id}
+              value={`${hit.item_id} ${hit.title} ${hit.slug}`}
+              className="llmwiki-search-item"
+              onSelect={() => {
+                handleOpenChange(false)
+                onSelectItem(hit.item_id)
+              }}
+            >
+              <span className="llmwiki-search-item-icon">
+                <Icon className={catUi.toneClass} />
+              </span>
+              <div className="llmwiki-search-item-body">
+                <div className="llmwiki-search-item-head">
+                  <span className="llmwiki-search-item-title">
+                    <HighlightText text={hit.title} query={debounced} />
+                  </span>
+                  <div className="llmwiki-search-item-badges">
+                    {hit.status === "deprecated" ? <Badge variant="outline">已废弃</Badge> : null}
+                    {hit.status === "verified" ? <Badge variant="outline">已核实</Badge> : null}
+                    <Badge variant="secondary">{catUi.label}</Badge>
+                  </div>
+                </div>
+                <div className="llmwiki-search-item-path llmwiki-search-item-slug">
+                  <HighlightText text={pathLine} query={debounced} />
+                </div>
+                {snippet ? (
+                  <div className="llmwiki-search-snippet">
+                    <HighlightText text={snippet} query={debounced} />
                   </div>
                 ) : null}
               </div>

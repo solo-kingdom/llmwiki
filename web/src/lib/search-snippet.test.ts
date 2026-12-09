@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest"
 import {
   buildContentSnippet,
   cleanMarkdownForSnippet,
+  formatMirrorHitPath,
+  nextMirrorCategoryFilter,
+  resolveMirrorHitSnippet,
   splitHighlightSegments,
   stripFrontmatterText,
 } from "./search-snippet"
@@ -38,5 +41,38 @@ See [[wiki/concepts/rag.md|RAG]] and [docs](https://example.com) for \`hybrid_se
       { text: "C++", match: true },
       { text: " engine", match: false },
     ])
+  })
+
+  it("toggles Mirror category filter chips and resets to all on second click", () => {
+    expect(nextMirrorCategoryFilter("all", "flows")).toBe("flows")
+    expect(nextMirrorCategoryFilter("flows", "entities")).toBe("entities")
+    expect(nextMirrorCategoryFilter("entities", "entities")).toBe("all")
+    expect(nextMirrorCategoryFilter("entities", "all")).toBe("all")
+  })
+
+  it("formats Mirror hit path and resolves fallback snippets", () => {
+    expect(formatMirrorHitPath({ folder_path: "/core/order/", slug: "offer-fusion" })).toBe(
+      "core/order / offer-fusion",
+    )
+    expect(formatMirrorHitPath({ folder_path: "", slug: "exp-group-id" })).toBe("exp-group-id")
+
+    expect(
+      resolveMirrorHitSnippet(
+        { snippet: "命中片段", subtitle: "副标题", plain: "正文" },
+        "命中",
+      ),
+    ).toBe("命中片段")
+    expect(
+      resolveMirrorHitSnippet(
+        { snippet: "   ", subtitle: "核心副标题", plain: "正文" },
+        "核心",
+      ),
+    ).toBe("核心副标题")
+    expect(
+      resolveMirrorHitSnippet(
+        { snippet: "", subtitle: "", plain: "## 概述\n用于校验 `order_id` 生成规则" },
+        "order_id",
+      ),
+    ).toBe("概述 用于校验 order_id 生成规则")
   })
 })

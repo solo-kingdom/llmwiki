@@ -41,7 +41,7 @@ import {
 } from "@/components/blocks/surfaces"
 import { FlowAtlasSpecEditor } from "@/components/flow-atlas/flow-atlas-spec-editor"
 import { FlowAtlasViewer } from "@/components/flow-atlas/flow-atlas-viewer"
-import { useSearchShortcut } from "@/components/search-modal"
+import { MirrorSearchDialog, useSearchShortcut } from "@/components/search-modal"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -77,7 +77,6 @@ import {
   MirrorImportFlowDialog,
   MirrorItemFormDialog,
   MirrorLinkDialog,
-  MirrorSearchDialog,
 } from "./mirror-dialogs"
 import {
   MIRROR_CATEGORY_LIST,

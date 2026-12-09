@@ -1,3 +1,5 @@
+import type { MirrorCategory, MirrorSearchHit } from "@/types"
+
 export interface HighlightSegment {
   text: string
   match: boolean
@@ -85,4 +87,31 @@ export function splitHighlightSegments(text: string, query: string): HighlightSe
     out.push({ text: part, match: lowerTerms.has(part.toLowerCase()) })
   }
   return out
+}
+
+export type MirrorCategoryFilter = "all" | MirrorCategory
+
+/** Toggle a Mirror category filter chip; clicking the active category resets to "all". */
+export function nextMirrorCategoryFilter(
+  current: MirrorCategoryFilter,
+  target: MirrorCategoryFilter,
+): MirrorCategoryFilter {
+  if (target === "all") return "all"
+  return current === target ? "all" : target
+}
+
+/** Build the compact subtitle path line (folder_path / slug) for a Mirror search hit. */
+export function formatMirrorHitPath(hit: Pick<MirrorSearchHit, "folder_path" | "slug">): string {
+  const folder = hit.folder_path.replace(/^\/+|\/+$/g, "")
+  return folder ? `${folder} / ${hit.slug}` : hit.slug
+}
+
+/** Pick the best readable snippet for a Mirror search hit. */
+export function resolveMirrorHitSnippet(
+  hit: Pick<MirrorSearchHit, "snippet" | "subtitle" | "plain">,
+  query: string,
+): string {
+  if (hit.snippet.trim()) return hit.snippet.trim()
+  const fallback = hit.subtitle.trim() || hit.plain.trim()
+  return fallback ? buildContentSnippet(fallback, query, 180) : ""
 }

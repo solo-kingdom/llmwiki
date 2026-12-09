@@ -216,7 +216,7 @@ function SpaceOverviewSection({
               data-space-id={space.id}
               data-active={isActive ? "true" : "false"}
               aria-pressed={isActive}
-              title={space.description ? `${space.name} — ${space.description}` : space.name}
+              title={[space.name, recentLabel, space.description].filter(Boolean).join(" · ")}
               onClick={() => onSelectSpace(space.id)}
             >
               <div className="llmwiki-dash-space-top">
@@ -240,8 +240,6 @@ function SpaceOverviewSection({
                       </span>
                     ))}
                   </span>
-                ) : recentLabel ? (
-                  <span className="llmwiki-dash-space-recent truncate" title={recentLabel}>{recentLabel}</span>
                 ) : null}
               </div>
             </button>

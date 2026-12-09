@@ -477,7 +477,7 @@ export function MirrorPage() {
                     <div className="min-w-0 flex-1">
                       <Inline gap="xs">
                         <GitBranchIcon className="size-4 llmwiki-tone-indigo" />
-                        <AppLink to={`/mirror/item/${flow.id}`} className="text-sm font-medium">
+                        <AppLink to={`/mirror/item/${flow.id}`} className="inline-flex min-h-6 items-center text-sm font-medium hover:text-primary hover:underline">
                           {flow.title}
                         </AppLink>
                         <Badge variant="outline">{mirrorStatusLabel(flow.status)}</Badge>

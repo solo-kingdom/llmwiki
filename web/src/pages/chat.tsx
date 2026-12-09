@@ -668,7 +668,7 @@ function Conversation({ session }: { session: IngestSession }) {
         },
       ]}
     >
-      <ScrollRegion name="conversation" follow={sending || messages.length > 1}>
+      <ScrollRegion name="conversation" follow={sending}>
         <Body width="reading">
           {messages.length === 0 ? (
             <Transcript label="对话"><TranscriptEmpty>发一条消息开始整理你的知识库。</TranscriptEmpty></Transcript>

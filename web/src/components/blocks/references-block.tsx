@@ -89,7 +89,7 @@ function Pill({
         onClick={onClick}
         title={clickable ? label : `${label}（未链接）`}
         className={cn(
-          "inline-flex max-w-56 shrink items-center truncate rounded-full border px-2.5 py-0.5 text-xs transition-colors",
+          "inline-flex min-h-6 max-w-56 shrink items-center truncate rounded-full border px-2.5 py-0.5 text-xs transition-colors",
           clickable
             ? "cursor-pointer border-border/70 text-foreground/85 hover:border-primary/45 hover:text-primary"
             : "cursor-default border-dashed border-border/50 text-muted-foreground",

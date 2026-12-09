@@ -261,7 +261,10 @@ export function SpacesSection() {
                           <Badge variant="outline">语言: {space.doc_language}</Badge>
                         ) : null}
                       </Inline>
-                      <div className="truncate text-xs text-muted-foreground">
+                      <div
+                        className="truncate text-xs text-muted-foreground"
+                        title={space.description || undefined}
+                      >
                         {space.description || "无说明"}
                         {space.mounted_space_ids.length > 0
                           ? ` · 挂载: ${space.mounted_space_ids.join(", ")}`

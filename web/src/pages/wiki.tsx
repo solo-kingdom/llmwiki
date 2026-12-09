@@ -910,7 +910,7 @@ function Reader({
   const [moveDialog, setMoveDialog] = React.useState<TreeDialogState>(null)
 
   const breadcrumbs = React.useMemo(() => {
-    const items: { label: string; to: string }[] = [{ label: "Wiki", to: "/wiki" }]
+    const items: { label: string; to: string }[] = [{ label: "知识", to: "/wiki" }]
     if (!doc) return items
     const folderPath = folderPathOfDoc(doc)
     if (!folderPath) return items
@@ -1465,7 +1465,7 @@ function GlobalOverviewView({
   const data = overviewQuery.data
 
   return (
-    <Page title={lang === "en" ? "Wiki Overview" : "Wiki 全局总览"} layout="fill" breadcrumbs={[{ label: "Wiki", to: "/wiki" }]}>
+    <Page title={lang === "en" ? "Wiki Overview" : "Wiki 全局总览"} layout="fill" breadcrumbs={[{ label: "知识", to: "/wiki" }]}>
       <Split
         sideLabel="Wiki 页面"
         sideWidth="lg"
@@ -1607,7 +1607,7 @@ function FolderOverviewView({
 
   const data = overviewQuery.data
   const breadcrumbs = React.useMemo(() => {
-    const items: { label: string; to: string }[] = [{ label: "Wiki", to: "/wiki" }]
+    const items: { label: string; to: string }[] = [{ label: "知识", to: "/wiki" }]
     if (!data) return items
     for (const anc of data.ancestors) {
       items.push({ label: anc.display_name || anc.path, to: `/wiki/folder/${anc.path}` })

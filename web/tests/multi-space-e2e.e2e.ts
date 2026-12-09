@@ -183,7 +183,7 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     // Switch to common space and verify promoted doc exists there
     await switcher.click()
     await page.getByRole("menuitemradio", { name: /通用开发/ }).click()
-    await page.getByRole("link", { name: "Wiki" }).click()
+    await page.getByRole("link", { name: "知识", exact: true }).click()
     await page.getByRole("button", { name: /architecture 1/ }).click()
     await expect(page.getByText("Work Architecture Notes").first()).toBeVisible()
     await page.getByRole("link", { name: /Work Architecture Notes/ }).first().click()

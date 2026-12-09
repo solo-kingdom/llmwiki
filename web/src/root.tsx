@@ -63,7 +63,7 @@ function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
         ...(mirrorEnabled
           ? [{ label: "魔镜", to: "/mirror", icon: tinted(SparklesIcon, "llmwiki-tone-violet") }]
           : []),
-        { label: "Wiki", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
+        { label: "知识", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
         { label: "档案", to: "/archives", icon: tinted(FolderArchiveIcon, "llmwiki-tone-teal") },
         { label: "图谱", to: "/wiki/graph", icon: tinted(NetworkIcon, "llmwiki-tone-violet") },
       ],

@@ -268,12 +268,19 @@ export function AccountSection() {
         title="个人账号"
         description={`当前账号：${user.display_name || user.username}（${user.role === "admin" ? "管理员" : "成员"}）`}
       >
-        <Panel padding="md">
-          <EmptyState
-            title="当前为 API Key 会话"
-            description="出于安全边界，API Key 会话仅用于访问授权空间，不可修改密码、管理第三方身份或签发个人 API Key。请退出后通过本地账号密码或 OAuth2 登录管理账号凭据。"
-          />
-        </Panel>
+        <div className="max-w-xl rounded-xl border border-border/80 bg-card p-5">
+          <div className="flex items-start gap-3.5">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <KeyRoundIcon className="size-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 space-y-1.5">
+              <h3 className="text-sm font-semibold text-foreground">当前为 API Key 会话</h3>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                出于安全边界，API Key 会话仅用于访问授权空间，不可修改密码、管理第三方身份或签发个人 API Key。如需管理账号凭据，请退出后通过本地账号密码或 OAuth2 登录。
+              </p>
+            </div>
+          </div>
+        </div>
       </Section>
     )
   }

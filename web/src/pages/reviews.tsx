@@ -359,10 +359,18 @@ export function ReviewsPage() {
                     </Rows>
                   </Section>
                 ) : null}
-                <Section title={`整理计划 v${latestPlan?.version ?? 0}`}>
-                  {plans.isLoading ? <RowsSkeleton rows={4} /> : null}
-                  {latestPlan?.plan_markdown ? <Markdown>{latestPlan.plan_markdown}</Markdown> : <EmptyState title="暂无计划" />}
-                </Section>
+                <div className="border-t border-border/75 pt-4">
+                  <Section title={`整理计划 v${latestPlan?.version ?? 0}`}>
+                    {plans.isLoading ? <RowsSkeleton rows={4} /> : null}
+                    {latestPlan?.plan_markdown ? (
+                      <Markdown className="max-w-none text-sm leading-7 [&_h1]:mt-0 [&_h1]:mb-2.5 [&_h1]:text-[15.5px] [&_h1]:leading-relaxed [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-sm [&_h3]:mt-4 [&_h3]:text-sm">
+                        {latestPlan.plan_markdown}
+                      </Markdown>
+                    ) : (
+                      <EmptyState title="暂无计划" />
+                    )}
+                  </Section>
+                </div>
                 {reviewDetail.status === "succeeded" || reviewDetail.status === "cancelled" || reviewDetail.status === "failed" ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/35 px-3.5 py-2.5 text-xs text-muted-foreground">
                     <span>

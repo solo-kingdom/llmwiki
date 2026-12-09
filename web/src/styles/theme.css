@@ -6,9 +6,9 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "Inter Variable", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-sans: "Inter Variable", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   --font-heading: var(--font-sans);
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", monospace;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -54,8 +54,8 @@
   --color-menu-hover: var(--menu-hover);
 
   --radius-sm: calc(var(--radius) * 0.5);
-  --radius-md: calc(var(--radius) * 1);
-  --radius-lg: calc(var(--radius) * 1.25);
+  --radius-md: calc(var(--radius) * 0.75);
+  --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.5);
   --radius-2xl: calc(var(--radius) * 2);
 
@@ -155,11 +155,11 @@
   --surface-shadow: 0 1px 2px rgb(28 27 25 / 0.04), 0 0 0 1px rgb(28 27 25 / 0.03);
   --floating-shadow: 0 16px 40px -8px rgb(28 27 25 / 0.13), 0 4px 12px -2px rgb(28 27 25 / 0.06);
 
-  /* Unified modern control geometry (8px controls, centered 36x20 switches) */
+  /* Unified modern control geometry (8px controls, centered 40x24 switches for >=24px hit targets) */
   --control-height: 30px;
   --button-radius: 0.5rem;
-  --switch-width: 36px;
-  --switch-height: 20px;
+  --switch-width: 40px;
+  --switch-height: 24px;
 }
 
 .dark {

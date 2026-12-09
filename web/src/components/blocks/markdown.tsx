@@ -11,13 +11,21 @@ function withoutNode<P extends { node?: unknown }>(props: P): Omit<P, "node"> {
   return rest as Omit<P, "node">
 }
 
+const ISO_DATE_CELL_RE = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/
+
+function plainTextOf(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node)
+  if (Array.isArray(node)) return node.map(plainTextOf).join("")
+  return ""
+}
+
 const components: Components = {
   a: (props) => (
     <a
       {...withoutNode(props)}
       target="_blank"
       rel="noreferrer"
-      className="text-primary underline decoration-primary/30 underline-offset-3 transition-colors hover:text-primary/80 hover:decoration-primary/70"
+      className="text-primary underline decoration-primary/40 underline-offset-3 transition-colors hover:text-primary/80 hover:decoration-primary/80"
     />
   ),
   code: (raw) => {
@@ -38,10 +46,23 @@ const components: Components = {
     <div className="my-4 overflow-x-auto rounded-lg border border-border/85 bg-card/60">
       <table
         {...withoutNode(props)}
-        className="w-full border-collapse text-[13.5px] leading-6 [&_tbody_tr]:border-t [&_tbody_tr]:border-border/70 [&_tbody_tr:hover]:bg-muted/35 [&_td]:px-3 [&_td]:py-2 [&_td]:align-top [&_td+td]:border-l [&_td+td]:border-border/50 [&_th]:bg-muted/55 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold [&_th]:whitespace-nowrap [&_th]:text-foreground/90 [&_th+th]:border-l [&_th+th]:border-border/50"
+        className="w-full border-collapse text-[13.5px] leading-6 [&_tbody_tr]:border-t [&_tbody_tr]:border-border/70 [&_tbody_tr:hover]:bg-muted/35 [&_td]:px-2.5 [&_td]:py-2 [&_td]:align-top sm:[&_td]:px-3 [&_td+td]:border-l [&_td+td]:border-border/50 [&_th]:bg-muted/55 [&_th]:px-2.5 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold [&_th]:whitespace-normal sm:[&_th]:px-3 sm:[&_th]:whitespace-nowrap [&_th]:text-foreground/90 [&_th+th]:border-l [&_th+th]:border-border/50"
       />
     </div>
   ),
+  td: (raw) => {
+    const { className, children, ...props } = withoutNode(raw)
+    const text = plainTextOf(children).trim()
+    const isDate = ISO_DATE_CELL_RE.test(text)
+    return (
+      <td
+        {...props}
+        className={cn(isDate ? "whitespace-nowrap tabular-nums" : "break-words", className)}
+      >
+        {children}
+      </td>
+    )
+  },
 }
 
 export function Markdown({ children, className }: { children: string; className?: string | undefined }) {

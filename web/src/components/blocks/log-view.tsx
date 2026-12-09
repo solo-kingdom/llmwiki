@@ -62,7 +62,7 @@ export function LogView({ lines, height = "28rem", follow: followDefault = true,
                       onClick={() => toggle(line.id)}
                       aria-label={expanded ? "收起日志详情" : "展开日志详情"}
                       title={expanded ? "收起详情" : "展开详情"}
-                      className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/35 px-1.5 text-[11px] font-medium text-foreground/75 transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
                       {expanded ? "收起" : "详情"}
                     </button>

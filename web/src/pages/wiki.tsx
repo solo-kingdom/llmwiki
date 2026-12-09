@@ -33,7 +33,7 @@ import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, Section, Split, Stack } from "@/components/blocks/surfaces"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Time } from "@/components/blocks/format"
+import { Time, formatNumber } from "@/components/blocks/format"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { useContainerWidth } from "@/components/blocks/use-container-width"
@@ -1127,19 +1127,19 @@ function Reader({
             <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground">
               {doc.title || doc.filename}
             </h1>
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
               <StatusBadge status={pageTypeOf(doc)} />
               {doc.confidence ? <StatusBadge status={doc.confidence} /> : null}
               {doc.page_status ? <StatusBadge status={doc.page_status} /> : null}
-              <span>更新于 <Time value={doc.updated_at} /></span>
-              {doc.last_verified ? <span>· 核实 {doc.last_verified}</span> : null}
+              <span className="whitespace-nowrap">更新于 <Time value={doc.updated_at} /></span>
+              {doc.last_verified ? <span className="whitespace-nowrap tabular-nums">核实 {doc.last_verified}</span> : null}
               {(backlinks.data?.length ?? 0) > 0 ? (
                 <button
                   type="button"
                   onClick={() => setDialog("backlinks")}
-                  className="inline-flex min-h-6 items-center rounded px-1 -mx-1 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+                  className="inline-flex min-h-6 items-center whitespace-nowrap rounded-md px-1.5 -mx-1.5 text-xs text-primary/85 underline decoration-primary/30 underline-offset-3 transition-colors hover:bg-muted/70 hover:text-primary"
                 >
-                  · {backlinks.data?.length} 条反链
+                  {backlinks.data?.length} 条反链
                 </button>
               ) : null}
             </div>
@@ -1511,21 +1511,14 @@ function GlobalOverviewView({
             <EmptyState title="暂无总览数据" />
           ) : (
             <Stack gap="lg">
-              <Panel padding="md">
-                <Actions align="between">
-                  <Inline gap="sm">
-                    <span className="text-sm text-muted-foreground">
-                      {lang === "en" ? `Pages: ${data.total_pages}` : `页面数：${data.total_pages}`}
-                    </span>
-                    <span className="text-sm text-muted-foreground">
-                      {lang === "en" ? `Folders: ${data.total_folders}` : `目录数：${data.total_folders}`}
-                    </span>
-                  </Inline>
-                  <span className="text-xs text-muted-foreground">{data.doc_language === "en" ? "EN" : "ZH"}</span>
-                </Actions>
-              </Panel>
-
-              <Section title={lang === "en" ? "Domains" : "领域目录"}>
+              <Section
+                title={lang === "en" ? "Domains" : "领域目录"}
+                description={
+                  lang === "en"
+                    ? `${formatNumber(data.total_pages)} pages · ${formatNumber(data.total_folders)} folders`
+                    : `共 ${formatNumber(data.total_pages)} 篇页面 · ${formatNumber(data.total_folders)} 个目录`
+                }
+              >
                 {data.domains.length === 0 ? (
                   <EmptyState title="暂无目录" description="从左侧目录树新建目录或页面。" />
                 ) : (
@@ -1673,15 +1666,14 @@ function FolderOverviewView({
                       <span className="text-sm text-foreground">{data.folder.description}</span>
                     ) : null}
                     <Inline gap="sm">
-                      <span className="text-xs text-muted-foreground">
-                        {lang === "en" ? `Direct pages: ${data.direct_count}` : `直属页面：${data.direct_count}`}
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {lang === "en" ? `Direct pages: ${formatNumber(data.direct_count)}` : `直属页面 ${formatNumber(data.direct_count)}`}
                       </span>
-                      <span className="text-xs text-muted-foreground">
-                        {lang === "en" ? `Total pages: ${data.total_count}` : `总计页面：${data.total_count}`}
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {lang === "en" ? `Total pages: ${formatNumber(data.total_count)}` : `总计页面 ${formatNumber(data.total_count)}`}
                       </span>
                     </Inline>
                   </Stack>
-                  <span className="text-xs text-muted-foreground">{data.doc_language === "en" ? "EN" : "ZH"}</span>
                 </Actions>
               </Panel>
 

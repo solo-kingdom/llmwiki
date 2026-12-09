@@ -281,22 +281,22 @@ export function AuthGate() {
               <div className="llmwiki-auth-mode-links">
                 <Inline gap="xs" wrap>
                   {mode !== "password" && (multiUserEnabled || oauthProviders.length > 0) ? (
-                    <Button type="button" size="xs" variant="ghost" onClick={() => switchMode("password")}>
+                    <Button type="button" size="xs" variant="link" className="px-0 text-muted-foreground hover:text-primary" onClick={() => switchMode("password")}>
                       账号密码登录
                     </Button>
                   ) : null}
                   {mode !== "register" && selfRegistrationEnabled ? (
-                    <Button type="button" size="xs" variant="ghost" onClick={() => switchMode("register")}>
+                    <Button type="button" size="xs" variant="link" className="px-0 text-muted-foreground hover:text-primary" onClick={() => switchMode("register")}>
                       注册新账号
                     </Button>
                   ) : null}
                   {mode !== "setup" && canBootstrapAdmin ? (
-                    <Button type="button" size="xs" variant="ghost" onClick={() => switchMode("setup")}>
+                    <Button type="button" size="xs" variant="link" className="px-0 text-muted-foreground hover:text-primary" onClick={() => switchMode("setup")}>
                       初始化首个管理员
                     </Button>
                   ) : null}
                   {mode !== "credential" ? (
-                    <Button type="button" size="xs" variant="ghost" onClick={() => switchMode("credential")}>
+                    <Button type="button" size="xs" variant="link" className="px-0 text-muted-foreground hover:text-primary" onClick={() => switchMode("credential")}>
                       使用令牌 / API Key 登录
                     </Button>
                   ) : null}

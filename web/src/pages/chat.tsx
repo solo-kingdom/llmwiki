@@ -670,15 +670,17 @@ function Conversation({ session }: { session: IngestSession }) {
     >
       <ScrollRegion name="conversation" follow={sending}>
         <Body width="reading">
-          {messages.length === 0 ? (
-            <Transcript label="对话"><TranscriptEmpty>发一条消息开始整理你的知识库。</TranscriptEmpty></Transcript>
-          ) : (
-            <Transcript label="对话">
-              {messages.map((message) => (
-                <MessageView key={message.id} message={message} onRetry={() => { void retry(message) }} />
-              ))}
-            </Transcript>
-          )}
+          <div className="pb-6">
+            {messages.length === 0 ? (
+              <Transcript label="对话"><TranscriptEmpty>发一条消息开始整理你的知识库。</TranscriptEmpty></Transcript>
+            ) : (
+              <Transcript label="对话">
+                {messages.map((message) => (
+                  <MessageView key={message.id} message={message} onRetry={() => { void retry(message) }} />
+                ))}
+              </Transcript>
+            )}
+          </div>
         </Body>
       </ScrollRegion>
       <ComposerDock>

@@ -50,10 +50,10 @@
   --llmwiki-tone-slate-soft: oklch(0.72 0.03 260 / 0.18);
 }
 
-/* Inset content frame: subtle single hairline edge without outer spread clipping */
+/* Inset content frame: let shell-to-canvas tonal contrast separate regions without an extra heavy box border */
 [data-surface="frame"] {
   box-shadow: none;
-  border-color: color-mix(in oklch, var(--border) 78%, transparent);
+  border-color: color-mix(in oklch, var(--border) 38%, transparent);
 }
 
 /* ---------- Semantic icon tones (nav, settings, help, tables) ---------- */

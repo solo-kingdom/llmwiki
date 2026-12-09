@@ -176,7 +176,7 @@ export function ReferencesBlock({
             <button
               type="button"
               onClick={() => setExpanded(true)}
-              className="rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex min-h-6 items-center rounded-md px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
             >
               ＋{overflow} {LABELS.expand[lang]}
             </button>
@@ -195,7 +195,7 @@ export function ReferencesBlock({
                 type="button"
                 onClick={() => onOpenArchive?.(src.id)}
                 title={src.relative_path}
-                className="min-w-0 max-w-full break-all text-left text-primary/90 transition-colors hover:text-primary hover:underline"
+                className="inline-flex min-h-6 min-w-0 max-w-full items-center break-all text-left text-primary/90 transition-colors hover:text-primary hover:underline"
               >
                 {src.relative_path}
               </button>
@@ -213,7 +213,7 @@ export function ReferencesBlock({
                 <button
                   type="button"
                   onClick={() => onOpen(entry.target_document_id)}
-                  className="min-w-0 max-w-full text-left text-primary/90 transition-colors hover:text-primary hover:underline"
+                  className="inline-flex min-h-6 min-w-0 max-w-full items-center text-left text-primary/90 transition-colors hover:text-primary hover:underline"
                 >
                   <InlineMarkdown text={entry.target_title || entry.raw_text} allowLinks={false} />
                 </button>
@@ -234,7 +234,7 @@ export function ReferencesBlock({
           <button
             type="button"
             onClick={() => setSourcesExpanded(true)}
-            className="rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            className="inline-flex min-h-6 items-center rounded-md px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
           >
             ＋{sourcesOverflow} {LABELS.expand[lang]}
           </button>

@@ -293,19 +293,24 @@ function createInMemoryMirrorStore() {
 }
 
 describe("mirror categories & helpers", () => {
-  it("defines 9 fixed top-level categories in canonical order", () => {
+  it("defines 7 converged top-level categories (2 atlases + 5 registries) in canonical order", () => {
     expect(MIRROR_CATEGORIES.map((c) => c.key)).toEqual([
       "architecture",
+      "flows",
       "entities",
-      "identifiers",
       "enums",
       "configs",
       "data",
       "interfaces",
-      "rules",
+    ]);
+    expect(MIRROR_CATEGORIES.filter((c) => c.group === "atlas").map((c) => c.key)).toEqual([
+      "architecture",
       "flows",
     ]);
     expect(parseMirrorCategory("FLOWS")).toBe("flows");
+    expect(parseMirrorCategory("architecture")).toBe("architecture");
+    expect(() => parseMirrorCategory("identifiers")).toThrow();
+    expect(() => parseMirrorCategory("rules")).toThrow();
     expect(() => parseMirrorCategory("unknown")).toThrow();
   });
 
@@ -328,16 +333,16 @@ describe("mirror categories & helpers", () => {
 });
 
 describe("mirror payload schemas", () => {
-  it("validates payloads for all 9 categories", () => {
-    expect(validateMirrorPayload("architecture", { kind: "service", repo: "org/repo" })).toMatchObject({
-      kind: "service",
-      repo: "org/repo",
-    });
-    expect(validateMirrorPayload("entities", { fields: [{ name: "id", type: "int64" }] })).toMatchObject({
+  it("validates payloads for all 7 categories (architecture & flows share FlowAtlasSpec)", () => {
+    expect(validateMirrorPayload("architecture", { spec: sampleOrderFlowSpec() })).toHaveProperty("spec");
+    expect(
+      validateMirrorPayload("entities", {
+        storage: [{ layer: "MySQL", location: "trade.orders", pk: "order_id" }],
+        fields: [{ name: "id", type: "int64" }],
+      }),
+    ).toMatchObject({
       kind: "domain",
-    });
-    expect(validateMirrorPayload("identifiers", { kind: "id", format: "snowflake" })).toMatchObject({
-      kind: "id",
+      storage: [{ layer: "MySQL", location: "trade.orders", pk: "order_id" }],
     });
     expect(validateMirrorPayload("enums", { values: [{ value: "1", name: "PAID", desc: "已支付" }] })).toMatchObject({
       valueType: "int",
@@ -350,9 +355,6 @@ describe("mirror payload schemas", () => {
     });
     expect(validateMirrorPayload("interfaces", { protocol: "grpc", endpoint: "Order.Create" })).toMatchObject({
       protocol: "grpc",
-    });
-    expect(validateMirrorPayload("rules", { ruleKind: "formula", formula: "a + b" })).toMatchObject({
-      ruleKind: "formula",
     });
     expect(validateMirrorPayload("flows", { spec: sampleOrderFlowSpec() })).toHaveProperty("spec");
     expect(() => validateMirrorPayload("enums", { valueType: "invalid" })).toThrow();
@@ -393,14 +395,56 @@ describe("flow validator", () => {
     expect(codes).toContain("DANGLING_QUICK_ENUM");
     expect(codes).toContain("DANGLING_EXPLAINER_JUMP");
   });
+
+  it("enforces solo-skills flow-atlas latest checks (secrets, uses, quickEntities, quality warnings)", () => {
+    const spec = sampleOrderFlowSpec();
+    spec.configs!.payment_routing_rules!.content = '{"api_key": "super_real_secret_token_987654321"}';
+    spec.nodes[0]!.quickEntities = ["missing_entity_ref"];
+    spec.nodes[0]!.flow = [
+      {
+        depth: 0,
+        text: "Step1 读取订单",
+        uses: [{ kind: "config", ref: "missing_cfg_use", op: "读" }],
+      },
+      { depth: 2, text: "在迭代器回调内执行校验" },
+    ];
+    spec.services[0]!.name = "order-service / payment-service";
+    spec.concepts.push({
+      id: "c_bad_map_id",
+      cat: "entity",
+      name: "RuleGroupId",
+      plain: "内存映射表 map[int64]bool",
+      nodes: ["n_order_create"],
+      desc: "map[int64]bool",
+    });
+
+    const res = validateFlowAtlasSpec(spec);
+    expect(res.valid).toBe(false);
+    const errCodes = res.errors.map((e) => e.code);
+    expect(errCodes).toContain("SECRET_LEAK");
+    expect(errCodes).toContain("DANGLING_QUICK_ENTITY");
+    expect(errCodes).toContain("DANGLING_STEP_USE");
+
+    const warnCodes = res.warnings.map((w) => w.code);
+    expect(warnCodes).toContain("MIXED_DEPLOYED_SERVICES");
+    expect(warnCodes).toContain("FLOW_DEPTH_JUMP");
+    expect(warnCodes).toContain("GENERIC_STEP_LABEL");
+    expect(warnCodes).toContain("REDUNDANT_ITERATOR_CALLBACK");
+    expect(warnCodes).toContain("MAP_NAMED_AS_ID");
+
+    const clean = sampleOrderFlowSpec();
+    clean.configs!.payment_routing_rules!.content = '{"api_key": "<redacted>"}';
+    expect(validateFlowAtlasSpec(clean).valid).toBe(true);
+  });
 });
 
 describe("flow importer & hydrator", () => {
-  it("supports dry_run preview, imports and deduplicates assets, wires refs, and hydrates live updates", async () => {
+  it("supports dry_run preview, imports and deduplicates registry assets, supports architecture target, and hydrates live updates", async () => {
     const store = createInMemoryMirrorStore();
     const spec = sampleOrderFlowSpec();
+    spec.concepts[0]!.storage = [{ layer: "MySQL", location: "trade.orders", pk: "order_id" }];
+    spec.concepts[0]!.fields = [["order_id", "int64", "订单主键"]];
 
-    // 1. dry_run should not mutate store
     const dry = await importFlowAtlasSpec(store, {
       spec,
       slug: "order-payment-e2e",
@@ -409,10 +453,9 @@ describe("flow importer & hydrator", () => {
     });
     expect(dry.dry_run).toBe(true);
     expect(dry.validation.valid).toBe(true);
-    expect(dry.summary.created).toBeGreaterThanOrEqual(7);
+    expect(dry.summary.created).toBe(4);
     expect(store.items.size).toBe(0);
 
-    // 2. Real import extracts services/configs/concepts and binds refItemId
     const imported = await importFlowAtlasSpec(store, {
       spec,
       slug: "order-payment-e2e",
@@ -422,26 +465,27 @@ describe("flow importer & hydrator", () => {
     expect(imported.flow_item).toBeDefined();
     expect(imported.flow_item!.category).toBe("flows");
     const wiredSpec = imported.flow_item!.payload.spec as FlowAtlasSpec;
-    expect(wiredSpec.services[0]?.refItemId).toBeTruthy();
+    expect(wiredSpec.services[0]?.refItemId).toBeUndefined();
     expect(wiredSpec.configs?.payment_routing_rules?.refItemId).toBeTruthy();
     expect(wiredSpec.concepts.find((c) => c.id === "c_order_status")?.refItemId).toBeTruthy();
+    expect(wiredSpec.concepts.find((c) => c.cat === "id")?.refItemId).toBeUndefined();
+    expect(wiredSpec.concepts.find((c) => c.cat === "transform")?.refItemId).toBeUndefined();
 
-    // Auto-derived links were recorded
     const links = store.autoLinks.get(imported.flow_item!.id) ?? [];
-    expect(links.length).toBeGreaterThanOrEqual(5);
+    expect(links.length).toBeGreaterThanOrEqual(3);
     expect(extractDerivedLinksFromFlowSpec(wiredSpec).length).toBe(links.length);
 
-    // 3. Second import with reuse deduplicates all extracted assets
-    const second = await importFlowAtlasSpec(store, {
+    const archImport = await importFlowAtlasSpec(store, {
       spec,
-      slug: "order-payment-e2e-v2",
-      folder_path: "trade",
+      target_category: "architecture",
+      slug: "trade-overall-arch",
+      title: "交易系统整体架构",
       conflict_strategy: "reuse",
     });
-    expect(second.summary.reused).toBeGreaterThanOrEqual(6);
-    expect(second.summary.created).toBe(1); // only the new flow item itself
+    expect(archImport.flow_item?.category).toBe("architecture");
+    expect(archImport.summary.reused).toBe(3);
+    expect(archImport.summary.created).toBe(1);
 
-    // 4. Updating the shared enum/config in Mirror live-hydrates into the Flow Atlas
     const enumId = wiredSpec.concepts.find((c) => c.id === "c_order_status")!.refItemId!;
     await store.updateMirrorItem(enumId, {
       plain: "更新后的订单主状态机大白话",
@@ -454,46 +498,38 @@ describe("flow importer & hydrator", () => {
         ],
       },
     });
-    const refIds = collectFlowSpecRefIds(wiredSpec);
+    const entityConcept = wiredSpec.concepts.find((c) => c.refCategory === "entities");
+    expect(entityConcept?.refItemId).toBeTruthy();
+    await store.updateMirrorItem(entityConcept!.refItemId!, {
+      markdown_body: "更新后的实体详细说明",
+      payload: {
+        kind: "domain",
+        schemaCode: "struct OrderV2 { id: i64 }",
+        storage: [{ layer: "Redis", location: "order:draft:{id}", pk: "id" }],
+        fields: [{ name: "amount_cents", type: "int64", desc: "金额(分)" }],
+      },
+    });
+
+    const archSpec = archImport.flow_item!.payload.spec as FlowAtlasSpec;
+    archSpec.nodes[0]!.drillDownFlowId = imported.flow_item!.id;
+    const refIds = collectFlowSpecRefIds(archSpec);
     expect(refIds).toContain(enumId);
-    const hydrated = hydrateFlowSpec(wiredSpec, store.items);
+    expect(refIds).toContain(imported.flow_item!.id);
+    const hydrated = hydrateFlowSpec(archSpec, store.items);
     const hydratedEnum = hydrated.spec.concepts.find((c) => c.id === "c_order_status")!;
     expect(hydratedEnum.plain).toBe("更新后的订单主状态机大白话");
     expect(hydratedEnum.values).toHaveLength(3);
     expect(hydratedEnum.values![2]).toEqual(["3", "REFUNDED", "已退款"]);
     expect(hydrated.resolvedItems[enumId]?.slug).toBe("order-status");
 
-    // 5. Updating entity/identifier/rule markdown_body and code live-hydrates into concepts
-    const entityConcept = wiredSpec.concepts.find((c) => c.refCategory === "entities");
-    const idConcept = wiredSpec.concepts.find((c) => c.refCategory === "identifiers");
-    const ruleConcept = wiredSpec.concepts.find((c) => c.refCategory === "rules");
-    expect(entityConcept?.refItemId).toBeTruthy();
-    expect(idConcept?.refItemId).toBeTruthy();
-    expect(ruleConcept?.refItemId).toBeTruthy();
-
-    await store.updateMirrorItem(entityConcept!.refItemId!, {
-      markdown_body: "更新后的实体详细说明",
-      payload: { kind: "domain", schemaCode: "struct OrderV2 { id: i64 }", fields: [] },
+    const hydratedEntity = hydrated.spec.concepts.find((c) => c.id === entityConcept!.id)!;
+    expect(hydratedEntity.desc).toBe("更新后的实体详细说明");
+    expect(hydratedEntity.code).toBe("struct OrderV2 { id: i64 }");
+    expect(hydratedEntity.storage).toEqual([{ layer: "Redis", location: "order:draft:{id}", pk: "id" }]);
+    expect(hydratedEntity.fields).toEqual([["amount_cents", "int64", "金额(分)"]]);
+    expect(hydrated.drillDownFlows[imported.flow_item!.id]).toMatchObject({
+      category: "flows",
+      slug: "order-payment-e2e",
     });
-    await store.updateMirrorItem(idConcept!.refItemId!, {
-      markdown_body: "",
-      payload: { kind: "id", mappingNotes: "雪花 ID v2 换算规则", confusionWarnings: [] },
-    });
-    await store.updateMirrorItem(ruleConcept!.refItemId!, {
-      markdown_body: "更新后的规则说明",
-      payload: { ruleKind: "transform", fromTo: "A -> B -> C", why: "新风控策略", pseudocode: "if amount > 100 { verify() }" },
-    });
-
-    const hydrated2 = hydrateFlowSpec(wiredSpec, store.items);
-    const hEnt = hydrated2.spec.concepts.find((c) => c.id === entityConcept!.id)!;
-    const hId = hydrated2.spec.concepts.find((c) => c.id === idConcept!.id)!;
-    const hRule = hydrated2.spec.concepts.find((c) => c.id === ruleConcept!.id)!;
-    expect(hEnt.desc).toBe("更新后的实体详细说明");
-    expect(hEnt.code).toBe("struct OrderV2 { id: i64 }");
-    expect(hId.desc).toBe("雪花 ID v2 换算规则");
-    expect(hRule.desc).toBe("更新后的规则说明");
-    expect(hRule.fromTo).toBe("A -> B -> C");
-    expect(hRule.why).toBe("新风控策略");
-    expect(hRule.code).toBe("if amount > 100 { verify() }");
   });
 });

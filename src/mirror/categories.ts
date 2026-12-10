@@ -1,19 +1,28 @@
-export const MIRROR_CATEGORY_KEYS = [
-  "architecture",
+import { createHash } from "node:crypto";
+
+export const MIRROR_ATLAS_CATEGORIES = ["architecture", "flows"] as const;
+export type MirrorAtlasCategory = (typeof MIRROR_ATLAS_CATEGORIES)[number];
+
+export const MIRROR_REGISTRY_CATEGORIES = [
   "entities",
-  "identifiers",
   "enums",
   "configs",
   "data",
   "interfaces",
-  "rules",
-  "flows",
+] as const;
+export type MirrorRegistryCategory = (typeof MIRROR_REGISTRY_CATEGORIES)[number];
+
+export const MIRROR_CATEGORY_KEYS = [
+  ...MIRROR_ATLAS_CATEGORIES,
+  ...MIRROR_REGISTRY_CATEGORIES,
 ] as const;
 
 export type MirrorCategory = (typeof MIRROR_CATEGORY_KEYS)[number];
+export type MirrorCategoryGroup = "atlas" | "registry";
 
 export interface MirrorCategoryMeta {
   key: MirrorCategory;
+  group: MirrorCategoryGroup;
   label: string;
   enLabel: string;
   description: string;
@@ -23,27 +32,31 @@ export interface MirrorCategoryMeta {
 export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
   {
     key: "architecture",
+    group: "atlas",
     label: "架构",
     enLabel: "Architecture",
-    description: "系统分层、子域边界、服务/模块名册、代码仓映射与跨服务依赖",
+    description: "整体与局部系统架构 Flow Atlas 交互图谱，支持分层下钻与资产/流程联动",
     order: 1,
   },
   {
-    key: "entities",
-    label: "实体",
-    enLabel: "Entities",
-    description: "核心业务对象、Proto/Struct 领域模型与字段 Schema",
+    key: "flows",
+    group: "atlas",
+    label: "流程",
+    enLabel: "Flows",
+    description: "按层级树组织的业务与数据流 Flow Atlas 交互图谱，支持下钻与实时资产水合",
     order: 2,
   },
   {
-    key: "identifiers",
-    label: "标识",
-    enLabel: "Identifiers",
-    description: "ID / Key 编码规范、多号换算规则与领域术语词典",
+    key: "entities",
+    group: "registry",
+    label: "实体",
+    enLabel: "Entities",
+    description: "核心业务对象、Proto/Struct 领域模型、多级存储位置与字段 Schema",
     order: 3,
   },
   {
     key: "enums",
+    group: "registry",
     label: "枚举",
     enLabel: "Enums",
     description: "状态码、类型码、常量字典与跨枚举重号警示",
@@ -51,6 +64,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
   },
   {
     key: "configs",
+    group: "registry",
     label: "配置",
     enLabel: "Configs",
     description: "动态规则、配置表、词表、开关/阈值与真实全量配置正文",
@@ -58,6 +72,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
   },
   {
     key: "data",
+    group: "registry",
     label: "数据",
     enLabel: "Data",
     description: "物理存储库表、字段血缘账本、真实样本/抓包与组合矩阵",
@@ -65,34 +80,26 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
   },
   {
     key: "interfaces",
+    group: "registry",
     label: "接口",
     enLabel: "Interfaces",
     description: "外部协议与内部 RPC / HTTP / MQ 接口契约",
     order: 7,
   },
-  {
-    key: "rules",
-    label: "规则",
-    enLabel: "Rules",
-    description: "跨流程复用的业务规则、算法公式、字段转换逻辑与伪代码",
-    order: 8,
-  },
-  {
-    key: "flows",
-    label: "流程",
-    enLabel: "Flows",
-    description: "按层级树组织的业务流程与原生 Flow Atlas 交互图谱",
-    order: 9,
-  },
 ] as const;
 
 const CATEGORY_SET = new Set<string>(MIRROR_CATEGORY_KEYS);
+const ATLAS_CATEGORY_SET = new Set<string>(MIRROR_ATLAS_CATEGORIES);
 const CATEGORY_MAP = new Map<MirrorCategory, MirrorCategoryMeta>(
   MIRROR_CATEGORIES.map((c) => [c.key, c]),
 );
 
 export function isMirrorCategory(value: string): value is MirrorCategory {
   return CATEGORY_SET.has(value);
+}
+
+export function isMirrorAtlasCategory(value: string): value is MirrorAtlasCategory {
+  return ATLAS_CATEGORY_SET.has(value);
 }
 
 export function getMirrorCategoryMeta(category: MirrorCategory): MirrorCategoryMeta {
@@ -144,7 +151,6 @@ export function slugifyMirrorName(raw: string, fallbackPrefix = "item"): string 
     .replace(/^-+|-+$/g, "")
     .slice(0, 96);
   if (ascii && SLUG_RE.test(ascii)) return ascii;
-  // Deterministic hex hash fallback for non-ASCII names
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i += 1) {
     hash ^= raw.charCodeAt(i);
@@ -184,6 +190,24 @@ export function ancestorMirrorFolderPaths(folderPath: string): string[] {
   return out;
 }
 
+const SKIP_PAYLOAD_KEYS = new Set([
+  "points",
+  "labelPos",
+  "x",
+  "y",
+  "w",
+  "h",
+  "bg",
+  "fg",
+  "border",
+  "stroke",
+  "fill",
+  "badgeBg",
+  "badgeFg",
+  "color",
+  "radius",
+]);
+
 /** Build flat searchable text across item metadata, payload, and markdown body. */
 export function buildMirrorSearchText(input: {
   slug: string;
@@ -213,7 +237,6 @@ export function buildMirrorSearchText(input: {
   for (const a of input.aliases ?? []) push(a);
   for (const t of input.tags ?? []) push(t);
 
-  // Recursively collect key textual values from payload (bounded for performance)
   let budget = 24_000;
   const walk = (node: unknown, depth: number) => {
     if (budget <= 0 || depth > 6 || node == null) return;
@@ -235,9 +258,7 @@ export function buildMirrorSearchText(input: {
     if (typeof node === "object") {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
         if (budget <= 0) break;
-        if (k === "points" || k === "labelPos" || k === "x" || k === "y" || k === "w" || k === "h") {
-          continue;
-        }
+        if (SKIP_PAYLOAD_KEYS.has(k)) continue;
         walk(v, depth + 1);
       }
     }
@@ -248,4 +269,35 @@ export function buildMirrorSearchText(input: {
     if (body) parts.push(body.slice(0, 32_000));
   }
   return parts.join("\n");
+}
+
+const MAX_MIRROR_EMBED_CHARS = 6_000;
+
+/** Build compact, high-signal text input for vector embedding of a mirror item. */
+export function buildMirrorEmbeddingText(input: {
+  category: MirrorCategory;
+  slug: string;
+  title: string;
+  subtitle?: string;
+  plain?: string;
+  aliases?: string[];
+  tags?: string[];
+  search_text: string;
+}): string {
+  const meta = getMirrorCategoryMeta(input.category);
+  const headerLines = [
+    `[${meta.label} / ${meta.enLabel}] ${input.title} (${input.slug})`,
+    input.subtitle?.trim() ? `副标题: ${input.subtitle.trim()}` : "",
+    input.plain?.trim() ? `定位: ${input.plain.trim()}` : "",
+    input.aliases?.length ? `别名: ${input.aliases.join(", ")}` : "",
+    input.tags?.length ? `标签: ${input.tags.join(", ")}` : "",
+  ].filter(Boolean);
+  const combined = `${headerLines.join("\n")}\n\n${input.search_text.trim()}`.trim();
+  return combined.length > MAX_MIRROR_EMBED_CHARS
+    ? combined.slice(0, MAX_MIRROR_EMBED_CHARS)
+    : combined;
+}
+
+export function computeMirrorContentHash(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
 }

@@ -17,6 +17,7 @@ import {
   type ArchiveSearchOptions,
   type MirrorCategoryType,
   type MirrorSearchHit,
+  type MirrorSearchOptions,
   type SearchChunk,
   type SearchMatchMode,
   type SearchOptions,
@@ -153,6 +154,172 @@ export function fuseSearch(
 export interface SearchReaderPort {
   searchChunks: Store["searchChunks"];
   searchVector: Store["searchVector"];
+}
+
+export interface MirrorSearchReaderPort {
+  searchMirrorItems?: Store["searchMirrorItems"];
+  searchMirrorVector?: Store["searchMirrorVector"];
+}
+
+export interface HybridMirrorSearchResult {
+  results: MirrorSearchHit[];
+  effectiveMode: string;
+  degradedReason?: string;
+}
+
+export function fuseMirrorSearch(
+  keyword: MirrorSearchHit[],
+  semantic: MirrorSearchHit[],
+  limit: number,
+  options: FuseSearchOptions = {},
+): MirrorSearchHit[] {
+  const k = options.k ?? DEFAULT_FUSE_K;
+  const query = (options.query ?? "").trim();
+  const queryLower = query.toLowerCase();
+  const isIdentifier = query ? isSingleIdentifierQuery(query) : false;
+  const wKw = options.keywordWeight ?? DEFAULT_KEYWORD_WEIGHT;
+  const wSem = isIdentifier
+    ? (options.identifierSemanticWeight ?? DEFAULT_IDENTIFIER_SEMANTIC_WEIGHT)
+    : (options.semanticWeight ?? DEFAULT_SEMANTIC_WEIGHT);
+  const exactBoost = options.exactTitleBoost ?? DEFAULT_EXACT_TITLE_BOOST;
+  const minCosine = options.minCosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
+  const semanticOnlyMinCosine =
+    options.semanticOnlyMinCosine ?? resolveSemanticOnlyMinCosine(minCosine);
+
+  const keywordIds = new Set(keyword.map((item) => item.item_id));
+  const filteredSemantic = semantic.filter((item) => {
+    if (minCosine > 0 && item.score < minCosine) return false;
+    if (keyword.length > 0 && semanticOnlyMinCosine > 0 && !keywordIds.has(item.item_id)) {
+      return item.score >= semanticOnlyMinCosine;
+    }
+    return true;
+  });
+
+  interface Entry {
+    result: MirrorSearchHit;
+    score: number;
+    order: number;
+  }
+  const merged = new Map<string, Entry>();
+
+  keyword.forEach((result, rank) => {
+    const tagged: MirrorSearchHit = { ...result, match_type: "keyword" };
+    let entry = merged.get(result.item_id);
+    if (!entry) {
+      entry = { result: tagged, score: 0, order: merged.size };
+      merged.set(result.item_id, entry);
+    }
+    let delta = wKw / (k + rank + 1);
+    if (exactBoost > 0 && queryLower) {
+      const titleLower = result.title.trim().toLowerCase();
+      const slugLower = result.slug.trim().toLowerCase();
+      if (titleLower === queryLower || titleLower.includes(queryLower) || slugLower === queryLower) {
+        delta += exactBoost / (k + 1);
+      }
+    }
+    entry.score += delta;
+  });
+
+  filteredSemantic.forEach((result, rank) => {
+    const tagged: MirrorSearchHit = { ...result, match_type: "semantic" };
+    let entry = merged.get(result.item_id);
+    if (!entry) {
+      entry = { result: tagged, score: 0, order: merged.size };
+      merged.set(result.item_id, entry);
+    }
+    entry.score += wSem / (k + rank + 1);
+  });
+
+  const entries = [...merged.values()].sort((a, b) =>
+    a.score === b.score ? a.order - b.order : b.score - a.score,
+  );
+  return entries.slice(0, limit).map((entry) => ({ ...entry.result, score: entry.score }));
+}
+
+export async function hybridMirrorSearchDetailed(
+  ctx: ApiContext,
+  query: string,
+  limit: number,
+  options: MirrorSearchOptions = {},
+  mode = "hybrid",
+  mirrorReader?: MirrorSearchReaderPort,
+  resolveEmbeddingClient: EmbeddingClientResolver = embeddingClient,
+): Promise<HybridMirrorSearchResult> {
+  const reader: MirrorSearchReaderPort = mirrorReader ?? ctx.db;
+  const cleanQuery = query.trim();
+  const keywordRun = async (lim: number): Promise<MirrorSearchHit[]> =>
+    typeof reader.searchMirrorItems === "function"
+      ? reader.searchMirrorItems(cleanQuery, { ...options, limit: lim })
+      : [];
+
+  if (!cleanQuery || mode === "keyword" || typeof reader.searchMirrorVector !== "function") {
+    const keyword = await keywordRun(limit);
+    return {
+      results: keyword.map((hit) => ({ ...hit, match_type: "keyword" })),
+      effectiveMode: "keyword",
+    };
+  }
+
+  let minCosine = options.min_cosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
+  try {
+    if (options.min_cosine === undefined) {
+      const rawMin = await (ctx.globalDb ?? ctx.db).getConfig("embedding_min_cosine").catch(() => "");
+      minCosine = parseEmbeddingMinCosine(rawMin);
+    }
+  } catch {
+    minCosine = DEFAULT_EMBEDDING_MIN_COSINE;
+  }
+
+  let vecResult: { ok: true; results: MirrorSearchHit[] } | { ok: false; reason: string };
+  try {
+    const { client, settings } = await resolveEmbeddingClient(ctx.globalDb ?? ctx.db);
+    const vectors = await client.embeddings(settings.model, [cleanQuery]);
+    const vector = vectors[0];
+    if (!vector || vector.length === 0) {
+      vecResult = { ok: false, reason: "embedding provider returned empty vector" };
+    } else {
+      const vecHits = await reader.searchMirrorVector(vector, settings.model, limit * 2, {
+        ...options,
+        min_cosine: minCosine,
+      });
+      vecResult = { ok: true, results: vecHits };
+    }
+  } catch (err) {
+    vecResult = { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (mode === "semantic") {
+    if (vecResult.ok) {
+      return {
+        results: vecResult.results.slice(0, limit).map((hit) => ({ ...hit, match_type: "semantic" })),
+        effectiveMode: "semantic",
+      };
+    }
+    const keyword = await keywordRun(limit);
+    return {
+      results: keyword.map((hit) => ({ ...hit, match_type: "keyword" })),
+      effectiveMode: "keyword",
+      degradedReason: vecResult.reason,
+    };
+  }
+
+  // hybrid / auto
+  const keyword = await keywordRun(limit * 2);
+  if (!vecResult.ok) {
+    return {
+      results: keyword.slice(0, limit).map((hit) => ({ ...hit, match_type: "keyword" })),
+      effectiveMode: "keyword",
+      degradedReason: vecResult.reason,
+    };
+  }
+  const fused = fuseMirrorSearch(keyword, vecResult.results, limit, {
+    query: cleanQuery,
+    minCosine,
+  });
+  return {
+    results: fused,
+    effectiveMode: "hybrid",
+  };
 }
 
 export type EmbeddingClientResolver = (
@@ -500,7 +667,7 @@ export function searchApi(ctx: ApiContext) {
 
       let searchReader: SearchReaderPort = ctx.db;
       let archiveSearchReader: { searchArchiveFiles?: Store["searchArchiveFiles"] } = ctx.db;
-      let mirrorSearchReader: { searchMirrorItems?: Store["searchMirrorItems"] } = ctx.db;
+      let mirrorSearchReader: MirrorSearchReaderPort = ctx.db;
       if (effectiveSpaceIds.length > 1 && typeof rootDb.forSpaces === "function") {
         const multiDb = rootDb.forSpaces(effectiveSpaceIds);
         searchReader = multiDb;
@@ -554,15 +721,22 @@ export function searchApi(ctx: ApiContext) {
         const mirrorCategoryRaw = (c.req.query("mirror_category") ?? c.req.query("category") ?? "").trim() || undefined;
         const mirrorPromise =
           (scope !== "mirror" && scope !== "all") || typeof mirrorSearchReader.searchMirrorItems !== "function"
-            ? Promise.resolve<MirrorSearchHit[]>([])
-            : mirrorSearchReader.searchMirrorItems(query.trim(), {
-                category: mirrorCategoryRaw as MirrorCategoryType | undefined,
-                folder: folder || undefined,
-                tags: tags.length ? tags : undefined,
-                limit: fetchLimit,
-              });
+            ? Promise.resolve<HybridMirrorSearchResult>({ results: [], effectiveMode: mode })
+            : hybridMirrorSearchDetailed(
+                ctx,
+                query.trim(),
+                fetchLimit,
+                {
+                  category: mirrorCategoryRaw as MirrorCategoryType | undefined,
+                  folder: folder || undefined,
+                  tags: tags.length ? tags : undefined,
+                },
+                mode,
+                mirrorSearchReader,
+              );
 
-        const [wikiRes, allArchives, allMirror] = await Promise.all([wikiPromise, archivePromise, mirrorPromise]);
+        const [wikiRes, allArchives, mirrorRes] = await Promise.all([wikiPromise, archivePromise, mirrorPromise]);
+        const allMirror = mirrorRes.results;
 
         let wikiItems = attachSearchSnippets(wikiRes.results, query).map(annotateWiki);
         if (rawSort === "updated_desc") {
@@ -602,6 +776,9 @@ export function searchApi(ctx: ApiContext) {
             scope,
             space_id: currentSpaceId,
             searched_spaces: effectiveSpaceIds,
+            mode,
+            effective_mode: mirrorRes.effectiveMode,
+            ...(mirrorRes.degradedReason ? { degraded_reason: mirrorRes.degradedReason } : {}),
             results: [],
             mirror_results: mirrorPage,
             total: 0,

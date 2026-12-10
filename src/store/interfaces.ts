@@ -48,6 +48,8 @@ import type {
   IngestSessionReference,
   ListDocumentsFilter,
   MirrorCategoryType,
+  MirrorEmbedding,
+  MirrorEmbeddingCandidate,
   MirrorFolder,
   MirrorFolderWithCounts,
   MirrorItem,
@@ -616,6 +618,12 @@ export interface MultiSpaceReadStore {
     query: string,
     options?: MirrorSearchOptions,
   ): Promise<MirrorSearchHit[]>;
+  searchMirrorVector?(
+    vector: number[],
+    model: string,
+    limit: number,
+    options?: MirrorSearchOptions,
+  ): Promise<MirrorSearchHit[]>;
 }
 
 export interface MirrorItemCreateInput {
@@ -702,6 +710,14 @@ export interface MirrorStore {
   updateMirrorItem?(id: string, patch: MirrorItemUpdatePatch): Promise<MirrorItem | null>;
   deleteMirrorItem?(id: string): Promise<boolean>;
   searchMirrorItems?(query: string, options?: MirrorSearchOptions): Promise<MirrorSearchHit[]>;
+  searchMirrorVector?(
+    vector: number[],
+    model: string,
+    limit: number,
+    options?: MirrorSearchOptions,
+  ): Promise<MirrorSearchHit[]>;
+  mirrorItemsMissingEmbedding?(model: string, limit: number): Promise<MirrorEmbeddingCandidate[]>;
+  storeMirrorEmbeddings?(embeddings: MirrorEmbedding[]): Promise<void>;
 
   listMirrorLinks?(itemId: string): Promise<{ outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] }>;
   createMirrorLink?(input: {

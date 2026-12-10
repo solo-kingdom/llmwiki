@@ -931,6 +931,99 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_mirror_links_target ON mirror_links(space_id, target_type, target_id)`,
     ],
   },
+  {
+    version: 23,
+    statements: [
+      // 1. Convert any legacy non-Atlas architecture items into valid single-node FlowAtlasSpec payloads
+      `UPDATE mirror_items
+       SET markdown_body = TRIM(BOTH E'\n' FROM CONCAT_WS(E'\n\n', NULLIF(markdown_body, ''),
+             CASE WHEN COALESCE(payload_json->>'repo', '') <> '' THEN 'Repo: ' || (payload_json->>'repo') ELSE NULL END,
+             CASE WHEN COALESCE(payload_json->>'deployInfo', '') <> '' THEN 'Deploy: ' || (payload_json->>'deployInfo') ELSE NULL END)),
+           payload_json = jsonb_build_object(
+             'spec',
+             jsonb_build_object(
+               'meta', jsonb_build_object('title', title, 'subtitle', subtitle, 'width', 1200, 'height', 520),
+               'lanes', jsonb_build_array(
+                 jsonb_build_object('id', 'lane_main', 'label', COALESCE(NULLIF(payload_json->>'kind', ''), 'Architecture'), 'x', 40, 'y', 80, 'w', 1120, 'h', 380)
+               ),
+               'services', '[]'::jsonb,
+               'nodes', jsonb_build_array(
+                 jsonb_build_object(
+                   'id', 'node_legacy',
+                   'entity', title,
+                   'name', COALESCE(NULLIF(subtitle, ''), title),
+                   'kind', 'process',
+                   'lane', 'lane_main',
+                   'x', 120, 'y', 160, 'w', 260, 'h', 84,
+                   'plain', plain,
+                   'source', COALESCE(NULLIF(source_ref, ''), COALESCE(payload_json->>'repo', ''))
+                 )
+               ),
+               'edges', '[]'::jsonb,
+               'concepts', '[]'::jsonb
+             )
+           )
+       WHERE category = 'architecture' AND NOT (payload_json ? 'spec')`,
+      // 2. Preserve any legacy identifiers items by migrating them into entities (with slug collision safety)
+      `UPDATE mirror_items mi
+       SET category = 'entities',
+           slug = CASE
+             WHEN EXISTS (
+               SELECT 1 FROM mirror_items other
+               WHERE other.space_id = mi.space_id AND other.category = 'entities'
+                 AND other.slug = mi.slug AND other.deleted_at = '' AND other.id <> mi.id
+             ) THEN LEFT(mi.slug, 110) || '-id-' || LEFT(mi.id, 6)
+             ELSE mi.slug
+           END,
+           markdown_body = TRIM(BOTH E'\n' FROM CONCAT_WS(E'\n\n', NULLIF(mi.markdown_body, ''), NULLIF(mi.payload_json->>'mappingNotes', ''))),
+           payload_json = jsonb_build_object('kind', 'domain', 'storage', '[]'::jsonb, 'fields', '[]'::jsonb)
+       WHERE mi.category = 'identifiers'`,
+      // 3. Remove legacy rules rows (narrative rules live in Wiki); detach links first
+      `DELETE FROM mirror_links
+       WHERE source_item_id IN (SELECT id FROM mirror_items WHERE category = 'rules')
+          OR (target_type = 'mirror_item' AND target_id IN (SELECT id FROM mirror_items WHERE category = 'rules'))`,
+      `DELETE FROM mirror_items WHERE category = 'rules'`,
+      `DELETE FROM mirror_folders WHERE category IN ('identifiers', 'rules')`,
+      // 4. Tighten category CHECK constraints on mirror_folders & mirror_items to the 7 converged dimensions
+      `DO $$
+      DECLARE
+        c RECORD;
+      BEGIN
+        FOR c IN
+          SELECT conname
+          FROM pg_constraint
+          WHERE conrelid = 'mirror_folders'::regclass
+            AND contype = 'c'
+            AND pg_get_constraintdef(oid) LIKE '%category%'
+        LOOP
+          EXECUTE format('ALTER TABLE mirror_folders DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+        FOR c IN
+          SELECT conname
+          FROM pg_constraint
+          WHERE conrelid = 'mirror_items'::regclass
+            AND contype = 'c'
+            AND pg_get_constraintdef(oid) LIKE '%category%'
+        LOOP
+          EXECUTE format('ALTER TABLE mirror_items DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+      END $$`,
+      `ALTER TABLE mirror_folders ADD CONSTRAINT mirror_folders_category_check CHECK (category IN ('architecture','flows','entities','enums','configs','data','interfaces'))`,
+      `ALTER TABLE mirror_items ADD CONSTRAINT mirror_items_category_check CHECK (category IN ('architecture','flows','entities','enums','configs','data','interfaces'))`,
+      // 5. Add dedicated mirror_embeddings table for semantic & hybrid Mirror search
+      `CREATE TABLE IF NOT EXISTS mirror_embeddings (
+        item_id TEXT NOT NULL REFERENCES mirror_items(id) ON DELETE CASCADE,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        dim INTEGER NOT NULL,
+        content_hash TEXT NOT NULL DEFAULT '',
+        embedding vector NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (${nowText}),
+        PRIMARY KEY (item_id, model)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_mirror_embeddings_space_model ON mirror_embeddings(space_id, model)`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

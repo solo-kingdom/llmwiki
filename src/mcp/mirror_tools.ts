@@ -4,11 +4,15 @@ import {
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
   importFlowAtlasSpec,
+  isMirrorAtlasCategory,
   parseMirrorCategory,
   validateFlowAtlasSpec,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
+  type MirrorAtlasCategory,
 } from "../mirror/index.js";
+import type { ApiContext } from "../api/context.js";
+import { hybridMirrorSearchDetailed, normalizeSearchMode } from "../api/search.js";
 import type { Store } from "../store/interfaces.js";
 import type { MirrorLinkTargetType, SpaceRole } from "../store/types.js";
 import { resolveMcpSpace } from "./tools.js";
@@ -56,7 +60,7 @@ export function registerMirrorTools(
     {
       name: "mirror_tree",
       description:
-        "Return the Mirror digital-twin overview and directory tree (9 fixed top-level categories: architecture, entities, identifiers, enums, configs, data, interfaces, rules, flows).",
+        "Return the Mirror digital-twin overview and directory tree (7 fixed categories: 2 Flow Atlas categories [architecture, flows] + 5 structured registries [entities, enums, configs, data, interfaces]).",
       inputSchema: {
         type: "object",
         properties: {
@@ -84,7 +88,7 @@ export function registerMirrorTools(
     {
       name: "mirror_read",
       description:
-        "Read a Mirror item by id or by (category + slug). For flows, set resolve=true to hydrate referenced entities/enums/configs/services and drill-down breadcrumbs.",
+        "Read a Mirror item by id or by (category + slug). For architecture/flows, set resolve=true to hydrate referenced entities/enums/configs and drill-down breadcrumbs.",
       inputSchema: {
         type: "object",
         properties: {
@@ -111,7 +115,7 @@ export function registerMirrorTools(
       const references = typeof db.listMirrorLinks === "function" ? await db.listMirrorLinks(item.id) : { outgoing: [], incoming: [] };
       let hydrated: unknown;
       let breadcrumbs: unknown;
-      if (item.category === "flows") {
+      if (isMirrorAtlasCategory(item.category)) {
         const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
         if (spec && typeof db.batchGetMirrorItems === "function") {
           const refIds = collectFlowSpecRefIds(spec);
@@ -129,11 +133,12 @@ export function registerMirrorTools(
   reg(
     {
       name: "mirror_search",
-      description: "Search across Mirror digital-twin items by keyword, category, status, folder, or tag.",
+      description: "Search across Mirror digital-twin items with hybrid/keyword/semantic mode and optional category, status, folder, or tag filters.",
       inputSchema: {
         type: "object",
         properties: {
-          query: { type: "string", description: "Search keyword" },
+          query: { type: "string", description: "Search keyword or natural language query" },
+          mode: { type: "string", enum: ["hybrid", "keyword", "semantic"], description: "Search mode (default hybrid)" },
           category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS] },
           status: { type: "string", enum: ["draft", "verified", "deprecated"] },
           folder: { type: "string" },
@@ -144,14 +149,30 @@ export function registerMirrorTools(
     },
     async (args, db) => {
       if (typeof db.searchMirrorItems !== "function") return "Error: mirror not supported";
-      const hits = await db.searchMirrorItems(String(args.query ?? ""), {
-        category: typeof args.category === "string" && args.category.trim() ? parseMirrorCategory(args.category) : undefined,
-        status: typeof args.status === "string" && args.status.trim() ? (args.status as "draft" | "verified" | "deprecated") : undefined,
-        folder: typeof args.folder === "string" ? args.folder : undefined,
-        tags: typeof args.tag === "string" && args.tag.trim() ? [args.tag.trim()] : undefined,
-        limit: typeof args.limit === "number" ? args.limit : 20,
-      });
-      return JSON.stringify({ total: hits.length, results: hits }, null, 2);
+      const mode = normalizeSearchMode(typeof args.mode === "string" ? args.mode : "hybrid");
+      const detailed = await hybridMirrorSearchDetailed(
+        { db, globalDb: rootDb } as ApiContext,
+        String(args.query ?? ""),
+        typeof args.limit === "number" ? args.limit : 20,
+        {
+          category: typeof args.category === "string" && args.category.trim() ? parseMirrorCategory(args.category) : undefined,
+          status: typeof args.status === "string" && args.status.trim() ? (args.status as "draft" | "verified" | "deprecated") : undefined,
+          folder: typeof args.folder === "string" ? args.folder : undefined,
+          tags: typeof args.tag === "string" && args.tag.trim() ? [args.tag.trim()] : undefined,
+        },
+        mode,
+        db,
+      );
+      return JSON.stringify(
+        {
+          total: detailed.results.length,
+          effective_mode: detailed.effectiveMode,
+          ...(detailed.degradedReason ? { degraded_reason: detailed.degradedReason } : {}),
+          results: detailed.results,
+        },
+        null,
+        2,
+      );
     },
   );
 
@@ -214,7 +235,7 @@ export function registerMirrorTools(
       const slug = String(args.slug ?? "");
       const title = String(args.title ?? "");
       const payload = (args.payload && typeof args.payload === "object" ? args.payload : {}) as Record<string, unknown>;
-      if (category === "flows" && payload.spec !== undefined) {
+      if (isMirrorAtlasCategory(category) && payload.spec !== undefined) {
         const check = validateFlowAtlasSpec(payload.spec);
         if (!check.valid) return JSON.stringify({ error: "invalid flow spec", validation: check }, null, 2);
       }
@@ -256,7 +277,7 @@ export function registerMirrorTools(
             markdown_body: typeof args.markdown_body === "string" ? args.markdown_body : "",
           });
 
-      if (saved && saved.category === "flows" && typeof db.syncAutoMirrorLinks === "function") {
+      if (saved && isMirrorAtlasCategory(saved.category) && typeof db.syncAutoMirrorLinks === "function") {
         const spec = (saved.payload as { spec?: FlowAtlasSpec }).spec;
         if (spec) {
           await db.syncAutoMirrorLinks(saved.id, extractDerivedLinksFromFlowSpec(spec));
@@ -288,7 +309,7 @@ export function registerMirrorTools(
   reg(
     {
       name: "mirror_folder",
-      description: "Create, update, move, or delete a custom subfolder under one of the 9 fixed Mirror categories.",
+      description: "Create, update, move, or delete a custom subfolder under one of the 7 fixed Mirror categories.",
       inputSchema: {
         type: "object",
         properties: {
@@ -377,11 +398,16 @@ export function registerMirrorTools(
     {
       name: "mirror_import_flow_spec",
       description:
-        "Import a standard flow-atlas flow-spec.json into the Mirror: validates, extracts & deduplicates services/configs/entities/enums/identifiers/rules into their fixed categories, wires refItemId back into the flow, and saves it.",
+        "Import a standard flow-atlas flow-spec.json into Mirror (target_category: flows or architecture): validates, extracts & deduplicates configs/entities/enums/data/interfaces into their registries, wires refItemId back into the atlas, and saves it.",
       inputSchema: {
         type: "object",
         properties: {
           spec: { type: "object", description: "Standard flow-spec.json object" },
+          target_category: {
+            type: "string",
+            enum: ["flows", "architecture"],
+            description: "Target atlas category (default: flows; use architecture for system/subdomain architecture atlases)",
+          },
           slug: { type: "string" },
           title: { type: "string" },
           folder_path: { type: "string" },
@@ -403,6 +429,8 @@ export function registerMirrorTools(
       ) {
         return "Error: mirror not supported";
       }
+      const targetCategory: MirrorAtlasCategory =
+        args.target_category === "architecture" ? "architecture" : "flows";
       const res = await importFlowAtlasSpec(
         {
           getMirrorItemBySlug: db.getMirrorItemBySlug.bind(db),
@@ -413,6 +441,7 @@ export function registerMirrorTools(
         },
         {
           spec: args.spec,
+          target_category: targetCategory,
           slug: typeof args.slug === "string" ? args.slug : undefined,
           title: typeof args.title === "string" ? args.title : undefined,
           folder_path: typeof args.folder_path === "string" ? args.folder_path : "",

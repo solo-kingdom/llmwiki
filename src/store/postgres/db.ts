@@ -73,6 +73,7 @@ export function createMultiSpaceReadStore(pool: Pool, spaceIds: string[]): Multi
     searchVector: chunks.searchVector,
     searchArchiveFiles: archives.searchArchiveFiles,
     searchMirrorItems: mirror.searchMirrorItems,
+    searchMirrorVector: mirror.searchMirrorVector,
   };
 }
 

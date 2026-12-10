@@ -6,11 +6,14 @@ import {
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
   importFlowAtlasSpec,
+  isMirrorAtlasCategory,
   parseMirrorCategory,
   validateFlowAtlasSpec,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
+  type MirrorAtlasCategory,
 } from "../mirror/index.js";
+import { hybridMirrorSearchDetailed, normalizeSearchMode } from "./search.js";
 import {
   MirrorConflictError,
   MirrorNotFoundError,
@@ -241,7 +244,7 @@ export function mirrorApi(ctx: ApiContext) {
         let breadcrumbs: Array<{ id: string; slug: string; title: string }> | undefined;
         let childFlows: unknown[] | undefined;
 
-        if (item.category === "flows") {
+        if (isMirrorAtlasCategory(item.category)) {
           const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
           if (spec && typeof ctx.db.batchGetMirrorItems === "function") {
             const refIds = collectFlowSpecRefIds(spec);
@@ -258,7 +261,7 @@ export function mirrorApi(ctx: ApiContext) {
             breadcrumbs = await ctx.db.getMirrorFlowBreadcrumbs(item.id);
           }
           if (typeof ctx.db.listMirrorItems === "function") {
-            childFlows = await ctx.db.listMirrorItems({ category: "flows", parent_flow_id: item.id });
+            childFlows = await ctx.db.listMirrorItems({ category: item.category, parent_flow_id: item.id });
           }
         }
 
@@ -306,7 +309,7 @@ export function mirrorApi(ctx: ApiContext) {
             ? (body.payload as Record<string, unknown>)
             : {};
 
-        if (category === "flows" && payload.spec !== undefined) {
+        if (isMirrorAtlasCategory(category) && payload.spec !== undefined) {
           const check = validateFlowAtlasSpec(payload.spec);
           if (!check.valid) {
             return writeJson(c, 400, { error: "invalid flow spec", validation: check });
@@ -336,12 +339,14 @@ export function mirrorApi(ctx: ApiContext) {
           markdown_body: typeof body.markdown_body === "string" ? body.markdown_body : "",
         });
 
-        if (created.category === "flows" && typeof ctx.db.syncAutoMirrorLinks === "function") {
+        if (isMirrorAtlasCategory(created.category) && typeof ctx.db.syncAutoMirrorLinks === "function") {
           const spec = (created.payload as { spec?: FlowAtlasSpec }).spec;
           if (spec) {
             await ctx.db.syncAutoMirrorLinks(created.id, extractDerivedLinksFromFlowSpec(spec));
           }
         }
+
+        ctx.wakeEmbeddingWorker?.();
 
         record(ctx.db, {
           level: "info",
@@ -380,7 +385,7 @@ export function mirrorApi(ctx: ApiContext) {
                 })()
             : undefined;
 
-        if (existing.category === "flows" && payload?.spec !== undefined) {
+        if (isMirrorAtlasCategory(existing.category) && payload?.spec !== undefined) {
           const check = validateFlowAtlasSpec(payload.spec);
           if (!check.valid) {
             return writeJson(c, 400, { error: "invalid flow spec", validation: check });
@@ -411,12 +416,18 @@ export function mirrorApi(ctx: ApiContext) {
         });
         if (!updated) return writeError(c, 404, "mirror item not found");
 
-        if (updated.category === "flows" && payload?.spec !== undefined && typeof ctx.db.syncAutoMirrorLinks === "function") {
+        if (
+          isMirrorAtlasCategory(updated.category) &&
+          payload?.spec !== undefined &&
+          typeof ctx.db.syncAutoMirrorLinks === "function"
+        ) {
           const spec = (updated.payload as { spec?: FlowAtlasSpec }).spec;
           if (spec) {
             await ctx.db.syncAutoMirrorLinks(updated.id, extractDerivedLinksFromFlowSpec(spec));
           }
         }
+
+        ctx.wakeEmbeddingWorker?.();
 
         return writeJson(c, 200, updated);
       } catch (err) {
@@ -531,6 +542,9 @@ export function mirrorApi(ctx: ApiContext) {
             throw new MirrorValidationError(`unsupported batch action: "${action}"`);
           }
         }
+        if (!dryRun && results.length > 0) {
+          ctx.wakeEmbeddingWorker?.();
+        }
         return writeJson(c, 200, { dry_run: dryRun, results });
       } catch (err) {
         return handleMirrorError(c, err);
@@ -623,6 +637,12 @@ export function mirrorApi(ctx: ApiContext) {
         if (!VALID_CONFLICT_STRATEGIES.has(rawStrategy)) {
           throw new MirrorValidationError("conflict_strategy must be reuse, update, or skip");
         }
+        const rawTargetCategory =
+          typeof body.target_category === "string" ? body.target_category.trim().toLowerCase() : "flows";
+        if (rawTargetCategory !== "flows" && rawTargetCategory !== "architecture") {
+          throw new MirrorValidationError('target_category must be "flows" or "architecture"');
+        }
+        const targetCategory: MirrorAtlasCategory = rawTargetCategory;
         const result = await importFlowAtlasSpec(
           {
             getMirrorItemBySlug: ctx.db.getMirrorItemBySlug.bind(ctx.db),
@@ -633,6 +653,7 @@ export function mirrorApi(ctx: ApiContext) {
           },
           {
             spec: body.spec,
+            target_category: targetCategory,
             slug: typeof body.slug === "string" ? body.slug : undefined,
             title: typeof body.title === "string" ? body.title : undefined,
             subtitle: typeof body.subtitle === "string" ? body.subtitle : undefined,
@@ -654,6 +675,9 @@ export function mirrorApi(ctx: ApiContext) {
         if (!result.validation.valid) {
           return writeJson(c, 400, result);
         }
+        if (!result.dry_run) {
+          ctx.wakeEmbeddingWorker?.();
+        }
         return writeJson(c, result.dry_run ? 200 : 201, result);
       } catch (err) {
         return handleMirrorError(c, err);
@@ -671,14 +695,27 @@ export function mirrorApi(ctx: ApiContext) {
         const folder = (c.req.query("folder") ?? "").trim() || undefined;
         const tag = (c.req.query("tag") ?? "").trim();
         const limit = parseQueryInt(c, "limit", 30);
-        const hits = await ctx.db.searchMirrorItems(query, {
-          category,
-          status,
-          folder,
-          tags: tag ? [tag] : undefined,
+        const mode = normalizeSearchMode(c.req.query("mode") ?? "hybrid");
+        const detailed = await hybridMirrorSearchDetailed(
+          ctx,
+          query,
           limit,
+          {
+            category,
+            status,
+            folder,
+            tags: tag ? [tag] : undefined,
+          },
+          mode,
+        );
+        return writeJson(c, 200, {
+          query,
+          mode,
+          effective_mode: detailed.effectiveMode,
+          ...(detailed.degradedReason ? { degraded_reason: detailed.degradedReason } : {}),
+          results: detailed.results,
+          total: detailed.results.length,
         });
-        return writeJson(c, 200, { query, results: hits, total: hits.length });
       } catch (err) {
         return handleMirrorError(c, err);
       }

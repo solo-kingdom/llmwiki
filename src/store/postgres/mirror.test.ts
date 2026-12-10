@@ -6,7 +6,7 @@ import type { Store } from "../interfaces.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
-describe.skipIf(!databaseUrl)("postgres mirror integration (migration v22)", () => {
+describe.skipIf(!databaseUrl)("postgres mirror integration (migration v23)", () => {
   let pool: Pool;
   let rootStore: Store;
   const spaceId = `mirror-${randomUUID().slice(0, 8)}`;
@@ -97,12 +97,64 @@ describe.skipIf(!databaseUrl)("postgres mirror integration (migration v22)", () 
     const hits = await db.searchMirrorItems!("OrderDraft");
     expect(hits.some((h) => h.item_id === entity.id)).toBe(true);
 
+    // Hierarchical architecture Flow Atlas + breadcrumbs + cross-category parent rejection
+    const archL0 = await db.createMirrorItem!({
+      category: "architecture",
+      slug: "system-arch-l0",
+      title: "系统整体架构",
+      plain: "L0 全景架构",
+      status: "verified",
+      payload: { spec: { meta: { title: "整体架构", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+    });
+    const archL1 = await db.createMirrorItem!({
+      category: "architecture",
+      slug: "trade-arch-l1",
+      title: "交易子域架构",
+      plain: "L1 交易子域",
+      parent_flow_id: archL0.id,
+      status: "verified",
+      payload: { spec: { meta: { title: "子域架构", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+    });
+    const archCrumbs = await db.getMirrorFlowBreadcrumbs!(archL1.id);
+    expect(archCrumbs.map((c) => c.slug)).toEqual(["system-arch-l0", "trade-arch-l1"]);
+    await expect(db.updateMirrorItem!(archL0.id, { parent_flow_id: l0.id })).rejects.toThrow(/category/);
+
+    // Mirror embeddings backfill candidate detection + vector similarity search
+    const missing = await db.mirrorItemsMissingEmbedding!("test-embed-v1", 20);
+    expect(missing.map((m) => m.item_id)).toEqual(expect.arrayContaining([entity.id, archL0.id, l0.id]));
+    await db.storeMirrorEmbeddings!(
+      missing.map((m) => ({
+        item_id: m.item_id,
+        space_id: spaceId,
+        model: "test-embed-v1",
+        dim: 3,
+        content_hash: m.content_hash,
+        embedding: m.item_id === archL0.id ? [1, 0, 0] : m.item_id === entity.id ? [0, 1, 0] : [0, 0, 1],
+      })),
+    );
+    const missingAfter = await db.mirrorItemsMissingEmbedding!("test-embed-v1", 20);
+    expect(missingAfter).toHaveLength(0);
+
+    const vecHits = await db.searchMirrorVector!([0.98, 0.1, 0], "test-embed-v1", 5, { min_cosine: 0.7 });
+    expect(vecHits[0]?.item_id).toBe(archL0.id);
+    expect(vecHits[0]?.match_type).toBe("semantic");
+
     const overview = await db.getMirrorOverview!();
-    expect(overview.total_items).toBe(3);
+    expect(overview.total_items).toBe(5);
+    expect(overview.categories.map((c) => c.category)).toEqual([
+      "architecture",
+      "flows",
+      "entities",
+      "enums",
+      "configs",
+      "data",
+      "interfaces",
+    ]);
+    expect(overview.top_architectures?.map((a) => a.id)).toContain(archL0.id);
     expect(overview.top_flows.map((f) => f.id)).toContain(l0.id);
 
     const tree = await db.getMirrorTree!();
     expect(tree.folders.length).toBeGreaterThanOrEqual(2);
-    expect(tree.items).toHaveLength(3);
+    expect(tree.items).toHaveLength(5);
   });
 });

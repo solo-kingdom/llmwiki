@@ -495,7 +495,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     });
     expect(importRes.status).toBe(201);
     const importData = (await importRes.json()) as { flow_item: MirrorItem; summary: { created: number } };
-    expect(importData.summary.created).toBeGreaterThanOrEqual(4);
+    expect(importData.summary.created).toBeGreaterThanOrEqual(3);
     const parentFlowId = importData.flow_item.id;
 
     // Link child flow parent_flow_id -> parentFlowId
@@ -515,7 +515,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
       breadcrumbs: Array<{ slug: string }>;
     };
     expect(resolvedParent.hydrated.drill_down_flows[childFlow.id]?.slug).toBe("order-create-detail");
-    expect(Object.keys(resolvedParent.hydrated.resolved_items).length).toBeGreaterThanOrEqual(3);
+    expect(Object.keys(resolvedParent.hydrated.resolved_items).length).toBeGreaterThanOrEqual(2);
     expect(resolvedParent.child_flows.map((f) => f.id)).toContain(childFlow.id);
 
     // Resolve child flow breadcrumbs -> [parent, child]
@@ -543,7 +543,48 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(skillRes.status).toBe(200);
     expect(await skillRes.text()).toContain("魔镜");
 
-    // 8. MCP tool mirror_tree & mirror_search work via POST /mcp
+    // 8. Import an architecture Flow Atlas with hierarchy and verify resolve=1
+    const archParentRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "shop-overall-arch",
+        title: "电商整体架构",
+        spec: makeFlowSpec(parentFlowId),
+      }),
+    });
+    expect(archParentRes.status).toBe(201);
+    const archParent = ((await archParentRes.json()) as { flow_item: MirrorItem }).flow_item;
+    expect(archParent.category).toBe("architecture");
+
+    const archChildRes = await app.request("/api/v1/mirror/items", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        category: "architecture",
+        slug: "trade-sub-arch",
+        title: "交易子域架构",
+        parent_flow_id: archParent.id,
+        payload: { spec: { meta: { title: "交易子域架构", width: 1200, height: 500 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+      }),
+    });
+    expect(archChildRes.status).toBe(201);
+    const archChild = (await archChildRes.json()) as MirrorItem;
+
+    const resolvedArchRes = await app.request(`/api/v1/mirror/items/${archParent.id}?resolve=1`, { headers: hdr });
+    expect(resolvedArchRes.status).toBe(200);
+    const resolvedArch = (await resolvedArchRes.json()) as {
+      hydrated: { drill_down_flows: Record<string, { category: string; slug: string }> };
+      child_flows: Array<{ id: string }>;
+    };
+    expect(resolvedArch.hydrated.drill_down_flows[parentFlowId]).toMatchObject({
+      category: "flows",
+      slug: "trade-e2e",
+    });
+    expect(resolvedArch.child_flows.map((c) => c.id)).toContain(archChild.id);
+
+    // 9. MCP tool mirror_search works via POST /mcp
     const mcpRes = await app.request("/mcp", {
       method: "POST",
       headers: hdr,
@@ -551,11 +592,30 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "mirror_search", arguments: { query: "order-svc" } },
+        params: { name: "mirror_search", arguments: { query: "OrderStatus", mode: "keyword" } },
       }),
     });
     expect(mcpRes.status).toBe(200);
     const mcpJson = (await mcpRes.json()) as { result: { content: Array<{ text: string }> } };
-    expect(mcpJson.result.content[0]?.text).toContain("order-svc");
+    expect(mcpJson.result.content[0]?.text).toContain("order-status");
+
+    // 10. Chat local readonly tools (search scope=mirror & mirror_read coordinate-free summary)
+    const { executeLocalReadonlyTool } = await import("../mcp/local_tools.js");
+    const spaceDb = db.forSpace!("shop-twin");
+    const localSearchOut = await executeLocalReadonlyTool("", spaceDb, "search", {
+      mode: "search",
+      query: "电商整体架构",
+      scope: "mirror",
+      search_mode: "keyword",
+    });
+    expect(localSearchOut).toContain("architecture/shop-overall-arch");
+
+    const localReadOut = await executeLocalReadonlyTool("", spaceDb, "mirror_read", {
+      category: "architecture",
+      slug: "shop-overall-arch",
+    });
+    expect(localReadOut).toContain("# [Mirror/architecture] 电商整体架构");
+    expect(localReadOut).toContain("## Nodes");
+    expect(localReadOut).toContain("drill->flows/trade-e2e");
   });
 });

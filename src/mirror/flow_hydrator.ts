@@ -1,12 +1,9 @@
-import type { MirrorCategory } from "./categories.js";
+import { isMirrorAtlasCategory, type MirrorCategory } from "./categories.js";
 import type {
-  ArchitecturePayload,
   ConfigsPayload,
   EntitiesPayload,
   EnumsPayload,
   FlowAtlasSpec,
-  IdentifiersPayload,
-  RulesPayload,
 } from "./payload_schema.js";
 import type { MirrorItem } from "../store/types.js";
 
@@ -32,17 +29,18 @@ export interface HydratedFlowRefSummary {
 export interface HydratedFlowResult {
   spec: FlowAtlasSpec;
   resolvedItems: Record<string, HydratedFlowRefSummary>;
-  drillDownFlows: Record<string, { id: string; slug: string; title: string; subtitle: string }>;
+  drillDownFlows: Record<
+    string,
+    { id: string; category: MirrorCategory; slug: string; title: string; subtitle: string }
+  >;
 }
 
 function relationForCategory(category?: string): string {
   switch (category) {
     case "architecture":
-      return "uses_service";
+      return "uses_architecture";
     case "entities":
       return "uses_entity";
-    case "identifiers":
-      return "uses_identifier";
     case "enums":
       return "uses_enum";
     case "configs":
@@ -51,8 +49,6 @@ function relationForCategory(category?: string): string {
       return "uses_data";
     case "interfaces":
       return "uses_interface";
-    case "rules":
-      return "uses_rule";
     case "flows":
       return "drill_down";
     default:
@@ -62,7 +58,7 @@ function relationForCategory(category?: string): string {
 
 /**
  * Extract all mirror_item references declared inside a FlowAtlasSpec so the store
- * can atomically sync auto-derived mirror_links on flow save.
+ * can atomically sync auto-derived mirror_links on atlas save.
  */
 export function extractDerivedLinksFromFlowSpec(spec: FlowAtlasSpec): DerivedMirrorLinkInput[] {
   const out: DerivedMirrorLinkInput[] = [];
@@ -92,7 +88,7 @@ export function extractDerivedLinksFromFlowSpec(spec: FlowAtlasSpec): DerivedMir
   }
   for (const svc of spec.services ?? []) {
     if (svc.refItemId) {
-      add(svc.refItemId, "uses_service", { serviceId: svc.id, serviceName: svc.name });
+      add(svc.refItemId, "uses_architecture", { serviceId: svc.id, serviceName: svc.name });
     }
   }
   for (const [cfgKey, cfg] of Object.entries(spec.configs ?? {})) {
@@ -135,14 +131,17 @@ export function collectFlowSpecRefIds(spec: FlowAtlasSpec): string[] {
 
 /**
  * Hydrate a FlowAtlasSpec with live mirror_items so single-source edits to entities,
- * enums, configs, services, and rules immediately reflect across every referencing Flow Atlas.
+ * enums, configs, and linked atlases immediately reflect across every referencing Flow Atlas.
  */
 export function hydrateFlowSpec(
   spec: FlowAtlasSpec,
   itemsById: Map<string, MirrorItem>,
 ): HydratedFlowResult {
   const resolvedItems: Record<string, HydratedFlowRefSummary> = {};
-  const drillDownFlows: Record<string, { id: string; slug: string; title: string; subtitle: string }> = {};
+  const drillDownFlows: Record<
+    string,
+    { id: string; category: MirrorCategory; slug: string; title: string; subtitle: string }
+  > = {};
 
   const recordResolved = (item: MirrorItem) => {
     resolvedItems[item.id] = {
@@ -182,13 +181,10 @@ export function hydrateFlowSpec(
     const item = svc.refItemId ? itemsById.get(svc.refItemId) : undefined;
     if (!item) return svc;
     recordResolved(item);
-    const payload = item.payload as ArchitecturePayload;
     return {
       ...svc,
-      name: item.title || svc.name,
-      repo: payload.repo || svc.repo,
+      name: svc.name || item.title,
       desc: item.plain || svc.desc,
-      files: payload.entrypoints?.length ? payload.entrypoints : svc.files,
     };
   });
 
@@ -205,13 +201,14 @@ export function hydrateFlowSpec(
         source: refItem.source_ref || next.source,
       };
     }
-    const drillFlow = node.drillDownFlowId ? itemsById.get(node.drillDownFlowId) : undefined;
-    if (drillFlow && drillFlow.category === "flows") {
-      drillDownFlows[drillFlow.id] = {
-        id: drillFlow.id,
-        slug: drillFlow.slug,
-        title: drillFlow.title,
-        subtitle: drillFlow.subtitle,
+    const drillTarget = node.drillDownFlowId ? itemsById.get(node.drillDownFlowId) : undefined;
+    if (drillTarget && isMirrorAtlasCategory(drillTarget.category)) {
+      drillDownFlows[drillTarget.id] = {
+        id: drillTarget.id,
+        category: drillTarget.category,
+        slug: drillTarget.slug,
+        title: drillTarget.title,
+        subtitle: drillTarget.subtitle,
       };
     }
     return next;
@@ -233,16 +230,17 @@ export function hydrateFlowSpec(
     };
     if (refItem.category === "entities") {
       const payload = refItem.payload as EntitiesPayload;
+      const hydratedFields =
+        payload.fields?.length > 0
+          ? payload.fields.map((f) => [f.name, f.type, f.desc])
+          : base.fields;
+      const hydratedStorage =
+        payload.storage?.length > 0 ? payload.storage : base.storage;
       return {
         ...base,
         code: payload.schemaCode?.trim() ? payload.schemaCode : base.code,
-      };
-    }
-    if (refItem.category === "identifiers") {
-      const payload = refItem.payload as IdentifiersPayload;
-      return {
-        ...base,
-        desc: refItem.markdown_body?.trim() || payload.mappingNotes?.trim() || base.desc,
+        ...(hydratedFields ? { fields: hydratedFields } : {}),
+        ...(hydratedStorage ? { storage: hydratedStorage } : {}),
       };
     }
     if (refItem.category === "enums") {
@@ -253,15 +251,6 @@ export function hydrateFlowSpec(
           values: payload.values.map((v) => [v.value, v.name, v.desc]),
         };
       }
-    }
-    if (refItem.category === "rules") {
-      const payload = refItem.payload as RulesPayload;
-      return {
-        ...base,
-        fromTo: payload.fromTo || base.fromTo,
-        why: payload.why || base.why,
-        code: payload.pseudocode?.trim() ? payload.pseudocode : base.code,
-      };
     }
     if (refItem.category === "configs") {
       const payload = refItem.payload as ConfigsPayload;

@@ -1,9 +1,12 @@
 import {
+  isMirrorAtlasCategory,
   normalizeMirrorFolderPath,
   normalizeMirrorSlug,
   slugifyMirrorName,
+  type MirrorAtlasCategory,
   type MirrorCategory,
   type MirrorItemStatus,
+  type MirrorRegistryCategory,
 } from "./categories.js";
 import { extractDerivedLinksFromFlowSpec } from "./flow_hydrator.js";
 import { validateFlowAtlasSpec, type FlowValidationResult } from "./flow_validator.js";
@@ -15,6 +18,7 @@ export type FlowImportConflictStrategy = "reuse" | "update" | "skip";
 
 export interface FlowImportOptions {
   spec: unknown;
+  target_category?: MirrorAtlasCategory;
   slug?: string;
   title?: string;
   subtitle?: string;
@@ -50,7 +54,12 @@ export interface FlowImportResult {
   };
 }
 
-function conceptCategoryToMirrorCategory(cat: string): MirrorCategory {
+/**
+ * Map a Flow Atlas concept category into one of the 5 structured Mirror registry categories.
+ * Returns null for narrative/inline-only concept types (e.g. id, transform, rule, service)
+ * which stay inside the Flow Atlas spec instead of creating separate Mirror document records.
+ */
+function conceptCategoryToRegistryCategory(cat: string): MirrorRegistryCategory | null {
   const clean = cat.trim().toLowerCase();
   switch (clean) {
     case "entity":
@@ -62,16 +71,6 @@ function conceptCategoryToMirrorCategory(cat: string): MirrorCategory {
     case "config":
     case "configs":
       return "configs";
-    case "id":
-    case "identifier":
-    case "identifiers":
-    case "key":
-      return "identifiers";
-    case "transform":
-    case "rule":
-    case "rules":
-    case "algorithm":
-      return "rules";
     case "data":
     case "table":
       return "data";
@@ -79,11 +78,8 @@ function conceptCategoryToMirrorCategory(cat: string): MirrorCategory {
     case "interfaces":
     case "protocol":
       return "interfaces";
-    case "service":
-    case "architecture":
-      return "architecture";
     default:
-      return "entities";
+      return null;
   }
 }
 
@@ -96,12 +92,12 @@ function parseAliases(raw?: string): string[] {
 }
 
 /**
- * Import a standard flow-atlas spec into the Mirror space:
+ * Import a standard flow-atlas spec into a Mirror Atlas category ("flows" or "architecture"):
  * - Validates the FlowAtlasSpec
- * - Optionally extracts & deduplicates services -> architecture, configs -> configs,
- *   concepts -> entities/enums/identifiers/rules/configs
- * - Wires refItemId back into the spec so the flow live-hydrates from the Mirror SSOT
- * - Persists the flow item and rebuilds auto-derived mirror_links
+ * - Optionally extracts & deduplicates configs -> configs and registry concepts
+ *   -> entities / enums / configs / data / interfaces (keeping services/id/transform inline)
+ * - Wires refItemId back into the spec so the atlas live-hydrates from the Mirror SSOT
+ * - Persists the target atlas item and rebuilds auto-derived mirror_links
  */
 export async function importFlowAtlasSpec(
   store: Required<Pick<
@@ -124,6 +120,10 @@ export async function importFlowAtlasSpec(
     };
   }
 
+  const targetCategory: MirrorAtlasCategory =
+    options.target_category && isMirrorAtlasCategory(options.target_category)
+      ? options.target_category
+      : "flows";
   const parsedSpec: FlowAtlasSpec = FlowAtlasSpecSchema.parse(options.spec);
   const folderPath = normalizeMirrorFolderPath(options.folder_path ?? "");
   const extractAssets = options.extract_assets !== false;
@@ -137,7 +137,7 @@ export async function importFlowAtlasSpec(
   const summary = { created: 0, reused: 0, updated: 0, skipped: 0 };
 
   const upsertAsset = async (asset: {
-    category: MirrorCategory;
+    category: MirrorRegistryCategory;
     slug: string;
     title: string;
     subtitle?: string;
@@ -173,7 +173,6 @@ export async function importFlowAtlasSpec(
         summary.skipped += 1;
         return existing.id;
       }
-      // strategy === "update"
       actions.push({
         category: asset.category,
         slug: cleanSlug,
@@ -226,38 +225,12 @@ export async function importFlowAtlasSpec(
     return created.id;
   };
 
-  // Clone spec for wiring refItemId back
   const wiredSpec: FlowAtlasSpec = JSON.parse(JSON.stringify(parsedSpec)) as FlowAtlasSpec;
   const configKeyToItemId = new Map<string, string>();
   const slugLookup = new Map<string, { id: string; category: MirrorCategory; slug: string }>();
 
   if (extractAssets) {
-    // 1. Services -> architecture
-    for (const svc of wiredSpec.services ?? []) {
-      const slug = slugifyMirrorName(svc.name || svc.id, "svc");
-      const id = await upsertAsset({
-        category: "architecture",
-        slug,
-        title: svc.name,
-        subtitle: svc.tag ?? "",
-        plain: svc.desc ?? "",
-        source_ref: svc.repo ?? "",
-        payload: {
-          kind: "service",
-          repo: svc.repo ?? "",
-          entrypoints: svc.files ?? [],
-          responsibilities: svc.desc ? [svc.desc] : [],
-          dependencies: [],
-        },
-      });
-      if (id) {
-        svc.refItemId = id;
-        svc.refSlug = slug;
-        slugLookup.set(svc.name.toLowerCase(), { id, category: "architecture", slug });
-      }
-    }
-
-    // 2. Top-level configs{} -> configs
+    // 1. Top-level configs{} -> configs
     for (const [cfgKey, cfg] of Object.entries(wiredSpec.configs ?? {})) {
       const slug = slugifyMirrorName(cfgKey, "cfg");
       const id = await upsertAsset({
@@ -279,12 +252,16 @@ export async function importFlowAtlasSpec(
         cfg.refSlug = slug;
         configKeyToItemId.set(cfgKey, id);
         slugLookup.set(cfgKey.toLowerCase(), { id, category: "configs", slug });
+      } else if (dryRun) {
+        configKeyToItemId.set(cfgKey, "__dry_run__");
       }
     }
 
-    // 3. Concepts[] -> entities / enums / identifiers / rules / configs
+    // 2. Concepts[] -> entities / enums / configs / data / interfaces
     for (const concept of wiredSpec.concepts ?? []) {
-      const targetCat = conceptCategoryToMirrorCategory(concept.cat);
+      const targetCat = conceptCategoryToRegistryCategory(concept.cat);
+      if (!targetCat) continue;
+
       if (targetCat === "configs" && concept.configRef && configKeyToItemId.has(concept.configRef)) {
         const cfgItemId = configKeyToItemId.get(concept.configRef)!;
         concept.refItemId = cfgItemId;
@@ -304,7 +281,12 @@ export async function importFlowAtlasSpec(
         payload = {
           kind: "domain",
           schemaCode: concept.code ?? "",
-          fields: [],
+          storage: concept.storage ?? [],
+          fields: (concept.fields ?? []).map((row) => ({
+            name: row[0] ?? "",
+            type: row[1] ?? "string",
+            desc: row[2] ?? "",
+          })),
         };
       } else if (targetCat === "enums") {
         payload = {
@@ -316,25 +298,24 @@ export async function importFlowAtlasSpec(
             status: "active",
           })),
         };
-      } else if (targetCat === "identifiers") {
-        payload = {
-          kind: "id",
-          mappingNotes: concept.desc ?? "",
-          confusionWarnings: [],
-        };
-      } else if (targetCat === "rules") {
-        payload = {
-          ruleKind: "transform",
-          fromTo: concept.fromTo ?? "",
-          why: concept.why ?? "",
-          pseudocode: concept.code ?? "",
-        };
       } else if (targetCat === "configs") {
         payload = {
           format: "json",
           location: concept.source ?? "",
           content: concept.code ?? "",
           note: concept.desc ?? "",
+        };
+      } else if (targetCat === "data") {
+        payload = {
+          dataKind: "table_schema",
+          storage: concept.source ?? "",
+          note: concept.desc ?? "",
+        };
+      } else if (targetCat === "interfaces") {
+        payload = {
+          protocol: "http",
+          endpoint: concept.source ?? "",
+          requestSchema: concept.code ?? "",
         };
       }
 
@@ -356,7 +337,7 @@ export async function importFlowAtlasSpec(
       }
     }
 
-    // 4. Auto-bind nodes to matching extracted entities/configs when not explicitly bound
+    // 3. Auto-bind nodes to matching extracted entities/configs when not explicitly bound
     for (const node of wiredSpec.nodes ?? []) {
       if (node.refItemId) continue;
       if (node.kind === "config" && node.configRef && configKeyToItemId.has(node.configRef)) {
@@ -374,16 +355,18 @@ export async function importFlowAtlasSpec(
     }
   }
 
-  // 5. Upsert the flow item itself
-  const flowTitle = (options.title ?? wiredSpec.meta.title ?? "Untitled Flow").trim() || "Untitled Flow";
+  // 4. Upsert the atlas item itself ("flows" or "architecture")
+  const fallbackTitle = targetCategory === "architecture" ? "Untitled Architecture" : "Untitled Flow";
+  const slugPrefix = targetCategory === "architecture" ? "arch" : "flow";
+  const flowTitle = (options.title ?? wiredSpec.meta.title ?? fallbackTitle).trim() || fallbackTitle;
   const flowSubtitle = (options.subtitle ?? wiredSpec.meta.subtitle ?? "").trim();
-  const flowSlug = normalizeMirrorSlug(options.slug || slugifyMirrorName(flowTitle, "flow"));
-  const existingFlow = await store.getMirrorItemBySlug("flows", flowSlug);
+  const flowSlug = normalizeMirrorSlug(options.slug || slugifyMirrorName(flowTitle, slugPrefix));
+  const existingFlow = await store.getMirrorItemBySlug(targetCategory, flowSlug);
 
   let flowItem: MirrorItem | undefined;
   if (existingFlow) {
     actions.push({
-      category: "flows",
+      category: targetCategory,
       slug: flowSlug,
       title: flowTitle,
       action: "update",
@@ -396,7 +379,8 @@ export async function importFlowAtlasSpec(
           title: flowTitle,
           subtitle: flowSubtitle,
           folder_path: folderPath || existingFlow.folder_path,
-          parent_flow_id: options.parent_flow_id !== undefined ? options.parent_flow_id : existingFlow.parent_flow_id,
+          parent_flow_id:
+            options.parent_flow_id !== undefined ? options.parent_flow_id : existingFlow.parent_flow_id,
           status,
           verified_at: verifiedAt || existingFlow.verified_at,
           tags: baseTags.length > 0 ? baseTags : existingFlow.tags,
@@ -405,7 +389,7 @@ export async function importFlowAtlasSpec(
     }
   } else {
     actions.push({
-      category: "flows",
+      category: targetCategory,
       slug: flowSlug,
       title: flowTitle,
       action: "create",
@@ -413,10 +397,10 @@ export async function importFlowAtlasSpec(
     summary.created += 1;
     if (!dryRun) {
       if (folderPath) {
-        await store.createMirrorFolder("flows", folderPath, "", "", true);
+        await store.createMirrorFolder(targetCategory, folderPath, "", "", true);
       }
       flowItem = await store.createMirrorItem({
-        category: "flows",
+        category: targetCategory,
         folder_path: folderPath,
         slug: flowSlug,
         title: flowTitle,

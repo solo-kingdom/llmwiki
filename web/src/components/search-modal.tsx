@@ -544,9 +544,9 @@ export function MirrorSearchDialog({
     <SearchModalShell
       open={open}
       onOpenChange={handleOpenChange}
-      title="搜索魔镜"
-      description="按标题、标识、摘要或结构化内容检索魔镜条目（支持语义/混合召回与 7 大维度筛选）"
-      placeholder="搜索魔镜标题、标识、摘要或正文内容…"
+      title="搜索蓝图"
+      description="按标题、标识、摘要或结构化内容检索蓝图条目（支持语义/混合召回与 7 大维度筛选）"
+      placeholder="搜索蓝图标题、标识、摘要或正文内容…"
       query={query}
       onQueryChange={setQuery}
       fetching={search.isFetching}
@@ -554,7 +554,7 @@ export function MirrorSearchDialog({
         <>
           <div className="llmwiki-search-scope-group">
             <span className="llmwiki-search-scope-pill">
-              {activeSpace?.name ? `${activeSpace.name} · 魔镜` : "魔镜资产"}
+              {activeSpace?.name ? `${activeSpace.name} · 蓝图` : "蓝图资产"}
             </span>
             {activeCategoryMeta ? (
               <button
@@ -575,7 +575,7 @@ export function MirrorSearchDialog({
         </>
       }
       filterBar={
-        <div className="llmwiki-search-filter-group" role="radiogroup" aria-label="按类型筛选魔镜条目">
+        <div className="llmwiki-search-filter-group" role="radiogroup" aria-label="按类型筛选蓝图条目">
           <button
             type="button"
             role="radio"
@@ -620,7 +620,7 @@ export function MirrorSearchDialog({
           title={
             activeCategoryMeta
               ? `没有匹配的「${activeCategoryMeta.label}」条目`
-              : "没有匹配的魔镜条目"
+              : "没有匹配的蓝图条目"
           }
           description={
             hasQuery
@@ -628,8 +628,8 @@ export function MirrorSearchDialog({
                 ? `未在「${activeCategoryMeta.label}」中找到包含“${debounced}”的条目`
                 : `未找到包含“${debounced}”的标题、标识或摘要内容`
               : activeCategoryMeta
-                ? `当前空间暂无「${activeCategoryMeta.label}」类型的魔镜条目`
-                : "当前空间暂无魔镜条目，可先在目录树新建条目或导入流程"
+                ? `当前空间暂无「${activeCategoryMeta.label}」类型的蓝图条目`
+                : "当前空间暂无蓝图条目，可先在目录树新建条目或导入流程"
           }
           action={
             activeCategoryMeta ? (

@@ -1,21 +1,21 @@
 ---
 name: llmwiki-mirror
-description: 操作 llmwiki「魔镜」系统数字孪生域（1 空间 = 1 魔镜）：围绕 2 类 Flow Atlas 交互图谱（架构、流程）与 5 类强结构化字典（实体、枚举、配置、数据、接口）维护系统现行态蓝图，支持整体/局部架构与流程层级下钻、一键导入 flow-spec.json、向量混合检索与 Chat 对话联动。
+description: 操作 llmwiki「蓝图」（Mirror）结构化系统域（1 空间 = 1 蓝图）：围绕 2 类 Flow Atlas 交互图谱（架构、流程）与 5 类强结构化字典（实体、枚举、配置、数据、接口）维护系统现行态规格，支持整体/局部架构与流程层级下钻、一键导入 flow-spec.json、向量混合检索与 Chat 对话联动。
 license: MIT
 metadata:
   author: llmwiki
   version: "2.0"
 ---
 
-# llmwiki-mirror（魔镜系统数字孪生）
+# llmwiki-mirror（系统蓝图）
 
-「魔镜」是 llmwiki 中面向大型系统的**现行态（As-Is）结构化蓝图与字典工作台**。采用 **1 Space = 1 魔镜** 模型（空间开启 `mirror_enabled: true` 即可使用，通过新建空间管理多个系统）。
+「蓝图」是 llmwiki 中面向大型系统的**现行态（As-Is）交互图谱与结构化字典工作台**。采用 **1 Space = 1 蓝图** 模型（空间开启 `mirror_enabled: true` 即可使用，通过新建空间管理多个系统）。
 
 ## 与知识库（Wiki）的硬边界
 
-- **魔镜**：只存**现行态系统蓝图与强结构化字典**——交互式 Flow Atlas 图谱（`architecture` 整体/局部架构、`flows` 业务流程）以及可被画布实时水合、机器查表的结构化字典（`entities`/`enums`/`configs`/`data`/`interfaces`）。`markdown_body` 仅写简短备注，不堆砌长文。
-- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、ADR、排障复盘、踩坑经验与调研对比；通过 `POST /api/v1/mirror/items/:id/links`（`target_type: "wiki_document"`）与魔镜图谱/字典双向互链。
-- 魔镜资产已自动接入后台向量补算（`mirror_embeddings`）、全站混合检索（`GET /api/v1/search?scope=mirror|all`）与 `Chat` 对话上下文（自动预召回 + `mirror_read` 只读工具），无需为检索/问答把内容双写进 Wiki。
+- **蓝图**：只存**现行态系统图谱与强结构化字典**——交互式 Flow Atlas 图谱（`architecture` 整体/局部架构、`flows` 业务流程）以及可被画布实时水合、机器查表的结构化字典（`entities`/`enums`/`configs`/`data`/`interfaces`）。`markdown_body` 仅写简短备注，不堆砌长文。
+- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、ADR、排障复盘、踩坑经验与调研对比；通过 `POST /api/v1/mirror/items/:id/links`（`target_type: "wiki_document"`）与蓝图图谱/字典双向互链。
+- 蓝图资产已自动接入后台向量补算（`mirror_embeddings`）、全站混合检索（`GET /api/v1/search?scope=mirror|all`）与 `Chat` 对话上下文（自动预召回 + `mirror_read` 只读工具），无需为检索/问答把内容双写进 Wiki。
 
 ## 固定 7 大维度（2 图谱 + 5 字典）
 
@@ -31,7 +31,7 @@ metadata:
 
 ## 推荐工作流
 
-1. 确认目标空间已开启魔镜：`PATCH /api/v1/spaces/:id` 传 `{"mirror_enabled": true}`。
+1. 确认目标空间已开启蓝图：`PATCH /api/v1/spaces/:id` 传 `{"mirror_enabled": true}`。
 2. 已有 `flow-spec.json` 时优先调用 `POST /api/v1/mirror/flows/import-spec`（先传 `dry_run: true` 预览）：
    - 传 `target_category: "architecture"` 导入整体/局部架构图谱，传 `"flows"`（默认）导入业务流程图谱；
    - 自动校验（含明文凭据拦截与通用质量告警）、去重拆解 `configs`/`entities`/`enums`/`data`/`interfaces` 字典并回填 `refItemId`（`services[]` 与 `id`/`transform` 概念保留在图谱内，不生成碎片文档）。

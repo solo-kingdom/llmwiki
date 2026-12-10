@@ -103,7 +103,7 @@ describe("ContextResolver.resolveRelatedMirrorSubset & formatRelatedMirrorSectio
     expect(searchMirrorVector).toHaveBeenCalledTimes(1);
 
     const zhSection = formatRelatedMirrorSection("zh", hits);
-    expect(zhSection).toContain("相关魔镜资产");
+    expect(zhSection).toContain("相关蓝图资产");
     expect(zhSection).toContain("architecture/ecom-overall");
     expect(zhSection).toContain("entities/order");
     expect(zhSection).toContain("mirror_read");

@@ -352,7 +352,7 @@ export function mirrorApi(ctx: ApiContext) {
           level: "info",
           category: "system",
           action: "mirror_item_created",
-          message: `创建魔镜条目 [${created.category}] ${created.title}`,
+          message: `创建蓝图条目 [${created.category}] ${created.title}`,
           resourceType: "mirror_item",
           resourceId: created.id,
           source: "api",

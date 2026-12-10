@@ -145,11 +145,11 @@ export function MirrorPage() {
   const enableMirrorMut = useMutation({
     mutationFn: () => updateSpace(activeSpaceId, { mirror_enabled: true }),
     onSuccess: async () => {
-      notify.success("已为当前空间启用魔镜")
+      notify.success("已为当前空间启用蓝图")
       await queryClient.invalidateQueries({ queryKey: ["auth-me"] })
       await queryClient.invalidateQueries({ queryKey: ["spaces"] })
     },
-    onError: (err: Error) => notify.error(err, "启用魔镜失败"),
+    onError: (err: Error) => notify.error(err, "启用蓝图失败"),
   })
 
   const treeQuery = useQuery({
@@ -181,7 +181,7 @@ export function MirrorPage() {
   const deleteItemMut = useMutation({
     mutationFn: (id: string) => deleteMirrorItem(id),
     onSuccess: async () => {
-      notify.success("已删除魔镜条目")
+      notify.success("已删除蓝图条目")
       await invalidateMirror()
       navigate("/mirror")
     },
@@ -242,13 +242,13 @@ export function MirrorPage() {
 
   if (!mirrorEnabled) {
     return (
-      <Page title="魔镜">
+      <Page title="蓝图">
         <EmptyState
-          title="当前空间尚未启用魔镜"
+          title="当前空间尚未启用蓝图"
           description={
             isGlobalAdmin
-              ? "采用「1 空间 = 1 魔镜」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典（实体/枚举/配置/数据/接口），并与 Wiki 经验/ADR 双向互链。"
-              : "采用「1 空间 = 1 魔镜」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典，可为当前空间开启或联系管理员配置。"
+              ? "采用「1 空间 = 1 蓝图」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典（实体/枚举/配置/数据/接口），并与 Wiki 经验/ADR 双向互链。"
+              : "采用「1 空间 = 1 蓝图」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典，可为当前空间开启或联系管理员配置。"
           }
           action={
             <Inline gap="sm">
@@ -258,7 +258,7 @@ export function MirrorPage() {
                 onClick={() => enableMirrorMut.mutate()}
               >
                 <SparklesIcon />
-                <span>{enableMirrorMut.isPending ? "启用中…" : `为「${activeSpace?.name ?? activeSpaceId}」启用魔镜`}</span>
+                <span>{enableMirrorMut.isPending ? "启用中…" : `为「${activeSpace?.name ?? activeSpaceId}」启用蓝图`}</span>
               </Button>
               {isGlobalAdmin ? (
                 <Button type="button" variant="outline" asChild>
@@ -304,14 +304,14 @@ export function MirrorPage() {
   }
 
   const renderLeftTree = () => (
-    <NavList label="魔镜目录树">
+    <NavList label="蓝图目录树">
       <NavItem
         to="/mirror"
         active={!activeCategory && !activeItemId}
         icon={<SparklesIcon className="llmwiki-tone-violet" />}
         trailing={<span className="text-xs tabular-nums text-muted-foreground">{allItems.length}</span>}
       >
-        魔镜总览
+        蓝图总览
       </NavItem>
 
       {MIRROR_CATEGORY_LIST.map((cat, idx) => {
@@ -432,13 +432,13 @@ export function MirrorPage() {
   const renderOverview = () => {
     const overview = overviewQuery.data
     if (overviewQuery.isLoading) return <RowsSkeleton rows={5} />
-    if (overviewQuery.isError) return <ErrorState title="加载魔镜总览失败" error={overviewQuery.error} />
+    if (overviewQuery.isError) return <ErrorState title="加载蓝图总览失败" error={overviewQuery.error} />
 
     return (
       <Stack gap="lg">
         <Section
           size="lg"
-          title={`${activeSpace?.name ?? activeSpaceId} · 魔镜数字孪生`}
+          title={`${activeSpace?.name ?? activeSpaceId} · 系统蓝图`}
           description="聚焦 2 类 Flow Atlas 交互图谱（整体/局部架构、业务流程）与 5 类强结构化字典（实体/枚举/配置/数据/接口）；叙事文档、ADR 与排障经验留在 Wiki 双向互链。"
           actions={
             <Inline gap="xs">
@@ -737,7 +737,7 @@ export function MirrorPage() {
   const renderItemDetail = () => {
     if (itemQuery.isLoading) return <RowsSkeleton rows={6} />
     if (itemQuery.isError || !itemQuery.data) {
-      return <ErrorState title="未找到该魔镜条目" error={itemQuery.error ?? new Error("not found")} />
+      return <ErrorState title="未找到该蓝图条目" error={itemQuery.error ?? new Error("not found")} />
     }
 
     const item = itemQuery.data
@@ -879,7 +879,7 @@ export function MirrorPage() {
                       <div className="min-w-0 flex-1">
                         <Inline gap="xs">
                           <Badge variant="secondary">
-                            {link.peer_category ? getMirrorCategoryUi(link.peer_category).label : "魔镜"}
+                            {link.peer_category ? getMirrorCategoryUi(link.peer_category).label : "蓝图"}
                           </Badge>
                           <AppLink to={targetUrl} className="text-sm font-medium">
                             {link.peer_title}
@@ -923,7 +923,7 @@ export function MirrorPage() {
                                 ? "档案"
                                 : link.peer_category
                                   ? getMirrorCategoryUi(link.peer_category).label
-                                  : "魔镜"}
+                                  : "蓝图"}
                           </Badge>
                           <AppLink to={href} className="text-sm font-medium">
                             {link.peer_title}
@@ -967,7 +967,7 @@ export function MirrorPage() {
         const summary = allItems.find((i) => i.id === activeItemId)
         return {
           title: summary?.title ?? "加载中…",
-          breadcrumbs: [{ label: "魔镜", to: "/mirror" }],
+          breadcrumbs: [{ label: "蓝图", to: "/mirror" }],
         }
       }
 
@@ -1006,7 +1006,7 @@ export function MirrorPage() {
         return {
           title: activeItem.title,
           breadcrumbs: [
-            { label: "魔镜", to: "/mirror" },
+            { label: "蓝图", to: "/mirror" },
             { label: isArch ? "架构" : "流程", to: `/mirror/${activeItem.category}` },
             ...ancestors.map((b) => ({ label: b.title, to: `/mirror/item/${b.id}` })),
           ],
@@ -1093,7 +1093,7 @@ export function MirrorPage() {
       return {
         title: activeItem.title,
         breadcrumbs: [
-          { label: "魔镜", to: "/mirror" },
+          { label: "蓝图", to: "/mirror" },
           { label: catMeta.label, to: `/mirror/${activeItem.category}` },
         ],
         toolbar: (
@@ -1121,12 +1121,12 @@ export function MirrorPage() {
       return {
         title: catMeta.label,
         icon: <CatIcon className={catMeta.toneClass} aria-hidden="true" />,
-        breadcrumbs: [{ label: "魔镜", to: "/mirror" }],
+        breadcrumbs: [{ label: "蓝图", to: "/mirror" }],
       }
     }
 
     return {
-      title: "魔镜总览",
+      title: "蓝图总览",
       icon: <SparklesIcon className="llmwiki-tone-violet" aria-hidden="true" />,
     }
   })()
@@ -1134,7 +1134,7 @@ export function MirrorPage() {
   return (
     <>
       <Split
-        sideLabel="魔镜目录树"
+        sideLabel="蓝图目录树"
         sideWidth="lg"
         collapseBelow={900}
         collapsible
@@ -1143,7 +1143,7 @@ export function MirrorPage() {
         sideTitle={(
           <>
             <SparklesIcon className="llmwiki-tone-violet" aria-hidden="true" />
-            <span className="truncate">魔镜</span>
+            <span className="truncate">蓝图</span>
           </>
         )}
         sideActions={(
@@ -1153,8 +1153,8 @@ export function MirrorPage() {
               size="icon-sm"
               variant="ghost"
               onClick={() => setSearchOpen(true)}
-              aria-label="搜索魔镜"
-              title="搜索魔镜 (Cmd+K)"
+              aria-label="搜索蓝图"
+              title="搜索蓝图 (Cmd+K)"
             >
               <SearchIcon />
             </Button>

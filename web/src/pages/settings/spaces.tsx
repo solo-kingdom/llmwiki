@@ -243,7 +243,7 @@ export function SpacesSection() {
                           {space.kind === "shared" ? "共享" : "私有"}
                         </Badge>
                         {space.mirror_enabled ? (
-                          <Badge variant="secondary">魔镜</Badge>
+                          <Badge variant="secondary">蓝图</Badge>
                         ) : null}
                         {space.visibility === "public_readonly" && space.allow_public ? (
                           <Badge variant="secondary">已公开只读</Badge>
@@ -415,16 +415,16 @@ export function SpacesSection() {
             </Stack>
             <Actions align="between">
               <Stack gap="xs">
-                <Label htmlFor="create-space-mirror">魔镜空间（系统数字孪生）</Label>
+                <Label htmlFor="create-space-mirror">蓝图空间（系统架构与字典）</Label>
                 <p className="text-xs text-muted-foreground">
-                  开启后在左侧导航展示「魔镜」（1 空间 = 1 魔镜），提供架构/流程 Flow Atlas 图谱与 5 类强结构化字典。
+                  开启后在左侧导航展示「蓝图」（1 空间 = 1 蓝图），提供架构/流程 Flow Atlas 图谱与 5 类强结构化字典。
                 </p>
               </Stack>
               <Switch
                 id="create-space-mirror"
                 checked={newMirrorEnabled}
                 onCheckedChange={setNewMirrorEnabled}
-                aria-label="启用魔镜"
+                aria-label="启用蓝图"
               />
             </Actions>
           </Stack>
@@ -499,16 +499,16 @@ export function SpacesSection() {
             </Actions>
             <Actions align="between">
               <Stack gap="xs">
-                <Label htmlFor="edit-space-mirror">启用魔镜（系统数字孪生）</Label>
+                <Label htmlFor="edit-space-mirror">启用蓝图（系统架构与字典）</Label>
                 <p className="text-xs text-muted-foreground">
-                  1 空间 = 1 魔镜；关闭仅隐藏入口，不删除已有魔镜数据。
+                  1 空间 = 1 蓝图；关闭仅隐藏入口，不删除已有蓝图数据。
                 </p>
               </Stack>
               <Switch
                 id="edit-space-mirror"
                 checked={editMirrorEnabled}
                 onCheckedChange={setEditMirrorEnabled}
-                aria-label="编辑启用魔镜"
+                aria-label="编辑启用蓝图"
               />
             </Actions>
             <Stack gap="xs">

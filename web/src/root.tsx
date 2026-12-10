@@ -61,7 +61,7 @@ function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
       label: "知识库",
       items: [
         ...(mirrorEnabled
-          ? [{ label: "魔镜", to: "/mirror", icon: tinted(SparklesIcon, "llmwiki-tone-violet") }]
+          ? [{ label: "蓝图", to: "/mirror", icon: tinted(SparklesIcon, "llmwiki-tone-violet") }]
           : []),
         { label: "知识", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
         { label: "档案", to: "/archives", icon: tinted(FolderArchiveIcon, "llmwiki-tone-teal") },

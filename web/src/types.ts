@@ -178,6 +178,7 @@ export interface RootOverviewData {
   doc_language: "zh" | "en"
   total_pages: number
   total_folders: number
+  page_types?: Record<string, number>
   domains: OverviewDomainItem[]
   recent_pages: OverviewPageItem[]
 }

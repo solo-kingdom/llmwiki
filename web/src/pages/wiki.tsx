@@ -11,6 +11,7 @@ import {
   ExternalLinkIcon,
   FilePlusIcon,
   FoldVerticalIcon,
+  FolderIcon,
   FolderInputIcon,
   FolderPenIcon,
   FolderPlusIcon,
@@ -27,6 +28,7 @@ import {
   SparklesIcon,
   Trash2Icon,
   UnfoldVerticalIcon,
+  XIcon,
 } from "lucide-react"
 import { Markdown } from "@/components/blocks/markdown"
 import { ReferencesBlock } from "@/components/blocks/references-block"
@@ -63,8 +65,14 @@ import {
   updateDocumentMetadata,
 } from "@/lib/api"
 import { WikiFileIcon, WikiFolderIcon, WikiPageTypeIcon } from "@/lib/file-icons"
-import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
+import { folderLabel, formatFolderPathLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
 import { ancestorFolderKeys, resolveFolderRowClick } from "@/lib/tree-interaction"
+import {
+  domainToneClass,
+  filterAncestorBreadcrumbs,
+  previewChildFolders,
+  resolveWikiPageTypeStats,
+} from "@/lib/wiki-overview"
 import { WikiTreeDialogs, type TreeDialogState } from "@/pages/wiki-tree-dialogs"
 import type { DocumentListItem, WikiFolder } from "@/types"
 
@@ -530,6 +538,7 @@ function useWikiPane({
   showArchived = false,
   onShowArchivedChange,
   onOpenSearch,
+  onOpenDialog,
 }: {
   folders: WikiFolder[]
   documents: DocumentListItem[]
@@ -540,13 +549,13 @@ function useWikiPane({
   showArchived?: boolean | undefined
   onShowArchivedChange?: ((v: boolean) => void) | undefined
   onOpenSearch: () => void
+  onOpenDialog: (dialog: TreeDialogState) => void
 }) {
   const { settings } = useApp()
   const navigate = useAppNavigate()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
   const lang: UiLang = resolveUiLang(settings?.ui_language)
-  const [dialogState, setDialogState] = React.useState<TreeDialogState>(null)
   const [dragOverKey, setDragOverKey] = React.useState<string | null>(null)
   // Folders are collapsed by default; only the open page's ancestors are expanded. `overrides` records
   // explicit user choices (toggle / expand-all / collapse-all) so they win over the derived default.
@@ -571,6 +580,10 @@ function useWikiPane({
   }, [])
 
   const tree = React.useMemo(() => buildTree(folders, documents, typeFilter), [folders, documents, typeFilter])
+  const totalBusinessDocs = React.useMemo(
+    () => documents.filter((doc) => !isSystemPage(doc)).length,
+    [documents],
+  )
 
   const invalidateTree = React.useCallback(async (docId?: string) => {
     await Promise.all([
@@ -688,7 +701,7 @@ function useWikiPane({
         variant="ghost"
         aria-label="新建目录"
         title="新建目录"
-        onClick={() => setDialogState({ kind: "create-folder", parentPath: "" })}
+        onClick={() => onOpenDialog({ kind: "create-folder", parentPath: "" })}
       >
         <FolderPlusIcon />
       </Button>
@@ -774,11 +787,12 @@ function useWikiPane({
       >
         <NavList label="Wiki 页面">
           <NavItem
-            icon={<CompassIcon />}
+            icon={<CompassIcon className="llmwiki-tone-indigo" />}
             to="/wiki"
             active={currentId === undefined && !currentFolderPath}
+            trailing={<span className="text-xs tabular-nums text-muted-foreground">{formatNumber(totalBusinessDocs)}</span>}
           >
-            {lang === "en" ? "Overview" : "全局总览"}
+            {lang === "en" ? "Overview" : "知识总览"}
           </NavItem>
           <TreeRows
             nodes={tree.nodes}
@@ -792,17 +806,11 @@ function useWikiPane({
             dragOverKey={dragOverKey}
             setDragOverKey={setDragOverKey}
             onDropOnFolder={handleDropOnFolder}
-            onOpenDialog={setDialogState}
+            onOpenDialog={onOpenDialog}
             onDeleteDoc={handleDeleteDoc}
           />
         </NavList>
       </div>
-      <WikiTreeDialogs
-        state={dialogState}
-        folders={folders}
-        onClose={() => setDialogState(null)}
-        onCreatedDoc={(id) => navigate(`/wiki/${encodeURIComponent(id)}`)}
-      />
     </Stack>
   )
 
@@ -1462,8 +1470,20 @@ function Reader({
   )
 }
 
-function GlobalOverviewView() {
-  const { activeSpaceId } = useAuth()
+function GlobalOverviewView({
+  folders,
+  documents,
+  typeFilter,
+  onTypeFilterChange,
+  onOpenDialog,
+}: {
+  folders: WikiFolder[]
+  documents: DocumentListItem[]
+  typeFilter: string
+  onTypeFilterChange: (value: string) => void
+  onOpenDialog: (dialog: TreeDialogState) => void
+}) {
+  const { activeSpace, activeSpaceId } = useAuth()
   const { settings } = useApp()
   const lang: UiLang = resolveUiLang(settings?.ui_language)
   const overviewQuery = useQuery({
@@ -1472,10 +1492,16 @@ function GlobalOverviewView() {
   })
 
   const data = overviewQuery.data
+  const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
+  const typeStats = React.useMemo(
+    () => resolveWikiPageTypeStats(data?.page_types, documents, lang),
+    [data?.page_types, documents, lang],
+  )
+  const spaceLabel = activeSpace?.name ?? activeSpaceId
 
   return (
     <Page
-      title={lang === "en" ? "Wiki Overview" : "Wiki 全局总览"}
+      title={lang === "en" ? "Wiki Overview" : "知识总览"}
       icon={<CompassIcon className="llmwiki-tone-indigo" aria-hidden="true" />}
       leading={<SplitSideTrigger />}
       layout="fill"
@@ -1491,74 +1517,215 @@ function GlobalOverviewView() {
           ) : (
             <Stack gap="lg">
               <Section
-                title={lang === "en" ? "Domains" : "领域目录"}
+                size="lg"
+                title={lang === "en" ? `${spaceLabel} · Knowledge Base` : `${spaceLabel} · 知识库`}
                 description={
                   lang === "en"
-                    ? `${formatNumber(data.total_pages)} pages · ${formatNumber(data.total_folders)} folders`
-                    : `共 ${formatNumber(data.total_pages)} 篇页面 · ${formatNumber(data.total_folders)} 个目录`
+                    ? `${formatNumber(data.total_pages)} pages · ${formatNumber(data.total_folders)} folders · ${formatNumber(data.domains.length)} domains.`
+                    : `共 ${formatNumber(data.total_pages)} 篇页面 · ${formatNumber(data.total_folders)} 个目录 · ${formatNumber(data.domains.length)} 个主题域；点击卡片浏览目录或按类型筛选。`
+                }
+                actions={
+                  <Inline gap="xs">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onOpenDialog({ kind: "create-folder", parentPath: "" })}
+                    >
+                      <FolderPlusIcon />
+                      <span>{lang === "en" ? "New Folder" : "新建目录"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => onOpenDialog({ kind: "create-page", folderPath: "" })}
+                    >
+                      <FilePlusIcon />
+                      <span>{lang === "en" ? "New Page" : "新建页面"}</span>
+                    </Button>
+                  </Inline>
                 }
               >
                 {data.domains.length === 0 ? (
-                  <EmptyState title="暂无目录" description="从左侧目录树新建目录或页面。" />
+                  <EmptyState
+                    title={lang === "en" ? "No domains yet" : "暂无主题目录"}
+                    description={lang === "en" ? "Create a folder or page to organize your knowledge base." : "点击上方按钮或从左侧目录树新建目录与页面。"}
+                    action={
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => onOpenDialog({ kind: "create-folder", parentPath: "" })}
+                      >
+                        <FolderPlusIcon />
+                        <span>{lang === "en" ? "Create Folder" : "新建第一个目录"}</span>
+                      </Button>
+                    }
+                  />
                 ) : (
-                  <Rows>
-                    {data.domains.map((domain) => (
-                      <Row key={domain.path}>
-                        <div className="min-w-0 flex-1">
-                          <Stack gap="xs">
-                            <AppLink to={`/wiki/folder/${domain.path}`} className="inline-flex min-h-6 items-center font-medium text-foreground hover:text-primary hover:underline">
-                              {domain.display_name || domain.path}
-                            </AppLink>
-                            {domain.description ? (
-                              <span className="text-sm text-muted-foreground">{domain.description}</span>
-                            ) : null}
-                            {domain.children.length > 0 ? (
-                              <Inline gap="xs" wrap>
-                                {domain.children.map((child) => (
-                                  <AppLink
-                                    key={child.path}
-                                    to={`/wiki/folder/${child.path}`}
-                                    className="inline-flex min-h-6 items-center rounded-md border border-border/60 bg-muted/45 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
-                                  >
-                                    {child.display_name || child.path} ({child.total_count})
-                                  </AppLink>
-                                ))}
-                              </Inline>
-                            ) : null}
-                          </Stack>
+                  <div className="wiki-overview-grid">
+                    {data.domains.map((domain, index) => {
+                      const tone = domainToneClass(index)
+                      const { visible: childPreview, overflow } = previewChildFolders(domain.children, 3)
+                      const footParts: string[] = []
+                      if (domain.children.length > 0) {
+                        footParts.push(
+                          lang === "en"
+                            ? `${formatNumber(domain.children.length)} subfolders`
+                            : `${formatNumber(domain.children.length)} 个子目录`,
+                        )
+                      }
+                      if (domain.direct_count > 0 || domain.children.length === 0) {
+                        footParts.push(
+                          lang === "en"
+                            ? `${formatNumber(domain.direct_count)} direct`
+                            : `直属 ${formatNumber(domain.direct_count)} 篇`,
+                        )
+                      }
+                      return (
+                        <div key={domain.path} className="wiki-domain-card">
+                          <div className="wiki-domain-card-head">
+                            <Inline gap="xs">
+                              <FolderIcon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
+                              <AppLink to={`/wiki/folder/${domain.path}`} className="wiki-domain-card-title">
+                                {domain.display_name || domain.path}
+                              </AppLink>
+                            </Inline>
+                            <Badge variant="secondary" className="shrink-0 tabular-nums">
+                              {formatNumber(domain.total_count)}
+                            </Badge>
+                          </div>
+
+                          {domain.description ? (
+                            <p className="wiki-domain-card-desc">{domain.description}</p>
+                          ) : null}
+
+                          {childPreview.length > 0 ? (
+                            <div className="wiki-domain-card-chips">
+                              {childPreview.map((child) => (
+                                <AppLink
+                                  key={child.path}
+                                  to={`/wiki/folder/${child.path}`}
+                                  className="wiki-domain-chip"
+                                >
+                                  <span className="truncate">{child.display_name || child.path}</span>
+                                  <span className="tabular-nums opacity-75">{formatNumber(child.total_count)}</span>
+                                </AppLink>
+                              ))}
+                              {overflow > 0 ? (
+                                <span className="wiki-domain-chip wiki-domain-chip--more">
+                                  +{formatNumber(overflow)}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          <div className="wiki-domain-card-foot">
+                            <span>{footParts.join(" · ")}</span>
+                          </div>
                         </div>
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                          {lang === "en" ? `${domain.total_count} pages` : `${domain.total_count} 篇`}
-                        </span>
-                      </Row>
-                    ))}
-                  </Rows>
+                      )
+                    })}
+                  </div>
                 )}
               </Section>
 
+              {typeStats.length > 0 ? (
+                <Section
+                  title={lang === "en" ? "By Page Type" : "按页面类型"}
+                  description={
+                    lang === "en"
+                      ? "Click a card to filter the sidebar tree by page role."
+                      : "按知识职责统计分布，点击卡片可在左侧目录树快速筛选对应类型。"
+                  }
+                  actions={
+                    typeFilter !== "all" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onTypeFilterChange("all")}
+                      >
+                        <XIcon />
+                        <span>{lang === "en" ? "Clear Filter" : "清除筛选"}</span>
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  <div className="wiki-type-grid">
+                    {typeStats.map((item) => {
+                      const active = typeFilter === item.key
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          className="wiki-type-card"
+                          data-active={active ? "true" : "false"}
+                          aria-pressed={active}
+                          onClick={() => onTypeFilterChange(active ? "all" : item.key)}
+                        >
+                          <div className="wiki-type-card-head">
+                            <Inline gap="xs">
+                              <WikiPageTypeIcon pageType={item.key} />
+                              <span className="text-sm font-semibold">{item.label}</span>
+                            </Inline>
+                            <Badge variant="secondary" className="tabular-nums">
+                              {formatNumber(item.count)}
+                            </Badge>
+                          </div>
+                          {item.description ? (
+                            <span className="text-xs text-muted-foreground">{item.description}</span>
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </Section>
+              ) : null}
+
               {data.recent_pages.length > 0 ? (
-                <Section title={lang === "en" ? "Recently Updated" : "最近更新"}>
-                  <Rows>
-                    {data.recent_pages.map((page) => (
-                      <Row key={page.id}>
-                        <div className="min-w-0 flex-1">
-                          <Stack gap="xs">
-                            <AppLink to={`/wiki/${encodeURIComponent(page.id)}`} className="inline-flex min-h-6 items-center font-medium text-foreground hover:text-primary hover:underline">
-                              {page.title || page.filename}
-                            </AppLink>
-                            {page.description ? (
-                              <span className="text-sm text-muted-foreground">{page.description}</span>
-                            ) : null}
-                            <span className="text-xs text-muted-foreground">{page.relative_path}</span>
-                          </Stack>
-                        </div>
-                        <Inline gap="sm">
-                          {page.page_type ? <StatusBadge status={page.page_type} /> : null}
-                          <Time value={page.updated_at} />
-                        </Inline>
-                      </Row>
-                    ))}
-                  </Rows>
+                <Section
+                  title={lang === "en" ? "Recently Updated" : "最近更新"}
+                  description={lang === "en" ? "Most recently updated knowledge pages in this space." : "当前空间最近编辑与摄入的知识页面。"}
+                >
+                  <Panel padding="none">
+                    <Rows label={lang === "en" ? "Recently Updated" : "最近更新"}>
+                      {data.recent_pages.map((page) => {
+                        const pageFolder = folderPathOfDoc(page)
+                        const folderText = pageFolder
+                          ? formatFolderPathLabel(pageFolder, lang, folderMap)
+                          : ""
+                        return (
+                          <Row key={page.id}>
+                            <div className="min-w-0 flex-1">
+                              <Inline gap="xs">
+                                <span className="wiki-overview-row-icon">
+                                  <WikiFileIcon doc={page} />
+                                </span>
+                                <AppLink
+                                  to={`/wiki/${encodeURIComponent(page.id)}`}
+                                  className="truncate text-sm font-medium text-foreground hover:text-primary hover:underline"
+                                >
+                                  {page.title || page.filename}
+                                </AppLink>
+                                {page.page_type ? <StatusBadge status={page.page_type} /> : null}
+                                {folderText ? (
+                                  <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                                    {folderText}
+                                  </span>
+                                ) : null}
+                              </Inline>
+                              {page.description ? (
+                                <div className="truncate text-xs text-muted-foreground">{page.description}</div>
+                              ) : null}
+                            </div>
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              <Time value={page.updated_at} />
+                            </span>
+                          </Row>
+                        )
+                      })}
+                    </Rows>
+                  </Panel>
                 </Section>
               ) : null}
             </Stack>
@@ -1569,7 +1736,15 @@ function GlobalOverviewView() {
   )
 }
 
-function FolderOverviewView({ folderPath }: { folderPath: string }) {
+function FolderOverviewView({
+  folderPath,
+  folders,
+  onOpenDialog,
+}: {
+  folderPath: string
+  folders: WikiFolder[]
+  onOpenDialog: (dialog: TreeDialogState) => void
+}) {
   const { activeSpaceId } = useAuth()
   const { settings } = useApp()
   const lang: UiLang = resolveUiLang(settings?.ui_language)
@@ -1580,17 +1755,52 @@ function FolderOverviewView({ folderPath }: { folderPath: string }) {
 
   const data = overviewQuery.data
   const breadcrumbs = React.useMemo(() => {
-    const items: { label: string; to: string }[] = [{ label: "知识", to: "/wiki" }]
-    if (!data) return items
-    for (const anc of data.ancestors) {
-      items.push({ label: anc.display_name || anc.path, to: `/wiki/folder/${anc.path}` })
-    }
-    return items
+    if (!data) return [{ label: "知识", to: "/wiki" }]
+    return filterAncestorBreadcrumbs(data.ancestors, data.folder.path)
   }, [data])
+
+  const folderRecord = React.useMemo<WikiFolder>(() => {
+    const matched = folders.find((f) => f.path === folderPath)
+    if (matched) return matched
+    return {
+      path: data?.folder.path ?? folderPath,
+      display_name: data?.folder.display_name ?? "",
+      description: data?.folder.description ?? "",
+      sort_order: data?.folder.sort_order ?? 0,
+      created_at: "",
+      updated_at: "",
+      direct_count: data?.direct_count ?? 0,
+      total_count: data?.total_count ?? 0,
+    }
+  }, [folders, folderPath, data])
+
+  const canCluster = canClusterFolder(folderPath)
+  const folderSummaryStats = data
+    ? [
+        lang === "en"
+          ? `${formatNumber(data.total_count)} total`
+          : `总计 ${formatNumber(data.total_count)} 篇`,
+        lang === "en"
+          ? `${formatNumber(data.direct_count)} direct`
+          : `直属 ${formatNumber(data.direct_count)} 篇`,
+        ...(data.child_folders.length > 0
+          ? [
+              lang === "en"
+                ? `${formatNumber(data.child_folders.length)} subfolders`
+                : `${formatNumber(data.child_folders.length)} 个子目录`,
+            ]
+          : []),
+      ].join(" · ")
+    : ""
+
+  const sectionDescription = data
+    ? [data.folder.description, folderSummaryStats].filter(Boolean).join(" — ")
+    : undefined
 
   return (
     <Page
       title={data?.folder.display_name || folderPath}
+      icon={<WikiFolderIcon open />}
       breadcrumbs={breadcrumbs}
       leading={<SplitSideTrigger />}
       layout="fill"
@@ -1605,74 +1815,135 @@ function FolderOverviewView({ folderPath }: { folderPath: string }) {
             <EmptyState title="目录不存在" />
           ) : (
             <Stack gap="lg">
-              <Panel padding="md">
-                <Actions align="between">
-                  <Stack gap="xs">
-                    {data.folder.description ? (
-                      <span className="text-sm text-foreground">{data.folder.description}</span>
+              <Section
+                size="lg"
+                title={data.folder.display_name || folderPath}
+                description={sectionDescription}
+                actions={
+                  <Inline gap="xs">
+                    {canCluster ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => onOpenDialog({ kind: "auto-cluster", folder: folderRecord })}
+                      >
+                        <SparklesIcon />
+                        <span>{lang === "en" ? "Auto Cluster" : "智能聚类"}</span>
+                      </Button>
                     ) : null}
-                    <Inline gap="sm">
-                      <span className="text-xs tabular-nums text-muted-foreground">
-                        {lang === "en" ? `Direct pages: ${formatNumber(data.direct_count)}` : `直属页面 ${formatNumber(data.direct_count)}`}
-                      </span>
-                      <span className="text-xs tabular-nums text-muted-foreground">
-                        {lang === "en" ? `Total pages: ${formatNumber(data.total_count)}` : `总计页面 ${formatNumber(data.total_count)}`}
-                      </span>
-                    </Inline>
-                  </Stack>
-                </Actions>
-              </Panel>
-
-              {data.child_folders.length > 0 ? (
-                <Section title={lang === "en" ? "Subfolders" : "子目录"}>
-                  <Rows>
-                    {data.child_folders.map((child) => (
-                      <Row key={child.path}>
-                        <div className="min-w-0 flex-1">
-                          <Stack gap="xs">
-                            <AppLink to={`/wiki/folder/${child.path}`} className="font-medium hover:underline">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onOpenDialog({ kind: "create-folder", parentPath: folderPath })}
+                    >
+                      <FolderPlusIcon />
+                      <span>{lang === "en" ? "New Subfolder" : "新建子目录"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => onOpenDialog({ kind: "create-page", folderPath })}
+                    >
+                      <FilePlusIcon />
+                      <span>{lang === "en" ? "New Page" : "新建页面"}</span>
+                    </Button>
+                  </Inline>
+                }
+              >
+                {data.child_folders.length > 0 ? (
+                  <div className="wiki-overview-grid">
+                    {data.child_folders.map((child, index) => (
+                      <div key={child.path} className="wiki-domain-card">
+                        <div className="wiki-domain-card-head">
+                          <Inline gap="xs">
+                            <FolderIcon className={`size-4 shrink-0 ${domainToneClass(index)}`} aria-hidden="true" />
+                            <AppLink to={`/wiki/folder/${child.path}`} className="wiki-domain-card-title">
                               {child.display_name || child.path}
                             </AppLink>
-                            {child.description ? (
-                              <span className="text-sm text-muted-foreground">{child.description}</span>
-                            ) : null}
-                          </Stack>
+                          </Inline>
+                          <Badge variant="secondary" className="shrink-0 tabular-nums">
+                            {formatNumber(child.total_count)}
+                          </Badge>
                         </div>
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                          {lang === "en" ? `${child.total_count} pages` : `${child.total_count} 篇`}
-                        </span>
-                      </Row>
+                        {child.description ? (
+                          <p className="wiki-domain-card-desc">{child.description}</p>
+                        ) : null}
+                        {child.direct_count !== child.total_count ? (
+                          <div className="wiki-domain-card-foot">
+                            <span>
+                              {lang === "en"
+                                ? `${formatNumber(child.direct_count)} direct · incl. subfolders`
+                                : `直属 ${formatNumber(child.direct_count)} 篇 · 含下级目录`}
+                            </span>
+                          </div>
+                        ) : null}
+                      </div>
                     ))}
-                  </Rows>
-                </Section>
-              ) : null}
+                  </div>
+                ) : null}
+              </Section>
 
               {data.groups.length === 0 && data.child_folders.length === 0 ? (
-                <EmptyState title="该目录下暂无页面" description="可以从左侧目录树在此新建页面。" />
+                <EmptyState
+                  title={lang === "en" ? "No pages in this folder" : "该目录下暂无页面"}
+                  description={lang === "en" ? "Create a page or subfolder using the actions above." : "可点击上方按钮在此新建页面或子目录。"}
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => onOpenDialog({ kind: "create-page", folderPath })}
+                    >
+                      <FilePlusIcon />
+                      <span>{lang === "en" ? "New Page" : "在此新建页面"}</span>
+                    </Button>
+                  }
+                />
               ) : (
                 data.groups.map((group) => (
-                  <Section key={group.type} title={`${group.label} (${group.pages.length})`}>
-                    <Rows>
-                      {group.pages.map((page) => (
-                        <Row key={page.id}>
-                          <div className="min-w-0 flex-1">
-                            <Stack gap="xs">
-                              <AppLink to={`/wiki/${encodeURIComponent(page.id)}`} className="font-medium hover:underline">
-                                {page.title || page.filename}
-                              </AppLink>
+                  <Section
+                    key={group.type}
+                    title={
+                      <Inline gap="xs">
+                        <span className="wiki-overview-row-icon">
+                          <WikiPageTypeIcon pageType={group.type} />
+                        </span>
+                        <span>{group.label}</span>
+                        <Badge variant="secondary" className="tabular-nums">
+                          {formatNumber(group.pages.length)}
+                        </Badge>
+                      </Inline>
+                    }
+                  >
+                    <Panel padding="none">
+                      <Rows label={group.label}>
+                        {group.pages.map((page) => (
+                          <Row key={page.id}>
+                            <div className="min-w-0 flex-1">
+                              <Inline gap="xs">
+                                <span className="wiki-overview-row-icon">
+                                  <WikiFileIcon doc={page} />
+                                </span>
+                                <AppLink
+                                  to={`/wiki/${encodeURIComponent(page.id)}`}
+                                  className="truncate text-sm font-medium text-foreground hover:text-primary hover:underline"
+                                >
+                                  {page.title || page.filename}
+                                </AppLink>
+                                {page.status ? <StatusBadge status={page.status} /> : null}
+                              </Inline>
                               {page.description ? (
-                                <span className="text-sm text-muted-foreground">{page.description}</span>
+                                <div className="truncate text-xs text-muted-foreground">{page.description}</div>
                               ) : null}
-                              <span className="text-xs text-muted-foreground">{page.relative_path}</span>
-                            </Stack>
-                          </div>
-                          <Inline gap="sm">
-                            {page.status ? <StatusBadge status={page.status} /> : null}
-                            <Time value={page.updated_at} />
-                          </Inline>
-                        </Row>
-                      ))}
-                    </Rows>
+                            </div>
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              <Time value={page.updated_at} />
+                            </span>
+                          </Row>
+                        ))}
+                      </Rows>
+                    </Panel>
                   </Section>
                 ))
               )}
@@ -1691,6 +1962,7 @@ export function WikiReaderPage() {
   const navigate = useAppNavigate()
   const [typeFilter, setTypeFilter] = React.useState("all")
   const [searchOpen, setSearchOpen] = React.useState(false)
+  const [dialogState, setDialogState] = React.useState<TreeDialogState>(null)
   const [showArchived, setShowArchived] = React.useState(
     () => window.localStorage.getItem("llmwiki:wiki:show-archived") === "1",
   )
@@ -1715,6 +1987,7 @@ export function WikiReaderPage() {
     showArchived,
     onShowArchivedChange: setShowArchived,
     onOpenSearch: () => setSearchOpen(true),
+    onOpenDialog: setDialogState,
   })
 
   if (treeQuery.isLoading) return <RowsSkeleton rows={8} />
@@ -1749,12 +2022,24 @@ export function WikiReaderPage() {
         {id !== undefined ? (
           <Reader docId={id} folders={folders} documents={documents} />
         ) : folderPath ? (
-          <FolderOverviewView folderPath={folderPath} />
+          <FolderOverviewView folderPath={folderPath} folders={folders} onOpenDialog={setDialogState} />
         ) : (
-          <GlobalOverviewView />
+          <GlobalOverviewView
+            folders={folders}
+            documents={documents}
+            typeFilter={typeFilter}
+            onTypeFilterChange={setTypeFilter}
+            onOpenDialog={setDialogState}
+          />
         )}
       </Split>
       {searchDialog}
+      <WikiTreeDialogs
+        state={dialogState}
+        folders={folders}
+        onClose={() => setDialogState(null)}
+        onCreatedDoc={(docId) => navigate(`/wiki/${encodeURIComponent(docId)}`)}
+      />
     </>
   )
 }

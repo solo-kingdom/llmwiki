@@ -56,6 +56,7 @@ export interface RootOverviewData {
   doc_language: DocLanguage;
   total_pages: number;
   total_folders: number;
+  page_types: Record<string, number>;
   domains: OverviewDomainItem[];
   recent_pages: OverviewPageItem[];
 }
@@ -145,6 +146,13 @@ export function buildRootOverviewData(
     };
   });
 
+  const pageTypes: Record<string, number> = {};
+  for (const doc of bizDocs) {
+    const fm = parseFrontmatter(doc.content ?? "");
+    const pt = (doc.page_type || fm.type || "page").toLowerCase();
+    pageTypes[pt] = (pageTypes[pt] ?? 0) + 1;
+  }
+
   const recentPages = [...bizDocs]
     .sort((a, b) => (b.updated_at || b.date || "").localeCompare(a.updated_at || a.date || ""))
     .slice(0, 10)
@@ -155,6 +163,7 @@ export function buildRootOverviewData(
     doc_language: docLang,
     total_pages: bizDocs.length,
     total_folders: folders.length,
+    page_types: pageTypes,
     domains,
     recent_pages: recentPages,
   };

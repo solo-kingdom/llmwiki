@@ -86,6 +86,7 @@ describe("folder_overview (DB-computed)", () => {
     const rootZh = buildRootOverviewData(folders, docs, "zh");
     expect(rootZh.total_pages).toBe(1);
     expect(rootZh.total_folders).toBe(2);
+    expect(rootZh.page_types).toEqual({ concept: 1 });
     expect(rootZh.domains).toHaveLength(1);
     expect(rootZh.domains[0]!.total_count).toBe(1);
     expect(rootZh.domains[0]!.children).toHaveLength(1);

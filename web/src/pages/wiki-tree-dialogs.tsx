@@ -54,6 +54,7 @@ function useInvalidateTree() {
   return React.useCallback(async (docId?: string) => {
     const tasks: Promise<unknown>[] = [
       queryClient.invalidateQueries({ queryKey: ["wiki-tree"] }),
+      queryClient.invalidateQueries({ queryKey: ["wiki-overview"] }),
       queryClient.invalidateQueries({ queryKey: ["documents", "wiki"] }),
       queryClient.invalidateQueries({ queryKey: ["workspace"] }),
     ]

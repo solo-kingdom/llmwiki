@@ -1320,3 +1320,191 @@ header [data-slot="page-header-toolbar"] [data-slot="tabs-trigger"] {
   padding-inline: 0.5rem;
   font-size: 0.75rem;
 }
+
+/* ---------- Wiki overview & folder overview cards (aligned with Mirror overview) ---------- */
+.wiki-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.wiki-domain-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 13px 14px;
+  border: 1px solid color-mix(in oklch, var(--border) 90%, transparent);
+  border-radius: 10px;
+  background: var(--card);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.wiki-domain-card:hover {
+  border-color: var(--primary);
+  background: var(--accent);
+}
+
+.wiki-domain-card:focus-within {
+  border-color: var(--primary);
+}
+
+.wiki-domain-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wiki-domain-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--foreground);
+  text-decoration: none;
+}
+
+.wiki-domain-card-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.wiki-domain-card-title:focus-visible {
+  outline: none;
+}
+
+.wiki-domain-card-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.wiki-domain-card-chips {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.wiki-domain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklch, var(--border) 75%, transparent);
+  border-radius: 6px;
+  background: color-mix(in oklch, var(--muted) 55%, transparent);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  text-decoration: none;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.wiki-domain-chip:hover {
+  border-color: color-mix(in oklch, var(--primary) 45%, var(--border));
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.wiki-domain-chip--more {
+  pointer-events: none;
+  border-style: dashed;
+  background: transparent;
+}
+
+.wiki-domain-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.wiki-domain-card-chips + .wiki-domain-card-foot {
+  margin-top: 0;
+}
+
+.wiki-type-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 10px;
+}
+
+.wiki-type-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in oklch, var(--border) 90%, transparent);
+  border-radius: 10px;
+  background: var(--card);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.wiki-type-card:hover {
+  border-color: var(--primary);
+  background: var(--accent);
+}
+
+.wiki-type-card[data-active="true"] {
+  border-color: var(--primary);
+  background: var(--menu-active);
+  box-shadow: inset 0 0 0 1px var(--menu-active-border);
+}
+
+.wiki-type-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.wiki-type-card-head svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+
+.wiki-overview-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wiki-overview-row-icon svg {
+  width: 1rem;
+  height: 1rem;
+}

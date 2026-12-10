@@ -86,9 +86,9 @@
   color-scheme: light;
   --radius: 0.5rem;
 
-  /* Warm Paper light surfaces */
+  /* Light surfaces: warm neutral shell with pure white content canvas */
   --app-shell: oklch(0.958 0.005 88);
-  --background: oklch(0.992 0.003 88);
+  --background: oklch(1 0 0);
   --foreground: oklch(0.21 0.008 75);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.21 0.008 75);

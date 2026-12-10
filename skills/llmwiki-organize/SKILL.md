@@ -13,7 +13,7 @@ Writes go through the API so the file, the index and the graph stay consistent. 
 
 ## Page contract
 
-Use `wiki/<topic-domain>/<topic-group>/<page>.md` with two folder levels by default (`^[a-z0-9]+(?:-[a-z0-9]+)*$` lowercase kebab-case slugs). Folder slugs and `display_name` must be stable noun phrases (never verb/action phrases); never place business pages directly at `wiki/` root or level-1 domain folders, and always fill folder `description` ("covers / excludes") when creating folders. Page type is independent of folders; one topic group may mix entity, concept, and experience pages. `concepts/`, `entities/`, `devices/`, and similar type roots are legacy paths for existing-page updates only.
+Use 2–4 level knowledge-domain pyramid folders `wiki/<topic-domain>/<topic-group>[/<subtopic>]/<page>.md` (`^[a-z0-9]+(?:-[a-z0-9]+)*$` lowercase kebab-case slugs). Folder `display_name` must be a stable human-readable noun phrase (Simplified Chinese in `zh` spaces, never bare English slug placeholders), and every folder needs a "covers / excludes" `description`. Before writing into a new folder, create it and any missing ancestors top-down via `POST /api/v1/folders` (or pass `ancestors[]`); under `enforce` mode, writing directly into an unregistered or 1-level folder is rejected. Page type is independent of folders; one topic group may mix entity, concept, and experience pages. `concepts/`, `entities/`, `devices/`, and similar type roots are legacy paths for existing-page updates only.
 
 | `type` | Independent-page threshold | Required sections |
 |---|---|---|

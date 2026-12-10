@@ -3,11 +3,13 @@ import {
   defaultDirectUploadFolder,
   defaultSessionAttachmentsFolder,
   evaluateArchiveFolderPlacement,
+  isBareSlugDisplayName,
   isCanonicalArchiveFolderPath,
   isDefaultSemanticArchiveFolder,
   isSystemAutoArchiveFolder,
   resolveDefaultArchiveTags,
   resolveDefaultTextIngestArchiveFolder,
+  syncArchiveFolderMetaFromWiki,
   validateCanonicalArchiveFolderPath,
 } from "./path_policy.js";
 import type { Store } from "../store/interfaces.js";
@@ -108,5 +110,54 @@ describe("archive path_policy", () => {
     await expect(
       evaluateArchiveFolderPlacement(db, "docs/specs", { origin: "upload" }),
     ).resolves.toBe("docs/specs");
+  });
+
+  it("detects bare slug display_name and syncs Chinese metadata from wiki_folders to archive_folders", async () => {
+    expect(isBareSlugDisplayName("", "infra")).toBe(true);
+    expect(isBareSlugDisplayName("infra", "infra")).toBe(true);
+    expect(isBareSlugDisplayName("consul", "infra/consul")).toBe(true);
+    expect(isBareSlugDisplayName("基础设施与平台", "infra")).toBe(false);
+
+    const wikiFolders = new Map([
+      ["infra", { path: "infra", display_name: "基础设施与平台", description: "收基础设施" }],
+      ["infra/consul", { path: "infra/consul", display_name: "Consul 配置", description: "收 Consul" }],
+    ]);
+    const archiveFolders = new Map<string, { path: string; display_name: string; description: string }>([
+      ["infra", { path: "infra", display_name: "infra", description: "" }],
+      ["infra/consul", { path: "infra/consul", display_name: "自定义名称", description: "" }],
+    ]);
+    const db = {
+      getFolder: vi.fn().mockImplementation(async (p: string) => wikiFolders.get(p) ?? null),
+      getArchiveFolder: vi.fn().mockImplementation(async (p: string) => archiveFolders.get(p) ?? null),
+      createArchiveFolder: vi.fn().mockImplementation(async (input: { path: string; display_name?: string; description?: string }) => {
+        const rec = { path: input.path, display_name: input.display_name ?? "", description: input.description ?? "" };
+        archiveFolders.set(input.path, rec);
+        return rec;
+      }),
+      updateArchiveFolder: vi.fn().mockImplementation(async (p: string, patch: { display_name?: string; description?: string }) => {
+        const cur = archiveFolders.get(p);
+        if (!cur) return null;
+        const next = {
+          ...cur,
+          ...(patch.display_name !== undefined ? { display_name: patch.display_name } : {}),
+          ...(patch.description !== undefined ? { description: patch.description } : {}),
+        };
+        archiveFolders.set(p, next);
+        return next;
+      }),
+    } as unknown as Partial<Store>;
+
+    await syncArchiveFolderMetaFromWiki(db, "infra/consul");
+    expect(archiveFolders.get("infra")).toEqual({
+      path: "infra",
+      display_name: "基础设施与平台",
+      description: "收基础设施",
+    });
+    // Preserves custom non-slug display_name while backfilling missing description
+    expect(archiveFolders.get("infra/consul")).toEqual({
+      path: "infra/consul",
+      display_name: "自定义名称",
+      description: "收 Consul",
+    });
   });
 });

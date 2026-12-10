@@ -234,4 +234,42 @@ describe("wiki placement policy", () => {
       }),
     ).not.toThrow();
   });
+
+  it("enforces 2-4 level registered topic folders for manual creates under enforce mode", () => {
+    expect(() =>
+      evaluateWikiPlacement("wiki/notes/foo.md", {
+        mode: "enforce",
+        origin: "manual",
+        existing: false,
+        folders,
+      }),
+    ).toThrow("主题域/主题组");
+
+    expect(() =>
+      evaluateWikiPlacement("wiki/system-network/unregistered/foo.md", {
+        mode: "enforce",
+        origin: "manual",
+        existing: false,
+        folders,
+      }),
+    ).toThrow("未登记");
+
+    expect(() =>
+      evaluateWikiPlacement("wiki/system-network/proxy-dns/foo.md", {
+        mode: "enforce",
+        origin: "manual",
+        existing: false,
+        folders,
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      evaluateWikiPlacement("wiki/system-network/unregistered/existing.md", {
+        mode: "enforce",
+        origin: "manual",
+        existing: true,
+        folders,
+      }),
+    ).not.toThrow();
+  });
 });

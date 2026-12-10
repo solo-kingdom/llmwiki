@@ -401,4 +401,53 @@ describe("folders and tree API", () => {
     expect(folderOv.direct_count).toBe(1);
     expect(folderOv.groups.map((g) => g.type)).toEqual(["concept"]);
   });
+
+  it("POST /api/v1/folders enforces display_name and ancestor registration under enforce policy", async () => {
+    const foldersMap = new Map<string, { path: string; display_name: string; description: string }>();
+    const store = makeMockStore({
+      getConfig: vi.fn().mockImplementation(async (k: string) => (k === "structure_policy_mode" ? "enforce" : "")),
+      getFolder: vi.fn().mockImplementation(async (p: string) => foldersMap.get(p) ?? null),
+      createFolder: vi.fn().mockImplementation(async (input: { path: string; display_name?: string; description?: string }) => {
+        const created = {
+          path: input.path,
+          display_name: input.display_name ?? "",
+          description: input.description ?? "",
+          sort_order: 0,
+          created_at: "2026-12-10",
+          updated_at: "2026-12-10",
+        };
+        foldersMap.set(input.path, created);
+        return created;
+      }),
+    });
+    const app = makeApp(store);
+
+    const noDisplay = await app.request("/api/v1/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: "infra" }),
+    });
+    expect(noDisplay.status).toBe(400);
+
+    const missingParent = await app.request("/api/v1/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: "infra/consul", display_name: "Consul 配置" }),
+    });
+    expect(missingParent.status).toBe(400);
+
+    const withAncestors = await app.request("/api/v1/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: "infra/consul",
+        display_name: "Consul 配置",
+        description: "收 Consul 拓扑与配置",
+        ancestors: [{ path: "infra", display_name: "基础设施与平台", description: "收基础设施" }],
+      }),
+    });
+    expect(withAncestors.status).toBe(201);
+    expect(foldersMap.get("infra")?.display_name).toBe("基础设施与平台");
+    expect(foldersMap.get("infra/consul")?.display_name).toBe("Consul 配置");
+  });
 });

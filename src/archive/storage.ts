@@ -11,7 +11,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
-import { validateCanonicalArchiveFolderPath } from "./path_policy.js";
+import { syncArchiveFolderMetaFromWiki, validateCanonicalArchiveFolderPath } from "./path_policy.js";
 import { logger } from "../logger.js";
 import type { Store } from "../store/interfaces.js";
 import {
@@ -628,7 +628,11 @@ export class ArchiveStorageService {
     const searchableText = extractArchiveSearchableText(kind, input.bytes);
 
     try {
-      return await this.db.createArchiveFile(record, inlineBytes, searchableText);
+      const created = await this.db.createArchiveFile(record, inlineBytes, searchableText);
+      if (created.folder_path) {
+        await syncArchiveFolderMetaFromWiki(this.db, created.folder_path);
+      }
+      return created;
     } catch (error) {
       if (storageBackend !== "db" && storageKey) {
         await this.deleteExternal(cfg, storageBackend, storageKey);

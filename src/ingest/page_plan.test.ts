@@ -439,7 +439,7 @@ describe("analysis page plan", () => {
     );
   });
 
-  it("folds redundant 1-level ancestor entries in proposed_folders when covered by a 2-4 level descendant", () => {
+  it("preserves 1-level ancestor metadata in proposed_folders when covered by a 2-4 level descendant and applies it in ensureProposedFolders", async () => {
     const plan = parseAnalysisPagePlan(
       JSON.stringify({
         summary: "grepom 多仓命令语义",
@@ -460,10 +460,30 @@ describe("analysis page plan", () => {
     );
     expect(plan.proposed_folders).toEqual([
       {
+        path: "dev-tools",
+        display_name: "开发工具",
+        description: "收开发工具",
+      },
+      {
         path: "dev-tools/grepom",
         display_name: "grepom 多仓管理",
         description: "收 grepom 用法",
       },
+    ]);
+
+    const created: Array<{ path: string; display_name?: string; description?: string }> = [];
+    const fakeDb = {
+      listFolders: async () => [],
+      createFolder: async (f: { path: string; display_name?: string; description?: string }) => {
+        created.push(f);
+        return { ...f, display_name: f.display_name ?? "", description: f.description ?? "", sort_order: 0, created_at: "", updated_at: "" };
+      },
+    } as unknown as Store;
+
+    await ensureProposedFolders(fakeDb, plan.proposed_folders);
+    expect(created).toEqual([
+      { path: "dev-tools", display_name: "开发工具", description: "收开发工具" },
+      { path: "dev-tools/grepom", display_name: "grepom 多仓管理", description: "收 grepom 用法" },
     ]);
   });
 

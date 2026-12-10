@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { isCanonicalArchiveFolderPath } from "../archive/path_policy.js";
+import {
+  isBareSlugDisplayName,
+  isCanonicalArchiveFolderPath,
+  isDefaultSemanticArchiveFolder,
+  isSystemAutoArchiveFolder,
+} from "../archive/path_policy.js";
 import type { Store } from "../store/interfaces.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import type { ReferenceEntryView, WikiFolderWithCounts } from "../store/types.js";
@@ -698,6 +703,16 @@ export async function lintDocuments(
           message: "档案目录路径应使用全英文小写 kebab-case（最多 4 级），中文名称请写入 display_name",
         });
       }
+      if (!isSystemAutoArchiveFolder(af.path) && !isDefaultSemanticArchiveFolder(af.path)) {
+        if (isBareSlugDisplayName(af.display_name, af.path) || !af.description.trim()) {
+          report.issues.push({
+            severity: LINT_SEVERITY_WARNING,
+            code: LINT_CODE_FOLDER_METADATA_MISSING,
+            path: `archives/${af.path}`,
+            message: "档案目录应填写人类可读简体中文 display_name（勿留英文 slug 占位）与边界 description",
+          });
+        }
+      }
     }
   }
   return report;
@@ -1066,12 +1081,17 @@ function lintPyramidFolders(parsedPages: ParsedLintPage[], options: LintOptions)
       });
     }
     const meta = folderMeta.get(folder);
-    if (options.folders && (!meta?.display_name.trim() || !meta.description.trim())) {
+    if (
+      options.folders &&
+      (!meta?.display_name.trim() ||
+        !meta.description.trim() ||
+        (options.structurePolicyMode !== "legacy" && isBareSlugDisplayName(meta.display_name, folder)))
+    ) {
       issues.push({
         severity: LINT_SEVERITY_WARNING,
         code: LINT_CODE_FOLDER_METADATA_MISSING,
         path: `wiki/${folder}`,
-        message: "主题域/组必须填写 display_name 与收什么/不收什么/相邻边界的 description",
+        message: "主题域/组必须填写人类可读 display_name（勿用英文 slug 占位）与收什么/不收什么/相邻边界的 description",
       });
     }
     if (depth > WIKI_TOPIC_MAX_DEPTH || (depth === WIKI_TOPIC_MAX_DEPTH && !options.approvedDeepFolders?.has(folder))) {

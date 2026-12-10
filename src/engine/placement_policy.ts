@@ -299,16 +299,18 @@ export function evaluateWikiPlacement(
     );
   }
 
-  if (context.mode !== "enforce" || context.origin !== "auto_ingest" || context.existing) {
+  if (context.mode !== "enforce" || context.existing) {
     return decision;
   }
   const folder = folderPathFromWikiRelPath(normalized);
   const depth = folder ? folder.split("/").length : 0;
   if (depth < WIKI_TOPIC_MIN_DEPTH || depth > WIKI_TOPIC_MAX_DEPTH) {
-    throw new Error(`新自动业务页必须位于已登记的主题域/主题组（2–4 层金字塔路径）: ${normalized}`);
+    throw new Error(`新业务页必须位于已登记的主题域/主题组（2–4 层金字塔路径）: ${normalized}`);
   }
   if (!context.folders.has(folder)) {
-    throw new Error(`目标主题组未登记，自动 job 不得直接创建新主题目录: ${folder}`);
+    throw new Error(
+      `目标主题目录未登记，请先通过 POST /api/v1/folders 显式创建并填写中文 display_name 与边界 description: ${folder}`,
+    );
   }
   return decision;
 }

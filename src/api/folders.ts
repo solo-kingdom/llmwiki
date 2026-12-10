@@ -5,7 +5,12 @@ import {
   queryFolderOverview,
   queryRootOverview,
 } from "../engine/folder_overview.js";
-import { assertCanonicalWikiFolderPath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import {
+  assertCanonicalWikiFolderPath,
+  resolveEffectiveDocLanguage,
+  resolveSpaceIngestPolicy,
+} from "../engine/placement_policy.js";
+import { ancestorFolderPaths } from "../engine/wiki_org.js";
 import { rebuildReferences } from "../ingest/dbapply.js";
 import {
   FolderConflictError,
@@ -101,10 +106,105 @@ export function foldersApi(ctx: ApiContext) {
         description?: string;
         sort_order?: number;
         exist_ok?: boolean;
+        ancestors?: Array<{
+          path?: string;
+          display_name?: string;
+          description?: string;
+          sort_order?: number;
+        }>;
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
         const canonicalPath = await assertCanonicalWikiFolderPath(ctx.db, req.path);
+        const policy = await resolveSpaceIngestPolicy(ctx.db);
+        const ancestorMeta = new Map<string, { display_name?: string; description?: string; sort_order?: number }>();
+        for (const anc of req.ancestors ?? []) {
+          if (!anc?.path) continue;
+          const normAnc = await assertCanonicalWikiFolderPath(ctx.db, anc.path);
+          ancestorMeta.set(normAnc, {
+            display_name: anc.display_name?.trim() || undefined,
+            description: anc.description?.trim() || undefined,
+            sort_order: anc.sort_order,
+          });
+        }
+
+        const parentPaths = ancestorFolderPaths(canonicalPath).slice(0, -1);
+        if (policy.structurePolicyMode === "enforce") {
+          if (!(req.display_name ?? "").trim()) {
+            return writeError(
+              c,
+              400,
+              `display_name is required for folder "${canonicalPath}" under enforce policy`,
+            );
+          }
+          for (const parentPath of parentPaths) {
+            const existingParent =
+              typeof ctx.db.getFolder === "function"
+                ? await ctx.db.getFolder(parentPath).catch(() => null)
+                : null;
+            const provided = ancestorMeta.get(parentPath);
+            if (!existingParent) {
+              if (!provided?.display_name) {
+                return writeError(
+                  c,
+                  400,
+                  `parent folder "${parentPath}" does not exist under enforce policy; create it with display_name first or pass ancestors[]`,
+                );
+              }
+              await ctx.db.createFolder({
+                path: parentPath,
+                display_name: provided.display_name,
+                description: provided.description,
+                sort_order: provided.sort_order,
+              });
+            } else if (
+              provided &&
+              typeof ctx.db.updateFolder === "function" &&
+              ((!existingParent.display_name?.trim() && provided.display_name) ||
+                (!existingParent.description?.trim() && provided.description))
+            ) {
+              await ctx.db.updateFolder(parentPath, {
+                ...(!existingParent.display_name?.trim() && provided.display_name
+                  ? { display_name: provided.display_name }
+                  : {}),
+                ...(!existingParent.description?.trim() && provided.description
+                  ? { description: provided.description }
+                  : {}),
+              });
+            }
+          }
+        } else if (ancestorMeta.size > 0) {
+          for (const parentPath of parentPaths) {
+            const provided = ancestorMeta.get(parentPath);
+            if (!provided) continue;
+            const existingParent =
+              typeof ctx.db.getFolder === "function"
+                ? await ctx.db.getFolder(parentPath).catch(() => null)
+                : null;
+            if (!existingParent) {
+              await ctx.db.createFolder({
+                path: parentPath,
+                display_name: provided.display_name,
+                description: provided.description,
+                sort_order: provided.sort_order,
+              });
+            } else if (
+              typeof ctx.db.updateFolder === "function" &&
+              ((!existingParent.display_name?.trim() && provided.display_name) ||
+                (!existingParent.description?.trim() && provided.description))
+            ) {
+              await ctx.db.updateFolder(parentPath, {
+                ...(!existingParent.display_name?.trim() && provided.display_name
+                  ? { display_name: provided.display_name }
+                  : {}),
+                ...(!existingParent.description?.trim() && provided.description
+                  ? { description: provided.description }
+                  : {}),
+              });
+            }
+          }
+        }
+
         const folder = await ctx.db.createFolder({
           path: canonicalPath,
           display_name: req.display_name,

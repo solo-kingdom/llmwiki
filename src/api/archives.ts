@@ -4,8 +4,13 @@ import { logIngestJob, record } from "../activity/index.js";
 import {
   defaultDirectUploadFolder,
   evaluateArchiveFolderPlacement,
+  isBareSlugDisplayName,
+  isDefaultSemanticArchiveFolder,
+  isSystemAutoArchiveFolder,
+  syncArchiveFolderMetaFromWiki,
   validateCanonicalArchiveFolderPath,
 } from "../archive/path_policy.js";
+import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import { ArchiveStorageService, isTextEditableKind } from "../archive/storage.js";
 import {
   buildFolderPolicyMap,
@@ -26,6 +31,7 @@ import {
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import {
+  ancestorArchiveFolderPaths,
   ArchiveConflictError,
   ArchiveNotFoundError,
   ArchiveValidationError,
@@ -255,6 +261,12 @@ export function archivesApi(ctx: ApiContext) {
         sort_order?: number;
         sync_policy?: string;
         exist_ok?: boolean;
+        ancestors?: Array<{
+          path?: string;
+          display_name?: string;
+          description?: string;
+          sort_order?: number;
+        }>;
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
@@ -263,13 +275,120 @@ export function archivesApi(ctx: ApiContext) {
           req.sync_policy !== undefined
             ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
             : undefined;
+        const policy = await resolveSpaceIngestPolicy(ctx.db);
+        const isSystemFolder =
+          isSystemAutoArchiveFolder(canonicalPath) || isDefaultSemanticArchiveFolder(canonicalPath);
+
+        // Pre-index caller-provided ancestor metadata
+        const ancestorMeta = new Map<string, { display_name?: string; description?: string; sort_order?: number }>();
+        for (const anc of req.ancestors ?? []) {
+          if (!anc?.path) continue;
+          const normAnc = validateCanonicalArchiveFolderPath(anc.path);
+          ancestorMeta.set(normAnc, {
+            display_name: anc.display_name?.trim() || undefined,
+            description: anc.description?.trim() || undefined,
+            sort_order: anc.sort_order,
+          });
+        }
+
+        // Resolve display_name & description: explicit > matching wiki_folder
+        let resolvedDisplayName = (req.display_name ?? "").trim();
+        let resolvedDescription = (req.description ?? "").trim();
+        if (
+          (!resolvedDisplayName || !resolvedDescription) &&
+          typeof ctx.db.getFolder === "function"
+        ) {
+          const wikiMatch = await ctx.db.getFolder(canonicalPath).catch(() => null);
+          if (wikiMatch) {
+            if (!resolvedDisplayName && !isBareSlugDisplayName(wikiMatch.display_name, canonicalPath)) {
+              resolvedDisplayName = wikiMatch.display_name.trim();
+            }
+            if (!resolvedDescription && wikiMatch.description?.trim()) {
+              resolvedDescription = wikiMatch.description.trim();
+            }
+          }
+        }
+
+        if (policy.structurePolicyMode === "enforce" && !isSystemFolder) {
+          if (!resolvedDisplayName) {
+            return writeError(
+              c,
+              400,
+              `display_name is required for archive folder "${canonicalPath}" under enforce policy`,
+            );
+          }
+          const parentPaths = ancestorArchiveFolderPaths(canonicalPath).slice(0, -1);
+          for (const parentPath of parentPaths) {
+            const existingParent =
+              typeof ctx.db.getArchiveFolder === "function"
+                ? await ctx.db.getArchiveFolder(parentPath).catch(() => null)
+                : null;
+            if (existingParent) continue;
+            const provided = ancestorMeta.get(parentPath);
+            const wikiParent =
+              typeof ctx.db.getFolder === "function"
+                ? await ctx.db.getFolder(parentPath).catch(() => null)
+                : null;
+            const parentDn =
+              provided?.display_name ||
+              (wikiParent && !isBareSlugDisplayName(wikiParent.display_name, parentPath)
+                ? wikiParent.display_name.trim()
+                : "");
+            if (!parentDn) {
+              return writeError(
+                c,
+                400,
+                `parent archive folder "${parentPath}" does not exist under enforce policy; create it with display_name first or pass ancestors[]`,
+              );
+            }
+            await ctx.db.createArchiveFolder({
+              path: parentPath,
+              display_name: parentDn,
+              description: provided?.description ?? wikiParent?.description ?? "",
+              sort_order: provided?.sort_order,
+            });
+          }
+        } else if (ancestorMeta.size > 0) {
+          const parentPaths = ancestorArchiveFolderPaths(canonicalPath).slice(0, -1);
+          for (const parentPath of parentPaths) {
+            const provided = ancestorMeta.get(parentPath);
+            if (!provided) continue;
+            const existingParent =
+              typeof ctx.db.getArchiveFolder === "function"
+                ? await ctx.db.getArchiveFolder(parentPath).catch(() => null)
+                : null;
+            if (!existingParent) {
+              await ctx.db.createArchiveFolder({
+                path: parentPath,
+                display_name: provided.display_name,
+                description: provided.description,
+                sort_order: provided.sort_order,
+              });
+            } else if (
+              typeof ctx.db.updateArchiveFolder === "function" &&
+              ((provided.display_name && isBareSlugDisplayName(existingParent.display_name, parentPath)) ||
+                (provided.description && !existingParent.description?.trim()))
+            ) {
+              await ctx.db.updateArchiveFolder(parentPath, {
+                ...(provided.display_name && isBareSlugDisplayName(existingParent.display_name, parentPath)
+                  ? { display_name: provided.display_name }
+                  : {}),
+                ...(provided.description && !existingParent.description?.trim()
+                  ? { description: provided.description }
+                  : {}),
+              });
+            }
+          }
+        }
+
         const folder = await ctx.db.createArchiveFolder({
           path: canonicalPath,
-          display_name: req.display_name,
-          description: req.description,
+          display_name: resolvedDisplayName || undefined,
+          description: resolvedDescription || undefined,
           sort_order: req.sort_order,
           sync_policy: syncPolicy,
         });
+        await syncArchiveFolderMetaFromWiki(ctx.db, canonicalPath);
         record(ctx.db, {
           level: "info",
           category: "archive",

@@ -14,7 +14,7 @@ metadata:
 
 ## 页面契约
 
-目录统一为 `wiki/<主题域>/<主题组>/<页面>.md`，默认两层目录；page_type 与目录解耦，同一主题组可混放 entity/concept/experience。`concepts/`、`entities/`、`devices/` 等是 legacy 路径，只用于尚未迁移的旧页更新。
+目录统一为 2–4 级知识域金字塔 `wiki/<主题域>/<主题组>[/<子主题>]/<页面>.md`（小写英文 kebab-case 路径 + 简体中文名词短语 `display_name` + 边界 `description`）；`page_type` 与目录解耦，同一主题组可混放 entity/concept/experience。写入新目录前须先自顶向下调用 `POST /api/v1/folders`（或在同请求传 `ancestors[]`）补齐每层祖先的中文 `display_name` 与 `description`，不要靠直接写文档隐式生成无中文名目录。`concepts/`、`entities/`、`devices/` 等是 legacy 路径，只用于尚未迁移的旧页更新。
 
 | `type` | 独立成页门槛 | 必需章节 |
 |---|---|---|

@@ -13,8 +13,8 @@ Archives store raw files and media independently from the Wiki abstraction layer
 
 ## Folder Organization Rules
 
-- **Inspect before upload**: Always call `GET /api/v1/archives/tree` first and reuse existing folders (e.g. `experience`, `knowledge`) instead of inventing duplicate folders or copying `wiki/` topic-domain paths into `archives/`.
-- **Canonical kebab-case paths**: Folder paths must be lowercase English kebab-case (`^[a-z0-9]+(?:-[a-z0-9]+)*$`, max depth 4); put Chinese or human-readable labels in `display_name`. Under `enforce` mode, unapproved ad-hoc folders are rejected, while system auto-ingest buckets (`inbox/YYYY-MM`, `ingest/{texts,uploads,conversations,sessions}/YYYY-MM`, `ingest/sessions/YYYY-MM/attachments`) are allowed automatically.
+- **Knowledge-domain pyramid symmetry & inspect first**: Archive folders follow the same 2–4 level knowledge-domain pyramid as `wiki/` (e.g. `advertising/creative`, `system-network/proxy-dns`). Do **not** use content-type roots like `experience` or `knowledge` as folders — put `experience` / `knowledge` / `pitfall` in file `tags`. Always call `GET /api/v1/archives/tree` first and reuse existing folders.
+- **Canonical kebab-case paths + human-readable `display_name`**: Folder paths must be lowercase English kebab-case (`^[a-z0-9]+(?:-[a-z0-9]+)*$`, max depth 4), and human-readable names (Simplified Chinese noun phrases in `zh` spaces) belong in `display_name` (never leave bare English slugs). When creating nested folders, create missing ancestors top-down or pass `ancestors[]` with `display_name` and `description` in `POST /api/v1/archives/folders`; when a matching `wiki_folders` entry exists, the server also inherits its `display_name` and `description`. Under `enforce` mode, unregistered folders and empty `display_name` are rejected; only `inbox` and system auto-ingest buckets are exempt.
 - **Preserve original filenames**: Uploaded binary files and attachments keep their original filenames rather than being renamed to slugs.
 - **Document boundaries**: When creating a folder with `POST /api/v1/archives/folders`, always fill `description` stating what belongs there and what does not.
 - **Archive sovereignty**: Agents own the archive folder tree and files. Background wiki sync never relocates or deletes user/agent archive files.
@@ -35,7 +35,7 @@ Archives store raw files and media independently from the Wiki abstraction layer
 |---|---|---|
 | `GET /api/v1/archives/tree` | `?folder=&kind=&q=` | Returns `{ folders, files }` filtered by optional `folder` subtree |
 | `GET /api/v1/archives/search` | `?q=&kind=&folder=&match=&origin=&media_type=&unlinked_only=&limit=&offset=` | Searches `filename`, `title`, `relative_path`, and `searchable_text` (`fuzzy\|all_terms\|phrase\|regex`); returns `{ query, results, total, limit, offset, has_more }` |
-| `POST /api/v1/archives/folders` | `{ path, display_name?, description?, sort_order?, exist_ok? }` | Auto-creates missing parent folders (`exist_ok: true` returns existing folder idempotently) |
+| `POST /api/v1/archives/folders` | `{ path, display_name?, description?, sort_order?, exist_ok?, ancestors? }` | Creates folder (supports `ancestors[]` for missing parent metadata; inherits `display_name`/`description` from matching `wiki_folders`; `exist_ok: true` is idempotent) |
 | `PATCH /api/v1/archives/folders` | `{ path, display_name?, description?, sort_order?, sync_policy? }` | Updates folder metadata & sync policy |
 | `POST /api/v1/archives/folders/move` | `{ from_path, to_path, on_conflict?: "fail" \| "merge" }` | Moves/merges folder tree (`merge` rolls back with `409 conflicts[]` on filename collision) and refreshes linked Wiki refs |
 | `DELETE /api/v1/archives/folders` | `?path=&mode=empty\|move_to_parent\|cascade&target_folder=` | `move_to_parent` preserves subfolder hierarchy; `cascade` deletes external blobs |

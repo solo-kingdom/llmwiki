@@ -17,10 +17,10 @@ metadata:
 ## 快路径：一个来源一个作业
 
 ```bash
-# 粘贴文本或小文档（先查 GET /api/v1/archives/tree，按内容显式传 archive_folder，如 experience / knowledge）
+# 粘贴文本或小文档（先查 GET /api/v1/archives/tree 与 GET /api/v1/tree，按 2–4 级知识域金字塔显式传 archive_folder，知识/经验放 tags）
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/jobs/text" \
   -H 'Content-Type: application/json' \
-  -d '{"content":"<正文>","title":"<标题>","filename":"note.md","source_ref":"user-paste","archive_folder":"knowledge"}'
+  -d '{"content":"<正文>","title":"<标题>","filename":"note.md","source_ref":"user-paste","archive_folder":"products/llmwiki","tags":["knowledge"]}'
 # → 201 {"job":{"id":"…","status":"queued",…}}
 
 # 文件（multipart，多个文件就重复 -F files=@…）
@@ -143,7 +143,7 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/rollback" \
 - 一个会话只装一件事。一个会话归档成一个来源文件，混装的材料会让计划无法合并。
 - 用户没看过的计划不许批准，也不许重复批准——第二次返回 `409`。
 - 作业因缺依赖或模型不可用失败时，停下报告；重试解决不了配置问题。
-- 摄取遵循档案主权，后台不会自动搬迁档案目录。提交文本前先查 `GET /api/v1/archives/tree` 并显式传入语义 `archive_folder`（如 `experience` 或 `knowledge`）；省略时服务端按 `page_type`/`hints` 映射至 `experience`/`knowledge` 或兜底 `inbox`，不再落入 `ingest/texts/YYYY-MM`。失败或未同步的同路径重提会就地覆盖原档案，不再生成 `-2.md` 副本。
+- 摄取遵循档案主权，后台不会自动搬迁档案目录。提交文本前先查 `GET /api/v1/tree` 与 `GET /api/v1/archives/tree`，按 2–4 级知识域金字塔显式传入 `archive_folder`（如 `products/llmwiki`），知识/经验归 `tags`，**不要用 `experience` / `knowledge` 做目录根**；若目录尚不存在，先自顶向下调用 `POST /api/v1/folders` 与 `POST /api/v1/archives/folders`（或传 `ancestors[]`）补齐每层简体中文 `display_name` 与边界 `description`。省略 `archive_folder` 时服务端优先从 `hints.target_folder` / `target_path` 提取知识域路径，否则兜底 `inbox`（「收件箱」）。失败或未同步的同路径重提会就地覆盖原档案，不再生成 `-2.md` 副本。
 - `mode: "full"` 支持传入可选 `"hints": {"page_type":"experience","experience_kind":"pitfall","target_folder":"<domain>/<group>","tags":["..."],"symptoms":["..."]}`（未传时也可从顶层 `page_type`、`tags`、`target_path` 回落），写入作业并透传至 analysis 与 generation prompt。
 - 对已结构化且目标路径明确的 Markdown，可通过 `POST /api/v1/ingest/jobs/text` 或 `POST /api/v1/ingest/jobs/text/batch` 传入 `"mode": "direct"`（配合 `"target_path"`、`"page_type"`、`"on_conflict": "fail"|"update"`），直接原子落盘 archive、wiki 页面与检索分块；批量作业状态查询用 `POST /api/v1/ingest/jobs/batch-get`。
 - 对既有页面做增量章节修改时，调用 `PATCH /api/v1/documents/{id}/content`：支持 `edits`（含按 Markdown 标题定位的 `append_section` / `replace_section`，可配 `create_if_missing: true`，以及 `replace` / `replace_lines` / `insert_after` / `prepend` / `append`）与同一锁内的 `frontmatter_merge`（数组字段按去重并集、`confidence` / `page_status` / 日期等标量覆盖），并支持 `expected_version` / `expected_content_hash` 乐观并发检查与 `dry_run: true` 预览。

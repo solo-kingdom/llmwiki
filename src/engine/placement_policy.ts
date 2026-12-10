@@ -347,7 +347,7 @@ export async function assertCanonicalWikiFolderPath(
 export async function assertCanonicalWikiWritePath(
   db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace" | "listFolders">> | null | undefined,
   relPath: string,
-  options: { existing?: boolean; origin?: WikiWriteOrigin } = {},
+  options: { existing?: boolean; origin?: WikiWriteOrigin; plannedFolders?: Iterable<string> } = {},
 ): Promise<WikiPlacementDecision> {
   const normalized = normalizeWikiRelPath(relPath);
   validateWikiWritePath(normalized);
@@ -356,6 +356,12 @@ export async function assertCanonicalWikiWritePath(
     typeof db?.listFolders === "function"
       ? new Set((await db.listFolders(true).catch(() => [])).map((f) => f.path))
       : new Set<string>();
+  if (options.plannedFolders) {
+    for (const rawFolder of options.plannedFolders) {
+      const clean = normalizeFolderPath(rawFolder);
+      if (clean) folders.add(clean);
+    }
+  }
   return evaluateWikiPlacement(normalized, {
     mode: policy.structurePolicyMode,
     origin: options.origin ?? "manual",

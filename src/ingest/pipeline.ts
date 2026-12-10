@@ -849,6 +849,7 @@ ${content}
       });
     }
     assertBlocksMatchApprovedPlan(normalized.blocks, planJson);
+    await ensureApprovedPlanFolders(this.db, planJson, this.recorder);
 
     const actions = parsePlanActions(planJson);
     const movedSources = new Set<string>();
@@ -893,7 +894,6 @@ ${content}
       }
     }
 
-    await ensureApprovedPlanFolders(this.db, planJson, this.recorder);
     return this.applyBlocksLocked(normalized.blocks);
   }
 

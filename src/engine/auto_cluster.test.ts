@@ -215,4 +215,95 @@ describe("auto_cluster", () => {
     expect(appliedKind).toBe("ingest");
     expect(docsMap.get("ref")?.content).toContain("wiki/data-ads/ad-creative/offline-flow/a.md");
   });
+
+  it("supports dry_run and applyAutoClusterPlan in enforce mode when creating new cluster subfolders", async () => {
+    const docsMap = new Map<string, Document>([
+      ["1", doc("1", "wiki/system-network/proxy-dns/a.md", ["clash"], "代理规则：A")],
+      ["2", doc("2", "wiki/system-network/proxy-dns/b.md", ["clash"], "代理规则：B")],
+      ["3", doc("3", "wiki/system-network/proxy-dns/c.md", ["clash"], "代理规则：C")],
+    ]);
+    const folders = [
+      { path: "system-network", display_name: "系统网络", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
+      { path: "system-network/proxy-dns", display_name: "代理与 DNS", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 3, total_count: 3 },
+    ];
+    const createdFolders: string[] = [];
+
+    const db = {
+      spaceId: "team-space",
+      getConfig: async () => "",
+      getSpace: async () => ({
+        id: "team-space",
+        structure_policy_mode: "enforce",
+      }),
+      listFolders: async () => folders as unknown as WikiFolderWithCounts[],
+      createFolder: async (input: { path: string; display_name?: string; description?: string; sort_order?: number }) => {
+        createdFolders.push(input.path);
+        folders.push({
+          ...input,
+          display_name: input.display_name ?? "",
+          description: input.description ?? "",
+          sort_order: input.sort_order ?? 0,
+          created_at: "",
+          updated_at: "",
+          direct_count: 0,
+          total_count: 0,
+        });
+        return folders[folders.length - 1]!;
+      },
+      getDocument: async (id: string) => docsMap.get(id) ?? null,
+      getDocumentByRelativePath: async (rel: string) => [...docsMap.values()].find((d) => d.relative_path === rel) ?? null,
+      listDocumentsFiltered: async () => [...docsMap.values()],
+      listDocumentsWithContent: async () => [...docsMap.values()],
+      applyChangeSet: async (_cs: { id: string; kind: string }, writes: Array<{ relative_path: string; document: Document | null }>) => {
+        for (const w of writes) {
+          if (w.document) docsMap.set(w.document.id, w.document);
+        }
+      },
+    } as unknown as Store;
+
+    const moves = [
+      { id: "1", target_folder: "system-network/proxy-dns/clash-rules" },
+      { id: "2", target_folder: "system-network/proxy-dns/clash-rules" },
+      { id: "3", target_folder: "system-network/proxy-dns/clash-rules" },
+    ];
+    const clusters = [
+      {
+        path: "system-network/proxy-dns/clash-rules",
+        display_name: "代理规则",
+        description: "收录代理分流规则相关页面",
+        sort_order: 10,
+      },
+    ];
+
+    const dry = await applyAutoClusterPlan(db, {
+      folder: "system-network/proxy-dns",
+      clusters,
+      moves,
+      dry_run: true,
+    });
+    expect(dry.dry_run).toBe(true);
+    expect(dry.moved_count).toBe(3);
+    expect(createdFolders).toHaveLength(0);
+
+    const applied = await applyAutoClusterPlan(db, {
+      folder: "system-network/proxy-dns",
+      clusters,
+      moves,
+      change_set_kind: "ingest",
+    });
+    expect(applied.dry_run).toBe(false);
+    expect(applied.created_folders).toEqual(["system-network/proxy-dns/clash-rules"]);
+    expect(applied.moved_count).toBe(3);
+    expect([...docsMap.values()].every((d) => d.relative_path.startsWith("wiki/system-network/proxy-dns/clash-rules/"))).toBe(true);
+
+    // Depth-1 target folder must still be rejected in enforce mode without creating folders
+    const beforeCount = createdFolders.length;
+    await expect(
+      applyAutoClusterPlan(db, {
+        folder: "system-network/proxy-dns",
+        moves: [{ id: "1", target_folder: "system-network" }],
+      }),
+    ).rejects.toThrow("2–4 层金字塔路径");
+    expect(createdFolders).toHaveLength(beforeCount);
+  });
 });

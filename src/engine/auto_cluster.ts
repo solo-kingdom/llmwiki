@@ -524,10 +524,12 @@ export async function applyAutoClusterPlan(
   const actor = input.actor ?? "api";
 
   // Pre-validate conflicts & path policies before creating any folders
+  // (targetFolders are created right after dry_run validation succeeds)
   const dryPreview = await executeWikiBatch(
     db,
     { ops, summary, dry_run: true, change_set_kind: input.change_set_kind ?? "manual" },
     actor,
+    { plannedFolders: targetFolders },
   );
   if (input.dry_run) {
     return {

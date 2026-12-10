@@ -238,6 +238,7 @@ export async function executeWikiBatch(
     change_set_kind?: "manual" | "ingest" | "review_apply";
   },
   actor = "api",
+  options: { plannedFolders?: Iterable<string> } = {},
 ): Promise<BatchExecuteResult> {
   const ops = input.ops;
   if (!Array.isArray(ops) || ops.length === 0) {
@@ -303,6 +304,7 @@ export async function executeWikiBatch(
             await assertCanonicalWikiWritePath(db, relPath, {
               existing: false,
               origin: "manual",
+              ...(options.plannedFolders ? { plannedFolders: options.plannedFolders } : {}),
             });
           } catch (err) {
             throw new BatchOperationError(400, "INVALID_PATH", err instanceof Error ? err.message : String(err), i);
@@ -520,6 +522,7 @@ export async function executeWikiBatch(
             await assertCanonicalWikiWritePath(db, newRelPath, {
               existing: false,
               origin: "manual",
+              ...(options.plannedFolders ? { plannedFolders: options.plannedFolders } : {}),
             });
           } catch (err) {
             throw new BatchOperationError(400, "INVALID_PATH", err instanceof Error ? err.message : String(err), i);

@@ -40,7 +40,10 @@ function wikiDoc(id: string, relPath: string, title: string): Document {
   };
 }
 
-function makeMockStore(initialMode: "auto" | "suggest" | "off" = "auto") {
+function makeMockStore(
+  initialMode: "auto" | "suggest" | "off" = "auto",
+  structurePolicyMode: "legacy" | "report" | "enforce" = "legacy",
+) {
   const docs = new Map<string, Document>([
     ["1", wikiDoc("1", "wiki/data-ads/ad-creative/a.md", "FEG 创意在离线数据流：服务边界与端到端链路")],
     ["2", wikiDoc("2", "wiki/data-ads/ad-creative/b.md", "FEG 创意在离线数据流：核心 ID 与枚举字典")],
@@ -62,6 +65,7 @@ function makeMockStore(initialMode: "auto" | "suggest" | "off" = "auto") {
       if (key === "auto_cluster_mode") return mode;
       if (key === "auto_cluster_min_size") return "3";
       if (key === "auto_cluster_debounce_seconds") return "30";
+      if (key === "structure_policy_mode") return structurePolicyMode;
       return "";
     }),
     setMode: (next: "auto" | "suggest" | "off") => {
@@ -121,7 +125,22 @@ function makeMockStore(initialMode: "auto" | "suggest" | "off" = "auto") {
         target.result_summary = summary;
       }
     }),
-    markIngestJobFailed: vi.fn(async () => undefined),
+    markIngestJobFailed: vi.fn(async (id: string, code: string, msg: string) => {
+      const target = jobs.find((j) => j.id === id);
+      if (target) {
+        target.status = "failed";
+        target.error_code = code;
+        target.error_message = msg;
+      }
+    }),
+    updateIngestJobFailure: vi.fn(async (id: string, code: string, msg: string) => {
+      const target = jobs.find((j) => j.id === id);
+      if (target) {
+        target.status = "failed";
+        target.error_code = code;
+        target.error_message = msg;
+      }
+    }),
     clearIngestJobLease: vi.fn(async () => undefined),
     heartbeatIngestJob: vi.fn(async () => undefined),
     insertIngestJobEvent: vi.fn(async () => undefined),
@@ -234,5 +253,25 @@ describe("JobProcessor auto_cluster", () => {
     expect(deferIngestJob).toHaveBeenCalledTimes(1);
     expect(jobs[0]?.status).toBe("queued");
     expect(changeSets).toHaveLength(0);
+  });
+
+  it("succeeds in enforce mode when auto_cluster creates a new subfolder", async () => {
+    const { db, docs, folders, jobs, changeSets } = makeMockStore("auto", "enforce");
+    const processor = new JobProcessor(db, "/tmp/ws");
+
+    await (processor as unknown as { finalizeWikiApply: Function }).finalizeWikiApply(
+      "orig-1",
+      "",
+      "",
+      { written: ["wiki/data-ads/ad-creative/a.md"], deleted: [] },
+    );
+
+    expect(jobs).toHaveLength(1);
+    await processor.processNext();
+    expect(jobs[0]?.error_message ?? "").toBe("");
+    expect(jobs[0]?.status).toBe("succeeded");
+    expect(changeSets).toHaveLength(1);
+    expect(folders.some((f) => f.path.startsWith("data-ads/ad-creative/"))).toBe(true);
+    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/data-ads/ad-creative/feg-"))).toBe(true);
   });
 });

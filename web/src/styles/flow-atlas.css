@@ -2846,3 +2846,12 @@
   border-radius: 4px;
   padding: 0 4px;
 }
+
+.mirror-nav-group-label {
+  padding: 10px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground);
+  user-select: none;
+}

@@ -232,7 +232,11 @@ export function hydrateFlowSpec(
       const payload = refItem.payload as EntitiesPayload;
       const hydratedFields =
         payload.fields?.length > 0
-          ? payload.fields.map((f) => [f.name, f.type, f.desc])
+          ? payload.fields.map((f) =>
+              f.alias || f.enumRef
+                ? [f.name, f.type, f.desc, f.alias || f.enumRef || ""]
+                : [f.name, f.type, f.desc],
+            )
           : base.fields;
       const hydratedStorage =
         payload.storage?.length > 0 ? payload.storage : base.storage;

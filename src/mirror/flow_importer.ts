@@ -286,6 +286,7 @@ export async function importFlowAtlasSpec(
             name: row[0] ?? "",
             type: row[1] ?? "string",
             desc: row[2] ?? "",
+            ...(row[3] ? { alias: row[3] } : {}),
           })),
         };
       } else if (targetCat === "enums") {

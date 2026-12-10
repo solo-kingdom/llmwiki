@@ -314,16 +314,23 @@ export function MirrorPage() {
         魔镜总览
       </NavItem>
 
-      {MIRROR_CATEGORY_LIST.map((cat) => {
+      {MIRROR_CATEGORY_LIST.map((cat, idx) => {
         const Icon = cat.icon
         const catItems = itemsByCategory.get(cat.key) ?? []
         const catFolders = foldersByCategory.get(cat.key) ?? []
         const defaultOpen = activeCategory === cat.key || itemQuery.data?.category === cat.key
         const isOpen = expandedCats[cat.key] ?? defaultOpen
         const directItems = catItems.filter((i) => !i.folder_path)
+        const prevGroup = idx > 0 ? MIRROR_CATEGORY_LIST[idx - 1]?.group : null
+        const showGroupHeader = prevGroup !== cat.group
 
         return (
           <React.Fragment key={cat.key}>
+            {showGroupHeader ? (
+              <div className="mirror-nav-group-label">
+                {cat.group === "atlas" ? "全景图谱 · Flow Atlas" : "结构化字典"}
+              </div>
+            ) : null}
             <NavItem
               active={activeCategory === cat.key && !activeItemId}
               onSelect={() => navigate(`/mirror/${cat.key}`)}

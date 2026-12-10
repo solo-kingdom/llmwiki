@@ -398,11 +398,15 @@ export function registerMirrorTools(
     {
       name: "mirror_import_flow_spec",
       description:
-        "Import a standard flow-atlas flow-spec.json into Mirror (target_category: flows or architecture): validates, extracts & deduplicates configs/entities/enums/data/interfaces into their registries, wires refItemId back into the atlas, and saves it.",
+        "Import a coordinate-materialized flow-atlas flow-spec.json into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first): validates, extracts & deduplicates configs/entities/enums/data/interfaces into their registries, wires refItemId back into the atlas, and saves it.",
       inputSchema: {
         type: "object",
         properties: {
-          spec: { type: "object", description: "Standard flow-spec.json object" },
+          spec: {
+            type: "object",
+            description:
+              "Coordinate-materialized flow-spec.json object (with x/y/w/h from flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout)",
+          },
           target_category: {
             type: "string",
             enum: ["flows", "architecture"],

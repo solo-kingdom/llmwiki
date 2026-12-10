@@ -1,10 +1,10 @@
 ---
 name: llmwiki-mirror
-description: 操作 llmwiki「蓝图」（Mirror）结构化系统域（1 空间 = 1 蓝图）：围绕 2 类 Flow Atlas 交互图谱（架构、流程）与 5 类强结构化字典（实体、枚举、配置、数据、接口）维护系统现行态规格，支持整体/局部架构与流程层级下钻、一键导入 flow-spec.json、向量混合检索与 Chat 对话联动。
+description: 操作 llmwiki「蓝图」（Mirror）结构化系统域（1 空间 = 1 蓝图）：围绕 2 类 Flow Atlas 交互图谱（架构、流程）与 5 类强结构化字典（实体、枚举、配置、数据、接口）维护系统现行态规格，对齐 flow-atlas 双档模式与确定性自动布局工作流，支持整体/局部架构与流程层级下钻、一键导入 flow-spec.json、向量混合检索与 Chat 对话联动。
 license: MIT
 metadata:
   author: llmwiki
-  version: "2.0"
+  version: "2.1"
 ---
 
 # llmwiki-mirror（系统蓝图）
@@ -29,12 +29,31 @@ metadata:
 | 结构化字典 | `data` | 数据 | 物理存储库表、字段血缘账本、真实样本与组合矩阵 |
 | 结构化字典 | `interfaces` | 接口 | 外部协议与内部 RPC / HTTP / MQ 接口契约 |
 
+## Flow Atlas 图谱生成规范（对齐 `flow-atlas` skill）
+
+`architecture` 与 `flows` 图谱统一采用 `flow-atlas` 的 `flow-spec.json` 契约，遵循**先逻辑拓扑、再确定性自动布局与校验、最后导入布局产物**的闭环：
+
+1. **先选档位（`meta.mode`）**：
+   - `standard`（默认，日常出图与评审，目标 3~5 分钟）：完整水平主干拓扑、泳道、单一服务虚线框、`spine[]` 与核心实体/配置/枚举；核心或里程碑节点（`milestone: true`）配齐 `plain`、`inputs`/`outputs` 与关键 `flow[]`；仅复杂状态机/算法节点写 `pseudocode`；普通同服务直连边写 `plain` 或 `desc` 即可；`logicExplainers` 保留 0~2 个高价值核心机制 Tab。
+   - `deep`（详尽系统蓝图 / 归档知识库）：全主线 `process`/`hub` 配齐嵌套 `flow[]`（`depth: 0..3`、三色 `uses[]`、`sample`）、`inputs`/`outputs` 与 `pseudocode`；关键内存中间对象建独立 `entity`（附 `storage[]`/`fields[]`）；跨多仓复杂系统按泳道分块采证并脚本拼装，避免单次输出截断。
+2. **用逻辑拓扑代替手算像素坐标**：
+   - 默认省略 `meta.width`/`height`、`lanes[]`/`nodes[]` 的 `x`/`y`/`w`/`h` 与 `edges[]` 的 `points`/`labelPos`，仅声明 `lane`、可选 `col`（省略时按拓扑自动推导）、`tier`（`config` / `main` / `aux`）、`order` 与 `parent`（父容器 `container: true`）；确需局部微调时再补显式坐标。
+   - 遵守 `flow-atlas` 采证与质量红线：每个 `services[]` 对应单一真实部署服务/进程（禁止混框）；概念名按数据结构归一化（`*Map`/`*Index`、`*Set`、`*Cache`），原代码变量名以 1:1 单一粒度记入 `alias`、文件路径放 `source`；全量配置收拢到顶层 `configs{}`（记 `source`/`verifiedAt`，所有密钥/密码/Token 脱敏为 `<redacted>`）；停用或现网 0 条配置显式标注，跨枚举重号在 `plain` 注明，避免无语义 `StepN`，伪代码采用语言无关标准中文伪代码。
+3. **导入前先跑 `flow-atlas` 一键布局、校验与验收**：
+   ```bash
+   python3 <flow-atlas>/scripts/build_atlas.py .tmp/<slug>.spec.json .tmp/<slug>.html \
+     --auto-layout --write-layout .tmp/<slug>.layout.spec.json
+   ```
+   - 常用选项：`--force-layout`（全量重排坐标）、`--skip-verify`（跳过浏览器验收）、`--plain`、`--export-md <dir> [--prefix <slug>] [--link-style md|wiki]`、`--open`。
+   - 退出码：`0` 全部通过；`1` 校验 `ERROR`/编译或运行时验收失败；`2` HTML 渲染成功但无可用无头浏览器（未验证）。
+   - 独立分步脚本完全兼容：`layout_flow.py`、`validate_flow.py [--json]`（按 `meta.mode` 分级规范告警、标牌/节点/连线碰撞、明文凭据拦截、符号 0 冲突）、`render_flow.py [--plain] [--auto-layout]`、`verify_html.py [--engine auto|playwright|chrome]`（自动适配 Playwright 与本机 Chrome 单进程 CDP）、`export_md.py`。
+
 ## 推荐工作流
 
 1. 确认目标空间已开启蓝图：`PATCH /api/v1/spaces/:id` 传 `{"mirror_enabled": true}`。
-2. 已有 `flow-spec.json` 时优先调用 `POST /api/v1/mirror/flows/import-spec`（先传 `dry_run: true` 预览）：
+2. 生成图谱并导入：先按上节 `flow-atlas` 流程产出并验收布局后的 `.tmp/<slug>.layout.spec.json`（含物化坐标 `x`/`y`/`w`/`h`、`points`、`labelPos`、`meta.width`/`height`，并保留 `meta.mode` 与 `col`/`tier`/`order`/`parent`），再调用 `POST /api/v1/mirror/flows/import-spec`（或 MCP `mirror_import_flow_spec`，先传 `dry_run: true` 预览）：
    - 传 `target_category: "architecture"` 导入整体/局部架构图谱，传 `"flows"`（默认）导入业务流程图谱；
-   - 自动校验（含明文凭据拦截与通用质量告警）、去重拆解 `configs`/`entities`/`enums`/`data`/`interfaces` 字典并回填 `refItemId`（`services[]` 与 `id`/`transform` 概念保留在图谱内，不生成碎片文档）。
+   - 自动校验（含明文凭据拦截与按 `meta.mode` 分级的 `flow-atlas` 质量告警）、去重拆解 `configs`/`entities`/`enums`/`data`/`interfaces` 字典并回填 `refItemId`（`services[]` 与 `id`/`transform` 概念保留在图谱内，不生成碎片文档）。
 3. 层级架构与层级流程均通过 `parent_flow_id` 组织 L0 → L1 → L2 树，并在节点填写 `drillDownFlowId` 实现画布内点击下钻（支持架构→局部架构、架构→业务流程、流程→子流程）。
 4. 读取图谱带 `?resolve=1` 可一次获得最新水合资产（含实体 `storage[]`/`fields[]`）、祖先面包屑、子图谱列表与双向引用。
 5. 语义/混合检索走 `GET /api/v1/mirror/search?q=...&mode=hybrid` 或 `GET /api/v1/search?q=...&scope=mirror|all&mode=hybrid`。

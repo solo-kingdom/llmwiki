@@ -1823,6 +1823,10 @@ export interface FlowAtlasNode {
   y: number
   w: number
   h: number
+  col?: number
+  tier?: "config" | "main" | "aux"
+  order?: number
+  parent?: string
   container?: boolean
   milestone?: boolean
   mainline?: boolean
@@ -1925,7 +1929,7 @@ export interface FlowAtlasLogicExplainer {
 }
 
 export interface FlowAtlasSpec {
-  meta: { title: string; subtitle?: string; width: number; height: number }
+  meta: { title: string; subtitle?: string; mode?: "standard" | "deep"; width: number; height: number }
   categories?: Record<string, { label: string; bg?: string; fg?: string }>
   configs?: Record<string, FlowAtlasConfigEntry>
   spine?: FlowAtlasSpineItem[]

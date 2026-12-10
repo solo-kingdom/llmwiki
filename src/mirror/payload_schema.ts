@@ -3,7 +3,7 @@ import type { MirrorCategory } from "./categories.js";
 
 // ---------------------------------------------------------------------------
 // Shared sub-schemas (Flow steps, uses, samples, myths, Flow Atlas spec)
-// Synced with solo-skills/skills/flow-atlas (b5df3bf) + Mirror twin refs
+// Synced with flow-atlas (5054b47: meta.mode + logical layout hints) + Mirror twin refs
 // ---------------------------------------------------------------------------
 
 export const FlowSampleBlockSchema = z.object({
@@ -56,6 +56,7 @@ export const EntityStorageLocationSchema = z.object({
 export const FlowAtlasMetaSchema = z.object({
   title: z.string().default(""),
   subtitle: z.string().optional(),
+  mode: z.enum(["standard", "deep"]).optional(),
   width: z.number().positive().default(1680),
   height: z.number().positive().default(720),
 });
@@ -137,6 +138,10 @@ export const FlowAtlasNodeSchema = z.object({
   y: z.number(),
   w: z.number().positive(),
   h: z.number().positive(),
+  col: z.number().int().min(0).optional(),
+  tier: z.enum(["config", "main", "aux"]).optional(),
+  order: z.number().int().optional(),
+  parent: z.string().optional(),
   container: z.boolean().optional(),
   milestone: z.boolean().optional(),
   mainline: z.boolean().optional(),

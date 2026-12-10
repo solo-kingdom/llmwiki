@@ -436,6 +436,30 @@ describe("flow validator", () => {
     clean.configs!.payment_routing_rules!.content = '{"api_key": "<redacted>"}';
     expect(validateFlowAtlasSpec(clean).valid).toBe(true);
   });
+
+  it("preserves meta.mode and logical layout hints and scopes flow[] warnings by mode", () => {
+    const stdSpec = sampleOrderFlowSpec();
+    stdSpec.meta.mode = "standard";
+    stdSpec.nodes[2]!.col = 1;
+    stdSpec.nodes[2]!.tier = "main";
+    stdSpec.nodes[2]!.order = 0;
+    delete stdSpec.nodes[2]!.flow;
+
+    const parsed = validateMirrorPayload("flows", { spec: stdSpec }) as { spec: FlowAtlasSpec };
+    expect(parsed.spec.meta.mode).toBe("standard");
+    expect(parsed.spec.nodes[2]).toMatchObject({ col: 1, tier: "main", order: 0 });
+
+    const stdCheck = validateFlowAtlasSpec(stdSpec);
+    expect(stdCheck.valid).toBe(true);
+    expect(stdCheck.warnings.map((w) => w.code)).not.toContain("MAINLINE_PROCESS_MISSING_FLOW");
+
+    const deepSpec = sampleOrderFlowSpec();
+    deepSpec.meta.mode = "deep";
+    delete deepSpec.nodes[2]!.flow;
+    const deepCheck = validateFlowAtlasSpec(deepSpec);
+    expect(deepCheck.valid).toBe(true);
+    expect(deepCheck.warnings.map((w) => w.code)).toContain("MAINLINE_PROCESS_MISSING_FLOW");
+  });
 });
 
 describe("flow importer & hydrator", () => {

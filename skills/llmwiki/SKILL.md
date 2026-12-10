@@ -92,6 +92,7 @@ PostgreSQL             pages, folders, revisions, rules, search, graph, lint —
 | Create, edit, merge, move or delete pages | `llmwiki-organize` | `GET /skills/llmwiki-organize.md` |
 | Manage raw files, folders, media & Wiki source links | `llmwiki-archive` | `GET /skills/llmwiki-archive.md` |
 | Turn files/URLs/paste into wiki knowledge | `llmwiki-ingest` | `GET /skills/llmwiki-ingest.md` |
+| Build or maintain system blueprints, Flow Atlas diagrams (`architecture`/`flows`) & structured registries | `llmwiki-mirror` | `GET /skills/llmwiki-mirror.md` |
 | Find and repair vault defects | `llmwiki-lint` | `GET /skills/llmwiki-lint.md` |
 
 Read the stage skill before starting its task; each one lists the exact payloads and the verification step.

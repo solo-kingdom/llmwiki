@@ -69,7 +69,7 @@ const MAP_TYPE_RE = /\b(?:map\[|Map<|dict\[|HashMap<)/;
 
 /**
  * Validate a FlowAtlasSpec for structural integrity, dangling references,
- * secret hygiene, symbol collisions, layout overlap, and solo-skills quality rules.
+ * secret hygiene, symbol collisions, layout overlap, and flow-atlas quality rules.
  */
 export function validateFlowAtlasSpec(raw: unknown): FlowValidationResult {
   const errors: FlowValidationIssue[] = [];
@@ -93,6 +93,7 @@ export function validateFlowAtlasSpec(raw: unknown): FlowValidationResult {
   }
 
   const spec: FlowAtlasSpec = parsed.data;
+  const mode = spec.meta.mode ?? "standard";
   const lanes = spec.lanes ?? [];
   const services = spec.services ?? [];
   const nodes = spec.nodes ?? [];
@@ -130,7 +131,10 @@ export function validateFlowAtlasSpec(raw: unknown): FlowValidationResult {
     if (node.code) {
       checkSecretLeak(`node "${node.id}" code`, node.code, errors, node.id);
     }
-    if ((node.kind === "entity" || node.kind === "config") && !node.plain?.trim() && !node.refItemId) {
+    const needsPlain =
+      !node.container &&
+      (mode === "deep" || node.milestone === true || node.kind === "entity" || node.kind === "config" || node.kind === "hub");
+    if (needsPlain && !node.plain?.trim() && !node.refItemId) {
       warnings.push({
         severity: "warning",
         code: "MISSING_PLAIN",
@@ -139,7 +143,8 @@ export function validateFlowAtlasSpec(raw: unknown): FlowValidationResult {
       });
     }
     const isMainline = hasExplicitMainline ? node.mainline === true : node.kind !== "config";
-    if (isMainline && node.kind === "process" && !node.container && (!node.flow || node.flow.length === 0)) {
+    const checkProcessFlow = mode === "deep" || node.milestone === true;
+    if (isMainline && node.kind === "process" && !node.container && checkProcessFlow && (!node.flow || node.flow.length === 0)) {
       warnings.push({
         severity: "warning",
         code: "MAINLINE_PROCESS_MISSING_FLOW",

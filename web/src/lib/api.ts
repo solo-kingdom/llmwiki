@@ -1864,10 +1864,17 @@ export function deleteMirrorLink(sourceItemId: string, linkId: string): Promise<
   )
 }
 
-export function validateMirrorFlowSpec(spec: unknown): Promise<FlowValidationResponse> {
+export function validateMirrorFlowSpec(
+  spec: unknown,
+  options?: { category?: "architecture" | "flows"; markdownBody?: string },
+): Promise<FlowValidationResponse> {
   return request("/api/v1/mirror/flows/validate", {
     method: "POST",
-    body: JSON.stringify({ spec }),
+    body: JSON.stringify({
+      spec,
+      ...(options?.category ? { category: options.category } : {}),
+      ...(options?.markdownBody !== undefined ? { markdown_body: options.markdownBody } : {}),
+    }),
   })
 }
 

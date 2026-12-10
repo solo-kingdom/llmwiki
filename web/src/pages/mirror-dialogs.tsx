@@ -49,6 +49,7 @@ export interface ItemFormDialogProps {
   allArchitectures: MirrorItemSummary[]
   allFlows: MirrorItemSummary[]
   onSaved: (item: MirrorItem) => void
+  onSwitchToImport?: (targetCategory: "architecture" | "flows") => void
 }
 
 export function MirrorItemFormDialog({
@@ -61,6 +62,7 @@ export function MirrorItemFormDialog({
   allArchitectures,
   allFlows,
   onSaved,
+  onSwitchToImport,
 }: ItemFormDialogProps) {
   const [category, setCategory] = React.useState<MirrorCategory>(editingItem?.category ?? initialCategory)
   const [title, setTitle] = React.useState(editingItem?.title ?? "")
@@ -94,6 +96,18 @@ export function MirrorItemFormDialog({
         const msg = err instanceof Error ? err.message : "Payload JSON 格式错误"
         setJsonErr(msg)
         throw new Error(msg)
+      }
+      if (isMirrorAtlasCategory(category)) {
+        const specObj = parsedPayload.spec as { nodes?: unknown[]; edges?: unknown[] } | undefined
+        const nodeCount = Array.isArray(specObj?.nodes) ? specObj.nodes.length : 0
+        if (!specObj || typeof specObj !== "object" || nodeCount < 2) {
+          const msg =
+            category === "architecture"
+              ? "架构维度只存放架构图（至少 2 个组件节点并体现拓扑/边界关系）；单服务卡片、架构说明长文或设计方案请写入 Wiki 并通过关联链接绑定，或改用「导入 Flow Atlas 图谱」。"
+              : "流程维度只存放流程图（至少 2 个节点和至少 1 条流向连线）；普通文档请写入 Wiki，或改用「导入 Flow Atlas 图谱」。"
+          setJsonErr(msg)
+          throw new Error(msg)
+        }
       }
       const cleanAliases = aliases.split(/[,，]+/).map((s) => s.trim()).filter(Boolean)
       const cleanTags = tags.split(/[,，]+/).map((s) => s.trim()).filter(Boolean)
@@ -157,11 +171,34 @@ export function MirrorItemFormDialog({
         <DialogHeader>
           <DialogTitle>{mode === "edit" ? `编辑：${editingItem?.title}` : "新建蓝图条目"}</DialogTitle>
           <DialogDescription>
-            蓝图聚焦现行态图谱（架构/流程）与强结构化字典（实体/枚举/配置/数据/接口）；架构与流程条目创建后进入 Flow Atlas 交互画布。
+            蓝图聚焦现行态图谱（架构/流程）与强结构化字典（实体/枚举/配置/数据/接口）；架构与流程仅存放真正适合用图表达的拓扑图谱，文字型文档请写入 Wiki。
           </DialogDescription>
         </DialogHeader>
 
         <Stack gap="md">
+          {mode === "create" && isMirrorAtlasCategory(category) ? (
+            <div className="fa-warn-box flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs leading-relaxed">
+                {category === "architecture"
+                  ? "「架构」仅存放展示多组件拓扑、分层或边界关系的架构图（至少 2 个组件节点，禁止空画布或单服务卡片）。文字型架构说明、设计方案或单服务介绍请写进 Wiki 并通过关联链接绑定。"
+                  : "「流程」仅存放包含节点与流向连线的端到端业务/数据流程图（至少 2 个节点 + 1 条连线）。建议先用 flow-atlas 布局校验后再导入。"}
+              </div>
+              {onSwitchToImport ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    onOpenChange(false)
+                    onSwitchToImport(category)
+                  }}
+                >
+                  <UploadIcon className="size-3.5" />
+                  <span>改用导入 Flow Atlas 图谱</span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           <div className="mirror-form-grid">
             <Stack gap="xs">
               <Label htmlFor="mirror-item-cat">所属维度</Label>
@@ -536,7 +573,7 @@ export function MirrorImportFlowDialog({
         <DialogHeader>
           <DialogTitle>导入 Flow Atlas Spec（flow-spec.json）</DialogTitle>
           <DialogDescription>
-            支持导入为「架构图谱」或「流程图谱」，自动校验并去重沉淀实体、枚举、配置、数据、接口字典，生成实时联动的交互画布。
+            选择「架构」前请确认内容本身是系统/子域组件拓扑架构图；端到端步骤执行链请选「流程」；文字型架构说明、ADR 或单服务文档请写入 Wiki。
           </DialogDescription>
         </DialogHeader>
         <Stack gap="md">
@@ -630,7 +667,12 @@ export function MirrorImportFlowDialog({
                 {preview.summary.skipped}
               </div>
               {preview.validation.errors.map((e, i) => (
-                <div key={i}>[{e.code}] {e.message}</div>
+                <div key={`err-${i}`}>[{e.code}] {e.message}</div>
+              ))}
+              {preview.validation.warnings.map((w, i) => (
+                <div key={`warn-${i}`} className="text-amber-700 dark:text-amber-300">
+                  [WARN:{w.code}] {w.message}
+                </div>
               ))}
             </div>
           ) : null}

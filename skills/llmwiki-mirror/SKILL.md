@@ -14,8 +14,22 @@ Mirror is llmwiki's **As-Is system blueprint & structured spec registry** workbe
 ## Hard Boundary with Wiki
 
 - **Mirror**: As-Is interactive Flow Atlas diagrams (`architecture`, `flows`) and machine-addressable structured registries (`entities`, `enums`, `configs`, `data`, `interfaces`) that live-hydrate into atlases. Keep `markdown_body` brief.
-- **Wiki**: Narrative knowledge, terminology/ID conventions, long-form business rule explanations, ADRs, troubleshooting, pitfalls, and comparisons. Cross-link via `mirror_links` (`target_type: "wiki_document"`).
+- **Wiki**: Narrative knowledge, terminology/ID conventions, long-form business rule explanations, architecture design docs / ADRs, single-service profiles, troubleshooting, pitfalls, and comparisons. Cross-link via `mirror_links` (`target_type: "wiki_document"`).
 - Mirror items are embedded asynchronously (`mirror_embeddings`) and surfaced in unified hybrid search (`scope=mirror|all`) and Chat (`ContextResolver` + `mirror_read`), so never duplicate content into Wiki for searchability.
+
+## Semantic Admission Gate for `architecture`
+
+Before writing to `architecture`, **verify that the content genuinely belongs in an architecture diagram** — never place prose docs or single-service cards under `architecture` just because the topic mentions architecture:
+
+| Content Type | Allow in `architecture`? | Correct Destination |
+| --- | --- | --- |
+| System/subdomain topology, layers, service boundaries & component dependencies (≥2 components with edges, containment, or multi-lane/service boundaries) | **✅ Yes** | `POST /api/v1/mirror/flows/import-spec` (`target_category: "architecture"`) |
+| Single service/module card, repo pointer, or deployment note | **❌ Reject** | Keep inline in a flow's `services[]` box or write to **Wiki** |
+| Narrative architecture doc, RFC/ADR, design proposal, long prose | **❌ Reject** | Write to **Wiki** and link via `mirror_links` |
+| Step-by-step end-to-end request/data execution flow | **❌ Reject** | Write to **`flows`** |
+| Domain object schemas, enums, configs, physical tables, API contracts | **❌ Reject** | Write to the 5 registries (`entities`/`enums`/`configs`/`data`/`interfaces`) |
+
+> All write paths (`POST/PATCH /api/v1/mirror/items`, `POST /api/v1/mirror/items/batch`, `import-spec`, MCP `mirror_upsert`) strictly reject missing/empty `spec`, `< 2` nodes (including single-service cards and `node_legacy` stubs), and isolated nodes with no topology structure.
 
 ## Fixed 7 Dimensions (2 Atlases + 5 Registries)
 

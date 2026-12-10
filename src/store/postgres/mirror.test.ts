@@ -63,13 +63,25 @@ describe.skipIf(!databaseUrl)("postgres mirror integration (migration v23)", () 
       db.updateMirrorItem!(entity.id, { plain: "stale", expected_version: 1 }),
     ).rejects.toThrow(/version conflict/);
 
+    const minimalDiagram = (title: string) => ({
+      meta: { title, width: 1200, height: 600 },
+      lanes: [{ id: "lane_main", label: "主干", x: 40, y: 80, w: 1120, h: 420 }],
+      services: [],
+      nodes: [
+        { id: "n_a", entity: "CompA", name: "组件 A", kind: "entity", lane: "lane_main", x: 100, y: 180, w: 200, h: 80, plain: "上游组件" },
+        { id: "n_b", entity: "CompB", name: "组件 B", kind: "process", lane: "lane_main", x: 420, y: 180, w: 200, h: 80, plain: "下游组件" },
+      ],
+      edges: [{ id: "e_ab", from: "n_a", to: "n_b", label: "调用" }],
+      concepts: [],
+    });
+
     // Hierarchical flows + breadcrumbs + cycle rejection
     const l0 = await db.createMirrorItem!({
       category: "flows",
       slug: "trade-l0",
       title: "交易主流程 L0",
       status: "verified",
-      payload: { spec: { meta: { title: "L0", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+      payload: { spec: minimalDiagram("L0") },
     });
     const l1 = await db.createMirrorItem!({
       category: "flows",
@@ -77,7 +89,7 @@ describe.skipIf(!databaseUrl)("postgres mirror integration (migration v23)", () 
       title: "支付子流程 L1",
       parent_flow_id: l0.id,
       status: "verified",
-      payload: { spec: { meta: { title: "L1", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+      payload: { spec: minimalDiagram("L1") },
     });
 
     const crumbs = await db.getMirrorFlowBreadcrumbs!(l1.id);
@@ -104,7 +116,7 @@ describe.skipIf(!databaseUrl)("postgres mirror integration (migration v23)", () 
       title: "系统整体架构",
       plain: "L0 全景架构",
       status: "verified",
-      payload: { spec: { meta: { title: "整体架构", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+      payload: { spec: minimalDiagram("整体架构") },
     });
     const archL1 = await db.createMirrorItem!({
       category: "architecture",
@@ -113,7 +125,7 @@ describe.skipIf(!databaseUrl)("postgres mirror integration (migration v23)", () 
       plain: "L1 交易子域",
       parent_flow_id: archL0.id,
       status: "verified",
-      payload: { spec: { meta: { title: "子域架构", width: 1200, height: 600 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+      payload: { spec: minimalDiagram("子域架构") },
     });
     const archCrumbs = await db.getMirrorFlowBreadcrumbs!(archL1.id);
     expect(archCrumbs.map((c) => c.slug)).toEqual(["system-arch-l0", "trade-arch-l1"]);

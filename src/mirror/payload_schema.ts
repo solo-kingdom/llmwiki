@@ -310,14 +310,7 @@ export type EntityStorageLocation = z.infer<typeof EntityStorageLocationSchema>;
 // ---------------------------------------------------------------------------
 
 export const AtlasPayloadSchema = z.object({
-  spec: FlowAtlasSpecSchema.default({
-    meta: { title: "", width: 1680, height: 720 },
-    lanes: [],
-    services: [],
-    nodes: [],
-    edges: [],
-    concepts: [],
-  }),
+  spec: FlowAtlasSpecSchema,
 });
 
 export const ArchitecturePayloadSchema = AtlasPayloadSchema;

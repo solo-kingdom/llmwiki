@@ -12,6 +12,7 @@ import {
   normalizeMirrorStatus,
   parseMirrorCategory,
 } from "../../mirror/categories.js";
+import { validateMirrorAtlasPayload } from "../../mirror/flow_validator.js";
 import { validateMirrorPayload } from "../../mirror/payload_schema.js";
 import type { MirrorItemCreateInput, MirrorItemListFilter, MirrorItemUpdatePatch, MirrorStore } from "../interfaces.js";
 import {
@@ -709,6 +710,15 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       const folderPath = wrapValidationError(() => normalizeMirrorFolderPath(input.folder_path ?? ""));
       const status = wrapValidationError(() => normalizeMirrorStatus(input.status));
       const validatedPayload = wrapValidationError(() => validateMirrorPayload(category, input.payload ?? {}));
+      if (isMirrorAtlasCategory(category)) {
+        const atlasCheck = validateMirrorAtlasPayload(category, validatedPayload, input.markdown_body ?? "");
+        if (!atlasCheck.valid) {
+          const first = atlasCheck.errors[0];
+          throw new MirrorValidationError(
+            first ? `[${first.code}] ${first.message}` : `invalid ${category} diagram payload`,
+          );
+        }
+      }
       const aliases = (input.aliases ?? []).map((s) => s.trim()).filter(Boolean);
       const tags = [...new Set((input.tags ?? []).map((s) => s.trim()).filter(Boolean))];
       const parentFlowId = isMirrorAtlasCategory(category) ? input.parent_flow_id?.trim() || null : null;
@@ -842,6 +852,15 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
             ? wrapValidationError(() => validateMirrorPayload(existing.category, patch.payload))
             : existing.payload;
         const nextMarkdown = patch.markdown_body !== undefined ? patch.markdown_body : existing.markdown_body;
+        if (isMirrorAtlasCategory(existing.category) && patch.payload !== undefined) {
+          const atlasCheck = validateMirrorAtlasPayload(existing.category, nextPayload, nextMarkdown);
+          if (!atlasCheck.valid) {
+            const first = atlasCheck.errors[0];
+            throw new MirrorValidationError(
+              first ? `[${first.code}] ${first.message}` : `invalid ${existing.category} diagram payload`,
+            );
+          }
+        }
 
         if (nextParentFlowId && nextParentFlowId !== existing.parent_flow_id) {
           await assertNoParentFlowCycle(client, primarySpaceId, id, existing.category, nextParentFlowId);

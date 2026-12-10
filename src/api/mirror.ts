@@ -13,6 +13,7 @@ import {
   isMirrorAtlasCategory,
   parseMirrorCategory,
   validateFlowAtlasSpec,
+  validateMirrorAtlasPayload,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
   type MirrorAtlasCategory,
@@ -329,10 +330,16 @@ export function mirrorApi(ctx: ApiContext) {
             ? (body.payload as Record<string, unknown>)
             : {};
 
-        if (isMirrorAtlasCategory(category) && payload.spec !== undefined) {
-          const check = validateFlowAtlasSpec(payload.spec);
+        const markdownBody = typeof body.markdown_body === "string" ? body.markdown_body : "";
+
+        if (isMirrorAtlasCategory(category)) {
+          const check = validateMirrorAtlasPayload(category, payload, markdownBody);
           if (!check.valid) {
-            return writeJson(c, 400, { error: "invalid flow spec", validation: check });
+            const first = check.errors[0];
+            return writeJson(c, 400, {
+              error: first ? `[${first.code}] ${first.message}` : "invalid atlas spec",
+              validation: check,
+            });
           }
         }
 
@@ -356,7 +363,7 @@ export function mirrorApi(ctx: ApiContext) {
                 : undefined,
           sort_order: typeof body.sort_order === "number" ? body.sort_order : 0,
           payload,
-          markdown_body: typeof body.markdown_body === "string" ? body.markdown_body : "",
+          markdown_body: markdownBody,
         });
 
         if (isMirrorAtlasCategory(created.category) && typeof ctx.db.syncAutoMirrorLinks === "function") {
@@ -405,10 +412,15 @@ export function mirrorApi(ctx: ApiContext) {
                 })()
             : undefined;
 
-        if (isMirrorAtlasCategory(existing.category) && payload?.spec !== undefined) {
-          const check = validateFlowAtlasSpec(payload.spec);
+        const nextMarkdown = typeof body.markdown_body === "string" ? body.markdown_body : existing.markdown_body;
+        if (isMirrorAtlasCategory(existing.category) && payload !== undefined) {
+          const check = validateMirrorAtlasPayload(existing.category, payload, nextMarkdown);
           if (!check.valid) {
-            return writeJson(c, 400, { error: "invalid flow spec", validation: check });
+            const first = check.errors[0];
+            return writeJson(c, 400, {
+              error: first ? `[${first.code}] ${first.message}` : "invalid atlas spec",
+              validation: check,
+            });
           }
         }
 
@@ -502,6 +514,28 @@ export function mirrorApi(ctx: ApiContext) {
             const slug = String(op.slug ?? "").trim();
             const title = String(op.title ?? "").trim();
             const existing = await ctx.db.getMirrorItemBySlug(category, slug);
+            const hasOpPayload = op.payload !== undefined;
+            const opPayload =
+              op.payload && typeof op.payload === "object" && !Array.isArray(op.payload)
+                ? (op.payload as Record<string, unknown>)
+                : hasOpPayload
+                  ? (() => {
+                      throw new MirrorValidationError("payload must be an object");
+                    })()
+                  : undefined;
+            const opMarkdown =
+              typeof op.markdown_body === "string" ? op.markdown_body : (existing?.markdown_body ?? "");
+            if (isMirrorAtlasCategory(category) && (!existing || hasOpPayload)) {
+              const check = validateMirrorAtlasPayload(category, opPayload ?? {}, opMarkdown);
+              if (!check.valid) {
+                const first = check.errors[0];
+                throw new MirrorValidationError(
+                  first
+                    ? `[${first.code}] ${first.message}`
+                    : `invalid ${category} diagram payload for "${slug}"`,
+                );
+              }
+            }
             if (existing) {
               if (dryRun) {
                 results.push({ action: "update", category, slug, id: existing.id });
@@ -516,12 +550,20 @@ export function mirrorApi(ctx: ApiContext) {
                   status: parseOptionalStatus(typeof op.status === "string" ? op.status : undefined),
                   verified_at: typeof op.verified_at === "string" ? op.verified_at : undefined,
                   tags: parseStringArray(op.tags),
-                  payload:
-                    op.payload && typeof op.payload === "object" && !Array.isArray(op.payload)
-                      ? (op.payload as Record<string, unknown>)
-                      : undefined,
+                  payload: opPayload,
                   markdown_body: typeof op.markdown_body === "string" ? op.markdown_body : undefined,
                 });
+                if (
+                  updated &&
+                  isMirrorAtlasCategory(updated.category) &&
+                  opPayload?.spec !== undefined &&
+                  typeof ctx.db.syncAutoMirrorLinks === "function"
+                ) {
+                  const spec = (updated.payload as { spec?: FlowAtlasSpec }).spec;
+                  if (spec) {
+                    await ctx.db.syncAutoMirrorLinks(updated.id, extractDerivedLinksFromFlowSpec(spec));
+                  }
+                }
                 results.push({ action: "update", category, slug, id: updated?.id ?? existing.id });
               }
             } else {
@@ -540,12 +582,18 @@ export function mirrorApi(ctx: ApiContext) {
                   status: parseOptionalStatus(typeof op.status === "string" ? op.status : undefined) ?? "draft",
                   verified_at: typeof op.verified_at === "string" ? op.verified_at : "",
                   tags: parseStringArray(op.tags) ?? [],
-                  payload:
-                    op.payload && typeof op.payload === "object" && !Array.isArray(op.payload)
-                      ? (op.payload as Record<string, unknown>)
-                      : {},
+                  payload: opPayload ?? {},
                   markdown_body: typeof op.markdown_body === "string" ? op.markdown_body : "",
                 });
+                if (
+                  isMirrorAtlasCategory(created.category) &&
+                  typeof ctx.db.syncAutoMirrorLinks === "function"
+                ) {
+                  const spec = (created.payload as { spec?: FlowAtlasSpec }).spec;
+                  if (spec) {
+                    await ctx.db.syncAutoMirrorLinks(created.id, extractDerivedLinksFromFlowSpec(spec));
+                  }
+                }
                 results.push({ action: "create", category, slug, id: created.id });
               }
             }
@@ -635,8 +683,17 @@ export function mirrorApi(ctx: ApiContext) {
     async validateMirrorFlow(c: Context): Promise<Response> {
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");
+      const rawCat = typeof body.category === "string" ? body.category.trim().toLowerCase() : "";
+      let category: MirrorAtlasCategory | undefined;
+      if (rawCat) {
+        if (rawCat !== "architecture" && rawCat !== "flows") {
+          return writeError(c, 400, 'category must be "architecture" or "flows"');
+        }
+        category = rawCat;
+      }
+      const markdownBody = typeof body.markdown_body === "string" ? body.markdown_body : undefined;
       const spec = body.spec !== undefined ? body.spec : body;
-      const validation = validateFlowAtlasSpec(spec);
+      const validation = validateFlowAtlasSpec(spec, { category, markdownBody });
       return writeJson(c, 200, validation);
     },
 

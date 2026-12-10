@@ -6,7 +6,7 @@ import {
   importFlowAtlasSpec,
   isMirrorAtlasCategory,
   parseMirrorCategory,
-  validateFlowAtlasSpec,
+  validateMirrorAtlasPayload,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
   type MirrorAtlasCategory,
@@ -199,7 +199,7 @@ export function registerMirrorTools(
     {
       name: "mirror_upsert",
       description:
-        "Create or update a Mirror item (by id or category+slug). Validates category payload and FlowAtlasSpec, and syncs flow references automatically.",
+        "Create or update a Mirror item (by id or category+slug). Prefer mirror_import_flow_spec for creating architecture/flows atlases. Before writing to architecture, confirm the content truly requires an architecture diagram (multi-component topology, layers, boundaries, or dependencies): single-service cards, prose architecture docs/ADRs, or empty shells are rejected and belong in Wiki (linked via mirror_link) or a structured registry.",
       inputSchema: {
         type: "object",
         properties: {
@@ -234,14 +234,30 @@ export function registerMirrorTools(
       const category = parseMirrorCategory(String(args.category ?? ""));
       const slug = String(args.slug ?? "");
       const title = String(args.title ?? "");
-      const payload = (args.payload && typeof args.payload === "object" ? args.payload : {}) as Record<string, unknown>;
-      if (isMirrorAtlasCategory(category) && payload.spec !== undefined) {
-        const check = validateFlowAtlasSpec(payload.spec);
-        if (!check.valid) return JSON.stringify({ error: "invalid flow spec", validation: check }, null, 2);
-      }
+      const hasPayload = args.payload !== undefined;
+      const payload = (args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+        ? args.payload
+        : {}) as Record<string, unknown>;
 
       const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : "";
       const existing = id ? await db.getMirrorItem?.(id) : await db.getMirrorItemBySlug(category, slug);
+      const effectiveMarkdown =
+        typeof args.markdown_body === "string" ? args.markdown_body : (existing?.markdown_body ?? "");
+
+      if (isMirrorAtlasCategory(category) && (!existing || hasPayload)) {
+        const check = validateMirrorAtlasPayload(category, payload, effectiveMarkdown);
+        if (!check.valid) {
+          const first = check.errors[0];
+          return JSON.stringify(
+            {
+              error: first ? `[${first.code}] ${first.message}` : "invalid atlas spec",
+              validation: check,
+            },
+            null,
+            2,
+          );
+        }
+      }
 
       const saved = existing
         ? await db.updateMirrorItem(existing.id, {
@@ -398,19 +414,20 @@ export function registerMirrorTools(
     {
       name: "mirror_import_flow_spec",
       description:
-        "Import a coordinate-materialized flow-atlas flow-spec.json into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first): validates, extracts & deduplicates configs/entities/enums/data/interfaces into their registries, wires refItemId back into the atlas, and saves it.",
+        "Import a real, coordinate-materialized diagram (flow-spec.json) into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first). Use target_category=architecture ONLY when the content is genuinely an architecture diagram (system/subdomain topology, layers, boundaries, or dependencies across >=2 components); use target_category=flows for step-by-step execution/data flows, and Wiki (with mirror_link) for narrative architecture docs, ADRs, or single-service profiles.",
       inputSchema: {
         type: "object",
         properties: {
           spec: {
             type: "object",
             description:
-              "Coordinate-materialized flow-spec.json object (with x/y/w/h from flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout)",
+              "Coordinate-materialized flow-spec.json object (with x/y/w/h from flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout; must represent a real multi-component diagram, not a single-node card)",
           },
           target_category: {
             type: "string",
             enum: ["flows", "architecture"],
-            description: "Target atlas category (default: flows; use architecture for system/subdomain architecture atlases)",
+            description:
+              "Target atlas category (default: flows for execution/data flows; use architecture ONLY for real system/subdomain topology architecture diagrams)",
           },
           slug: { type: "string" },
           title: { type: "string" },

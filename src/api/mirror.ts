@@ -1,5 +1,9 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
+import { isBareSlugDisplayName } from "../archive/path_policy.js";
+import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
+import { isCanonicalSlugSegment } from "../engine/wiki_org.js";
+import { normalizeMirrorFolderPath } from "../mirror/categories.js";
 import {
   MIRROR_CATEGORIES,
   collectFlowSpecRefIds,
@@ -105,7 +109,23 @@ export function mirrorApi(ctx: ApiContext) {
         const displayName = typeof body.display_name === "string" ? body.display_name : "";
         const description = typeof body.description === "string" ? body.description : "";
         const existOk = body.exist_ok === true;
-        const folder = await ctx.db.createMirrorFolder(category, path, displayName, description, existOk);
+        const normPath = normalizeMirrorFolderPath(path);
+        const policy = await resolveSpaceIngestPolicy(ctx.db);
+        if (policy.structurePolicyMode !== "legacy" && normPath) {
+          for (const seg of normPath.split("/")) {
+            if (!isCanonicalSlugSegment(seg)) {
+              throw new MirrorValidationError(
+                `mirror folder segment "${seg}" must be lowercase English kebab-case (^[a-z0-9]+(?:-[a-z0-9]+)*$); put human-readable labels in display_name`,
+              );
+            }
+          }
+          if (policy.structurePolicyMode === "enforce" && isBareSlugDisplayName(displayName, normPath)) {
+            throw new MirrorValidationError(
+              `display_name is required for mirror folder "${normPath}" under enforce policy (do not leave empty or bare English slug)`,
+            );
+          }
+        }
+        const folder = await ctx.db.createMirrorFolder(category, normPath || path, displayName, description, existOk);
         return writeJson(c, 201, folder);
       } catch (err) {
         return handleMirrorError(c, err);

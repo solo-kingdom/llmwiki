@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { extractLinkTargets, lintPages, resolveWikiTarget, type LintPageInput } from "./lint.js";
+import {
+  extractFirstMarkdownH1,
+  extractLinkTargets,
+  lintDocuments,
+  lintPages,
+  resolveWikiTarget,
+  type LintPageInput,
+} from "./lint.js";
 import {
   LINT_CODE_AMBIGUOUS_LINK,
   LINT_CODE_ARCHIVE_METADATA_INVALID,
@@ -348,5 +355,102 @@ describe("lintPages pyramid structure", () => {
     expect(
       report.issues.some((issue) => issue.code === "folder_metadata_missing" && issue.path === "wiki/ops/tooling"),
     ).toBe(false);
+  });
+
+  it("ignores fenced code block headings and inline backticks when checking title vs H1", () => {
+    const pages = [
+      page(
+        "wiki/ops/shell/bsd-sed.md",
+        "---\ntitle: BSD sed\ntype: concept\n---\n# BSD `sed`\n\n## 定义\n说明\n",
+      ),
+      page(
+        "wiki/ops/shell/code-fence-only.md",
+        "---\ntitle: OpenSpec Archive\ntype: experience\nstatus: validated\nlast_verified: 2026-12-10\nreview_after: 2027-06-10\n---\n```markdown\n# <cap> Specification\n```\n\n## 现象\n说明\n",
+      ),
+    ];
+    expect(extractFirstMarkdownH1(pages[1]!.content)).toBeUndefined();
+    const report = lintPages(pages, { structurePolicyMode: "enforce" });
+    expect(report.issues.filter((i) => i.code === "filename_noncanonical")).toEqual([]);
+  });
+
+  it("verifies archive sources, approves documented 4-level folders, and suppresses small-space fanout noise in lintDocuments", async () => {
+    const mockStore = {
+      spaceId: "dev",
+      getSpace: async () => ({
+        id: "dev",
+        name: "Dev",
+        structure_policy_mode: "enforce",
+      }),
+      getConfig: async () => "",
+      listDocumentsWithContent: async () => [
+        {
+          id: "d1",
+          source_kind: "wiki",
+          relative_path: "wiki/ops/diag/err/detail/real-page.md",
+          filename: "real-page.md",
+          content: [
+            "---",
+            "title: 真实页面",
+            "type: concept",
+            "date: 2026-12-10",
+            "confidence: medium",
+            "description: ok",
+            "sources:",
+            "  - archive:ops/diag/source-note.md",
+            "  - source-note.md",
+            "---",
+            "# 真实页面",
+            "",
+            "## 定义",
+            "ok",
+          ].join("\n"),
+        },
+        {
+          id: "d2",
+          source_kind: "wiki",
+          relative_path: "wiki/ops/diag/err/detail/missing-archive.md",
+          filename: "missing-archive.md",
+          content: [
+            "---",
+            "title: 缺失档案",
+            "type: concept",
+            "date: 2026-12-10",
+            "confidence: medium",
+            "description: ok",
+            "sources:",
+            "  - archive:ops/diag/does-not-exist.md",
+            "---",
+            "# 缺失档案",
+          ].join("\n"),
+        },
+      ],
+      listFolders: async () => [
+        { path: "ops", display_name: "运维", description: "收运维", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 2 },
+        { path: "ops/diag", display_name: "排障", description: "收排障", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 2 },
+        { path: "ops/diag/err", display_name: "错误", description: "收错误", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 2 },
+        { path: "ops/diag/err/detail", display_name: "细分规则", description: "收细分规则", sort_order: 0, created_at: "", updated_at: "", direct_count: 2, total_count: 2 },
+      ],
+      listArchiveFolders: async () => [],
+      listArchiveFiles: async () => [
+        {
+          id: "af1",
+          relative_path: "ops/diag/source-note.md",
+          filename: "source-note.md",
+          deleted_at: "",
+        },
+      ],
+      listReferenceEntries: async () => [],
+      listSourceBlobs: async () => [],
+    };
+
+    const report = await lintDocuments(mockStore as never, { today: "2026-12-10" });
+    expect(
+      report.issues.some((i) => i.code === "source_invalid" && i.path === "wiki/ops/diag/err/detail/real-page.md"),
+    ).toBe(false);
+    expect(
+      report.issues.some((i) => i.code === "source_invalid" && i.path === "wiki/ops/diag/err/detail/missing-archive.md"),
+    ).toBe(true);
+    expect(report.issues.some((i) => i.code === "topic_depth_exceeded")).toBe(false);
+    expect(report.issues.some((i) => i.code === "folder_fanout")).toBe(false);
   });
 });

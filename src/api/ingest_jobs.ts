@@ -231,10 +231,14 @@ function resolveDirectTargetPath(req: TextIngestItemInput, fallbackFilename: str
   if (explicit) {
     return explicit.startsWith("wiki/") ? explicit : `wiki/${explicit}`;
   }
-  const pageType = (req.page_type ?? "").trim().toLowerCase();
-  const subdir = PAGE_TYPE_TO_WIKI_SUBDIR[pageType] || "notes";
   const stemRaw = path.posix.basename(fallbackFilename, path.posix.extname(fallbackFilename));
   const stem = slug(stemRaw) || slug(req.title ?? "") || "page";
+  const hintFolder = normalizeHintTargetFolder(req.hints?.target_folder, undefined);
+  if (hintFolder) {
+    return `wiki/${hintFolder}/${stem}.md`;
+  }
+  const pageType = (req.page_type ?? "").trim().toLowerCase();
+  const subdir = PAGE_TYPE_TO_WIKI_SUBDIR[pageType] || "notes";
   return `wiki/${subdir}/${stem}.md`;
 }
 

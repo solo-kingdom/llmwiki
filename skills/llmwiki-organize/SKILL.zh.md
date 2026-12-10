@@ -46,6 +46,7 @@ Lint 会强制检查的规则：
 - `type` 必须是合法枚举值（`entity` / `concept` / `source` / `synthesis` / `comparison` / `query` / `experience` / `ledger` / `page`）；仅 `wiki/sources/` 强制 `type: source`，其余业务页可放在任意主题多级目录。
 - `experience` 必填 `status`（`draft`/`validated`/`deprecated`），可选 `kind`（`practice`/`pitfall`/`pattern`）与 `symptoms`；`ledger` 必填 `status`；`confidence: high` 需 `last_verified`，`validated` 经验需 `last_verified` 与 `review_after`。
 - 业务页只能放在主题子目录里（如 `wiki/ai-engineering/agents/harness.md`），目录与文件名统一使用小写英文 kebab-case；中文或可读名称填在 `display_name`。`wiki/foo.md` 会报 `misplaced_wiki_page`；全局与目录总览由数据库实时计算，不再写入物理 `overview.md` / `_overview.md` 文件。
+- 标题层级：正文首行必须使用与 frontmatter `title` 一致的 `# <title>`，所有章节用 `##` 起步（禁止把 `# 定义` / `# 概述` 等章节名当 H1）；`sources:` 引用档案文件时统一写成 `archive:<relative_path>`。
 - 链接用 Obsidian 语法：`[[ai-engineering/agents/harness|Harness]]`、`[[entities/transformer|Transformer]]`，slug 唯一时可写 `[[attention]]`；markdown 链接 `[文本](/wiki/concepts/attention.md)` 也认。指向不存在页面的链接是 `dead_link`。
 - 一页一个主题。页面里长出第二个主题时拆开并互相链接。
 
@@ -63,7 +64,7 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/documents" \
     "path": "/wiki/ai-agents/skills-tools",
     "title": "注意力机制",
     "tags": ["transformer"],
-    "content": "---\ntitle: 注意力机制\ntype: concept\ndate: 2025-01-31\n---\n\n# 定义\n…\n"
+    "content": "---\ntitle: 注意力机制\ntype: concept\ndate: 2025-01-31\n---\n\n# 注意力机制\n\n## 定义\n…\n"
   }'
 ```
 

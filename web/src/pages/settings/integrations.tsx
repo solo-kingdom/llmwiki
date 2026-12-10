@@ -98,15 +98,22 @@ export function IntegrationsSection() {
   )
 }
 
+function compactMaskedSecret(raw?: string): string {
+  const trimmed = (raw ?? "").trim()
+  if (!trimmed) return "已配置"
+  if (trimmed.length <= 18) return trimmed
+  const prefix = trimmed.slice(0, 8)
+  const suffix = trimmed.slice(-4)
+  return `${prefix}••••${suffix}`
+}
+
 function HelaNotifySection({ settings }: { settings: Settings }) {
   const save = useSettingsSave()
-  const [baseUrl, setBaseUrl] = React.useState(settings.hela_notify_base_url ?? "")
+  const savedBaseUrl = settings.hela_notify_base_url ?? ""
+  const [baseUrlDraft, setBaseUrlDraft] = React.useState<{ base: string; value: string } | null>(null)
+  const baseUrl = baseUrlDraft?.base === savedBaseUrl ? baseUrlDraft.value : savedBaseUrl
   const [apiKey, setApiKey] = React.useState("")
   const [testResult, setTestResult] = React.useState<HelaNotifyTestResult | null>(null)
-
-  React.useEffect(() => {
-    setBaseUrl(settings.hela_notify_base_url ?? "")
-  }, [settings.hela_notify_base_url])
 
   const selectedEvents = React.useMemo(
     () => parseEventsSet(settings.hela_notify_events),
@@ -167,10 +174,10 @@ function HelaNotifySection({ settings }: { settings: Settings }) {
                 className="w-64 max-sm:w-full"
                 placeholder={settings.hela_notify_base_url_effective || "http://hela.example.com"}
                 value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
+                onChange={(e) => setBaseUrlDraft({ base: savedBaseUrl, value: e.target.value })}
                 onBlur={() => {
                   const trimmed = baseUrl.trim()
-                  if (trimmed !== (settings.hela_notify_base_url ?? "")) {
+                  if (trimmed !== savedBaseUrl) {
                     save.mutate({ hela_notify_base_url: trimmed })
                   }
                 }}
@@ -181,7 +188,7 @@ function HelaNotifySection({ settings }: { settings: Settings }) {
             label="Hela API Key"
             description={
               settings.hela_notify_api_key_set
-                ? `已配置（${settings.hela_notify_api_key_masked || "已掩码"}）`
+                ? `已配置（${compactMaskedSecret(settings.hela_notify_api_key_masked)}）`
                 : "尚未配置"
             }
             control={

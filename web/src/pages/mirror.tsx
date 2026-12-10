@@ -106,7 +106,7 @@ export function MirrorPage() {
   const navigate = useAppNavigate()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
-  const { activeSpace, activeSpaceId } = useAuth()
+  const { activeSpace, activeSpaceId, isGlobalAdmin } = useAuth()
 
   const activeItemId = params.id ?? null
   const activeCategory: MirrorCategory | null = isMirrorCategoryKey(params.category) ? params.category : null
@@ -239,7 +239,11 @@ export function MirrorPage() {
       <Page title="魔镜">
         <EmptyState
           title="当前空间尚未启用魔镜"
-          description="采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或在「设置 › 空间管理」新建专用魔镜空间。"
+          description={
+            isGlobalAdmin
+              ? "采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或在「设置 › 空间管理」新建专用魔镜空间。"
+              : "采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或联系管理员在空间管理中配置。"
+          }
           action={
             <Inline gap="sm">
               <Button
@@ -250,9 +254,11 @@ export function MirrorPage() {
                 <SparklesIcon />
                 <span>{enableMirrorMut.isPending ? "启用中…" : `为「${activeSpace?.name ?? activeSpaceId}」启用魔镜`}</span>
               </Button>
-              <Button type="button" variant="outline" asChild>
-                <AppLink to="/settings/spaces">前往空间管理</AppLink>
-              </Button>
+              {isGlobalAdmin ? (
+                <Button type="button" variant="outline" asChild>
+                  <AppLink to="/settings/spaces">前往空间管理</AppLink>
+                </Button>
+              ) : null}
             </Inline>
           }
         />
@@ -433,7 +439,7 @@ export function MirrorPage() {
           <div className="mirror-overview-grid">
             {MIRROR_CATEGORY_LIST.map((cat) => {
               const Icon = cat.icon
-              const stats = overview?.categories.find((c) => c.category === cat.key)
+              const stats = (overview?.categories ?? []).find((c) => c.category === cat.key)
               return (
                 <button
                   key={cat.key}
@@ -464,15 +470,15 @@ export function MirrorPage() {
           title="顶层业务流程（L0 Flow Atlas）"
           description="点击进入全功能交互图谱，从顶层节点逐级下钻子流程。"
         >
-          {overview && overview.top_flows.length > 0 ? (
+          {(overview?.top_flows ?? []).length > 0 ? (
             <Panel padding="none">
               <Rows label="顶层流程">
-                {overview.top_flows.map((flow) => (
+                {(overview?.top_flows ?? []).map((flow) => (
                   <Row key={flow.id}>
                     <div className="min-w-0 flex-1">
                       <Inline gap="xs">
                         <GitBranchIcon className="size-4 llmwiki-tone-indigo" />
-                        <AppLink to={`/mirror/item/${flow.id}`} className="text-sm font-medium">
+                        <AppLink to={`/mirror/item/${flow.id}`} className="inline-flex min-h-6 items-center text-sm font-medium hover:text-primary hover:underline">
                           {flow.title}
                         </AppLink>
                         <Badge variant="outline">{mirrorStatusLabel(flow.status)}</Badge>
@@ -502,11 +508,11 @@ export function MirrorPage() {
           )}
         </Section>
 
-        {overview && overview.recent_items.length > 0 ? (
+        {(overview?.recent_items ?? []).length > 0 ? (
           <Section title="最近更新">
             <Panel padding="none">
               <Rows label="最近更新">
-                {overview.recent_items.map((item) => (
+                {(overview?.recent_items ?? []).map((item) => (
                   <Row key={item.id}>
                     <div className="min-w-0 flex-1">
                       <Inline gap="xs">

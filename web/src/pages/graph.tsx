@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
+import { statusEntry } from "@/lib/vocab"
 import { getKnowledgeGraph } from "@/lib/api"
 import type { GraphNode } from "@/types"
 import { KnowledgeGraphCanvas, type KnowledgeGraphCanvasHandle } from "@/components/graph/knowledge-graph-canvas"
@@ -31,24 +32,28 @@ function NodeBrowserList({ nodes, filtered, totalNodes, selectedId, onSelect }: 
         <EmptyState title="没有匹配节点" description={nodes.length === 0 ? "暂无可视化节点" : "换一个标题或路径关键词"} />
       ) : (
         <NavList label="图谱节点">
-          {filtered.map((node) => (
-            <NavItem
-              key={node.id}
-              active={selectedId === node.id}
-              onSelect={() => onSelect(node.id)}
-              icon={<span
-                className={`graph-node-type graph-node-type--${node.type === "page" || node.type === "entity" ? node.type : "concept"}`}
-                title={`类型：${node.type}`}
-                aria-label={`类型：${node.type}`}
-              />}
-              trailing={<Num value={node.link_count} />}
-            >
-              {node.title || node.id}
-            </NavItem>
-          ))}
+          {filtered.map((node) => {
+            const label = node.title || node.id
+            const typeLabel = statusEntry(node.type).label
+            return (
+              <NavItem
+                key={node.id}
+                active={selectedId === node.id}
+                onSelect={() => onSelect(node.id)}
+                icon={<span
+                  className={`graph-node-type graph-node-type--${node.type === "page" || node.type === "entity" ? node.type : "concept"}`}
+                  title={`类型：${typeLabel}`}
+                  aria-label={`类型：${typeLabel}`}
+                />}
+                trailing={<Num value={node.link_count} />}
+              >
+                <span className="truncate" title={label}>{label}</span>
+              </NavItem>
+            )
+          })}
         </NavList>
       )}
-      <span className="text-xs text-muted-foreground">全库共 <Num value={totalNodes} /> 个节点</span>
+      <span className="pb-3 text-xs text-muted-foreground">全库共 <Num value={totalNodes} /> 个节点</span>
     </Stack>
   )
 }

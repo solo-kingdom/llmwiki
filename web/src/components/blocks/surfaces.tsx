@@ -472,11 +472,11 @@ export function Panel({ title, description, actions, padding = "md", tone = "car
 }) {
   const head = title !== undefined || description !== undefined || actions !== undefined
   return (
-    <section data-surface="panel" className={cn("min-w-0 overflow-clip rounded-lg border", tone === "card" ? "bg-card" : "bg-muted/40")}>
+    <section data-surface="panel" className={cn("min-w-0 overflow-clip rounded-xl border border-border/85 shadow-xs", tone === "card" ? "bg-card" : "bg-muted/35 shadow-none")}>
       {head ? (
-        <div className="flex min-w-0 items-center gap-3 border-b px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-3 border-b border-border/75 px-4 py-3">
           <div className="min-w-0 flex-1">
-            {title !== undefined ? <h2 className="truncate text-sm font-medium">{title}</h2> : null}
+            {title !== undefined ? <h2 className="truncate text-sm font-semibold tracking-[-0.01em]">{title}</h2> : null}
             {description !== undefined ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
           </div>
           {actions !== undefined ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}

@@ -118,7 +118,7 @@ const columns: ColumnDef<ChangeSet, unknown>[] = [
       <span className="llmwiki-cell-lead">
         <ChangeKindIcon kind={row.original.kind} />
         <div className="min-w-0">
-          <div className="truncate">{row.original.summary}</div>
+          <div className="truncate" title={row.original.summary}>{row.original.summary}</div>
           <div className="text-xs text-muted-foreground">{statusEntry(row.original.kind).label} · {row.original.page_count} 页</div>
         </div>
       </span>
@@ -303,38 +303,8 @@ export function TimelinePage() {
         { label: "归档评审", icon: <ClipboardCheckIcon />, onSelect: () => navigate("/reviews") },
       ]}
       toolbar={
-        <Toolbar
-          end={
-            history.data !== undefined ? (
-              <span className="llmwiki-stat-pills" role="group" aria-label="按变更类型筛选">
-                <KindFilterButton label="全部" count={knownTotal} tone="muted" pressed={kind === ""} onClick={() => setKind("")}>
-                  <ListIcon aria-hidden="true" />
-                </KindFilterButton>
-                <KindFilterButton label="摄入" count={counts.ingest} tone="sky" pressed={kind === "ingest"} onClick={() => chooseKind("ingest")}>
-                  <SparklesIcon aria-hidden="true" />
-                </KindFilterButton>
-                <KindFilterButton label="评审应用" count={counts.review_apply} tone="emerald" pressed={kind === "review_apply"} onClick={() => chooseKind("review_apply")}>
-                  <FilePlus2Icon aria-hidden="true" />
-                </KindFilterButton>
-                <KindFilterButton label="手动" count={counts.manual} tone="indigo" pressed={kind === "manual"} onClick={() => chooseKind("manual")}>
-                  <FilePenLineIcon aria-hidden="true" />
-                </KindFilterButton>
-                <KindFilterButton label="删除" count={counts.delete} tone="rose" pressed={kind === "delete"} onClick={() => chooseKind("delete")}>
-                  <Trash2Icon aria-hidden="true" />
-                </KindFilterButton>
-                <KindFilterButton label="回滚" count={counts.rollback} tone="amber" pressed={kind === "rollback"} onClick={() => chooseKind("rollback")}>
-                  <RotateCcwIcon aria-hidden="true" />
-                </KindFilterButton>
-                {(counts.import > 0 || kind === "import") ? (
-                  <KindFilterButton label="导入" count={counts.import} tone="muted" pressed={kind === "import"} onClick={() => chooseKind("import")}>
-                    <FileInputIcon aria-hidden="true" />
-                  </KindFilterButton>
-                ) : null}
-              </span>
-            ) : undefined
-          }
-        >
-          <InputGroup className="h-7 w-44 max-w-full sm:w-48">
+        <Toolbar>
+          <InputGroup className="h-7 w-48 max-w-full sm:w-56">
             <InputGroupAddon><SearchIcon /></InputGroupAddon>
             <InputGroupInput
               aria-label="搜索变更"
@@ -374,6 +344,35 @@ export function TimelinePage() {
         </Toolbar>
       }
     >
+      {history.data !== undefined ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="llmwiki-stat-pills" role="group" aria-label="按变更类型筛选">
+            <KindFilterButton label="全部" count={knownTotal} tone="muted" pressed={kind === ""} onClick={() => setKind("")}>
+              <ListIcon aria-hidden="true" />
+            </KindFilterButton>
+            <KindFilterButton label="摄入" count={counts.ingest} tone="sky" pressed={kind === "ingest"} onClick={() => chooseKind("ingest")}>
+              <SparklesIcon aria-hidden="true" />
+            </KindFilterButton>
+            <KindFilterButton label="评审应用" count={counts.review_apply} tone="emerald" pressed={kind === "review_apply"} onClick={() => chooseKind("review_apply")}>
+              <FilePlus2Icon aria-hidden="true" />
+            </KindFilterButton>
+            <KindFilterButton label="手动" count={counts.manual} tone="indigo" pressed={kind === "manual"} onClick={() => chooseKind("manual")}>
+              <FilePenLineIcon aria-hidden="true" />
+            </KindFilterButton>
+            <KindFilterButton label="删除" count={counts.delete} tone="rose" pressed={kind === "delete"} onClick={() => chooseKind("delete")}>
+              <Trash2Icon aria-hidden="true" />
+            </KindFilterButton>
+            <KindFilterButton label="回滚" count={counts.rollback} tone="amber" pressed={kind === "rollback"} onClick={() => chooseKind("rollback")}>
+              <RotateCcwIcon aria-hidden="true" />
+            </KindFilterButton>
+            {(counts.import > 0 || kind === "import") ? (
+              <KindFilterButton label="导入" count={counts.import} tone="muted" pressed={kind === "import"} onClick={() => chooseKind("import")}>
+                <FileInputIcon aria-hidden="true" />
+              </KindFilterButton>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
       {timeRange.invalid ? <p className="text-sm text-destructive">开始日期不能晚于结束日期</p> : null}
       {history.isError ? <ErrorState error={history.error} onRetry={() => void history.refetch()} /> : null}
       {!history.isError && !timeRange.invalid && history.isLoading ? <RowsSkeleton rows={5} /> : null}

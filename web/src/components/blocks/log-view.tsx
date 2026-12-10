@@ -30,7 +30,7 @@ export function LogView({ lines, height = "28rem", follow: followDefault = true,
     const needle = filter.trim().toLowerCase()
     return needle === "" ? lines : lines.filter((line) => line.text.toLowerCase().includes(needle))
   }, [lines, filter])
-  const virtualizer = useVirtualizer({ count: visible.length, getScrollElement: () => parent.current, estimateSize: () => 20, overscan: 20 })
+  const virtualizer = useVirtualizer({ count: visible.length, getScrollElement: () => parent.current, estimateSize: () => 28, overscan: 20 })
   React.useEffect(() => { if (follow && visible.length > 0) virtualizer.scrollToIndex(visible.length - 1, { align: "end" }) }, [follow, visible.length, virtualizer])
   const onScroll = () => {
     const el = parent.current
@@ -38,27 +38,37 @@ export function LogView({ lines, height = "28rem", follow: followDefault = true,
   }
   const toggle = (id: string) => setOpen((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next })
   return (
-    <div ref={host} data-surface="panel" className={cn("flex min-w-0 flex-col overflow-clip rounded-lg border", className)}>
-      <div className="flex items-center gap-2 border-b p-2">
-        <Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={filterPlaceholder} aria-label={filterPlaceholder} className="h-7 max-w-64" />
+    <div ref={host} data-surface="panel" className={cn("flex min-w-0 flex-col overflow-clip rounded-xl border border-border/85 shadow-xs", className)}>
+      <div className="flex items-center gap-2 border-b border-border/75 bg-muted/30 px-3 py-2">
+        <Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={filterPlaceholder} aria-label={filterPlaceholder} className="h-7 max-w-64 bg-card" />
         <span className="flex-1 text-xs text-muted-foreground tabular-nums">{visible.length} / {lines.length}</span>
-        <Button variant={wrapping ? "secondary" : "ghost"} size="icon-sm" aria-pressed={wrapping} aria-label="wrap" onClick={() => setWrap(!wrap)}><WrapTextIcon /></Button>
-        <Button variant={follow ? "secondary" : "ghost"} size="icon-sm" aria-pressed={follow} aria-label="follow" onClick={() => setFollow(!follow)}><ArrowDownToLineIcon /></Button>
+        <Button variant={wrapping ? "secondary" : "ghost"} size="icon-sm" aria-pressed={wrapping} aria-label="自动换行" title="自动换行" onClick={() => setWrap(!wrap)}><WrapTextIcon /></Button>
+        <Button variant={follow ? "secondary" : "ghost"} size="icon-sm" aria-pressed={follow} aria-label="跟随最新" title="跟随最新" onClick={() => setFollow(!follow)}><ArrowDownToLineIcon /></Button>
       </div>
-      <div ref={parent} onScroll={onScroll} role="log" aria-live={follow ? "polite" : "off"} className="overflow-auto bg-muted/20 font-mono text-xs" style={{ height }}>
+      <div ref={parent} onScroll={onScroll} role="log" aria-live={follow ? "polite" : "off"} className="overflow-auto bg-card/60 font-mono text-xs" style={{ height }}>
         <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
           {virtualizer.getVirtualItems().map((item) => {
             const line = visible[item.index]
             if (line === undefined) return null
             const expanded = open.has(line.id)
             return (
-              <div key={line.id} ref={virtualizer.measureElement} data-index={item.index} className="absolute inset-x-0 px-3 py-0.5 hover:bg-muted/50" style={{ transform: `translateY(${item.start}px)` }}>
-                <div className={cn("flex gap-3", wrapping ? "whitespace-pre-wrap break-all" : "whitespace-pre")}>
+              <div key={line.id} ref={virtualizer.measureElement} data-index={item.index} className="absolute inset-x-0 px-3 py-0.5 hover:bg-muted/45" style={{ transform: `translateY(${item.start}px)` }}>
+                <div className={cn("flex items-center gap-3 leading-6", wrapping ? "whitespace-pre-wrap break-all" : "whitespace-pre")}>
                   {line.time !== undefined ? <span className="shrink-0 text-muted-foreground tabular-nums">{formatDateTime(line.time, { timeStyle: "medium" })}</span> : null}
                   <span className={cn("min-w-0", levelClass[line.level ?? "info"])}>{line.text}</span>
-                  {line.detail !== undefined ? <button type="button" onClick={() => toggle(line.id)} className="shrink-0 text-muted-foreground hover:text-foreground">{expanded ? "−" : "{…}"}</button> : null}
+                  {line.detail !== undefined ? (
+                    <button
+                      type="button"
+                      onClick={() => toggle(line.id)}
+                      aria-label={expanded ? "收起日志详情" : "展开日志详情"}
+                      title={expanded ? "收起详情" : "展开详情"}
+                      className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/35 px-1.5 text-[11px] font-medium text-foreground/75 transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      {expanded ? "收起" : "详情"}
+                    </button>
+                  ) : null}
                 </div>
-                {expanded ? <pre className="mt-1 mb-1 overflow-x-auto rounded bg-muted/50 p-2 whitespace-pre">{JSON.stringify(line.detail, null, 2)}</pre> : null}
+                {expanded ? <pre className="mt-1 mb-1.5 overflow-x-auto rounded-md border border-border/60 bg-muted/45 p-2.5 whitespace-pre">{JSON.stringify(line.detail, null, 2)}</pre> : null}
               </div>
             )
           })}

@@ -1,36 +1,14 @@
 /*
- * ui-template package theme: quiet-inset 0.6.1
- * Near-neutral three-surface workbench: sidebar sits on the shell, content is an inset panel, cards and inputs are white.
- * Product accent is a light purple near the app icon (hue 284) for primary actions, switches, focus and links.
- * Neutrals stay quiet-inset. Selected menus use --menu-active, not the neutral --accent. Compact density.
- * Light values measured from the reference product via computed-style export (2026-11-20, browser console dump:
- * vars.resolved + freq + picks; see tasks/ongoing/ui-kit/subtasks/p2-polish). Neutrals carry the reference's faint
- * lavender cast (oklch chroma 0.001, hue ~284) instead of the 0.1.0 draft's pure gray.
- * Contract: skills/ui-template-apply/contract/tokens.json (colors in :root and .dark, required scale tokens).
- *
- * Known deviations (F-1, measured vs contract — contract kept, values recorded):
- * - border: reference uses #e2e2e2; contrast vs panel 1.231 and vs sidebar 1.127, below the contract's ≥1.25 vs
- *   background/card. Token keeps oklch(0.902 0 285.4) (#dedede, 1.27/1.34) — hairlines read slightly heavier than
- *   the reference. Reference compensates with 1px shadow rings (see --surface-shadow) instead of borders.
- * - faint-foreground: reference quaternary text is oklch(0.695 0.003 283) (#9c9d9f, 2.59 vs panel), below ≥3.0.
- *   Token keeps oklch(0.648 0.003 283) (#8e8e90, 3.10).
- * - primary: quiet-inset indigo was replaced by willow-office teal. Light oklch(0.49 0.14 158)
- *   (#007740, white text 5.68). Dark oklch(0.69 0.13 158) (#46b37c); white text is 2.62, so
- *   dark primary text is oklch(0.18 0.004 150) (7.18). Ring uses the same teal.
- * - floating-shadow: captured 2026-11-21 from the command palette panel (0.08 / 48px + 0.1 / 6px layer;
- *   the second blur carried a truncated read, 24px taken from the same family). The 0.4.0 estimate was lighter.
- * - controls measure 28px tall, 8px radius, pill buttons, 30x20 switches, 46px/15px command items (2026-11-21
- *   component calibration); these live in library component tokens with workbench-shell defaults.
- * - destructive/success/info/warning: no reference measurements; 0.1.0 draft values kept (all pass contract pairs).
- * - dark theme: provisional (no dark reference captured yet).
+ * llmwiki visual design tokens: Warm Paper (Light) × Deep Graphite (Dark)
+ * Quiet, editorial knowledge-base workbench with a single indigo-violet accent
+ * derived from the brand mark, unified 8px control geometry, and accessible contrast.
  */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "Inter Variable", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-sans: "Inter Variable", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   --font-heading: var(--font-sans);
-  /* Reference stack includes Berkeley Mono (commercial license) — excluded on purpose. */
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", monospace;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -75,10 +53,9 @@
   --color-menu-active-foreground: var(--menu-active-foreground);
   --color-menu-hover: var(--menu-hover);
 
-  /* Measured corner radii: 4px small controls, 8px controls/rows/inputs, 10px input cards/tabs, 12px panels. */
   --radius-sm: calc(var(--radius) * 0.5);
-  --radius-md: calc(var(--radius) * 1);
-  --radius-lg: calc(var(--radius) * 1.25);
+  --radius-md: calc(var(--radius) * 0.75);
+  --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.5);
   --radius-2xl: calc(var(--radius) * 2);
 
@@ -86,157 +63,172 @@
   --shadow-lg: var(--floating-shadow);
 }
 
-/* Density: compact. Body and navigation 13px; descriptions 12px; group titles 12px; page titles 24px.
- * Measured ladder (reference): 11 micro / 12 mini / 13 small / 15 regular / 18 large / 20 title3 / 24 title2 / 36 title1.
- * 15px is the reference "regular"; --text-base takes it (the 0.1.0 draft's 14px is not in the measured ladder). */
 @theme {
   --text-xs: 12px;
   --text-xs--line-height: 16px;
-  --text-sm: 13px;
+  --text-sm: 13.5px;
   --text-sm--line-height: 20px;
   --text-base: 15px;
-  --text-base--line-height: 22px;
-  --text-lg: 15px;
-  --text-lg--line-height: 23px;
+  --text-base--line-height: 24px;
+  --text-lg: 16px;
+  --text-lg--line-height: 24px;
   --text-xl: 18px;
   --text-xl--line-height: 26px;
   --text-2xl: 24px;
   --text-2xl--line-height: 32px;
 
-  --duration-fast: 100ms;
-  --duration-base: 150ms;
+  --duration-fast: 120ms;
+  --duration-base: 160ms;
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
 }
 
 :root {
+  color-scheme: light;
   --radius: 0.5rem;
-  --app-shell: oklch(0.952 0.001 285.4);
-  --background: oklch(0.982 0.001 285.4);
-  --foreground: oklch(0.222 0 285.4);
+
+  /* Warm Paper light surfaces */
+  --app-shell: oklch(0.958 0.005 88);
+  --background: oklch(0.992 0.003 88);
+  --foreground: oklch(0.21 0.008 75);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.222 0 285.4);
+  --card-foreground: oklch(0.21 0.008 75);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.222 0 285.4);
-  --primary: oklch(0.52 0.12 284);
+  --popover-foreground: oklch(0.21 0.008 75);
+
+  /* Brand indigo-violet accent */
+  --primary: oklch(0.51 0.165 274);
   --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.935 0.001 284.2);
-  --secondary-foreground: oklch(0.222 0 285.4);
-  --muted: oklch(0.935 0.001 284.2);
-  --muted-foreground: oklch(0.476 0.003 282.8);
-  --faint-foreground: oklch(0.648 0.003 283);
-  --accent: oklch(0.922 0.001 284.2);
-  --accent-foreground: oklch(0.222 0 285.4);
-  --destructive: oklch(0.53 0.19 25);
-  --success: oklch(0.53 0.13 150);
-  --warning: oklch(0.76 0.15 75);
-  --warning-foreground: oklch(0.5 0.11 65);
-  --info: oklch(0.53 0.13 240);
-  --brand: oklch(0.52 0.12 284);
+  --brand: oklch(0.51 0.165 274);
   --brand-foreground: oklch(1 0 0);
-  --border: oklch(0.902 0 285.4);
-  --input: oklch(0.902 0 285.4);
-  --ring: oklch(0.52 0.12 284);
-  --chart-1: oklch(0.52 0.12 284);
-  --chart-2: oklch(0.65 0.1 284);
-  --chart-3: oklch(0.75 0.07 284);
-  --chart-4: oklch(0.84 0.045 284);
-  --chart-5: oklch(0.91 0.025 284);
-  --sidebar: oklch(0.952 0.001 285.4);
-  --sidebar-foreground: oklch(0.222 0 285.4);
-  --sidebar-primary: oklch(0.52 0.12 284);
+
+  /* Warm neutral roles */
+  --secondary: oklch(0.948 0.005 85);
+  --secondary-foreground: oklch(0.24 0.008 75);
+  --muted: oklch(0.953 0.005 85);
+  --muted-foreground: oklch(0.475 0.008 75);
+  --faint-foreground: oklch(0.615 0.007 75);
+  --accent: oklch(0.942 0.006 85);
+  --accent-foreground: oklch(0.21 0.008 75);
+
+  /* Semantic tones (WCAG AA compliant) */
+  --destructive: oklch(0.54 0.19 24);
+  --success: oklch(0.52 0.14 152);
+  --warning: oklch(0.75 0.15 72);
+  --warning-foreground: oklch(0.48 0.12 64);
+  --info: oklch(0.52 0.14 242);
+
+  /* Borders & focus */
+  --border: oklch(0.908 0.006 85);
+  --input: oklch(0.892 0.006 85);
+  --ring: oklch(0.51 0.165 274);
+
+  /* Charts */
+  --chart-1: oklch(0.51 0.165 274);
+  --chart-2: oklch(0.64 0.12 274);
+  --chart-3: oklch(0.74 0.08 274);
+  --chart-4: oklch(0.84 0.045 274);
+  --chart-5: oklch(0.91 0.02 274);
+
+  /* Sidebar */
+  --sidebar: oklch(0.958 0.005 88);
+  --sidebar-foreground: oklch(0.23 0.008 75);
+  --sidebar-primary: oklch(0.51 0.165 274);
   --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.91 0.001 284.2);
-  --sidebar-accent-foreground: oklch(0.222 0 285.4);
-  --sidebar-border: oklch(0.902 0 285.4);
-  --sidebar-ring: oklch(0.52 0.12 284);
-  /* Menu selection is a light purple near the product icon (hue 284). Hover is a paler mix of the same fill. */
-  --menu-active: oklch(0.945 0.032 284);
-  --menu-active-foreground: oklch(0.4 0.12 284);
-  --menu-hover: oklch(0.968 0.016 284);
-  /* Selected menu outline stays white in both themes. */
-  --menu-active-border: oklch(1 0 0);
-  /* F-2 (revised 2026-11-20): sidebar item text measures 13px/500 for BOTH normal and active
-   * states, group labels 12px/500 (inner text spans, direct read). The 0.4.0 "measured 400" came
-   * from container-level picks (<a>/<button> inheriting the 16px/400 body value) and is revoked.
-   * ui/sidebar reads these vars; its built-in default is 500.
-   * Active weight is 600 so the current item matches willow-office font-semibold. */
+  --sidebar-accent: oklch(0.925 0.006 85);
+  --sidebar-accent-foreground: oklch(0.21 0.008 75);
+  --sidebar-border: oklch(0.902 0.006 85);
+  --sidebar-ring: oklch(0.51 0.165 274);
+  --sidebar-item-foreground: oklch(0.37 0.008 75);
+  --sidebar-item-weight: 500;
   --sidebar-active-weight: 600;
   --sidebar-group-weight: 500;
-  /* Sidebar row height matches willow-office nav rows (30px). */
-  --sidebar-row-height: 30px;
-  --sidebar-item-foreground: oklch(0.378 0.013 284);
-  /* Normal items are 500 too (only selected-state weight lives in --sidebar-active-weight). */
-  --sidebar-item-weight: 500;
-  /* Hover reads one step lighter than the selected fill (--sidebar-accent 0.91): reference measures
-   * hover #e4e4e5 vs selected #e1e1e2 over the 0.944 sidebar, so keep a visible step between them. */
-  --sidebar-hover: oklch(0.935 0.001 284.2);
-  /* Measured panel shadow: 1px ring (the reference's hairline separation) + soft drop. */
-  --surface-shadow: rgb(0 0 0 / 0.029) 0px 0px 0px 1px, rgb(0 0 0 / 0.02) 0px 3px 6px -2px,
-    rgb(0 0 0 / 0.04) 0px 1px 1px 0px;
-  /* Floating shadow (command palette panel, measured 2026-11-21): the 0.4.0 estimate was far too
-   * light. Second layer's blur carried a truncated read (0 6px …); 24px taken from the same family. */
-  --floating-shadow: rgb(0 0 0 / 0.08) 0px 9px 48px 0px, rgb(0 0 0 / 0.1) 0px 6px 24px 0px;
-  /* Component calibration (2026-11-21): reference controls are 28px tall (search input 28,
-   * combobox 30, primary pill 28), 8px radius, pill-shaped buttons and 30x20 switches.
-   * Command items keep the library defaults (34px / 14px) so dialog comboboxes match
-   * Select/Input; the search palette sizes its own rows in ui-enhancements.css. */
-  --control-height: 28px;
-  --button-radius: 9999px;
-  --switch-width: 30px;
-  --switch-height: 20px;
+  --sidebar-row-height: 32px;
+  --sidebar-hover: oklch(0.935 0.005 85);
+
+  /* Active menu state: soft indigo tint + subtle matching hairline */
+  --menu-active: oklch(0.51 0.165 274 / 0.095);
+  --menu-active-foreground: oklch(0.41 0.16 274);
+  --menu-active-border: oklch(0.51 0.165 274 / 0.18);
+  --menu-hover: oklch(0.22 0.008 75 / 0.045);
+
+  /* Shadows */
+  --surface-shadow: 0 1px 2px rgb(28 27 25 / 0.04), 0 0 0 1px rgb(28 27 25 / 0.03);
+  --floating-shadow: 0 16px 40px -8px rgb(28 27 25 / 0.13), 0 4px 12px -2px rgb(28 27 25 / 0.06);
+
+  /* Unified modern control geometry (8px controls, centered 40x24 switches for >=24px hit targets) */
+  --control-height: 30px;
+  --button-radius: 0.5rem;
+  --switch-width: 40px;
+  --switch-height: 24px;
 }
 
 .dark {
   color-scheme: dark;
-  --app-shell: oklch(0.155 0 0);
-  --background: oklch(0.185 0 0);
-  --foreground: oklch(0.95 0 0);
-  --card: oklch(0.215 0 0);
-  --card-foreground: oklch(0.95 0 0);
-  --popover: oklch(0.235 0 0);
-  --popover-foreground: oklch(0.95 0 0);
-  --primary: oklch(0.72 0.11 284);
-  --primary-foreground: oklch(0.18 0.02 284);
-  --secondary: oklch(0.25 0 0);
-  --secondary-foreground: oklch(0.95 0 0);
-  --muted: oklch(0.25 0 0);
-  --muted-foreground: oklch(0.7 0 0);
-  --faint-foreground: oklch(0.58 0 0);
-  --accent: oklch(0.27 0 0);
-  --accent-foreground: oklch(0.95 0 0);
-  --destructive: oklch(0.72 0.16 22);
-  --success: oklch(0.7 0.14 150);
-  --warning: oklch(0.78 0.14 80);
-  --warning-foreground: oklch(0.82 0.13 85);
-  --info: oklch(0.7 0.12 240);
-  --brand: oklch(0.72 0.11 284);
-  --brand-foreground: oklch(0.18 0.02 284);
-  --border: oklch(1 0 0 / 9%);
-  --input: oklch(1 0 0 / 12%);
-  --ring: oklch(0.72 0.11 284);
-  --chart-1: oklch(0.72 0.11 284);
-  --chart-2: oklch(0.62 0.1 284);
-  --chart-3: oklch(0.52 0.09 284);
-  --chart-4: oklch(0.42 0.07 284);
-  --chart-5: oklch(0.32 0.04 284);
-  --sidebar: oklch(0.155 0 0);
-  --sidebar-foreground: oklch(0.88 0 0);
-  --sidebar-primary: oklch(0.72 0.11 284);
-  --sidebar-primary-foreground: oklch(0.18 0.02 284);
-  --sidebar-accent: oklch(0.25 0 0);
-  --sidebar-accent-foreground: oklch(0.95 0 0);
-  --sidebar-border: oklch(1 0 0 / 8%);
-  --sidebar-ring: oklch(0.72 0.11 284);
-  --menu-active: oklch(0.72 0.11 284 / 0.22);
-  --menu-active-foreground: oklch(0.88 0.05 284);
-  --menu-hover: oklch(0.72 0.11 284 / 0.1);
-  --menu-active-border: oklch(1 0 0);
-  /* Dark has no reference capture yet; secondary item gray follows the dark muted tier. */
-  --sidebar-item-foreground: oklch(0.7 0.004 284);
-  /* Hover sits between the 0.155 sidebar and the 0.25 selected fill. */
-  --sidebar-hover: oklch(0.21 0 0);
-  --surface-shadow: 0 1px 1px rgb(0 0 0 / 0.2);
-  --floating-shadow: 0 12px 32px rgb(0 0 0 / 0.45), 0 2px 8px rgb(0 0 0 / 0.3);
+
+  /* Deep Graphite three-tier dark surfaces */
+  --app-shell: oklch(0.155 0.011 262);
+  --background: oklch(0.188 0.012 262);
+  --foreground: oklch(0.945 0.006 260);
+  --card: oklch(0.222 0.013 262);
+  --card-foreground: oklch(0.945 0.006 260);
+  --popover: oklch(0.242 0.014 262);
+  --popover-foreground: oklch(0.945 0.006 260);
+
+  /* Brand indigo-violet accent (dark calibrated) */
+  --primary: oklch(0.72 0.135 274);
+  --primary-foreground: oklch(0.15 0.02 274);
+  --brand: oklch(0.72 0.135 274);
+  --brand-foreground: oklch(0.15 0.02 274);
+
+  /* Graphite neutral roles */
+  --secondary: oklch(0.258 0.014 262);
+  --secondary-foreground: oklch(0.94 0.006 260);
+  --muted: oklch(0.252 0.013 262);
+  --muted-foreground: oklch(0.695 0.012 260);
+  --faint-foreground: oklch(0.565 0.012 260);
+  --accent: oklch(0.278 0.015 262);
+  --accent-foreground: oklch(0.945 0.006 260);
+
+  /* Semantic tones (dark calibrated) */
+  --destructive: oklch(0.71 0.16 22);
+  --success: oklch(0.71 0.14 152);
+  --warning: oklch(0.79 0.14 78);
+  --warning-foreground: oklch(0.83 0.13 82);
+  --info: oklch(0.71 0.13 240);
+
+  /* Borders & focus */
+  --border: oklch(1 0 0 / 0.085);
+  --input: oklch(1 0 0 / 0.13);
+  --ring: oklch(0.72 0.135 274);
+
+  /* Charts */
+  --chart-1: oklch(0.72 0.135 274);
+  --chart-2: oklch(0.62 0.115 274);
+  --chart-3: oklch(0.52 0.095 274);
+  --chart-4: oklch(0.42 0.075 274);
+  --chart-5: oklch(0.32 0.045 274);
+
+  /* Sidebar */
+  --sidebar: oklch(0.155 0.011 262);
+  --sidebar-foreground: oklch(0.89 0.008 260);
+  --sidebar-primary: oklch(0.72 0.135 274);
+  --sidebar-primary-foreground: oklch(0.15 0.02 274);
+  --sidebar-accent: oklch(0.255 0.014 262);
+  --sidebar-accent-foreground: oklch(0.945 0.006 260);
+  --sidebar-border: oklch(1 0 0 / 0.08);
+  --sidebar-ring: oklch(0.72 0.135 274);
+  --sidebar-item-foreground: oklch(0.72 0.01 260);
+  --sidebar-hover: oklch(1 0 0 / 0.055);
+
+  /* Active menu state: subtle indigo glow & hairline (no harsh white box) */
+  --menu-active: oklch(0.72 0.135 274 / 0.16);
+  --menu-active-foreground: oklch(0.90 0.055 274);
+  --menu-active-border: oklch(0.72 0.135 274 / 0.30);
+  --menu-hover: oklch(1 0 0 / 0.055);
+
+  /* Shadows */
+  --surface-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  --floating-shadow: 0 16px 40px rgb(0 0 0 / 0.5), 0 4px 12px rgb(0 0 0 / 0.32);
 }
 
 @layer base {

@@ -937,7 +937,17 @@ function ArchiveFileReader({
                 onChange={(e) => setDraft(e.target.value)}
               />
             ) : file.kind === "markdown" && viewMode === "preview" ? (
-              <Markdown>{renderedMarkdown}</Markdown>
+              <div className="max-w-[74ch]">
+                <header className="mb-6 border-b border-border/70 pb-4">
+                  <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground">{displayTitle}</h1>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+                    <Badge variant="secondary" className="h-5 px-2 text-[11px]">Markdown 档案</Badge>
+                    <span>{formatBytes(file.size)}</span>
+                    <span>· 更新于 <Time value={file.updated_at || file.created_at} /></span>
+                  </div>
+                </header>
+                <Markdown>{renderedMarkdown}</Markdown>
+              </div>
             ) : file.kind === "html" && viewMode === "preview" ? (
               <Panel padding="none">
                 <iframe

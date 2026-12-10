@@ -4,7 +4,6 @@ import { BookOpenIcon, CircleHelpIcon, FolderTreeIcon, HeartPulseIcon, LayersIco
 import { Markdown } from "@/components/blocks/markdown"
 import { useUrlState } from "@/components/blocks/router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
-import { Panel } from "@/components/blocks/surfaces"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { helpChapterTitle, helpChapters } from "@/content/help/chapters"
 
@@ -85,9 +84,5 @@ export function HelpSection() {
   const chapter = helpChapters.find((item) => item.id === section)
   if (chapter === undefined) return <Navigate to="/help/start" replace />
   const content = lang === "en" ? chapter.en : chapter.zh
-  return (
-    <Panel>
-      <Document content={content} />
-    </Panel>
-  )
+  return <Document content={content} />
 }

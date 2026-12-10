@@ -937,7 +937,7 @@ function ArchiveFileReader({
                 onChange={(e) => setDraft(e.target.value)}
               />
             ) : file.kind === "markdown" && viewMode === "preview" ? (
-              <div className="max-w-[74ch]">
+              <div className="w-full min-w-0">
                 <header className="mb-6 border-b border-border/70 pb-4">
                   <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground">{displayTitle}</h1>
                   <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">

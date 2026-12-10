@@ -1079,21 +1079,21 @@ function Reader({
 
   if (documentQuery.isLoading) {
     return (
-      <Page title="加载中…" leading={<SplitSideTrigger />} width="reading">
+      <Page title="加载中…" leading={<SplitSideTrigger />}>
         <RowsSkeleton rows={8} />
       </Page>
     )
   }
   if (documentQuery.isError) {
     return (
-      <Page title="加载失败" leading={<SplitSideTrigger />} width="reading">
+      <Page title="加载失败" leading={<SplitSideTrigger />}>
         <ErrorState error={documentQuery.error} onRetry={() => void documentQuery.refetch()} />
       </Page>
     )
   }
   if (!doc) {
     return (
-      <Page title="页面不存在" leading={<SplitSideTrigger />} width="reading">
+      <Page title="页面不存在" leading={<SplitSideTrigger />}>
         <EmptyState title="页面不存在" description="链接可能已失效，或该内容已被删除。" />
       </Page>
     )
@@ -1140,7 +1140,7 @@ function Reader({
             </Actions>
           </Panel>
         ) : null}
-        <div ref={articleRef} onClick={onContentClick} className="max-w-[74ch]">
+        <div ref={articleRef} onClick={onContentClick} className="w-full min-w-0">
           <header className="mb-6 border-b border-border/70 pb-4">
             <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground">
               {doc.title || doc.filename}

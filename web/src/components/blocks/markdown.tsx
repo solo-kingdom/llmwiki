@@ -70,7 +70,7 @@ export function Markdown({ children, className }: { children: string; className?
     <div
       data-prose
       className={cn(
-        "min-w-0 max-w-[74ch] text-[15px] leading-[1.78] break-words text-foreground/92",
+        "w-full min-w-0 text-[15px] leading-[1.78] break-words text-foreground/92",
         "[&_blockquote]:my-4 [&_blockquote]:rounded-r-lg [&_blockquote]:border-l-[3px] [&_blockquote]:border-primary/45 [&_blockquote]:bg-muted/40 [&_blockquote]:py-2 [&_blockquote]:pr-4 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground",
         "[&_h1]:mt-7 [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:tracking-[-0.015em] [&_h1]:text-foreground",
         "[&_h2]:mt-7 [&_h2]:mb-3 [&_h2]:border-b [&_h2]:border-border/60 [&_h2]:pb-1.5 [&_h2]:text-[17px] [&_h2]:font-semibold [&_h2]:tracking-[-0.01em] [&_h2]:text-foreground",

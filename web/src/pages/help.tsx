@@ -36,7 +36,7 @@ function Document({ content }: { content: string }) {
     }
   }, [content])
   return (
-    <div ref={ref}>
+    <div ref={ref} className="w-full min-w-0">
       <Markdown>{content}</Markdown>
     </div>
   )
@@ -62,7 +62,7 @@ export function HelpLayout() {
       titleIcon={<CircleHelpIcon className="llmwiki-tone-rose" aria-hidden="true" />}
       items={items}
       label="帮助章节"
-      width="reading"
+      width="full"
       keepSearch
       pagePrimary={
         <Tabs value={activeLang} onValueChange={setLang}>

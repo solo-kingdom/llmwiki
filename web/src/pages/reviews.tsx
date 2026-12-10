@@ -363,7 +363,7 @@ export function ReviewsPage() {
                   <Section title={`整理计划 v${latestPlan?.version ?? 0}`}>
                     {plans.isLoading ? <RowsSkeleton rows={4} /> : null}
                     {latestPlan?.plan_markdown ? (
-                      <Markdown className="max-w-none text-sm leading-7 [&_h1]:mt-0 [&_h1]:mb-2.5 [&_h1]:text-[15.5px] [&_h1]:leading-relaxed [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-sm [&_h3]:mt-4 [&_h3]:text-sm">
+                      <Markdown className="text-sm leading-7 [&_h1]:mt-0 [&_h1]:mb-2.5 [&_h1]:text-[15.5px] [&_h1]:leading-relaxed [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-sm [&_h3]:mt-4 [&_h3]:text-sm">
                         {latestPlan.plan_markdown}
                       </Markdown>
                     ) : (

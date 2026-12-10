@@ -330,4 +330,23 @@ describe("lintPages pyramid structure", () => {
     ]);
     expect(report.issues.some((issue) => issue.message.includes("混有"))).toBe(false);
   });
+
+  it("flags bare English slug display_name on wiki folders under report/enforce", () => {
+    const pages = [
+      page("wiki/ops/tooling/deploy.md", "---\ntitle: 发布工具\ntype: concept\n---\n# 发布工具\n"),
+    ];
+    const report = lintPages(pages, {
+      structurePolicyMode: "enforce",
+      folders: [
+        { path: "ops", display_name: "ops", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 1 },
+        { path: "ops/tooling", display_name: "研发与发布工具链", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 1, total_count: 1 },
+      ],
+    });
+    expect(
+      report.issues.some((issue) => issue.code === "folder_metadata_missing" && issue.path === "wiki/ops"),
+    ).toBe(true);
+    expect(
+      report.issues.some((issue) => issue.code === "folder_metadata_missing" && issue.path === "wiki/ops/tooling"),
+    ).toBe(false);
+  });
 });

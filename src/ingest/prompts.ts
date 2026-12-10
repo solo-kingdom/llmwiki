@@ -120,7 +120,7 @@ function lockedFormatInstruction(step: PromptStep, docLang = "zh"): string {
 - Output a brief analysis followed by a fenced \`\`\`json block as the page plan, without FILE blocks; the first line inside the fence MUST start directly with \`{\`
 - JSON schema: {"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"What belongs / excludes / boundaries"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"Page Title","document_id":"required for update","reuse_reason":"required for create (<=60 chars); omit for update","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
 - Keep summary to 1-2 sentences (<=120 chars); emit only the schema fields above without extra frontmatter fields; escape any literal ASCII double quotes inside JSON strings as \\" so the fence is valid RFC 8259 JSON
-- Include at least one entry in pages; relations are structured references only and do not create relation pages; fill proposed_folders only when no existing folder fits, using 2-4 level knowledge-domain pyramid paths (domain/subdomain[/topic[/subtopic]], never 1-level or type roots)`;
+- Include at least one entry in pages; relations are structured references only and do not create relation pages; fill proposed_folders only when no existing folder fits, using 2-4 level knowledge-domain pyramid paths (domain/subdomain[/topic[/subtopic]], never standalone 1-level or type roots). Whenever any ancestor level of a new path does not exist yet (or lacks a human-readable display_name), include that ancestor object with display_name and description before its child path in proposed_folders`;
       case "plan":
         return `[Format Contract — Non-negotiable]
 - Planning only: output a concise human-readable Markdown plan plus one valid RFC 8259 fenced \`\`\`json block starting directly with \`{\` (keep summary <=120 chars and rationale concise)
@@ -152,7 +152,7 @@ function lockedFormatInstruction(step: PromptStep, docLang = "zh"): string {
 - 输出简短分析说明 + 一个围栏 \`\`\`json 代码块作为 page plan，不要输出 FILE 块；围栏内第一行直接以 \`{\` 开头（禁止写 \`page plan\` 等标题行）
 - JSON 格式：{"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"收什么/不收什么/相邻边界"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"中文标题","document_id":"update 时必填","reuse_reason":"create 必填（<=60字）；update 省略","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
 - summary 保持 1–2 句、不超过 120 字；只输出上述 schema 字段，不要附加 frontmatter 字段（如 kind/status/confidence/last_verified/symptoms/aliases）；JSON 字符串值内不要写未转义半角双引号（中文请用「」或“”，必须出现半角引号时严格写成 \\"），确保围栏块为合法 RFC 8259 JSON
-- pages 至少一项；relations 只是结构化引用，不会生成关系页面；proposed_folders 仅在已有目录确实不匹配时填写，每项 path 必须按「知识域 + 金字塔原理」使用 2–4 级路径 domain/subdomain[/topic[/subtopic]]（禁止单级路径如 dev-tools 或类型根如 knowledge/experience/entities）`;
+- pages 至少一项；relations 只是结构化引用，不会生成关系页面；proposed_folders 仅在已有目录确实不匹配时填写，目标目录必须按「知识域 + 金字塔原理」使用 2–4 级路径 domain/subdomain[/topic[/subtopic]]（禁止孤立单级路径或类型根如 knowledge/experience/entities）；若新路径的任意祖先层（含一级域或中间层）尚不存在或缺少中文 display_name，须在 proposed_folders 中一并给出每层祖先对象的简体中文 display_name 与边界 description`;
     case "plan":
       return `【格式契约 — 不可违反】
 - 仅输出计划：人类可读的 Markdown 说明 + 一个以 \`{\` 开头的合法 RFC 8259 围栏 \`\`\`json 代码块（围栏首行直接写 \`{\`，summary <= 120 字、rationale 保持简短）
@@ -210,7 +210,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
     case "analysis":
       return `你是一名知识分析师。请基于源文档和工具查到的已有页面，产出可执行 page plan：
 - 路径规范（A1）：目录段与文件 stem 必须使用全英文小写 kebab-case slug（^[a-z0-9]+(?:-[a-z0-9]+)*$）；title 与 H1 使用中文（专名保留 canonical 原文），旧中文名/缩写写入 aliases
-- 目录命名与分类约束（proposed_folders）：按「知识域 + 金字塔原理」组织 2–4 级目录（默认 2 级 \`domain/subdomain\`，子域内存在正交阶段/模块或文档密集时自然下钻至 3–4 级 \`domain/subdomain/topic\`；禁止单级路径，禁止用 knowledge/experience/entities/concepts 等类型词做目录）；目录 slug 与中文 display_name 必须使用稳定的**名词或名词短语**（禁止动词、动宾短语或按单篇报告标题临场造同义目录——已有同义目录必须复用）；新建目录须写明「收什么/不收什么」description
+- 目录命名与分类约束（proposed_folders）：按「知识域 + 金字塔原理」组织 2–4 级目录（默认 2 级 \`domain/subdomain\`，子域内存在正交阶段/模块或文档密集时自然下钻至 3–4 级 \`domain/subdomain/topic\`；禁止孤立单级路径，禁止用 knowledge/experience/entities/concepts 等类型词做目录）；目录 slug 须用小写英文 kebab-case，**display_name 必须使用稳定的简体中文名词或名词短语**（不得直接填英文 slug 占位，禁止动词、动宾短语或按单篇报告标题临场造同义目录——已有同义目录必须复用）；新建目录及任何缺失祖先层均须一并在 proposed_folders 中写明中文 display_name 与「收什么/不收什么」description
 - 互斥类型判定与 Karpathy 原子图谱原则：
   - 故障现象、排查步骤、踩坑或实践模式 → 必须用 experience（不要用故障结论句建 concept）
   - 可唯一指代的具象工具、服务、系统、配置对象、数据实体、人或组织且有独立事实 → entity（**标题必须是单个具象专名**，如 PadCreative、PadMaterial、LayoutRule、merger-service；严禁把多个实体或报告标题拼接成伪 entity 如「A 与 B 实体拆分口径」「配置存放与宿主归属」；严禁用 <REDACTED> 占位符建 entity，严禁为单次顺带提及的无事实术语建存根）
@@ -237,7 +237,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
       return `你是 wiki 摄入规划师。请产出：
 1) 人类可读的计划（Markdown：将改什么、为什么）
 2) 围栏代码块中的 JSON：{"summary":"...","proposed_folders":[{"path":"domain/group","display_name":"中文名","description":"收什么/不收什么"}],"changes":[{"path":"wiki/products/llmwiki/example.md","action":"create|update","rationale":"..."}]}
-仅规划，不写文件；proposed_folders 仅在需要新建知识域目录时填写且 path 必须为 2–4 级金字塔路径（如 domain/subdomain 或 domain/subdomain/topic）。计划中应说明目标知识域目录、原子实体页、概念/经验/综合页、交叉引用和潜在冲突如何处理（原始来源由 archives 承载，不新建 wiki/sources/ 摘要页）。
+仅规划，不写文件；proposed_folders 仅在需要新建知识域目录时填写，目标路径必须为 2–4 级金字塔路径（如 domain/subdomain 或 domain/subdomain/topic），若任意祖先层尚不存在须一并给出该祖先的简体中文 display_name 与边界 description。计划中应说明目标知识域目录、原子实体页、概念/经验/综合页、交叉引用和潜在冲突如何处理（原始来源由 archives 承载，不新建 wiki/sources/ 摘要页）。
 
 你可以使用 search 工具搜索已有 wiki 页面，使用 read 工具读取页面全文。工具探索应控制在必要范围；信息足够后必须输出 plan，不要无限调用工具。`;
     case "plan_organize":
@@ -328,7 +328,7 @@ function defaultTaskInstructionEN(step: PromptStep): string {
 - Default to one main experience per experience source, covering symptoms, diagnosis, resolution, verification, and boundaries; do not split every diagnostic phrase into a page
 - Put ordinary relationships in relations, never relation FILE pages; use synthesis/comparison when cross-entity analysis has independent reading value
 - Choose a knowledge-domain pyramid folder independently for each page based on the reader's question; reuse existing synonymous folders instead of inventing ad-hoc duplicates
-- Folder naming (proposed_folders): path must be 2–4 levels \`domain/subdomain[/topic[/subtopic]]\` following the pyramid principle (never 1-level, never type roots like knowledge/experience/entities/concepts); folder slugs and display_name must use stable noun phrases with clear "covers / excludes" descriptions
+- Folder naming (proposed_folders): target paths must be 2–4 levels \`domain/subdomain[/topic[/subtopic]]\` following the pyramid principle (never standalone 1-level, never type roots like knowledge/experience/entities/concepts); folder slugs and display_name must use stable noun phrases with clear "covers / excludes" descriptions; whenever an ancestor level does not exist yet, also include that ancestor entry with its human-readable display_name and description in proposed_folders
 - Raw sources live in archives; do not plan or generate wiki/sources/ summary pages
 - create requires a concise reuse_reason (<=60 chars); update requires a tool-verified existing path with document_id (omit reuse_reason). Prefer updates over duplicate pages
 - Up to 8 atomic entity pages are allowed per source; more than 8 entities, 3 non-entity business pages, 2 concepts, or 10 total pages requires review. Filenames must follow lowercase English kebab-case slugs without spaces or underscores

@@ -1,6 +1,11 @@
+import path from "node:path";
 import { LEGACY_TYPE_ROOTS, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import type { Store } from "../store/interfaces.js";
-import { ArchiveValidationError, normalizeArchiveFolderPath } from "../store/postgres/archives.js";
+import {
+  ancestorArchiveFolderPaths,
+  ArchiveValidationError,
+  normalizeArchiveFolderPath,
+} from "../store/postgres/archives.js";
 
 export const ARCHIVE_MAX_FOLDER_DEPTH = 4;
 export const ARCHIVE_SLUG_SEGMENT_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -102,6 +107,81 @@ export function resolveDefaultArchiveTags(
     add("knowledge");
   }
   return out;
+}
+
+export function isBareSlugDisplayName(
+  displayName: string | undefined | null,
+  folderPath: string,
+): boolean {
+  const trimmed = (displayName ?? "").trim();
+  if (!trimmed) return true;
+  const norm = normalizeArchiveFolderPath(folderPath);
+  if (!norm) return false;
+  const seg = path.posix.basename(norm);
+  return trimmed === seg && ARCHIVE_SLUG_SEGMENT_RE.test(trimmed);
+}
+
+/**
+ * Sync Chinese/human-readable display_name & description from matching `wiki_folders`
+ * into `archive_folders` across every ancestor segment, only filling missing or bare-slug
+ * archive metadata so manually curated archive labels are never overwritten.
+ */
+export async function syncArchiveFolderMetaFromWiki(
+  db:
+    | Partial<
+        Pick<
+          Store,
+          "getFolder" | "getArchiveFolder" | "createArchiveFolder" | "updateArchiveFolder"
+        >
+      >
+    | null
+    | undefined,
+  folderPath: string,
+): Promise<void> {
+  if (!db || typeof db.getFolder !== "function") return;
+  let norm: string;
+  try {
+    norm = normalizeArchiveFolderPath(folderPath);
+  } catch {
+    return;
+  }
+  if (!norm || isSystemAutoArchiveFolder(norm) || isDefaultSemanticArchiveFolder(norm)) return;
+
+  const ancestors = ancestorArchiveFolderPaths(norm);
+  for (const anc of ancestors) {
+    try {
+      const wikiFolder = await db.getFolder(anc);
+      if (!wikiFolder) continue;
+      const wikiDn = (wikiFolder.display_name ?? "").trim();
+      const wikiDesc = (wikiFolder.description ?? "").trim();
+      const hasUsefulDn = Boolean(wikiDn) && !isBareSlugDisplayName(wikiDn, anc);
+      if (!hasUsefulDn && !wikiDesc) continue;
+
+      const existing =
+        typeof db.getArchiveFolder === "function" ? await db.getArchiveFolder(anc) : null;
+      if (!existing) {
+        if (typeof db.createArchiveFolder === "function") {
+          await db.createArchiveFolder({
+            path: anc,
+            ...(hasUsefulDn ? { display_name: wikiDn } : {}),
+            ...(wikiDesc ? { description: wikiDesc } : {}),
+          });
+        }
+        continue;
+      }
+      if (typeof db.updateArchiveFolder !== "function") continue;
+      const needsDn = hasUsefulDn && isBareSlugDisplayName(existing.display_name, anc);
+      const needsDesc = Boolean(wikiDesc) && !(existing.description ?? "").trim();
+      if (needsDn || needsDesc) {
+        await db.updateArchiveFolder(anc, {
+          ...(needsDn ? { display_name: wikiDn } : {}),
+          ...(needsDesc ? { description: wikiDesc } : {}),
+        });
+      }
+    } catch {
+      // 容错：目录元数据同步失败不阻断文件/目录主流程
+    }
+  }
 }
 
 export async function ensureDefaultSemanticArchiveFolderMeta(

@@ -20,10 +20,10 @@ Prerequisite: `job_instance_id` and `job_model` must be set (`llmwiki-guide` §3
 ## Fast path: one source, one job
 
 ```bash
-# pasted text or a small document (set archive_folder by inspecting GET /api/v1/archives/tree, e.g. experience or knowledge)
+# pasted text or a small document (inspect GET /api/v1/tree & /api/v1/archives/tree; pass a 2-4 level knowledge-domain archive_folder and put knowledge/experience in tags)
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/jobs/text" \
   -H 'Content-Type: application/json' \
-  -d '{"content":"<text>","title":"<title>","filename":"note.md","source_ref":"user-paste","archive_folder":"knowledge"}'
+  -d '{"content":"<text>","title":"<title>","filename":"note.md","source_ref":"user-paste","archive_folder":"products/llmwiki","tags":["knowledge"]}'
 # → 201 {"job":{"id":"…","status":"queued",…}}
 
 # files (multipart, repeat -F files=@… for several)
@@ -146,7 +146,7 @@ Queues a deterministic rollback job: each page in the change set returns to its 
 - One concern per session. A session archive becomes one source file; mixing unrelated material makes the plan unmergeable.
 - Never approve a plan the user has not seen, and never approve twice — the second call returns `409`.
 - If a job fails for a missing dependency or unavailable model, stop and report; retrying cannot fix configuration.
-- Ingest never relocates existing archive files (`llmwiki-archive` sovereignty). Always inspect `GET /api/v1/archives/tree` first and pass an explicit semantic `archive_folder` (e.g. `experience` or `knowledge`); when omitted on text ingest, the server maps `page_type`/`hints.page_type` (`experience` → `experience`, other knowledge types → `knowledge`) or falls back to `inbox` instead of `ingest/texts/YYYY-MM`. Retrying a failed/untracked text ingest with the same `filename` overwrites in place instead of creating `-2.md` duplicates.
+- Ingest never relocates existing archive files (`llmwiki-archive` sovereignty). Always inspect `GET /api/v1/tree` and `GET /api/v1/archives/tree` first and pass a 2–4 level knowledge-domain `archive_folder` (e.g. `products/llmwiki`), storing `experience`/`knowledge` in `tags` instead of type-root folders. Before targeting a new folder, create it (and any missing ancestors) with human-readable `display_name` and boundary `description` via `POST /api/v1/folders` and `POST /api/v1/archives/folders` (supports `ancestors[]`). When `archive_folder` is omitted on text ingest, the server derives it from `hints.target_folder` / `target_path` or falls back to `inbox`. Retrying a failed/untracked text ingest with the same `filename` overwrites in place instead of creating `-2.md` duplicates.
 - In `mode: "full"`, optional `"hints": {"page_type":"experience","experience_kind":"pitfall","target_folder":"<domain>/<group>","tags":["..."],"symptoms":["..."]}` (and top-level `page_type`/`tags`/`target_path` fallbacks) are persisted with the job and injected into analysis & generation prompts as preferred placement/taxonomy hints.
 - For already-structured Markdown with a known target path, pass `"mode": "direct"` (and optional `"target_path"`, `"page_type"`, `"on_conflict": "fail"|"update"`) to `POST /api/v1/ingest/jobs/text` or `POST /api/v1/ingest/jobs/text/batch` to persist the archive, wiki page, chunks, and job receipt immediately without secondary LLM generation. Use `POST /api/v1/ingest/jobs/batch-get` to fetch status snapshots for multiple jobs in one call.
 - For targeted incremental edits on an existing page, use `PATCH /api/v1/documents/{id}/content` with `edits` (`append_section` / `replace_section`, supporting `heading` and optional `create_if_missing: true`, plus `replace` / `replace_lines` / `insert_after` / `prepend` / `append`) and optional atomic `frontmatter_merge` (`tags`, `aliases`, `symptoms`, `confidence`, `page_status`, `last_verified`, `review_after`, `date`). Pass `expected_version` / `expected_content_hash` for optimistic concurrency and `dry_run: true` to preview.

@@ -13,8 +13,8 @@ metadata:
 
 ## 目录组织规范
 
-- **先查后传**：上传前先调用 `GET /api/v1/archives/tree` 查看现有目录，优先复用已有目录（如 `experience`、`knowledge`），不要随意新造重复目录，也不要把 `wiki/` 的主题域路径照搬进档案库。
-- **英文 kebab-case 路径**：档案目录必须使用小写英文 kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`，最多 4 级），中文或可读名称填在 `display_name`。在 `enforce` 模式下会拦截未登记的随意目录；系统自动摄入分桶（`inbox/YYYY-MM`、`ingest/{texts,uploads,conversations,sessions}/YYYY-MM`、`ingest/sessions/YYYY-MM/attachments`）会自动放行。
+- **知识域金字塔对称 + 先查后传**：档案目录与 `wiki/` 统一采用 2–4 级「知识域金字塔」结构（如 `advertising/creative`、`system-network/proxy-dns`），**禁止使用 `experience`、`knowledge` 等内容类型词作目录根**（知识 / 经验 / 踩坑统一写入文件 `tags`）。上传前先调用 `GET /api/v1/archives/tree` 查看并复用已有目录。
+- **英文 kebab-case 路径 + 简体中文 `display_name`**：目录路径必须为小写英文 kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`，最多 4 级），人类可读名称（中文空间必填简体中文名词短语）写入 `display_name`（勿用英文 slug 占位）。新建多层目录须自顶向下先建父目录或在同一 `POST /api/v1/archives/folders` 请求中传入 `ancestors[]` 补齐每层祖先的 `display_name` 与 `description`；若同路径在 `wiki_folders` 已有中文 `display_name`，服务端也会自动继承。`enforce` 模式下会拦截未登记目录与空 `display_name`；仅 `inbox`（「收件箱」）与系统自动分桶放行。
 - **保留原始文件名**：上传的二进制文件与附件保留原始文件名，不会强制改写为 slug。
 - **写清边界说明**：调用 `POST /api/v1/archives/folders` 新建目录时，务必填写 `description` 说明该目录收录与不收录的内容边界。
 - **档案主权**：档案目录树与文件归用户/Agent 管理；后台 Wiki 同步不会自动搬迁或删除档案文件。

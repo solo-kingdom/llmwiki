@@ -346,15 +346,17 @@ function parseProposedFolders(
     const raw = entry as Record<string, unknown>;
     const rawPath = normalizeProposedFolderPath(stringField(raw.path));
     const parts = rawPath.split("/").filter(Boolean);
-    if (parts.length === 1 && [...deeperPaths].some((p) => p.startsWith(`${rawPath}/`))) {
-      continue;
-    }
+    const isCoveredAncestor =
+      parts.length === 1 && [...deeperPaths].some((p) => p.startsWith(`${rawPath}/`));
     const displayName = stringField(raw.display_name);
     const description = stringField(raw.description);
     if (!rawPath || !displayName || !description) {
       throw new Error(`page plan proposed_folders[${index}] requires path, display_name, and description`);
     }
-    if (parts.length < WIKI_PROPOSED_MIN_DEPTH || parts.length > WIKI_PROPOSED_MAX_DEPTH) {
+    if (
+      !isCoveredAncestor &&
+      (parts.length < WIKI_PROPOSED_MIN_DEPTH || parts.length > WIKI_PROPOSED_MAX_DEPTH)
+    ) {
       throw new Error(
         `page plan proposed_folders[${index}] must be a ${WIKI_PROPOSED_MIN_DEPTH}-${WIKI_PROPOSED_MAX_DEPTH} level knowledge-domain path: ${rawPath}`,
       );
@@ -472,7 +474,20 @@ export async function ensureProposedFolders(
 
   const existingFolders =
     typeof db.listFolders === "function" ? await db.listFolders(true).catch(() => []) : [];
-  const folderSet = new Set(existingFolders.map((f) => f.path));
+  const existingMap = new Map(existingFolders.map((f) => [f.path, f]));
+  const metaByPath = new Map<string, PagePlanProposedFolder>();
+  for (const proposed of proposedFolders) {
+    const cleanPath = proposed.path.replace(/^wiki\//, "").replace(/^\/+|\/+$/g, "");
+    const parts = cleanPath.split("/").filter(Boolean);
+    if (parts.length === 0 || parts.length > WIKI_PROPOSED_MAX_DEPTH) continue;
+    if (
+      !parts.every((seg) => isCanonicalSlugSegment(seg)) ||
+      LEGACY_TYPE_ROOTS.has(parts[0]!.toLowerCase())
+    ) {
+      continue;
+    }
+    metaByPath.set(cleanPath, { ...proposed, path: cleanPath });
+  }
   const created: string[] = [];
 
   for (const proposed of proposedFolders) {
@@ -489,16 +504,42 @@ export async function ensureProposedFolders(
     for (let i = 1; i <= parts.length; i += 1) {
       const prefix = parts.slice(0, i).join("/");
       const isLeaf = i === parts.length;
-      if (!folderSet.has(prefix)) {
+      const meta = metaByPath.get(prefix) ?? (isLeaf ? proposed : undefined);
+      const existing = existingMap.get(prefix);
+      if (!existing) {
+        const displayName = (meta?.display_name ?? "").trim() || parts[i - 1]!;
+        const description = (meta?.description ?? "").trim();
         await db.createFolder({
           path: prefix,
-          display_name: isLeaf ? proposed.display_name || parts[i - 1]! : parts[i - 1]!,
-          description: isLeaf ? proposed.description || "" : "",
+          display_name: displayName,
+          description,
         });
-        folderSet.add(prefix);
+        existingMap.set(prefix, {
+          path: prefix,
+          display_name: displayName,
+          description,
+          sort_order: 0,
+          created_at: "",
+          updated_at: "",
+          direct_count: 0,
+          total_count: 0,
+        });
         created.push(prefix);
-        if (isLeaf) {
-          recorder?.record("analysis", "info", `created folder: ${prefix}`, proposed as unknown as Record<string, unknown>);
+        if (isLeaf || meta) {
+          recorder?.record("analysis", "info", `created folder: ${prefix}`, (meta ?? proposed) as unknown as Record<string, unknown>);
+        }
+      } else if (meta && typeof db.updateFolder === "function") {
+        const seg = parts[i - 1]!;
+        const currentDn = (existing.display_name ?? "").trim();
+        const needsDn = (!currentDn || currentDn === seg) && Boolean(meta.display_name.trim()) && meta.display_name.trim() !== seg;
+        const needsDesc = !(existing.description ?? "").trim() && Boolean(meta.description.trim());
+        if (needsDn || needsDesc) {
+          await db.updateFolder(prefix, {
+            ...(needsDn ? { display_name: meta.display_name.trim() } : {}),
+            ...(needsDesc ? { description: meta.description.trim() } : {}),
+          });
+          if (needsDn) existing.display_name = meta.display_name.trim();
+          if (needsDesc) existing.description = meta.description.trim();
         }
       }
     }

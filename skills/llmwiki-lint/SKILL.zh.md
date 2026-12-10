@@ -40,7 +40,7 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 | `misplaced_wiki_page` | warning | 业务页放在 `wiki/*.md` | 移到主题域/主题组目录；不要把业务页放在 `wiki/` 根目录 |
 | `legacy_type_root` | warning/error | 活跃页仍在 concepts/entities 等旧类型根；enforce 下为 error | 按主题迁移并保留 document_id 与入链 |
 | `global_duplicate_page` | error | 跨目录标题、文件名或 alias 规范化后冲突 | 选定 canonical 页，保留独特信息并合并入链 |
-| `folder_metadata_missing` | warning | 主题目录缺显示名或边界说明 | 补 display_name 与收/不收/相邻边界 description |
+| `folder_metadata_missing` | warning | Wiki 或档案目录缺人类可读 `display_name`（含裸英文 slug 占位）或边界说明 | 补齐简体中文 `display_name` 与收/不收/相邻边界 `description` |
 | `folder_fanout` / `topic_depth_exceeded` | warning/error | 目录过挤、过稀或层级过深 | 人工复核稳定分类轴，不按阈值自动拆并 |
 | `filename_noncanonical` / `non_canonical_path` | warning/error | 路径或文件名不符合小写英文 kebab-case 规范 | 改为小写英文 kebab-case slug，中文可读名放到 `display_name` / `title` |
 | `experience_shape_mismatch` | warning | concept 正文实际是完整排障经验 | 复核为 experience 并补齐经验元数据 |

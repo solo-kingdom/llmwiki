@@ -126,4 +126,71 @@ test.describe("Independent dual headers for secondary-menu pages", () => {
     await expect(page.locator("header h1")).toHaveText("摄入与检索")
     await expect(page.getByRole("dialog")).toHaveCount(0)
   })
+
+  test("clicking an already-active primary nav item toggles the secondary menu without losing the sub-route", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await loginAsAdmin(page)
+
+    const wikiNav = page.locator('a[data-sidebar="menu-button"][href="/wiki"]')
+    const graphNav = page.locator('a[data-sidebar="menu-button"][href="/wiki/graph"]')
+    const chatNav = page.locator('a[data-sidebar="menu-button"][href="/chat"]')
+    const settingsNav = page.locator('a[data-sidebar="menu-button"][href="/settings"]')
+    const sidePane = page.locator('[data-surface="split-side"]')
+
+    // Clicking an inactive nav item navigates normally and shows its secondary menu.
+    await wikiNav.click()
+    await expect(page).toHaveURL(/\/wiki$/)
+    await expect(sidePane).toBeVisible()
+
+    // Clicking the already-active nav item collapses the secondary menu and persists across reload.
+    await wikiNav.click()
+    await expect(sidePane).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "展开Wiki 页面" })).toBeVisible()
+    await page.reload()
+    await expect(sidePane).toHaveCount(0)
+
+    // Clicking it again expands the secondary menu back.
+    await wikiNav.click()
+    await expect(sidePane).toBeVisible()
+    await expect(page.getByRole("button", { name: "展开Wiki 页面" })).toHaveCount(0)
+
+    // Clicking a sibling nav item (/wiki/graph) navigates normally rather than toggling /wiki's secondary menu.
+    await graphNav.click()
+    await expect(page).toHaveURL(/\/wiki\/graph$/)
+    await expect(sidePane).toBeVisible()
+
+    // Works on ListDetailLayout (/chat).
+    await chatNav.click()
+    await expect(page).toHaveURL(/\/chat$/)
+    await expect(sidePane).toBeVisible()
+    await chatNav.click()
+    await expect(sidePane).toHaveCount(0)
+    await chatNav.click()
+    await expect(sidePane).toBeVisible()
+
+    // Works on a nested sub-route (/settings/ingest) even when the primary sidebar is collapsed to icons,
+    // and keeps the current sub-route instead of redirecting back to /settings/models.
+    await page.goto("/settings/ingest")
+    await expect(page).toHaveURL(/\/settings\/ingest$/)
+    await expect(sidePane).toBeVisible()
+    await page.locator('[data-sidebar="footer"]').getByLabel("收起侧边栏").click()
+    await expect(page.locator('[data-slot="sidebar"]')).toHaveAttribute("data-state", "collapsed")
+
+    await settingsNav.click()
+    await expect(page).toHaveURL(/\/settings\/ingest$/)
+    await expect(sidePane).toHaveCount(0)
+    await settingsNav.click()
+    await expect(page).toHaveURL(/\/settings\/ingest$/)
+    await expect(sidePane).toBeVisible()
+
+    // Narrow desktop viewport where primary sidebar is visible (>= 768) while Split uses Sheet (< 900).
+    await page.setViewportSize({ width: 820, height: 800 })
+    await page.goto("/wiki")
+    await expect(sidePane).toHaveCount(0)
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await wikiNav.click()
+    await expect(page.getByRole("dialog")).toBeVisible()
+  })
 })

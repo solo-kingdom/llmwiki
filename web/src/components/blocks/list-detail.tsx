@@ -10,6 +10,7 @@ import { PanelLeftCloseIcon, PanelLeftOpenIcon } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import { useRegisterSecondaryMenu } from "@/components/blocks/app-shell"
 import { AppLink, useIsActive } from "@/components/blocks/router"
 import { SplitResizeHandle, useResizableSideWidth } from "@/components/blocks/split-resize"
 import { ScrollRegion } from "@/components/blocks/surfaces"
@@ -66,9 +67,12 @@ export function ListDetailLayout({
   }, [collapsible, effectiveStorageKey])
 
   const setCollapsed = React.useCallback(
-    (next: boolean) => {
-      setDesktopCollapsed(next)
-      writeStoredSideCollapsed(effectiveStorageKey, next)
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setDesktopCollapsed((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next
+        writeStoredSideCollapsed(effectiveStorageKey, resolved)
+        return resolved
+      })
     },
     [effectiveStorageKey],
   )
@@ -94,6 +98,13 @@ export function ListDetailLayout({
     if (narrow) setSheet(false)
     else setCollapsed(true)
   }, [narrow, setCollapsed])
+
+  const toggle = React.useCallback(() => {
+    if (narrow) setSheet((prev) => !prev)
+    else setCollapsed((prev) => !prev)
+  }, [narrow, setCollapsed])
+
+  useRegisterSecondaryMenu(collapsible, toggle)
 
   const state = React.useMemo<PaneState>(
     () => ({ collapsed: narrow || sideHiddenDesktop, inSheet: narrow, collapsible, label, open, close }),

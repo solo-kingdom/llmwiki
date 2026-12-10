@@ -16,6 +16,7 @@
 import * as React from "react"
 import { ChevronRightIcon, PanelLeftCloseIcon, PanelLeftOpenIcon } from "lucide-react"
 import { cn } from "cn"
+import { useRegisterSecondaryMenu } from "@/components/blocks/app-shell"
 import { PageHeader, type HeaderAction } from "@/components/blocks/page-header"
 import { AppLink, useAppPathname } from "@/components/blocks/router"
 import { SplitResizeHandle, useResizableSideWidth } from "@/components/blocks/split-resize"
@@ -304,9 +305,12 @@ export function Split({
   }, [collapsible, effectiveStorageKey])
 
   const setCollapsed = React.useCallback(
-    (next: boolean) => {
-      setDesktopCollapsed(next)
-      writeStoredSideCollapsed(effectiveStorageKey, next)
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setDesktopCollapsed((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next
+        writeStoredSideCollapsed(effectiveStorageKey, resolved)
+        return resolved
+      })
     },
     [effectiveStorageKey],
   )
@@ -373,7 +377,12 @@ export function Split({
     if (useSheet) setSheetOpen(true)
     else setCollapsed(false)
   }, [useSheet, setCollapsed])
+  const toggleSide = React.useCallback(() => {
+    if (useSheet) setSheetOpen((open) => !open)
+    else setCollapsed((prev) => !prev)
+  }, [useSheet, setCollapsed])
 
+  useRegisterSecondaryMenu(collapsible && sidePosition !== "end", toggleSide)
   const sideState = React.useMemo<SplitSideState>(
     () => ({ hidden: useSheet || sideHiddenDesktop, label: sideLabel, open: openSide }),
     [useSheet, sideHiddenDesktop, sideLabel, openSide],

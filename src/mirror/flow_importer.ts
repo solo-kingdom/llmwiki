@@ -110,7 +110,11 @@ export async function importFlowAtlasSpec(
   >>,
   options: FlowImportOptions,
 ): Promise<FlowImportResult> {
-  const validation = validateFlowAtlasSpec(options.spec);
+  const targetCategory: MirrorAtlasCategory =
+    options.target_category && isMirrorAtlasCategory(options.target_category)
+      ? options.target_category
+      : "flows";
+  const validation = validateFlowAtlasSpec(options.spec, { category: targetCategory });
   if (!validation.valid) {
     return {
       dry_run: Boolean(options.dry_run),
@@ -119,11 +123,6 @@ export async function importFlowAtlasSpec(
       summary: { created: 0, reused: 0, updated: 0, skipped: 0 },
     };
   }
-
-  const targetCategory: MirrorAtlasCategory =
-    options.target_category && isMirrorAtlasCategory(options.target_category)
-      ? options.target_category
-      : "flows";
   const parsedSpec: FlowAtlasSpec = FlowAtlasSpecSchema.parse(options.spec);
   const folderPath = normalizeMirrorFolderPath(options.folder_path ?? "");
   const extractAssets = options.extract_assets !== false;

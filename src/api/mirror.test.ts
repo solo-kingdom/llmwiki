@@ -477,7 +477,19 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
         slug: "order-create-detail",
         title: "下单校验子链路",
         plain: "L1 子流程详图",
-        payload: { spec: { meta: { title: "下单校验子链路", width: 1200, height: 500 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+        payload: {
+          spec: {
+            meta: { title: "下单校验子链路", width: 1200, height: 500 },
+            lanes: [{ id: "lane_sub", label: "下单域", x: 40, y: 80, w: 1100, h: 360 }],
+            services: [],
+            nodes: [
+              { id: "n_in", entity: "CartInput", name: "购物车提交", kind: "entity", lane: "lane_sub", x: 80, y: 160, w: 200, h: 80, plain: "提交入参" },
+              { id: "n_chk", entity: "StockCheck", name: "库存校验", kind: "process", lane: "lane_sub", x: 420, y: 160, w: 200, h: 80, plain: "预占库存" },
+            ],
+            edges: [{ id: "e_sub_1", from: "n_in", to: "n_chk", label: "校验" }],
+            concepts: [],
+          },
+        },
       }),
     });
     expect(childFlowRes.status).toBe(201);
@@ -545,6 +557,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(skillZh).toContain("蓝图");
     expect(skillZh).toContain("meta.mode");
     expect(skillZh).toContain("build_atlas.py");
+    expect(skillZh).toContain("语义准入判断门");
     expect(skillZh).not.toContain("solo-skills");
 
     const skillEnRes = await app.request("/skills/llmwiki-mirror.md");
@@ -552,6 +565,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     const skillEn = await skillEnRes.text();
     expect(skillEn).toContain("meta.mode");
     expect(skillEn).toContain("build_atlas.py");
+    expect(skillEn).toContain("Semantic Admission Gate");
     expect(skillEn).not.toContain("solo-skills");
 
     const entryZhRes = await app.request("/skills/llmwiki.zh.md");
@@ -585,7 +599,22 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
         slug: "trade-sub-arch",
         title: "交易子域架构",
         parent_flow_id: archParent.id,
-        payload: { spec: { meta: { title: "交易子域架构", width: 1200, height: 500 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] } },
+        payload: {
+          spec: {
+            meta: { title: "交易子域架构", width: 1200, height: 500 },
+            lanes: [
+              { id: "lane_api", label: "接口层", x: 40, y: 60, w: 1100, h: 180 },
+              { id: "lane_domain", label: "领域层", x: 40, y: 260, w: 1100, h: 180 },
+            ],
+            services: [],
+            nodes: [
+              { id: "n_api", entity: "TradeGateway", name: "交易网关", kind: "hub", lane: "lane_api", x: 100, y: 100, w: 200, h: 80, plain: "统一交易入口" },
+              { id: "n_dom", entity: "OrderEngine", name: "订单引擎", kind: "process", lane: "lane_domain", x: 100, y: 300, w: 200, h: 80, plain: "订单状态机核心" },
+            ],
+            edges: [{ id: "e_arch_1", from: "n_api", to: "n_dom", label: "RPC" }],
+            concepts: [],
+          },
+        },
       }),
     });
     expect(archChildRes.status).toBe(201);
@@ -651,5 +680,131 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
       body: JSON.stringify({ category: "entities", path: "trade/order", display_name: "交易订单", description: "订单域实体" }),
     });
     expect(validFolderRes.status).toBe(201);
+
+    // 12. Guardrails: reject non-diagram writes to architecture across HTTP create, update, batch, import-spec, validate, and MCP upsert
+    const missingSpecCreate = await app.request("/api/v1/mirror/items", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        category: "architecture",
+        slug: "prose-arch-doc",
+        title: "一篇普通架构说明文档",
+        markdown_body: "# 架构说明\n这里只有文字没有架构图。",
+      }),
+    });
+    expect(missingSpecCreate.status).toBe(400);
+    const missingSpecJson = (await missingSpecCreate.json()) as { error: string; validation: { errors: Array<{ code: string }> } };
+    expect(missingSpecJson.error).toContain("ATLAS_SPEC_REQUIRED");
+    expect(missingSpecJson.validation.errors[0]?.code).toBe("ATLAS_SPEC_REQUIRED");
+
+    const legacyNodeSpec = {
+      meta: { title: "单服务伪图", width: 1200, height: 520 },
+      lanes: [{ id: "lane_main", label: "service", x: 40, y: 80, w: 1120, h: 380 }],
+      services: [],
+      nodes: [
+        { id: "node_legacy", entity: "single-svc", name: "single-svc", kind: "process", lane: "lane_main", x: 120, y: 160, w: 260, h: 84 },
+      ],
+      edges: [],
+      concepts: [],
+    };
+
+    const legacyCreate = await app.request("/api/v1/mirror/items", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        category: "architecture",
+        slug: "single-svc-stub",
+        title: "single-svc",
+        payload: { spec: legacyNodeSpec },
+      }),
+    });
+    expect(legacyCreate.status).toBe(400);
+    const legacyCreateJson = (await legacyCreate.json()) as { validation: { errors: Array<{ code: string }> } };
+    expect(legacyCreateJson.validation.errors.map((e) => e.code)).toEqual(
+      expect.arrayContaining(["ATLAS_LEGACY_PLACEHOLDER", "ATLAS_NOT_A_DIAGRAM"]),
+    );
+
+    // PATCH metadata-only on existing architecture succeeds, but PATCH with empty/legacy payload fails
+    const metaPatch = await app.request(`/api/v1/mirror/items/${archChild.id}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({ tags: ["core-arch"] }),
+    });
+    expect(metaPatch.status).toBe(200);
+
+    const badPayloadPatch = await app.request(`/api/v1/mirror/items/${archChild.id}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({ payload: { spec: legacyNodeSpec } }),
+    });
+    expect(badPayloadPatch.status).toBe(400);
+
+    // Batch upsert cannot bypass diagram validation (even on dry_run)
+    const badBatch = await app.request("/api/v1/mirror/items/batch", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        dry_run: true,
+        operations: [
+          { action: "upsert", category: "architecture", slug: "batch-fake-arch", title: "批量假架构", payload: {} },
+        ],
+      }),
+    });
+    expect(badBatch.status).toBe(400);
+
+    // import-spec into architecture rejects single-node stubs
+    const badImport = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "import-fake-arch",
+        spec: legacyNodeSpec,
+      }),
+    });
+    expect(badImport.status).toBe(400);
+
+    // validate endpoint respects category & markdown_body
+    const validateRes = await app.request("/api/v1/mirror/flows/validate", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        category: "architecture",
+        spec: legacyNodeSpec,
+        markdown_body: "长文".repeat(1200),
+      }),
+    });
+    expect(validateRes.status).toBe(200);
+    const validateJson = (await validateRes.json()) as {
+      valid: boolean;
+      errors: Array<{ code: string }>;
+      warnings: Array<{ code: string }>;
+    };
+    expect(validateJson.valid).toBe(false);
+    expect(validateJson.errors.map((e) => e.code)).toContain("ATLAS_NOT_A_DIAGRAM");
+    expect(validateJson.warnings.map((w) => w.code)).toContain("ATLAS_NARRATIVE_HEAVY");
+
+    // MCP mirror_upsert also blocks non-diagram architecture creation
+    const mcpBadUpsert = await app.request("/mcp", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "mirror_upsert",
+          arguments: {
+            category: "architecture",
+            slug: "mcp-prose-arch",
+            title: "MCP 纯文字架构",
+            markdown_body: "只有文字没有图",
+          },
+        },
+      }),
+    });
+    expect(mcpBadUpsert.status).toBe(200);
+    const mcpBadJson = (await mcpBadUpsert.json()) as { result: { content: Array<{ text: string }> } };
+    expect(mcpBadJson.result.content[0]?.text).toContain("ATLAS_SPEC_REQUIRED");
   });
 });

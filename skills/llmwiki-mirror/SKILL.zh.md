@@ -14,8 +14,22 @@ metadata:
 ## 与知识库（Wiki）的硬边界
 
 - **蓝图**：只存**现行态系统图谱与强结构化字典**——交互式 Flow Atlas 图谱（`architecture` 整体/局部架构、`flows` 业务流程）以及可被画布实时水合、机器查表的结构化字典（`entities`/`enums`/`configs`/`data`/`interfaces`）。`markdown_body` 仅写简短备注，不堆砌长文。
-- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、ADR、排障复盘、踩坑经验与调研对比；通过 `POST /api/v1/mirror/items/:id/links`（`target_type: "wiki_document"`）与蓝图图谱/字典双向互链。
+- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、架构设计方案/ADR、单服务介绍、排障复盘、踩坑经验与调研对比；通过 `POST /api/v1/mirror/items/:id/links`（`target_type: "wiki_document"`）与蓝图图谱/字典双向互链。
 - 蓝图资产已自动接入后台向量补算（`mirror_embeddings`）、全站混合检索（`GET /api/v1/search?scope=mirror|all`）与 `Chat` 对话上下文（自动预召回 + `mirror_read` 只读工具），无需为检索/问答把内容双写进 Wiki。
+
+## 写入 `architecture` 前的语义准入判断门
+
+向 `architecture` 写入前，**先判断内容本质是否确实应该用架构图表达**，不要把任何带“架构”二字的文档或服务卡直接塞进 `architecture`：
+
+| 内容形态 | 是否进 `architecture` | 正确落点 |
+| --- | --- | --- |
+| 系统全景、子域划分、服务边界与模块间依赖/分层拓扑图（≥2 组件且有连接、容器包含或跨泳道/服务边界） | **✅ 进 `architecture`** | `POST /api/v1/mirror/flows/import-spec`（`target_category: "architecture"`） |
+| 单个服务/模块的职责卡片、仓库路径、部署说明 | **❌ 禁止** | 留在所属流程图的 `services[]` 虚线框内，或写入 **Wiki** |
+| 叙事型架构设计文档、RFC/ADR、演进方案、规则长文 | **❌ 禁止** | 写入 **Wiki**，再通过 `mirror_links` 双向关联到蓝图 |
+| 一次请求/数据的端到端步骤执行链与算法流转 | **❌ 禁止** | 写入 **`flows`**（业务/数据流程） |
+| 核心对象 Schema、枚举码表、配置正文、物理库表、接口契约 | **❌ 禁止** | 分别写入 5 类结构化字典（`entities` / `enums` / `configs` / `data` / `interfaces`） |
+
+> 服务端所有写入入口（`POST/PATCH /api/v1/mirror/items`、`POST /api/v1/mirror/items/batch`、`import-spec`、MCP `mirror_upsert`）均强制拦截缺省/空 `spec`、`< 2` 节点（含单服务卡片与历史 `node_legacy` 占位壳）以及无拓扑关系（无连线/无嵌套/无分层/无服务边界）的伪图谱。
 
 ## 固定 7 大维度（2 图谱 + 5 字典）
 

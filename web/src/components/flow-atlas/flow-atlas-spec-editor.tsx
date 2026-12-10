@@ -11,17 +11,29 @@ import type { FlowAtlasSpec, FlowValidationResponse } from "@/types"
 
 export interface FlowAtlasSpecEditorProps {
   spec: FlowAtlasSpec
+  category?: "architecture" | "flows"
+  markdownBody?: string
   saving?: boolean
   onSave: (nextSpec: FlowAtlasSpec) => Promise<void> | void
 }
 
-export function FlowAtlasSpecEditor({ spec, saving = false, onSave }: FlowAtlasSpecEditorProps) {
+export function FlowAtlasSpecEditor({
+  spec,
+  category,
+  markdownBody,
+  saving = false,
+  onSave,
+}: FlowAtlasSpecEditorProps) {
   const [rawJson, setRawJson] = React.useState(() => JSON.stringify(spec, null, 2))
   const [parseError, setParseError] = React.useState<string | null>(null)
   const [validation, setValidation] = React.useState<FlowValidationResponse | null>(null)
 
   const validateMut = useMutation({
-    mutationFn: (parsed: unknown) => validateMirrorFlowSpec(parsed),
+    mutationFn: (parsed: unknown) =>
+      validateMirrorFlowSpec(parsed, {
+        ...(category ? { category } : {}),
+        ...(markdownBody !== undefined ? { markdownBody } : {}),
+      }),
     onSuccess: (res) => {
       setValidation(res)
       if (res.valid) {

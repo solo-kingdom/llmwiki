@@ -779,6 +779,8 @@ export function MirrorPage() {
             <FlowAtlasSpecEditor
               key={`${item.id}:${item.version}`}
               spec={(item.payload as { spec?: FlowAtlasSpec }).spec ?? spec}
+              category={item.category === "architecture" ? "architecture" : "flows"}
+              markdownBody={item.markdown_body}
               saving={saveFlowSpecMut.isPending}
               onSave={async (nextSpec) => {
                 await saveFlowSpecMut.mutateAsync({ item, nextSpec })
@@ -1296,6 +1298,10 @@ export function MirrorPage() {
           onSaved={async (saved) => {
             await invalidateMirror()
             navigate(`/mirror/item/${saved.id}`)
+          }}
+          onSwitchToImport={(target) => {
+            setImportTargetCategory(target)
+            setImportDialogOpen(true)
           }}
         />
       ) : null}

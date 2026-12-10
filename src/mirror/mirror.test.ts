@@ -14,7 +14,7 @@ import {
   hydrateFlowSpec,
 } from "./flow_hydrator.js";
 import { importFlowAtlasSpec } from "./flow_importer.js";
-import { validateFlowAtlasSpec } from "./flow_validator.js";
+import { validateFlowAtlasSpec, validateMirrorAtlasPayload } from "./flow_validator.js";
 import { validateMirrorPayload, type FlowAtlasSpec } from "./payload_schema.js";
 import type { MirrorFolder, MirrorItem, MirrorLinkTargetType } from "../store/types.js";
 
@@ -357,6 +357,8 @@ describe("mirror payload schemas", () => {
       protocol: "grpc",
     });
     expect(validateMirrorPayload("flows", { spec: sampleOrderFlowSpec() })).toHaveProperty("spec");
+    expect(() => validateMirrorPayload("architecture", {})).toThrow();
+    expect(() => validateMirrorPayload("flows", {})).toThrow();
     expect(() => validateMirrorPayload("enums", { valueType: "invalid" })).toThrow();
   });
 });
@@ -459,6 +461,120 @@ describe("flow validator", () => {
     const deepCheck = validateFlowAtlasSpec(deepSpec);
     expect(deepCheck.valid).toBe(true);
     expect(deepCheck.warnings.map((w) => w.code)).toContain("MAINLINE_PROCESS_MISSING_FLOW");
+  });
+
+  it("rejects empty shells, legacy node_legacy stubs, and isolated non-diagram specs while accepting layered architectures", () => {
+    // 1. Missing spec in payload
+    const missingSpec = validateMirrorAtlasPayload("architecture", {});
+    expect(missingSpec.valid).toBe(false);
+    expect(missingSpec.errors.map((e) => e.code)).toContain("ATLAS_SPEC_REQUIRED");
+
+    // 2. Empty canvas
+    const emptyCheck = validateFlowAtlasSpec(
+      { meta: { title: "空架构", width: 1200, height: 500 }, lanes: [], services: [], nodes: [], edges: [], concepts: [] },
+      { category: "architecture" },
+    );
+    expect(emptyCheck.valid).toBe(false);
+    expect(emptyCheck.errors.map((e) => e.code)).toContain("ATLAS_NOT_A_DIAGRAM");
+
+    // 3. Legacy single-node migration placeholder (migration v23 shape)
+    const legacyStub = {
+      meta: { title: "单服务卡片", width: 1200, height: 520 },
+      lanes: [{ id: "lane_main", label: "service", x: 40, y: 80, w: 1120, h: 380 }],
+      services: [],
+      nodes: [
+        { id: "node_legacy", entity: "order-service", name: "order-service", kind: "process", lane: "lane_main", x: 120, y: 160, w: 260, h: 84 },
+      ],
+      edges: [],
+      concepts: [],
+    };
+    const legacyCheck = validateFlowAtlasSpec(legacyStub, { category: "architecture" });
+    expect(legacyCheck.valid).toBe(false);
+    expect(legacyCheck.errors.map((e) => e.code)).toEqual(
+      expect.arrayContaining(["ATLAS_LEGACY_PLACEHOLDER", "ATLAS_NOT_A_DIAGRAM"]),
+    );
+
+    // 4. Isolated nodes with no edges, no nesting, no multi-lane layering, and no service grouping
+    const isolatedSpec = {
+      meta: { title: "散卡片", width: 1200, height: 520 },
+      lanes: [{ id: "lane_only", label: "默认", x: 40, y: 80, w: 1120, h: 380 }],
+      services: [],
+      nodes: [
+        { id: "n1", entity: "A", name: "A", kind: "process", lane: "lane_only", x: 100, y: 160, w: 180, h: 80 },
+        { id: "n2", entity: "B", name: "B", kind: "process", lane: "lane_only", x: 400, y: 160, w: 180, h: 80 },
+      ],
+      edges: [],
+      concepts: [],
+    };
+    const isolatedArch = validateFlowAtlasSpec(isolatedSpec, { category: "architecture" });
+    expect(isolatedArch.valid).toBe(false);
+    expect(isolatedArch.errors.map((e) => e.code)).toContain("ATLAS_NO_TOPOLOGY_STRUCTURE");
+
+    // 5. Static multi-lane layered architecture (no edges, 2 lanes with nodes across layers) is valid for architecture, rejected for flows
+    const layeredArchSpec = {
+      meta: { title: "系统分层架构", width: 1200, height: 520 },
+      lanes: [
+        { id: "lane_gw", label: "接入层", x: 40, y: 60, w: 1120, h: 180 },
+        { id: "lane_core", label: "核心服务层", x: 40, y: 260, w: 1120, h: 180 },
+      ],
+      services: [],
+      nodes: [
+        { id: "n_gw", entity: "Gateway", name: "API 网关", kind: "hub", lane: "lane_gw", x: 100, y: 100, w: 200, h: 80, plain: "统一入口网关" },
+        { id: "n_core", entity: "OrderCore", name: "订单核心", kind: "process", lane: "lane_core", x: 100, y: 300, w: 200, h: 80, plain: "订单主域服务" },
+      ],
+      edges: [],
+      concepts: [],
+    };
+    expect(validateFlowAtlasSpec(layeredArchSpec, { category: "architecture" }).valid).toBe(true);
+    const layeredAsFlow = validateFlowAtlasSpec(layeredArchSpec, { category: "flows" });
+    expect(layeredAsFlow.valid).toBe(false);
+    expect(layeredAsFlow.errors.map((e) => e.code)).toContain("ATLAS_NO_TOPOLOGY_STRUCTURE");
+
+    // 6. Long narrative markdown_body with sparse diagram emits ATLAS_NARRATIVE_HEAVY warning
+    const longMdCheck = validateFlowAtlasSpec(layeredArchSpec, {
+      category: "architecture",
+      markdownBody: "这是一篇很长的架构说明文档。".repeat(200),
+    });
+    expect(longMdCheck.valid).toBe(true);
+    expect(longMdCheck.warnings.map((w) => w.code)).toContain("ATLAS_NARRATIVE_HEAVY");
+
+    // 7. Single-lane step-heavy spec placed in architecture emits ARCHITECTURE_LOOKS_LIKE_FLOW warning
+    const flowLikeInArch = {
+      meta: { title: "疑似流程的步骤图", width: 1200, height: 520 },
+      lanes: [{ id: "lane_1", label: "主干", x: 40, y: 80, w: 1120, h: 360 }],
+      services: [],
+      nodes: [
+        {
+          id: "n_s1",
+          entity: "Parse",
+          name: "解析请求",
+          kind: "process",
+          lane: "lane_1",
+          x: 100,
+          y: 160,
+          w: 200,
+          h: 80,
+          flow: [{ depth: 0, text: "解析入参" }],
+        },
+        {
+          id: "n_s2",
+          entity: "Score",
+          name: "排序打分",
+          kind: "process",
+          lane: "lane_1",
+          x: 420,
+          y: 160,
+          w: 200,
+          h: 80,
+          pseudocode: "算法 Score() 结束算法",
+        },
+      ],
+      edges: [{ id: "e_1", from: "n_s1", to: "n_s2" }],
+      concepts: [],
+    };
+    const flowLikeCheck = validateFlowAtlasSpec(flowLikeInArch, { category: "architecture" });
+    expect(flowLikeCheck.valid).toBe(true);
+    expect(flowLikeCheck.warnings.map((w) => w.code)).toContain("ARCHITECTURE_LOOKS_LIKE_FLOW");
   });
 });
 

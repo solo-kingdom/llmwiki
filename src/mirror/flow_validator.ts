@@ -1,4 +1,10 @@
+import type { MirrorAtlasCategory } from "./categories.js";
 import { FlowAtlasSpecSchema, type FlowAtlasSpec, type FlowStep } from "./payload_schema.js";
+
+export interface FlowValidationOptions {
+  category?: MirrorAtlasCategory;
+  markdownBody?: string;
+}
 
 export interface FlowValidationIssue {
   severity: "error" | "warning";
@@ -67,13 +73,23 @@ const GENERIC_STEP_RE = /\bStep\s*\d+\b/i;
 const REDUNDANT_ITER_RE = /在迭代器回调内|回调内再次遍历/;
 const MAP_TYPE_RE = /\b(?:map\[|Map<|dict\[|HashMap<)/;
 
+const NARRATIVE_HEAVY_MD_THRESHOLD = 2000;
+const NARRATIVE_HEAVY_MAX_NODES = 3;
+
 /**
- * Validate a FlowAtlasSpec for structural integrity, dangling references,
- * secret hygiene, symbol collisions, layout overlap, and flow-atlas quality rules.
+ * Validate a FlowAtlasSpec for structural integrity, diagram essence (preventing empty
+ * shells, single-node cards, or unlinked prose masquerading as architecture/flow diagrams),
+ * dangling references, secret hygiene, symbol collisions, layout overlap, and flow-atlas
+ * quality rules.
  */
-export function validateFlowAtlasSpec(raw: unknown): FlowValidationResult {
+export function validateFlowAtlasSpec(
+  raw: unknown,
+  options: FlowValidationOptions = {},
+): FlowValidationResult {
   const errors: FlowValidationIssue[] = [];
   const warnings: FlowValidationIssue[] = [];
+  const category = options.category;
+  const markdownBody = (options.markdownBody ?? "").trim();
 
   const parsed = FlowAtlasSpecSchema.safeParse(raw);
   if (!parsed.success) {
@@ -101,6 +117,82 @@ export function validateFlowAtlasSpec(raw: unknown): FlowValidationResult {
   const concepts = spec.concepts ?? [];
   const configs = spec.configs ?? {};
   const explainers = spec.logicExplainers ?? [];
+
+  // Diagram essence checks: ensure the item actually represents a diagram (not an empty shell,
+  // legacy migration stub, or single-service / prose card placed into architecture/flows).
+  const hasLegacyPlaceholder = nodes.some((n) => n.id === "node_legacy");
+  if (hasLegacyPlaceholder && (nodes.length <= 1 || edges.length === 0)) {
+    errors.push({
+      severity: "error",
+      code: "ATLAS_LEGACY_PLACEHOLDER",
+      message:
+        'spec contains a legacy placeholder node ("node_legacy"), which is not a real diagram; author a multi-component diagram or store single-service / narrative docs in Wiki',
+      target: "node_legacy",
+    });
+  }
+
+  if (nodes.length < 2) {
+    const guidance =
+      category === "architecture"
+        ? "architecture only stores architecture diagrams showing relationships/boundaries across at least 2 components; keep single-service notes inside a flow's services[] or in Wiki, and domain models in entities"
+        : category === "flows"
+          ? "flows only stores business/data flow diagrams with at least 2 nodes and connecting edges; store single-step or narrative notes in Wiki"
+          : "an atlas diagram must contain at least 2 nodes; store single-object descriptions or narrative documents in Wiki or a structured registry";
+    errors.push({
+      severity: "error",
+      code: "ATLAS_NOT_A_DIAGRAM",
+      message: `found ${nodes.length} node(s), minimum is 2: ${guidance}`,
+    });
+  } else {
+    const validNodeIds = new Set(nodes.map((n) => n.id));
+    const hasEdges = edges.length >= 1;
+    const hasParentContainment = nodes.some((n) => Boolean(n.parent && validNodeIds.has(n.parent)));
+    const distinctLanes = new Set(nodes.map((n) => n.lane).filter(Boolean));
+    const hasMultiLaneLayering = lanes.length >= 2 && distinctLanes.size >= 2;
+    const hasServiceBoundary = services.some(
+      (s) => s.nodes.filter((nid) => validNodeIds.has(nid)).length >= 2,
+    );
+
+    if (category === "flows") {
+      if (!hasEdges) {
+        errors.push({
+          severity: "error",
+          code: "ATLAS_NO_TOPOLOGY_STRUCTURE",
+          message:
+            "flows diagram must contain at least 1 edge showing execution/data flow; use architecture for static layered topology or Wiki for narrative documents",
+        });
+      }
+    } else if (!hasEdges && !hasParentContainment && !hasMultiLaneLayering && !hasServiceBoundary) {
+      errors.push({
+        severity: "error",
+        code: "ATLAS_NO_TOPOLOGY_STRUCTURE",
+        message:
+          "diagram has isolated nodes with no edges, container nesting, multi-lane layering, or service boundaries; if this content is a narrative architecture doc/ADR, store it in Wiki and link via mirror_links",
+      });
+    }
+  }
+
+  if (markdownBody.length >= NARRATIVE_HEAVY_MD_THRESHOLD && nodes.length <= NARRATIVE_HEAVY_MAX_NODES) {
+    warnings.push({
+      severity: "warning",
+      code: "ATLAS_NARRATIVE_HEAVY",
+      message: `markdown_body is long (${markdownBody.length} chars) while the diagram only has ${nodes.length} node(s); move long-form architecture docs/ADRs to Wiki and link them via mirror_links`,
+    });
+  }
+
+  if (category === "architecture" && nodes.length >= 2 && services.length === 0 && lanes.length <= 1) {
+    const stepHeavyNodes = nodes.filter(
+      (n) => (n.flow && n.flow.length > 0) || Boolean(n.pseudocode?.trim()),
+    );
+    if (stepHeavyNodes.length >= 2) {
+      warnings.push({
+        severity: "warning",
+        code: "ARCHITECTURE_LOOKS_LIKE_FLOW",
+        message:
+          "spec focuses on single-lane step-by-step flow[]/pseudocode without service boundaries or multi-lane layering; verify whether this belongs in flows rather than architecture",
+      });
+    }
+  }
 
   for (const [cfgKey, cfg] of Object.entries(configs)) {
     checkSecretLeak(`config "${cfgKey}"`, cfg.content, errors, cfgKey);
@@ -483,4 +575,35 @@ export function validateFlowAtlasSpec(raw: unknown): FlowValidationResult {
       logicExplainers: explainers.length,
     },
   };
+}
+
+/**
+ * Validate the payload object of a Mirror Atlas item ("architecture" or "flows").
+ * Requires a non-empty `payload.spec` object and runs full diagram-essence & schema validation.
+ */
+export function validateMirrorAtlasPayload(
+  category: MirrorAtlasCategory,
+  payload: Record<string, unknown>,
+  markdownBody?: string,
+): FlowValidationResult {
+  const rawSpec = payload.spec;
+  if (!rawSpec || typeof rawSpec !== "object" || Array.isArray(rawSpec)) {
+    const guidance =
+      category === "architecture"
+        ? "architecture items require a real diagram in payload.spec (multi-component topology); write prose architecture docs to Wiki instead"
+        : "flows items require a real diagram in payload.spec (nodes + edges); write prose notes to Wiki instead";
+    return {
+      valid: false,
+      errors: [
+        {
+          severity: "error",
+          code: "ATLAS_SPEC_REQUIRED",
+          message: `payload.spec is required: ${guidance}`,
+        },
+      ],
+      warnings: [],
+      stats: { lanes: 0, services: 0, nodes: 0, edges: 0, concepts: 0, configs: 0, logicExplainers: 0 },
+    };
+  }
+  return validateFlowAtlasSpec(rawSpec, { category, markdownBody });
 }

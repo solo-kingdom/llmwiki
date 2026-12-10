@@ -1,7 +1,17 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
 import { parseArchiveDefaultSyncPolicy } from "../archive/sync_policy.js";
-import { RULES_SCAFFOLD_MD } from "../ingest/prompts.js";
+import {
+  CONFIG_WORKSPACE_PURPOSE,
+  CONFIG_WORKSPACE_RULES,
+  RULES_SCAFFOLD_MD,
+  validateRulesSupplement,
+} from "../ingest/prompts.js";
+import {
+  computeSpaceRuleFlags,
+  loadSpaceRulesView,
+  validateSpaceRuleText,
+} from "../engine/space_rules.js";
 import {
   normalizeOpenAutoFolderDomains,
   parseDocLanguage,
@@ -15,14 +25,15 @@ import {
   SpaceNotFoundError,
   SpaceValidationError,
 } from "../store/postgres/spaces.js";
-import type {
-  ArchiveDefaultSyncPolicy,
-  DocLanguage,
-  SpaceKind,
-  SpaceNotifyPolicy,
-  SpaceRole,
-  SpaceStorageConfig,
-  SpaceVisibility,
+import {
+  DEFAULT_SPACE_ID,
+  type ArchiveDefaultSyncPolicy,
+  type DocLanguage,
+  type SpaceKind,
+  type SpaceNotifyPolicy,
+  type SpaceRole,
+  type SpaceStorageConfig,
+  type SpaceVisibility,
 } from "../store/types.js";
 import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 
@@ -61,8 +72,16 @@ export function spacesApi(ctx: ApiContext) {
               .map((m) => m.target_space_id)
               .filter((targetId) => hasSpaceRole(auth, targetId, "r"));
           }
+          let flags = computeSpaceRuleFlags(s);
+          if (s.id === DEFAULT_SPACE_ID && !flags.has_rules) {
+            const view = await loadSpaceRulesView(ctx.db, s.id).catch(() => null);
+            if (view) {
+              flags = { has_rules: view.has_rules, is_custom_rules: view.is_custom_rules };
+            }
+          }
           spaces.push({
             ...s,
+            ...flags,
             role,
             mounted_space_ids: mountedSpaceIds,
           });
@@ -94,8 +113,16 @@ export function spacesApi(ctx: ApiContext) {
             .map((m) => m.target_space_id)
             .filter((targetId) => hasSpaceRole(auth, targetId, "r"));
         }
+        let flags = computeSpaceRuleFlags(space);
+        if (space.id === DEFAULT_SPACE_ID && !flags.has_rules) {
+          const view = await loadSpaceRulesView(ctx.db, space.id).catch(() => null);
+          if (view) {
+            flags = { has_rules: view.has_rules, is_custom_rules: view.is_custom_rules };
+          }
+        }
         return writeJson(c, 200, {
           ...space,
+          ...flags,
           role,
           mounted_space_ids: mountedSpaceIds,
         });
@@ -237,6 +264,18 @@ export function spacesApi(ctx: ApiContext) {
         }
       }
 
+      const createPurpose = typeof body.purpose === "string" ? body.purpose : "";
+      const createRules = typeof body.rules === "string" ? body.rules : RULES_SCAFFOLD_MD;
+      const createRulesSupplement =
+        typeof body.rules_supplement === "string" ? body.rules_supplement : "";
+      try {
+        validateSpaceRuleText("purpose", createPurpose);
+        validateSpaceRuleText("rules", createRules);
+        if (createRulesSupplement) validateRulesSupplement(createRulesSupplement);
+      } catch (error) {
+        return writeError(c, 400, errorMessage(error));
+      }
+
       try {
         const created = await ctx.db.createSpace({
           id,
@@ -245,11 +284,11 @@ export function spacesApi(ctx: ApiContext) {
           kind,
           visibility,
           allow_public: id === "work" ? false : Boolean(body.allow_public),
-          purpose: typeof body.purpose === "string" ? body.purpose : "",
-          rules: typeof body.rules === "string" ? body.rules : RULES_SCAFFOLD_MD,
+          purpose: createPurpose,
+          rules: createRules,
           prompts_step_appends:
             typeof body.prompts_step_appends === "string" ? body.prompts_step_appends : "",
-          rules_supplement: typeof body.rules_supplement === "string" ? body.rules_supplement : "",
+          rules_supplement: createRulesSupplement,
           structure_policy_mode: structurePolicyMode,
           ...(openAutoFolderDomains !== undefined
             ? { open_auto_folder_domains: openAutoFolderDomains }
@@ -326,13 +365,35 @@ export function spacesApi(ctx: ApiContext) {
       if (body.allow_public !== undefined) {
         patch.allow_public = Boolean(body.allow_public);
       }
-      if (body.purpose !== undefined) patch.purpose = String(body.purpose);
-      if (body.rules !== undefined) patch.rules = String(body.rules);
+      if (body.purpose !== undefined) {
+        const val = String(body.purpose);
+        try {
+          validateSpaceRuleText("purpose", val);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.purpose = val;
+      }
+      if (body.rules !== undefined) {
+        const val = String(body.rules);
+        try {
+          validateSpaceRuleText("rules", val);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.rules = val;
+      }
       if (body.prompts_step_appends !== undefined) {
         patch.prompts_step_appends = String(body.prompts_step_appends);
       }
       if (body.rules_supplement !== undefined) {
-        patch.rules_supplement = String(body.rules_supplement);
+        const val = String(body.rules_supplement);
+        try {
+          validateRulesSupplement(val);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.rules_supplement = val;
       }
       if (body.structure_policy_mode !== undefined) {
         if (typeof body.structure_policy_mode !== "string") {
@@ -438,7 +499,115 @@ export function spacesApi(ctx: ApiContext) {
       try {
         const updated = await ctx.db.updateSpace(id, patch);
         if (!updated) return writeError(c, 404, "space not found");
-        return writeJson(c, 200, updated);
+        if (id === DEFAULT_SPACE_ID) {
+          if (patch.purpose !== undefined) await ctx.db.setConfig(CONFIG_WORKSPACE_PURPOSE, patch.purpose);
+          if (patch.rules !== undefined) await ctx.db.setConfig(CONFIG_WORKSPACE_RULES, patch.rules);
+          if (patch.rules_supplement !== undefined) {
+            await ctx.db.setConfig("rules_supplement", patch.rules_supplement);
+          }
+        }
+        return writeJson(c, 200, {
+          ...updated,
+          ...computeSpaceRuleFlags(updated),
+        });
+      } catch (error) {
+        if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async getSpaceRules(c: Context): Promise<Response> {
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const auth = getAuthContext(c);
+      if (!hasSpaceRole(auth, id, "r")) {
+        return writeError(c, 403, "forbidden: insufficient space permission");
+      }
+      try {
+        if (typeof ctx.db.getSpace === "function") {
+          const space = await ctx.db.getSpace(id);
+          if (!space) return writeError(c, 404, "space not found");
+        }
+        const view = await loadSpaceRulesView(ctx.db, id);
+        return writeJson(c, 200, view);
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async updateSpaceRules(c: Context): Promise<Response> {
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "id is required");
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !hasSpaceRole(auth, id, "admin")) {
+        return writeError(c, 403, "forbidden: space admin required");
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      if (
+        body.purpose === undefined &&
+        body.rules === undefined &&
+        body.rules_supplement === undefined
+      ) {
+        return writeError(c, 400, "purpose, rules, or rules_supplement is required");
+      }
+
+      const patch: SpaceUpdatePatch = {};
+      if (body.purpose !== undefined) {
+        if (typeof body.purpose !== "string") return writeError(c, 400, "purpose must be a string");
+        try {
+          validateSpaceRuleText("purpose", body.purpose);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.purpose = body.purpose;
+      }
+      if (body.rules !== undefined) {
+        if (typeof body.rules !== "string") return writeError(c, 400, "rules must be a string");
+        try {
+          validateSpaceRuleText("rules", body.rules);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.rules = body.rules;
+      }
+      if (body.rules_supplement !== undefined) {
+        if (typeof body.rules_supplement !== "string") {
+          return writeError(c, 400, "rules_supplement must be a string");
+        }
+        try {
+          validateRulesSupplement(body.rules_supplement);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.rules_supplement = body.rules_supplement;
+      }
+
+      try {
+        if (typeof ctx.db.updateSpace === "function") {
+          const updated = await ctx.db.updateSpace(id, patch);
+          if (!updated) return writeError(c, 404, "space not found");
+        } else if (id !== DEFAULT_SPACE_ID) {
+          return writeError(c, 501, "spaces management is not supported by this store");
+        }
+        if (id === DEFAULT_SPACE_ID || typeof ctx.db.updateSpace !== "function") {
+          if (patch.purpose !== undefined) await ctx.db.setConfig(CONFIG_WORKSPACE_PURPOSE, patch.purpose);
+          if (patch.rules !== undefined) await ctx.db.setConfig(CONFIG_WORKSPACE_RULES, patch.rules);
+          if (patch.rules_supplement !== undefined) {
+            await ctx.db.setConfig("rules_supplement", patch.rules_supplement);
+          }
+        }
+        record(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "space_rules_updated",
+          message: `已更新空间「${id}」的规则配置`,
+          resourceType: "space",
+          resourceId: id,
+          source: "api",
+        });
+        const view = await loadSpaceRulesView(ctx.db, id);
+        return writeJson(c, 200, view);
       } catch (error) {
         if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
         return writeError(c, 500, errorMessage(error));

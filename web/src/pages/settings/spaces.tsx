@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link2Icon, PencilIcon, PlusIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { Link2Icon, PencilIcon, PlusIcon, ScrollTextIcon, SparklesIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -24,6 +24,7 @@ import {
   updateSpace,
   upsertSpaceMember,
 } from "@/lib/api"
+import { SPACE_RULES_TEMPLATE, SpaceRulesEditorDialog } from "@/pages/settings/rules"
 import type { SpaceNotifyPolicy, SpaceRecord, SpaceRole, SpaceVisibility } from "@/types"
 
 export function SpacesSection() {
@@ -40,8 +41,12 @@ export function SpacesSection() {
   const [newName, setNewName] = React.useState("")
   const [newKind, setNewKind] = React.useState<"private" | "shared">("private")
   const [newDesc, setNewDesc] = React.useState("")
+  const [newPurpose, setNewPurpose] = React.useState("")
+  const [newRules, setNewRules] = React.useState("")
   const [newNotify, setNewNotify] = React.useState<SpaceNotifyPolicy>("full")
   const [newMirrorEnabled, setNewMirrorEnabled] = React.useState(false)
+
+  const [rulesSpace, setRulesSpace] = React.useState<SpaceRecord | null>(null)
 
   const [editing, setEditing] = React.useState<SpaceRecord | null>(null)
   const [editName, setEditName] = React.useState("")
@@ -116,6 +121,8 @@ export function SpacesSection() {
         kind: newKind,
         notify_policy: newNotify,
         mirror_enabled: newMirrorEnabled,
+        ...(newPurpose.trim() ? { purpose: newPurpose.trim() } : {}),
+        ...(newRules.trim() ? { rules: newRules } : {}),
       }),
     onSuccess: async () => {
       notify.success("空间已创建")
@@ -123,6 +130,8 @@ export function SpacesSection() {
       setNewId("")
       setNewName("")
       setNewDesc("")
+      setNewPurpose("")
+      setNewRules("")
       setNewKind("private")
       setNewNotify("full")
       setNewMirrorEnabled(false)
@@ -242,6 +251,9 @@ export function SpacesSection() {
                         <Badge variant={space.kind === "shared" ? "secondary" : "outline"}>
                           {space.kind === "shared" ? "共享" : "私有"}
                         </Badge>
+                        {space.is_custom_rules ? (
+                          <Badge variant="secondary">空间规则</Badge>
+                        ) : null}
                         {space.mirror_enabled ? (
                           <Badge variant="secondary">蓝图</Badge>
                         ) : null}
@@ -272,6 +284,15 @@ export function SpacesSection() {
                       </div>
                     </div>
                     <Inline gap="xs">
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`空间规则 ${space.name}`}
+                        title="编辑空间规则（写入与文档组织规则）"
+                        onClick={() => setRulesSpace(space)}
+                      >
+                        <ScrollTextIcon />
+                      </Button>
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -411,6 +432,39 @@ export function SpacesSection() {
                 placeholder="例如：存放公司业务规则与排障沉淀"
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
+              />
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="create-space-purpose">研究目标与收录边界（可选）</Label>
+              <Textarea
+                id="create-space-purpose"
+                aria-label="空间研究目标"
+                className="min-h-20 font-mono text-xs break-words field-sizing-fixed"
+                placeholder="说明该空间收什么 / 不收什么，帮助 Agent 判断内容归属"
+                value={newPurpose}
+                onChange={(e) => setNewPurpose(e.target.value)}
+              />
+            </Stack>
+            <Stack gap="xs">
+              <Actions align="between">
+                <Label htmlFor="create-space-rules">空间规则（可选，Agent 写入前必读）</Label>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setNewRules(SPACE_RULES_TEMPLATE)}
+                >
+                  <SparklesIcon />
+                  填入推荐模板
+                </Button>
+              </Actions>
+              <Textarea
+                id="create-space-rules"
+                aria-label="空间规则"
+                className="min-h-32 font-mono text-xs break-words field-sizing-fixed"
+                placeholder="填写写入规则、文档组织规则、命名与脱敏规范；留空使用默认脚手架"
+                value={newRules}
+                onChange={(e) => setNewRules(e.target.value)}
               />
             </Stack>
             <Actions align="between">
@@ -771,6 +825,13 @@ export function SpacesSection() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <SpaceRulesEditorDialog
+        spaceId={rulesSpace?.id ?? null}
+        spaceName={rulesSpace?.name}
+        open={rulesSpace !== null}
+        onOpenChange={(open) => { if (!open) setRulesSpace(null) }}
+        onSaved={invalidateSpaces}
+      />
     </Stack>
   )
 }

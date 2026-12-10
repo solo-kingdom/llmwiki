@@ -94,6 +94,7 @@ import type {
   SpaceMemberItem,
   SpaceRecord,
   SpaceRole,
+  SpaceRulesView,
   SpaceSummary,
   UserAdminItem,
   UserIdentityItem,
@@ -1587,6 +1588,24 @@ export async function listSpaces(includeArchived = false): Promise<SpaceRecord[]
   return res.spaces
 }
 
+export function getSpaceRules(spaceId: string): Promise<SpaceRulesView> {
+  return request<SpaceRulesView>(`/api/v1/spaces/${encodeURIComponent(spaceId)}/rules`)
+}
+
+export function updateSpaceRules(
+  spaceId: string,
+  payload: {
+    purpose?: string
+    rules?: string
+    rules_supplement?: string
+  },
+): Promise<SpaceRulesView> {
+  return request<SpaceRulesView>(`/api/v1/spaces/${encodeURIComponent(spaceId)}/rules`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  })
+}
+
 export function createSpace(payload: {
   id: string
   name: string
@@ -1595,6 +1614,9 @@ export function createSpace(payload: {
   visibility?: "private" | "public_readonly"
   allow_public?: boolean
   notify_policy?: "full" | "redacted" | "mute"
+  purpose?: string
+  rules?: string
+  rules_supplement?: string
   structure_policy_mode?: string
   open_auto_folder_domains?: string[] | null
   ingest_review_mode?: string
@@ -1616,6 +1638,9 @@ export function updateSpace(
     visibility: "private" | "public_readonly"
     allow_public: boolean
     notify_policy: "full" | "redacted" | "mute"
+    purpose: string
+    rules: string
+    rules_supplement: string
     structure_policy_mode: string
     open_auto_folder_domains: string[] | null
     ingest_review_mode: string

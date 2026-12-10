@@ -300,6 +300,9 @@ export class Pipeline {
         runner: this.runner,
         docLang: this.docLang,
         recorder: this.recorder,
+        workspacePurpose: this.workspacePurpose,
+        workspaceRules: this.workspaceRules,
+        rulesSupplement: this.rulesSupplement,
       },
     };
   }

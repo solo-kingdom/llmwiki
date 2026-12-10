@@ -27,7 +27,7 @@ export const SETTINGS_SECTIONS: SectionNavItem[] = [
   { label: "访问控制", to: "/settings/access", icon: <KeyRoundIcon className="llmwiki-tone-amber" /> },
   { label: "接口统计", to: "/settings/api-stats", icon: <BarChart3Icon className="llmwiki-tone-indigo" /> },
   { label: "外部集成", to: "/settings/integrations", icon: <PlugIcon className="llmwiki-tone-violet" /> },
-  { label: "知识库规则", to: "/settings/rules", icon: <ScrollTextIcon className="llmwiki-tone-emerald" /> },
+  { label: "空间规则", to: "/settings/rules", icon: <ScrollTextIcon className="llmwiki-tone-emerald" /> },
   { label: "个人账号", to: "/settings/account", icon: <UserCircleIcon className="llmwiki-tone-sky" /> },
 ]
 

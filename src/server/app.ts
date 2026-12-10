@@ -194,6 +194,8 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/v1/spaces/:id", api.getSpace);
   app.patch("/api/v1/spaces/:id", api.updateSpace);
   app.delete("/api/v1/spaces/:id", api.deleteSpace);
+  app.get("/api/v1/spaces/:id/rules", api.getSpaceRules);
+  app.put("/api/v1/spaces/:id/rules", api.updateSpaceRules);
   app.get("/api/v1/spaces/:id/mounts", api.listSpaceMounts);
   app.put("/api/v1/spaces/:id/mounts", api.setSpaceMounts);
   app.get("/api/v1/spaces/:id/members", api.listSpaceMembers);

@@ -199,7 +199,7 @@ export function registerMirrorTools(
     {
       name: "mirror_upsert",
       description:
-        "Create or update a Mirror item (by id or category+slug). Prefer mirror_import_flow_spec for creating architecture/flows atlases. Before writing to architecture, confirm the content truly requires an architecture diagram (multi-component topology, layers, boundaries, or dependencies): single-service cards, prose architecture docs/ADRs, or empty shells are rejected and belong in Wiki (linked via mirror_link) or a structured registry.",
+        "Create or update a Mirror item (by id or category+slug). Prefer mirror_import_flow_spec for creating architecture/flows atlases. Before writing to architecture, confirm the content truly requires an architecture diagram (multi-component topology, layers, boundaries, or dependencies): single-service cards, prose architecture docs/ADRs, or empty shells are rejected and belong in Wiki (linked via mirror_link) or a structured registry. Follow target space rules (`space_rules`).",
       inputSchema: {
         type: "object",
         properties: {
@@ -414,7 +414,7 @@ export function registerMirrorTools(
     {
       name: "mirror_import_flow_spec",
       description:
-        "Import a real, coordinate-materialized diagram (flow-spec.json) into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first). Use target_category=architecture ONLY when the content is genuinely an architecture diagram (system/subdomain topology, layers, boundaries, or dependencies across >=2 components); use target_category=flows for step-by-step execution/data flows, and Wiki (with mirror_link) for narrative architecture docs, ADRs, or single-service profiles.",
+        "Import a real, coordinate-materialized diagram (flow-spec.json) into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first). Use target_category=architecture ONLY when the content is genuinely an architecture diagram (system/subdomain topology, layers, boundaries, or dependencies across >=2 components); use target_category=flows for step-by-step execution/data flows, and Wiki (with mirror_link) for narrative architecture docs, ADRs, or single-service profiles. Follow target space rules (`space_rules`).",
       inputSchema: {
         type: "object",
         properties: {

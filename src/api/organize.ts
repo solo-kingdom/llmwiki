@@ -15,6 +15,7 @@ import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { buildSemanticClusterPlan, type ClusterPlanMode } from "../engine/semantic_cluster.js";
 import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
 import { createIngestRunnerFromInstance, type IngestRunner } from "../harness/ingest_runner.js";
+import { loadWorkspaceRules } from "../ingest/prompts.js";
 import type { Store } from "../store/interfaces.js";
 import {
   CONFIG_AUTO_CLUSTER_MIN_SIZE,
@@ -130,11 +131,12 @@ export function organizeApi(ctx: ApiContext) {
             ? Math.floor(req.min_cluster_size)
             : defaultMinSize;
 
-        const [docs, folders, folderMeta, docLang, runner] = await Promise.all([
+        const [docs, folders, folderMeta, docLang, rulesBundle, runner] = await Promise.all([
           ctx.db.listDocumentsWithContent(),
           typeof ctx.db.listFolders === "function" ? ctx.db.listFolders(true).catch(() => []) : Promise.resolve([]),
           typeof ctx.db.getFolder === "function" ? ctx.db.getFolder(folder).catch(() => null) : Promise.resolve(null),
           resolveEffectiveDocLanguage(ctx.db),
+          loadWorkspaceRules(ctx.db).catch(() => ({ purpose: "", rules: "", stepAppends: {}, supplement: "" })),
           mode === "deterministic" ? Promise.resolve(null) : resolveOptionalClusterRunner(ctx.db),
         ]);
         const plan = await buildSemanticClusterPlan(docs, folder, {
@@ -144,6 +146,8 @@ export function organizeApi(ctx: ApiContext) {
           minClusterSize,
           docLang,
           mode,
+          spacePurpose: rulesBundle.purpose,
+          spaceRules: [rulesBundle.rules, rulesBundle.supplement].filter(Boolean).join("\n\n"),
         });
         const batch_ops = plan.entries.map((entry) => ({
           op: "move" as const,

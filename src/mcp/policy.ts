@@ -46,6 +46,7 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
     allowWriteTools: allowWrite,
     readonlyTools: new Set([
       "guide",
+      "space_rules",
       "search",
       "read",
       "references",

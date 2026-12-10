@@ -77,21 +77,24 @@ Returns `file_types[]` with `tier`, `can_extract`, `can_chunk`, `missing_deps`, 
 
 Writes now land in PostgreSQL as the single source of truth; every write creates a change set and per-page revisions.
 
-## 5. House rules (`rules.md`)
+## 5. Per-space rules (writing & document organization)
+
+Every space can maintain its own `purpose`, `rules` (writing rules, document organization rules, naming and redaction conventions), and optional `rules_supplement`. **Agents MUST read the target space's rules before writing**:
 
 ```bash
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"   # current purpose.md / rules.md content
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # recommended: rules, effective write_policies & rendered_markdown
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"       # compatible space-scoped endpoint (via X-LLMWiki-Space)
 ```
 
-Read this before ingest or organize work: it carries the user's conventions. Purpose and rules are written through the same endpoint:
+Space admins can update rules via API or Web **Settings › Space Rules / Spaces**:
 
 ```bash
-curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/workspace/rule-files" \
+curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules" \
   -H 'Content-Type: application/json' \
-  -d '{"rules": "# 约定\n- 中文页面，实体页必须链接来源页\n"}'
+  -d '{"purpose":"Architecture & troubleshooting for this domain","rules":"## Writing Rules\n- Cite sources on every entity page\n","rules_supplement":""}'
 ```
 
-`PUT` accepts `purpose` and/or `rules` (markdown, non-empty); it writes the file and reindexes it. Only change these when the user asks to change house rules — they steer every future LLM step. Extra one-off instructions belong in `rules_supplement` via `PUT /api/v1/settings`. Do not paste long policies into pages.
+`PUT` accepts any subset of `purpose`, `rules`, and `rules_supplement` (pass `""` to clear a field). Only modify space rules when the user asks — they govern every future built-in LLM ingest/cluster/chat step and every external agent writing to that space. Do not paste long space policies into regular wiki pages.
 
 ## 6. History and rollback
 

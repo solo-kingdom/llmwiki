@@ -23,6 +23,10 @@ import {
   RESERVED_TOP_LEVEL_WIKI_PAGES,
   validateWikiWritePath,
 } from "../engine/wiki_org.js";
+import {
+  computeSpaceRuleFlags,
+  loadSpaceRulesView,
+} from "../engine/space_rules.js";
 import { workspaceLayoutSummary } from "../engine/workspace_layout.js";
 import {
   buildPageChunks,
@@ -95,7 +99,7 @@ export async function runLocalMcp(
 ): Promise<void> {
   const server = new McpServer(
     "LLM Wiki",
-    "You are connected to an LLM Wiki workspace. Call the `guide` tool first to see available knowledge bases and learn the full workflow.",
+    "You are connected to an LLM Wiki workspace. Call `guide` first to see available spaces, and ALWAYS call `space_rules` for the target space before writing, organizing, moving, ingesting, or archiving any content.",
   );
   registerTools(server, workspace, db, activity);
   await server.runStdio();
@@ -171,7 +175,7 @@ export function registerTools(
     {
       name: "guide",
       description:
-        "Get started with LLM Wiki. Call this to understand how the knowledge vault works and see your available knowledge spaces.",
+        "Get started with LLM Wiki. Call this first to see available knowledge spaces, the active space's mandatory writing & organization rules, and the full workflow.",
       inputSchema: {
         type: "object",
         properties: {
@@ -184,6 +188,41 @@ export function registerTools(
       const resolved = resolveMcpSpace(db, args, callCtx, "r");
       if (resolved.error) return resolved.error;
       return guideText(db, resolved.db, resolved.spaceId, resolved.auth);
+    },
+  );
+
+  register(
+    {
+      name: "space_rules",
+      description:
+        "Read the mandatory space rules (writing rules, document organization rules, research purpose, and effective write policies) for a knowledge space. MUST be called before creating, editing, moving, ingesting, archiving, or organizing content in any space.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          space: { type: "string", description: "Target space ID (defaults to active/default space)" },
+          format: {
+            type: "string",
+            enum: ["markdown", "json"],
+            default: "markdown",
+            description: "Output format: markdown (default, ready to follow) or json (structured payload)",
+          },
+        },
+        required: [],
+      },
+    },
+    async (args, callCtx) => {
+      if (!db) return "Error: database not connected";
+      const resolved = resolveMcpSpace(db, args, callCtx, "r");
+      if (resolved.error) return resolved.error;
+      if (typeof db.getSpace === "function") {
+        const space = await db.getSpace(resolved.spaceId).catch(() => null);
+        if (!space) return `Error: space not found: ${resolved.spaceId}`;
+      }
+      const view = await loadSpaceRulesView(db, resolved.spaceId);
+      if (args["format"] === "json") {
+        return JSON.stringify(view, null, 2);
+      }
+      return view.rendered_markdown;
     },
   );
 
@@ -268,7 +307,7 @@ export function registerTools(
     {
       name: "write",
       description:
-        "Create, replace, patch, or append a wiki page. Supports id/relative_path targeting, atomic edits[], expected_version/expected_content_hash optimistic locking, and dry_run.",
+        "Create, replace, patch, or append a wiki page. MUST read target space rules via `space_rules` (or `guide`) first to follow space-specific writing & organization rules. Supports id/relative_path targeting, atomic edits[], expected_version/expected_content_hash optimistic locking, and dry_run.",
       inputSchema: {
         type: "object",
         properties: {
@@ -327,7 +366,7 @@ export function registerTools(
     {
       name: "move",
       description:
-        "Move or rename a wiki page to another folder while preserving document ID, history, and rewriting explicit path links.",
+        "Move or rename a wiki page to another folder while preserving document ID, history, and rewriting explicit path links. Follow target space rules (`space_rules`).",
       inputSchema: {
         type: "object",
         properties: {
@@ -350,7 +389,7 @@ export function registerTools(
     {
       name: "folder",
       description:
-        "Manage wiki folders: list, create, update metadata, move subtree, or delete (empty/move_to_parent/cascade).",
+        "Manage wiki folders: list, create, update metadata, move subtree, or delete (empty/move_to_parent/cascade). Check `space_rules` before creating or reorganizing folders.",
       inputSchema: {
         type: "object",
         properties: {
@@ -456,7 +495,7 @@ export function registerTools(
     {
       name: "batch_write",
       description:
-        "Execute up to 100 wiki document operations (create, replace, patch, update_meta, move, archive, reopen, delete) atomically in a single change_set, with optional dry_run.",
+        "Execute up to 100 wiki document operations (create, replace, patch, update_meta, move, archive, reopen, delete) atomically in a single change_set, with optional dry_run. MUST read target space rules via `space_rules` first.",
       inputSchema: {
         type: "object",
         properties: {
@@ -503,7 +542,8 @@ export function registerTools(
   register(
     {
       name: "list_spaces",
-      description: "List visible knowledge spaces with role and description. Supports writable=true filter.",
+      description:
+        "List visible knowledge spaces with role, description, and rule status. Supports writable=true filter. After choosing a target space, call `space_rules` before writing.",
       inputSchema: {
         type: "object",
         properties: {
@@ -523,16 +563,28 @@ export function registerTools(
         const role = auth ? getEffectiveSpaceRole(auth, s.id) : "admin";
         if (writableOnly && role !== "rw" && role !== "admin") continue;
         const mountedSpaceIds = await resolveReadableMountIds(db, s.id, auth);
+        const flags = computeSpaceRuleFlags(s);
+        const purposePreview = s.purpose?.trim() ? s.purpose.trim().slice(0, 160) : "";
         spaces.push({
           id: s.id,
           name: s.name,
           role,
           description: s.description,
           kind: s.kind,
+          has_rules: flags.has_rules,
+          is_custom_rules: flags.is_custom_rules,
+          ...(purposePreview ? { purpose_preview: purposePreview } : {}),
           mounted_space_ids: mountedSpaceIds,
         });
       }
-      return JSON.stringify({ spaces }, null, 2);
+      return JSON.stringify(
+        {
+          spaces,
+          mandatory_before_write: "Call space_rules(space=<id>) before writing to follow each space's writing and document organization rules.",
+        },
+        null,
+        2,
+      );
     },
   );
 
@@ -540,7 +592,7 @@ export function registerTools(
     {
       name: "ingest_text",
       description:
-        "Submit text/markdown for wiki ingestion (full async pipeline or direct fast-path without secondary LLM generation).",
+        "Submit text/markdown for wiki ingestion (full async pipeline or direct fast-path without secondary LLM generation). Call `space_rules` for the target space before writing to align folder, taxonomy, and writing conventions.",
       inputSchema: {
         type: "object",
         properties: {
@@ -702,9 +754,11 @@ async function guideText(
         for (const s of visible) {
           const mountedIds = await resolveReadableMountIds(rootDb, s.id, auth);
           const mountNote = mountedIds.length > 0 ? `, mounts=[${mountedIds.join(", ")}]` : "";
+          const flags = computeSpaceRuleFlags(s);
+          const ruleNote = flags.is_custom_rules ? ", custom-rules" : flags.has_rules ? ", rules" : "";
           const activeNote = s.id === activeSpaceId ? " **(active)**" : "";
           const descNote = s.description?.trim() ? ` — ${s.description.trim()}` : "";
-          output += `- \`${s.id}\` (${s.name}, kind=${s.kind}${mountNote})${activeNote}${descNote}\n`;
+          output += `- \`${s.id}\` (${s.name}, kind=${s.kind}${mountNote}${ruleNote})${activeNote}${descNote}\n`;
         }
       }
     } catch {
@@ -739,7 +793,30 @@ async function guideText(
     output += "(database summary unavailable)\n\n";
   }
 
+  try {
+    const rulesView = await loadSpaceRulesView(rootDb, activeSpaceId);
+    output += `\n## Space Rules — Mandatory Before Writing (Space: \`${activeSpaceId}\`)\n\n`;
+    output +=
+      "Before creating, updating, moving, ingesting, or organizing content in ANY space, you MUST read and follow that space's rules (call `space_rules(space=\"<id>\")` whenever switching to another space).\n\n";
+    if (rulesView.purpose.trim()) {
+      output += `### Research Purpose\n${rulesView.purpose.trim()}\n\n`;
+    }
+    if (rulesView.rules.trim()) {
+      output += `### Rules\n${rulesView.rules.trim()}\n\n`;
+    }
+    if (rulesView.rules_supplement.trim()) {
+      output += `### Supplement Rules\n${rulesView.rules_supplement.trim()}\n\n`;
+    }
+    if (!rulesView.has_rules) {
+      output += "(No custom space rules configured for this space yet; follow default LLM Wiki conventions.)\n\n";
+    }
+  } catch {
+    // ignore optional rules summary error
+  }
+
   output += "## Available Tools\n\n";
+  output += "- **space_rules** — **(Mandatory before writing)** Read writing rules, document organization rules, research purpose, and effective write policies for a space\n";
+  output += "- **list_spaces** — List visible spaces with role, description, and rule status\n";
   output += "- **search** — Hybrid/keyword/exact/regex search, list, reference graph, or lint across Wiki & Archives (supports `space`, `include_mounts`, `spaces`)\n";
   output += "- **read / batch_read** — Read one or many documents by path or ID (with line range or outline_only)\n";
   output += "- **write / batch_write** — Create, replace, patch (atomic edits + optimistic lock), or batch-mutate wiki pages\n";

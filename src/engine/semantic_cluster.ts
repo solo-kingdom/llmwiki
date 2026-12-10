@@ -33,6 +33,8 @@ export interface SemanticClusterOptions {
   mode?: ClusterPlanMode;
   batch?: string;
   recorder?: JobRecorder | null;
+  spacePurpose?: string;
+  spaceRules?: string;
 }
 
 interface RawLlmClusterItem {
@@ -110,7 +112,7 @@ export async function buildSemanticClusterPlan(
   }));
 
   const isEn = docLang === "en";
-  const systemPrompt = isEn
+  const baseSystemPrompt = isEn
     ? `You are a wiki taxonomy architect. Group closely related pages inside folder "wiki/${cleanFolder}/" into 1-${maxClusters} cohesive subfolders.
 Output ONLY a single valid RFC 8259 fenced \`\`\`json block starting directly with \`{\`:
 {"rationale":"<=100 chars","clusters":[{"slug":"lowercase-kebab-case","display_name":"Short Name","description":"Covers ...; excludes ...","doc_ids":["id1","id2","id3"],"rationale":"why grouped"}]}
@@ -127,6 +129,24 @@ Rules:
 2. 每个聚类必须包含至少 ${minClusterSize} 个来自列表的 doc_ids，且同一个 doc_id 不能出现在多个聚类中。
 3. 零散页面不要强行塞入子目录，保留在原目录即可。
 4. 若已有同义子目录可直接复用其 slug；目录总深度不得超过 ${WIKI_TOPIC_MAX_DEPTH} 层。`;
+
+  const spaceGuidanceParts: string[] = [];
+  const trimmedPurpose = (options.spacePurpose ?? "").trim();
+  const trimmedRules = (options.spaceRules ?? "").trim();
+  if (trimmedPurpose) {
+    spaceGuidanceParts.push(
+      `${isEn ? "## Space Research Purpose" : "## 空间研究目标与收录边界"}\n\n${trimmedPurpose.slice(0, 3000)}`,
+    );
+  }
+  if (trimmedRules) {
+    spaceGuidanceParts.push(
+      `${isEn ? "## Space Organization Rules (Mandatory)" : "## 空间规则（文档组织与命名 — 必须遵守）"}\n\n${trimmedRules.slice(0, 6000)}`,
+    );
+  }
+  const systemPrompt =
+    spaceGuidanceParts.length > 0
+      ? `${baseSystemPrompt}\n\n${spaceGuidanceParts.join("\n\n")}`
+      : baseSystemPrompt;
 
   const userPrompt = [
     isEn ? `Target folder: wiki/${cleanFolder}/` : `目标目录：wiki/${cleanFolder}/`,

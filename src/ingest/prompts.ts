@@ -3,9 +3,10 @@ import { templateGuidanceForGeneration } from "../engine/templates.js";
 import { DEFAULT_SPACE_ID, type Space } from "../store/types.js";
 import type { PromptContext, PromptStep } from "./types.js";
 
-const MAX_WORKSPACE_RULE_FILE_LEN = 5000;
+const MAX_WORKSPACE_RULE_FILE_LEN = 12000;
 const MAX_RULES_SUPPLEMENT_LEN = 2048;
 
+export const MAX_WORKSPACE_RULE_FILE_LEN_EXPORT = MAX_WORKSPACE_RULE_FILE_LEN;
 export const MAX_RULES_SUPPLEMENT_LEN_EXPORT = MAX_RULES_SUPPLEMENT_LEN;
 export const CONFIG_WORKSPACE_PURPOSE = "workspace_purpose";
 export const CONFIG_WORKSPACE_RULES = "workspace_rules";
@@ -80,11 +81,15 @@ export function composeSystemPrompt(step: PromptStep, context: PromptContext): s
 
   const rawPurpose = (context.workspacePurpose ?? "").trim();
   const purpose = rawPurpose ? truncateUtf8(rawPurpose, MAX_WORKSPACE_RULE_FILE_LEN) : "";
-  if (purpose) parts.push(`${isEn ? "## Workspace Research Purpose" : "## 知识库研究目标"}\n\n${purpose}`);
+  if (purpose) parts.push(`${isEn ? "## Space Research Purpose" : "## 空间研究目标与收录边界"}\n\n${purpose}`);
 
   const rawRules = (context.workspaceRules ?? "").trim();
   const rules = rawRules ? truncateUtf8(rawRules, MAX_WORKSPACE_RULE_FILE_LEN) : "";
-  if (rules) parts.push(`${isEn ? "## Workspace Rules" : "## 知识库规则"}\n\n${rules}`);
+  if (rules) {
+    parts.push(
+      `${isEn ? "## Space Rules (Mandatory — Writing & Organization)" : "## 空间规则（写作与文档组织 — 必须遵守）"}\n\n${rules}`,
+    );
+  }
 
   const append = (context.stepAppends?.[step] ?? "").trim();
   if (append) parts.push(`${isEn ? "## Step Supplement" : "## 步骤补充"}\n\n${append}`);

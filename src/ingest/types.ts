@@ -38,6 +38,9 @@ export interface MergeContext {
   runner: IngestRunner | null;
   docLang: string;
   recorder: JobRecorder | null;
+  workspacePurpose?: string;
+  workspaceRules?: string;
+  rulesSupplement?: string;
 }
 
 export interface ApplyWikiBlocksOptions {

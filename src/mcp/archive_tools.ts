@@ -262,7 +262,7 @@ export function registerArchiveTools(
   reg(
     {
       name: "archive_mkdir",
-      description: "Create a folder (and missing parent folders) in Archives.",
+      description: "Create a folder (and missing parent folders) in Archives. Follow target space rules (`space_rules`).",
       inputSchema: {
         type: "object",
         properties: {
@@ -297,7 +297,7 @@ export function registerArchiveTools(
     {
       name: "archive_upload",
       description:
-        "Upload or overwrite a file in Archives (supports UTF-8 content or base64 binary content_base64).",
+        "Upload or overwrite a file in Archives (supports UTF-8 content or base64 binary content_base64). Check target space rules (`space_rules`) before choosing folder and tags.",
       inputSchema: {
         type: "object",
         properties: {

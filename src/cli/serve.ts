@@ -57,7 +57,7 @@ export async function runServe(options: ServeOptions): Promise<void> {
     if (!options.noMcp) {
       mcpServer = new McpServer(
         "LLM Wiki",
-        "You are connected to an LLM Wiki workspace. Call the `guide` tool first to see available knowledge bases and learn the full workflow.",
+        "You are connected to an LLM Wiki workspace. Call `guide` first to see available spaces, and ALWAYS call `space_rules` for the target space before writing, organizing, moving, ingesting, or archiving any content.",
       );
       const activity = mcpActivity(apiCtx);
       registerTools(mcpServer, workspace, store, activity);

@@ -1,6 +1,11 @@
 import type { Context } from "hono";
 import { PAGE_TYPE_TO_WIKI_SUBDIR, WIKI_SYSTEM_SUBDIRS, isWikiSystemPath, wikiPageType } from "../engine/wiki_org.js";
-import { CONFIG_WORKSPACE_PURPOSE, CONFIG_WORKSPACE_RULES, loadWorkspaceRules } from "../ingest/prompts.js";
+import { loadSpaceRulesView, validateSpaceRuleText } from "../engine/space_rules.js";
+import {
+  CONFIG_WORKSPACE_PURPOSE,
+  CONFIG_WORKSPACE_RULES,
+  validateRulesSupplement,
+} from "../ingest/prompts.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import { DEFAULT_SPACE_ID, type Document } from "../store/types.js";
 import {
@@ -38,6 +43,14 @@ interface WorkspaceLifecycle {
   review_overdue: number;
 }
 
+interface WorkspaceSpaceRulesSummary {
+  has_rules: boolean;
+  is_custom_rules: boolean;
+  rules_hash: string;
+  rules_endpoint: string;
+  updated_at?: string;
+}
+
 interface WorkspaceOverview {
   space_id?: string;
   root: string;
@@ -46,6 +59,7 @@ interface WorkspaceOverview {
   page_types: Record<string, number>;
   wiki_dirs: WorkspaceDir[];
   lifecycle?: WorkspaceLifecycle;
+  space_rules?: WorkspaceSpaceRulesSummary;
   last_updated?: string;
 }
 
@@ -101,15 +115,22 @@ export function workspaceApi(ctx: ApiContext) {
       };
 
       try {
-        const [docs, rulesBundle, archiveFiles] = await Promise.all([
+        const [docs, rulesView, archiveFiles] = await Promise.all([
           ctx.db.listDocumentsFiltered({ archived: "include" }),
-          loadWorkspaceRules(ctx.db),
+          loadSpaceRulesView(ctx.db, spaceId),
           typeof ctx.db.listArchiveFiles === "function"
             ? ctx.db.listArchiveFiles().catch(() => [])
             : Promise.resolve([]),
         ]);
-        overview.layout.purpose = Boolean(rulesBundle.purpose.trim());
-        overview.layout.rules = Boolean(rulesBundle.rules.trim());
+        overview.layout.purpose = Boolean(rulesView.purpose.trim());
+        overview.layout.rules = Boolean(rulesView.rules.trim());
+        overview.space_rules = {
+          has_rules: rulesView.has_rules,
+          is_custom_rules: rulesView.is_custom_rules,
+          rules_hash: rulesView.rules_hash,
+          rules_endpoint: `/api/v1/spaces/${encodeURIComponent(spaceId)}/rules`,
+          ...(rulesView.updated_at ? { updated_at: rulesView.updated_at } : {}),
+        };
 
         const today = todayIsoDate();
         const lifecycle: WorkspaceLifecycle = {
@@ -155,15 +176,12 @@ export function workspaceApi(ctx: ApiContext) {
 
     async getWorkspaceRuleFiles(c: Context): Promise<Response> {
       try {
-        const bundle = await loadWorkspaceRules(ctx.db);
-        const purposeText = bundle.purpose.trim();
-        const rulesText = bundle.rules.trim();
+        const spaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
+        const view = await loadSpaceRulesView(ctx.db, spaceId);
         return writeJson(c, 200, {
-          space_id: ctx.spaceId ?? DEFAULT_SPACE_ID,
-          purpose: purposeText,
-          rules: rulesText,
-          purpose_preview: purposeText,
-          rules_preview: rulesText,
+          ...view,
+          purpose_preview: view.purpose,
+          rules_preview: view.rules,
         });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
@@ -171,30 +189,66 @@ export function workspaceApi(ctx: ApiContext) {
     },
 
     async updateWorkspaceRuleFiles(c: Context): Promise<Response> {
-      const req = await readJsonBody<{ purpose?: string; rules?: string }>(c);
+      const req = await readJsonBody<{
+        purpose?: unknown;
+        rules?: unknown;
+        rules_supplement?: unknown;
+      }>(c);
       if (!req) return writeError(c, 400, "invalid request body");
-      if (req.purpose === undefined && req.rules === undefined) {
-        return writeError(c, 400, "purpose or rules is required");
+      if (
+        req.purpose === undefined &&
+        req.rules === undefined &&
+        req.rules_supplement === undefined
+      ) {
+        return writeError(c, 400, "purpose, rules, or rules_supplement is required");
       }
       const written: string[] = [];
       const spaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
-      const patch: { purpose?: string; rules?: string } = {};
-      for (const [key, label, field, content] of [
-        [CONFIG_WORKSPACE_PURPOSE, "purpose.md", "purpose", req.purpose],
-        [CONFIG_WORKSPACE_RULES, "rules.md", "rules", req.rules],
-      ] as const) {
-        if (content === undefined) continue;
-        if (!content.trim()) return writeError(c, 400, `${label}: content must not be empty`);
-        patch[field] = content;
-        if (spaceId === DEFAULT_SPACE_ID || typeof ctx.db.updateSpace !== "function") {
-          await ctx.db.setConfig(key, content);
+      const patch: { purpose?: string; rules?: string; rules_supplement?: string } = {};
+      if (req.purpose !== undefined) {
+        if (typeof req.purpose !== "string") return writeError(c, 400, "purpose must be a string");
+        try {
+          validateSpaceRuleText("purpose", req.purpose);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
         }
-        written.push(label);
+        patch.purpose = req.purpose;
+        written.push("purpose.md");
+      }
+      if (req.rules !== undefined) {
+        if (typeof req.rules !== "string") return writeError(c, 400, "rules must be a string");
+        try {
+          validateSpaceRuleText("rules", req.rules);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.rules = req.rules;
+        written.push("rules.md");
+      }
+      if (req.rules_supplement !== undefined) {
+        if (typeof req.rules_supplement !== "string") {
+          return writeError(c, 400, "rules_supplement must be a string");
+        }
+        try {
+          validateRulesSupplement(req.rules_supplement);
+        } catch (error) {
+          return writeError(c, 400, errorMessage(error));
+        }
+        patch.rules_supplement = req.rules_supplement;
+        written.push("rules_supplement");
+      }
+      if (spaceId === DEFAULT_SPACE_ID || typeof ctx.db.updateSpace !== "function") {
+        if (patch.purpose !== undefined) await ctx.db.setConfig(CONFIG_WORKSPACE_PURPOSE, patch.purpose);
+        if (patch.rules !== undefined) await ctx.db.setConfig(CONFIG_WORKSPACE_RULES, patch.rules);
+        if (patch.rules_supplement !== undefined) {
+          await ctx.db.setConfig("rules_supplement", patch.rules_supplement);
+        }
       }
       if (typeof ctx.db.updateSpace === "function") {
         await ctx.db.updateSpace(spaceId, patch);
       }
-      return writeJson(c, 200, { status: "ok", space_id: spaceId, written });
+      const view = await loadSpaceRulesView(ctx.db, spaceId);
+      return writeJson(c, 200, { ...view, status: "ok", space_id: spaceId, written });
     },
   };
 }

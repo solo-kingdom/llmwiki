@@ -66,7 +66,7 @@ Both `architecture` and `flows` atlases follow the `flow-atlas` `flow-spec.json`
 
 ## HTTP API (`/api/v1/mirror/*`)
 
-Always pass `X-LLMWiki-Space: <space_id>` (or `?space=<space_id>`).
+Always pass `X-LLMWiki-Space: <space_id>` (or `?space=<space_id>`), and read `GET /api/v1/spaces/<space_id>/rules` (or MCP `space_rules`) before writing or importing into Mirror.
 
 - `GET /api/v1/mirror/overview` — counts across all 7 dimensions, top-level architectures & flows, recent updates
 - `GET /api/v1/mirror/tree` — full directory tree (folders + items, including `parent_flow_id` hierarchy for both `architecture` and `flows`)

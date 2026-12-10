@@ -76,21 +76,24 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/capabilities"
 
 知识库写入现在是 PostgreSQL 单一真源；每次写入都会生成 change set 与页面修订。
 
-## 5. 库内约定（`rules.md`）
+## 5. 空间规则（写作与文档组织规则）
+
+每个空间都可以独立配置研究目标（`purpose`）、空间规则（`rules`：写入规则、文档组织规则、命名与脱敏约束）与补充规则（`rules_supplement`）。**Agent 在向任意空间写入前必须先读取该空间规则**：
 
 ```bash
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"   # purpose.md / rules.md 当前内容
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # 推荐：含规则正文、生效写入策略与 rendered_markdown
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"       # 兼容端点（按 X-LLMWiki-Space 路由）
 ```
 
-摄取和整理前先读，里面是用户的写作约定。写入也走同一个端点：
+空间管理员可通过 API 或 Web **设置 › 空间规则 / 空间管理** 修改：
 
 ```bash
-curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/workspace/rule-files" \
+curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules" \
   -H 'Content-Type: application/json' \
-  -d '{"rules": "# 约定\n- 中文页面，实体页必须链接来源页\n"}'
+  -d '{"purpose":"收录本域架构与排障沉淀","rules":"## 写入规则\n- 中文页面，实体页必须链接来源\n","rules_supplement":""}'
 ```
 
-`PUT` 接受 `purpose` 和/或 `rules`（markdown，非空），写文件并重建索引。只有用户要求修改约定时才动它——它会影响之后每一次 LLM 步骤。一次性的补充指示写 `rules_supplement`（`PUT /api/v1/settings`）。不要把长篇规范塞进页面。
+`PUT` 支持按需更新 `purpose`、`rules`、`rules_supplement`（传 `""` 可清空对应字段）。只有用户要求修改约定时才动它——它会影响该空间之后每一次内置 LLM 摄取/聚类/对话，以及所有遵循协议的外部 Agent。不要把长篇空间规则塞进普通 Wiki 页面。
 
 ## 6. 历史与回滚
 

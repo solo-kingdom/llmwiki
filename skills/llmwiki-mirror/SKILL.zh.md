@@ -64,7 +64,7 @@ metadata:
 
 ## 推荐工作流
 
-1. 确认目标空间已开启蓝图：`PATCH /api/v1/spaces/:id` 传 `{"mirror_enabled": true}`。
+1. 确认目标空间已开启蓝图（`PATCH /api/v1/spaces/:id` 传 `{"mirror_enabled": true}`），并先调用 `GET /api/v1/spaces/:id/rules`（或 MCP `space_rules`）阅读该空间的写入与组织规则。
 2. 生成图谱并导入：先按上节 `flow-atlas` 流程产出并验收布局后的 `.tmp/<slug>.layout.spec.json`（含物化坐标 `x`/`y`/`w`/`h`、`points`、`labelPos`、`meta.width`/`height`，并保留 `meta.mode` 与 `col`/`tier`/`order`/`parent`），再调用 `POST /api/v1/mirror/flows/import-spec`（或 MCP `mirror_import_flow_spec`，先传 `dry_run: true` 预览）：
    - 传 `target_category: "architecture"` 导入整体/局部架构图谱，传 `"flows"`（默认）导入业务流程图谱；
    - 自动校验（含明文凭据拦截与按 `meta.mode` 分级的 `flow-atlas` 质量告警）、去重拆解 `configs`/`entities`/`enums`/`data`/`interfaces` 字典并回填 `refItemId`（`services[]` 与 `id`/`transform` 概念保留在图谱内，不生成碎片文档）。

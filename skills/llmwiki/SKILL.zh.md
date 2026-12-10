@@ -16,7 +16,7 @@ LLM Wiki 是由 PostgreSQL 驱动的 markdown 知识库（`wiki/` + `raw/`）。
 
 - **API Base**：以接入话术为准（形如 `http://127.0.0.1:8080` 或 `https://wiki.lan`）。
 - **认证**：全部 `/api/v1/*` 业务接口带 Header `Authorization: Bearer <API Key>`（`llmwiki_sk_…`，在 Web **设置 › 访问控制**创建，可绑定 `default_space_id` 与各空间 `r` / `rw` / `admin` 作用域；同时也兼容传统 `--token` / `api_token`）。
-- **多空间寻址与智能路由**：通过 `?space=<id>` 或 Header `X-LLMWiki-Space: <id>` 指定目标空间（如 `default`、`work`、`development`、`advertisement`）；不传时默认落入当前凭证的 `default_space_id`。**写入前先调 `GET /api/v1/spaces` 读取各可见空间的 `description`，根据内容归属智能选择最匹配的空间并显式传 `X-LLMWiki-Space`**，不要机械落入默认空间。工作机与个人机只需分别配置各自作用域的 Key（环境变量或 `senv env` 分组），即可无感复用同一套 Skills。
+- **多空间寻址与智能路由**：通过 `?space=<id>` 或 Header `X-LLMWiki-Space: <id>` 指定目标空间（如 `default`、`work`、`development`、`advertisement`）；不传时默认落入当前凭证的 `default_space_id`。**写入前先调 `GET /api/v1/spaces` 读取各可见空间的 `description`，根据内容归属选定目标空间并显式传 `X-LLMWiki-Space`；随后必须调用 `GET /api/v1/spaces/<id>/rules`（MCP 调 `space_rules`）必读该空间的写入规则、文档组织规则与研究目标，严禁跳过空间规则直接写入**。工作机与个人机只需分别配置各自作用域的 Key（环境变量或 `senv env` 分组），即可无感复用同一套 Skills。
 - **免鉴权端点**：`GET /api/v1/health`、`GET /api/public/wiki/status`（开启 `--public-wiki` 且目标空间同时满足 `visibility=public_readonly` + `allow_public=true` 时含 `/api/public/wiki/*?space=<id>`）、`GET /skill.md`、`GET /skills/*`、`GET /api/v1/skills`。
 - **权限边界**：Scoped Key 访问未授权空间、用只读权限写、管理凭证（`/api/v1/api-keys*`）或改全局基础设施设置一律返回 `403`。可通过 `GET /api/v1/auth/me` 与 `GET /api/v1/spaces` 查看当前可见空间与权限。
 - **401 处理**：`401` 表示 Key 无效或已吊销，停止重试，提醒用户在 **设置 › 访问控制**重建并更新本机凭证（环境变量 / `senv env` 分组或 `~/.agent-state/app-keys/llmwiki.env`）。输出与日志只显示 Key 前缀（如 `llmwiki_sk_abcd…`）。
@@ -58,7 +58,7 @@ curl -fsS "$APP_API_BASE/skills/<name>.zh.md" # 各阶段中文文档（英文�
 | 文档 | `GET/POST /api/v1/documents`、`GET /api/v1/documents/by-path`、`GET/PATCH/DELETE /api/v1/documents/:id` | 列出（支持 `folder`/`tags`/`updated_*`/`paginated`）、按路径寻址、CRUD |
 | 正文 | `GET/PUT/PATCH /api/v1/documents/:id/content` | 读取、整篇替换或局部原子 `edits[]` 补丁（支持 `dry_run` 与乐观锁） |
 | 生命周期与批量 | `POST /api/v1/documents/:id/{move,archive,reopen}`、`POST /api/v1/documents/{batch,batch-get,bulk-delete}` | 单 `change_set` 原子批处理（支持 `dry_run`）与批量读 `batch-get` |
-| 空间与鉴权 | `GET /api/v1/auth/me`、`GET/POST/PATCH/DELETE /api/v1/spaces*`、`GET/PUT /api/v1/spaces/:id/mounts` | 当前会话权限、空间管理、共享空间只读挂载 |
+| 空间与鉴权 | `GET /api/v1/auth/me`、`GET/POST/PATCH/DELETE /api/v1/spaces*`、`GET/PUT /api/v1/spaces/:id/rules`、`GET/PUT /api/v1/spaces/:id/mounts` | 当前会话权限、空间管理、空间规则（写入前必读）、共享空间只读挂载 |
 | 搜索 | `GET /api/v1/search?q=&scope=&mode=&match=&include_mounts=&spaces=` | Wiki/档案/联合检索与权限内跨空间联合检索；`mode=hybrid\|keyword\|semantic`（默认 `hybrid`，详见 `llmwiki-query`；结果标注 `space_id` / `space_name`） |
 | 跨空间提炼 | `POST /api/v1/documents/:id/promote` | 跨空间脱敏 `preview` 与单向无溯源 `apply` |
 | 图谱与检查 | `GET /api/v1/graph`、`GET /api/v1/graph/{backlinks/:id,forward/:id,uncited,stale}`、`GET /api/v1/lint` | 知识图谱与健康检查 |
@@ -96,7 +96,7 @@ PostgreSQL             页面、目录树、版本、规则、搜索、图谱、
 
 ## 硬规则
 
-1. **先读后写。** 用 `GET /api/v1/search?mode=semantic`（看余弦相似度，向量不可用时退回关键词）和 `GET /api/v1/documents?source_kind=wiki` 查重确认现状，不要新建与已有页面语义重复的内容。
+1. **先读空间规则与查重，再写入。** 向任何空间写入（新建、改写、移动、建目录、摄取、归档、维护蓝图）前，**必先调用 `GET /api/v1/spaces/{id}/rules`（或 MCP `space_rules`）阅读该空间的研究目标、写入规则、文档组织规则与生效写入策略并严格遵循**；再用 `GET /api/v1/search?mode=semantic`（看余弦相似度，向量不可用时退回关键词）和 `GET /api/v1/documents?source_kind=wiki` 查重确认现状，不要新建与已有页面语义重复的内容。
 2. **一个页面一个真相。** 局部修改优先走 `PATCH /api/v1/documents/{id}/content`（`edits[]` + `expected_version`/`expected_content_hash` 或 `If-Match`）；整篇重写走 `PUT /api/v1/documents/{id}/content`；多页协同改动走 `POST /api/v1/documents/batch`（先 `dry_run: true`）。
 3. **frontmatter 必填**：`title`、`date`（`YYYY-MM-DD`）、`type`；`experience`/`ledger` 必填 `status`；建议填 `confidence`（`high|medium|low`）与 `sources`。
 4. **不编造。** 知识库没有依据就明说，改为摄取来源，不要靠猜填空；`draft` / `deprecated` / 已归档页不作为现行真理。

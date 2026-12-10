@@ -15,7 +15,7 @@ In `llmwiki`, choose between two paths:
 1. **Archives-first (raw sources / working notes)**: Upload or patch files via `llmwiki-archive` with `sync_policy: "auto"` (or `sync=now`) and optional `metadata.wiki_folder_hint` / `metadata.page_type_hint`. The server debounces rapid edits and runs `archive_create`, `archive_update` (incremental merge), `archive_delete` (sole-source archive / multi-source stale), or `archive_move` (zero-LLM ref refresh), linking `sync_status=review_pending` when human review is required.
 2. **Direct or one-shot text ingest**: Use `POST /api/v1/ingest/jobs/text` (`mode: "direct"` for pre-refined Wiki pages, `mode: "full"` for LLM compilation) or `POST /api/v1/ingest/jobs/upload`.
 
-Prerequisite: `job_instance_id` and `job_model` must be set (`llmwiki-guide` §3), otherwise LLM-backed jobs fail with a configuration error.
+Prerequisite: `job_instance_id` and `job_model` must be set (`llmwiki-guide` §3), otherwise LLM-backed jobs fail with a configuration error. **Before submitting ingest, MUST call `GET /api/v1/spaces/<space_id>/rules`** (or MCP `space_rules`) to align `archive_folder`, `target_path`, `tags`, and writing conventions with the target space (server-side `full` ingest also injects space rules automatically).
 
 ## Fast path: one source, one job
 

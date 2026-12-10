@@ -12,7 +12,7 @@ metadata:
 
 摄取把原始材料变成知识库内容：服务端抽取文本并归档到档案库（`archives`），由配置的模型起草页面改动，审核流程下只在批准后提交。`$LLMWIKI_URL` 和鉴权头来自入口 skill `llmwiki`。
 
-前置条件：必须配好 `job_instance_id` 与 `job_model`（见 `llmwiki-guide` §3），否则作业会因配置缺失失败。
+前置条件：必须配好 `job_instance_id` 与 `job_model`（见 `llmwiki-guide` §3），否则作业会因配置缺失失败。**提交摄取前必须先调用 `GET /api/v1/spaces/<space_id>/rules`**（或 MCP `space_rules`）读取目标空间规则，对齐 `archive_folder`、`target_path`、`tags` 与写作规范（服务端 `full` 摄取也会自动加载空间规则）。
 
 ## 快路径：一个来源一个作业
 

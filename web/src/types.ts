@@ -689,6 +689,8 @@ export interface SpaceSummary {
   visibility: SpaceVisibility
   allow_public: boolean
   mirror_enabled?: boolean
+  has_rules?: boolean
+  is_custom_rules?: boolean
   sort_order: number
   role: SpaceRole
   mounted_space_ids: string[]
@@ -866,9 +868,44 @@ export interface CreatedApiKey extends ApiKey {
   key: string
 }
 
+export interface SpaceWritePoliciesView {
+  effective_doc_language: "zh" | "en"
+  doc_language: "" | "zh" | "en"
+  structure_policy_mode: string
+  open_auto_folder_domains: string[] | null
+  ingest_review_mode: "" | "skip" | "manual" | "auto"
+  archive_default_sync_policy: ArchiveDefaultSyncPolicy
+  mirror_enabled: boolean
+  redaction_terms_count: number
+}
+
+export interface SpaceRulesView {
+  space_id: string
+  space_name: string
+  description: string
+  purpose: string
+  rules: string
+  rules_supplement: string
+  has_rules: boolean
+  is_custom_rules: boolean
+  rules_hash: string
+  updated_at: string
+  write_policies: SpaceWritePoliciesView
+  rendered_markdown: string
+}
+
 export interface WorkspaceRuleFilesPreview {
+  space_id?: string
+  space_name?: string
   purpose?: string
   rules?: string
+  rules_supplement?: string
+  has_rules?: boolean
+  is_custom_rules?: boolean
+  rules_hash?: string
+  updated_at?: string
+  write_policies?: SpaceWritePoliciesView
+  rendered_markdown?: string
   purpose_preview: string
   rules_preview: string
 }

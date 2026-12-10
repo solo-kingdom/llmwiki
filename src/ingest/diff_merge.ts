@@ -220,7 +220,9 @@ async function mergeModifiedSection(
   const systemMessage = composeSystemPrompt("merge_body", {
     workspace: "",
     docLang: context.docLang,
-    rulesSupplement: "",
+    rulesSupplement: context.rulesSupplement ?? "",
+    workspacePurpose: context.workspacePurpose,
+    workspaceRules: context.workspaceRules,
   });
   const userMessage = isEn
     ? `Below are the existing and new versions of the "${headingLabel}" section in a wiki page.\n` +
@@ -280,7 +282,11 @@ export async function diffMergeBody(
 ): Promise<string> {
   if (!shouldUseDiffMerge(oldBody, newBody)) {
     const { mergeBodyLLM } = await import("./merge.js");
-    return mergeBodyLLM(context.runner, context.docLang, context.recorder, oldBody, newBody);
+    return mergeBodyLLM(context.runner, context.docLang, context.recorder, oldBody, newBody, {
+      workspacePurpose: context.workspacePurpose,
+      workspaceRules: context.workspaceRules,
+      rulesSupplement: context.rulesSupplement,
+    });
   }
 
   const oldSections = splitSections(oldBody);

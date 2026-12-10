@@ -12,6 +12,8 @@ metadata:
 
 写操作走 API，文件、索引、图谱才会一致。`$LLMWIKI_URL` 和鉴权头来自入口 skill `llmwiki`。
 
+> **写入前必读空间规则**：在任意空间新建、改写、移动、合并页面或新建目录前，**必须先调用 `GET /api/v1/spaces/<space_id>/rules`**（或 MCP `space_rules`）读取该空间的研究目标、写入规则、文档组织规则与生效写入策略，严格按空间规则执行。
+
 ## 页面契约
 
 目录统一为 2–4 级知识域金字塔 `wiki/<主题域>/<主题组>[/<子主题>]/<页面>.md`（小写英文 kebab-case 路径 + 简体中文名词短语 `display_name` + 边界 `description`）；`page_type` 与目录解耦，同一主题组可混放 entity/concept/experience。写入新目录前须先自顶向下调用 `POST /api/v1/folders`（或在同请求传 `ancestors[]`）补齐每层祖先的中文 `display_name` 与 `description`，不要靠直接写文档隐式生成无中文名目录。`concepts/`、`entities/`、`devices/` 等是 legacy 路径，只用于尚未迁移的旧页更新。
@@ -53,6 +55,9 @@ Lint 会强制检查的规则：
 ## 新建页面
 
 ```bash
+# 0. 必读目标空间规则（写入规则、文档组织规则、生效语言与目录策略）
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"
+
 # 1. 已经存在吗（优先 mode=semantic 看余弦相似度防语义重复；降级时补关键词）
 curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" --data-urlencode "q=<主题>" --data-urlencode "mode=semantic" --data-urlencode "limit=5"
 

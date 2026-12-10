@@ -11,6 +11,8 @@ metadata:
 
 Writes go through the API so the file, the index and the graph stay consistent. `$LLMWIKI_URL` and auth come from the `llmwiki` entry skill.
 
+> **Mandatory Before Writing**: Before creating, editing, moving, merging pages, or creating folders in any space, **MUST call `GET /api/v1/spaces/<space_id>/rules`** (or MCP `space_rules`) and strictly follow that space's writing rules, document organization rules, research purpose, and effective write policies.
+
 ## Page contract
 
 Use 2–4 level knowledge-domain pyramid folders `wiki/<topic-domain>/<topic-group>[/<subtopic>]/<page>.md` (`^[a-z0-9]+(?:-[a-z0-9]+)*$` lowercase kebab-case slugs). Folder `display_name` must be a stable human-readable noun phrase (Simplified Chinese in `zh` spaces, never bare English slug placeholders), and every folder needs a "covers / excludes" `description`. Before writing into a new folder, create it and any missing ancestors top-down via `POST /api/v1/folders` (or pass `ancestors[]`); under `enforce` mode, writing directly into an unregistered or 1-level folder is rejected. Page type is independent of folders; one topic group may mix entity, concept, and experience pages. `concepts/`, `entities/`, `devices/`, and similar type roots are legacy paths for existing-page updates only.
@@ -52,6 +54,9 @@ Rules the linter enforces:
 ## Create a page
 
 ```bash
+# 0. MUST read target space rules (writing rules, document organization rules, effective language & folder policy)
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"
+
 # 1. does it already exist? (prefer mode=semantic to inspect cosine similarity for duplicates; fall back to keyword if degraded)
 curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" --data-urlencode "q=<topic>" --data-urlencode "mode=semantic" --data-urlencode "limit=5"
 

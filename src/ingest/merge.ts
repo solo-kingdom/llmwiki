@@ -124,6 +124,7 @@ export async function mergeBodyLLM(
   recorder: MergeContext["recorder"],
   oldBody: string,
   newBody: string,
+  rules?: { workspacePurpose?: string; workspaceRules?: string; rulesSupplement?: string },
 ): Promise<string> {
   if (!runner) throw new Error("LLM runner not configured for body merge");
   if (oldBody === newBody) return oldBody;
@@ -132,7 +133,9 @@ export async function mergeBodyLLM(
   const systemMessage = composeSystemPrompt("merge_body", {
     workspace: "",
     docLang,
-    rulesSupplement: "",
+    rulesSupplement: rules?.rulesSupplement ?? "",
+    workspacePurpose: rules?.workspacePurpose,
+    workspaceRules: rules?.workspaceRules,
   });
   const userMessage =
     docLang === "en"

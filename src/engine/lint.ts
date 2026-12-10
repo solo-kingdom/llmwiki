@@ -95,12 +95,14 @@ export interface LintPageInput extends WikiPage {
 export interface LintOptions {
   today?: string;
   rawSources?: Set<string>;
+  archivePaths?: Set<string>;
   workspaceRoot?: string;
   logContent?: string;
   sourceCount?: number;
   folders?: WikiFolderWithCounts[];
   structurePolicyMode?: StructurePolicyMode;
   approvedDeepFolders?: Set<string>;
+  minTotalDocsForSmallFanout?: number;
 }
 
 interface ParsedLintPage {
@@ -120,6 +122,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
   const parsedPages: ParsedLintPage[] = [];
   const byRelPath = new Map<string, ParsedLintPage>();
   const rawSources = options.rawSources ?? new Set<string>();
+  const archivePaths = options.archivePaths;
 
   for (const page of pages) {
     pageContents.set(page.relPath, page.content);
@@ -205,8 +208,15 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
           });
         }
       }
-      const h1 = /^#\s+(.+)$/m.exec(page.content)?.[1]?.trim();
-      if (!archived && !isOverview && fm.title && h1 && normalizeCanonicalPageName(fm.title) !== normalizeCanonicalPageName(h1)) {
+      const h1 = extractFirstMarkdownH1(page.content);
+      if (
+        !archived &&
+        !isOverview &&
+        fm.title &&
+        h1 &&
+        normalizeCanonicalPageName(stripInlineMarkdownFormatting(fm.title)) !==
+          normalizeCanonicalPageName(stripInlineMarkdownFormatting(h1))
+      ) {
         issues.push({
           severity: LINT_SEVERITY_WARNING,
           code: LINT_CODE_FILENAME_NONCANONICAL,
@@ -367,7 +377,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
       }
 
       for (const srcRef of fmSources) {
-        const err = validateSourceRef(srcRef, item.dirPath, refParser, byRelPath, rawSources);
+        const err = validateSourceRef(srcRef, item.dirPath, refParser, byRelPath, rawSources, archivePaths);
         if (err) {
           issues.push({
             severity: LINT_SEVERITY_ERROR,
@@ -529,17 +539,74 @@ function recordTargetLink(
   }
 }
 
+function stripInlineMarkdownFormatting(value: string): string {
+  return value
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .trim();
+}
+
+export function extractFirstMarkdownH1(content: string): string | undefined {
+  const withoutFrontmatter = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (const rawLine of withoutFrontmatter.split(/\r?\n/)) {
+    const trimmed = rawLine.trimStart();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!fenceChar) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && trimmed.slice(marker.length).trim() === "") {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceChar) continue;
+    const h1Match = /^#\s+(.+)$/.exec(rawLine);
+    if (h1Match?.[1]?.trim()) {
+      return h1Match[1].trim();
+    }
+  }
+  return undefined;
+}
+
+function matchesArchiveSource(target: string, archivePaths: Set<string>): boolean {
+  const normalized = target.trim().replace(/^\/+/, "");
+  if (!normalized) return false;
+  if (archivePaths.has(normalized)) return true;
+  if (normalized.startsWith("archives/")) {
+    const stripped = normalized.slice("archives/".length);
+    if (archivePaths.has(stripped)) return true;
+  }
+  return archivePaths.has(path.posix.basename(normalized));
+}
+
 function validateSourceRef(
   reference: string,
   docDirPath: string,
   refParser: ReferenceParser,
   byRelPath: Map<string, ParsedLintPage>,
   rawSources: Set<string>,
+  archivePaths?: Set<string>,
 ): string | null {
   const value = reference.trim();
   if (!value) return "空来源";
-  if (value.startsWith("archive:")) return null;
+  if (value.startsWith("archive:")) {
+    if (!archivePaths) return null;
+    const archiveTarget = value.slice("archive:".length).trim();
+    if (!archiveTarget) return `档案来源为空: ${value}`;
+    if (matchesArchiveSource(archiveTarget, archivePaths)) return null;
+    return `档案来源不存在: ${value}`;
+  }
   const isWikilink = value.startsWith("[[") && value.endsWith("]]");
+  if (!isWikilink && archivePaths && matchesArchiveSource(value, archivePaths)) {
+    return null;
+  }
   const target = isWikilink ? value.slice(2, -2).split("|")[0]?.split("#")[0]?.trim() ?? "" : value;
   const res = refParser.resolveLinkDetailed(target, docDirPath);
   if (res.ambiguous) return `来源有歧义: ${value}`;
@@ -641,14 +708,27 @@ export async function lintDocuments(
   store: Store,
   options: { workspace?: string; today?: string } = {},
 ): Promise<LintReport> {
-  const [docs, folders, spacePolicy, archiveFolders] = await Promise.all([
+  const [docs, folders, spacePolicy, archiveFolders, archiveFiles] = await Promise.all([
     store.listDocumentsWithContent(),
     typeof store.listFolders === "function" ? store.listFolders(true, true).catch(() => []) : Promise.resolve([]),
     resolveSpaceIngestPolicy(store),
     typeof store.listArchiveFolders === "function" ? store.listArchiveFolders().catch(() => []) : Promise.resolve([]),
+    typeof store.listArchiveFiles === "function" ? store.listArchiveFiles({}).catch(() => null) : Promise.resolve(null),
   ]);
   const storedPolicyMode = spacePolicy.structurePolicyMode;
   const rawSources = new Set<string>();
+  const archivePaths = archiveFiles ? new Set<string>() : undefined;
+  if (archiveFiles && archivePaths) {
+    for (const file of archiveFiles) {
+      if (file.deleted_at) continue;
+      if (file.id) archivePaths.add(file.id);
+      if (file.relative_path) {
+        archivePaths.add(file.relative_path);
+        archivePaths.add(`archives/${file.relative_path}`);
+      }
+      if (file.filename) archivePaths.add(file.filename);
+    }
+  }
   const pages: LintPageInput[] = [];
   let sourceCount = 0;
 
@@ -685,13 +765,29 @@ export async function lintDocuments(
     }
   }
 
+  const approvedDeepFolders = new Set<string>();
+  for (const folder of folders) {
+    const depth = folder.path.split("/").filter(Boolean).length;
+    if (
+      depth === WIKI_TOPIC_MAX_DEPTH &&
+      folder.display_name.trim() &&
+      folder.description.trim() &&
+      !isBareSlugDisplayName(folder.display_name, folder.path)
+    ) {
+      approvedDeepFolders.add(folder.path);
+    }
+  }
+
   const report = lintPages(pages, {
     today: options.today,
     rawSources,
+    archivePaths,
     workspaceRoot: options.workspace,
     sourceCount,
     folders,
     structurePolicyMode: parseStructurePolicyMode(storedPolicyMode),
+    approvedDeepFolders,
+    minTotalDocsForSmallFanout: 20,
   });
   if (storedPolicyMode !== "legacy" && archiveFolders.length > 0) {
     for (const af of archiveFolders) {
@@ -1069,6 +1165,8 @@ function lintPyramidFolders(parsedPages: ParsedLintPage[], options: LintOptions)
     }
   }
 
+  const totalTopicDocs = [...directPages.values()].reduce((sum, count) => sum + count, 0);
+  const checkSmallFanout = totalTopicDocs >= (options.minTotalDocsForSmallFanout ?? 0);
   const issues: LintIssue[] = [];
     for (const folder of [...allFolders].sort()) {
     const depth = folder.split("/").length;
@@ -1108,7 +1206,7 @@ function lintPyramidFolders(parsedPages: ParsedLintPage[], options: LintOptions)
       candidate.startsWith(prefix) && !candidate.slice(prefix.length).includes("/"),
     ).length;
     const pages = directPages.get(folder) ?? 0;
-    const tooSmall = depth === 1 ? childGroups < 4 : childGroups === 0 && pages < 3;
+    const tooSmall = checkSmallFanout && (depth === 1 ? childGroups < 4 : childGroups === 0 && pages < 3);
     const tooLarge = depth === 1 ? childGroups > 10 : childGroups > 12 || pages > 50;
     if (tooSmall || tooLarge) {
       issues.push({

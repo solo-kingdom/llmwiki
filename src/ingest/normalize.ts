@@ -33,7 +33,15 @@ export function slug(value: string): string {
 
 export function slugWithFallback(title: string, fallbackPrefix: string, now: Date): string {
   const ascii = slug(title);
-  if (ascii) return `${ascii}-${timestamp(now)}`;
+  if (ascii) {
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const ymd = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+    const ymdDash = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    if (ascii.endsWith(`-${ymd}`) || ascii.endsWith(`-${ymdDash}`)) {
+      return `${ascii}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    }
+    return `${ascii}-${timestamp(now)}`;
+  }
   const cleanTitle = title.trim();
   if (cleanTitle) {
     const shortHash = createHash("sha256").update(cleanTitle, "utf8").digest("hex").slice(0, 8);

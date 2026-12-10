@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
 import { parseArchiveDefaultSyncPolicy } from "../archive/sync_policy.js";
+import { RULES_SCAFFOLD_MD } from "../ingest/prompts.js";
 import {
   normalizeOpenAutoFolderDomains,
   parseDocLanguage,
@@ -163,13 +164,15 @@ export function spacesApi(ctx: ApiContext) {
         return writeError(c, 400, "redaction_terms must be a string array");
       }
 
-      let structurePolicyMode = "";
+      let structurePolicyMode = "enforce";
       if (body.structure_policy_mode !== undefined) {
         if (typeof body.structure_policy_mode !== "string") {
           return writeError(c, 400, "structure_policy_mode must be a string");
         }
         const trimmed = body.structure_policy_mode.trim();
-        if (trimmed) {
+        if (!trimmed) {
+          structurePolicyMode = "";
+        } else {
           try {
             structurePolicyMode = parseStructurePolicyMode(trimmed);
           } catch (error) {
@@ -243,7 +246,7 @@ export function spacesApi(ctx: ApiContext) {
           visibility,
           allow_public: id === "work" ? false : Boolean(body.allow_public),
           purpose: typeof body.purpose === "string" ? body.purpose : "",
-          rules: typeof body.rules === "string" ? body.rules : "",
+          rules: typeof body.rules === "string" ? body.rules : RULES_SCAFFOLD_MD,
           prompts_step_appends:
             typeof body.prompts_step_appends === "string" ? body.prompts_step_appends : "",
           rules_supplement: typeof body.rules_supplement === "string" ? body.rules_supplement : "",

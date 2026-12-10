@@ -227,7 +227,8 @@ function defaultTaskInstructionZH(step: PromptStep): string {
 - 原始内容是事实依据；不要添加源中未支持的内容。generation 没有 read/search 能力，只能使用 analysis 已验证并提供的 existing-page 结果
 - 业务页位于全英文小写 kebab-case 主题域/主题组下，page_type 不影响目录；不得写入 wiki/ 顶层或 concepts/entities/devices 等 legacy 类型根
 - YAML frontmatter 规范：
-  - 必填 title（中文）、type、date、description、tags（2-5 个规范标签）、sources（指向档案路径/ID）、confidence（首次自动生成默认 medium，禁止自标 high 或编造 last_verified）
+  - 必填 title（中文）、type、date、description、tags（2-5 个规范标签）、sources（引用档案库文件时统一写 archive:<relative_path>）、confidence（首次自动生成默认 medium，禁止自标 high 或编造 last_verified）
+  - 正文首行使用与 frontmatter title 一致的 H1（# <title>），各章节标题使用 ## 起步（禁止把 # 定义/# 概述 当 H1）
   - experience 必填 kind/status，pitfall/pattern 必填 symptoms；ledger 必填 status；旧文件名/英文名/缩写填入 aliases
 - 内容按金字塔表达：先结论与适用范围，再核心要点，最后证据细节。experience 依次组织现象、经验结论、最短判别、根因、处理、验证、边界与证据
 - 同一结论只保存在一个主页面，其他页面用 wikilink 和 relations 说明关系，不复制正文
@@ -338,7 +339,7 @@ Use search and read tools to verify existing pages. Batch searches for core enti
       return `You are a wiki generator. Follow the verified page plan exactly: do not add/remove pages or change path, action, type, or title.
 - The source is authoritative. Generation has no read/search tools; use only existing-page results verified and supplied by analysis
 - Business pages live under lowercase English kebab-case topic domain/group folders; page_type does not determine the directory. Never create new pages under wiki/ root or legacy type roots such as concepts/entities/devices
-- Set frontmatter type and confidence. Experience requires kind/status and pitfall/pattern symptoms; ledger requires status
+- Set frontmatter type, confidence, and sources (reference archive files as \`archive:<relative_path>\`). Start the body with H1 \`# <title>\` matching frontmatter \`title\` and use \`##\` for section headings. Experience requires kind/status and pitfall/pattern symptoms; ledger requires status
 - Use pyramid writing: conclusion and applicability first, key points next, evidence and details last. Keep each conclusion in one main page and link related pages instead of copying it
 - Raw sources are stored in archives (do not create wiki/sources/ pages). Redact credentials, secrets, personal contacts, and internal hostnames as <REDACTED>
 - Preserve important existing content on updates. Keep conflicting claims and uncertainty instead of silently overwriting`;

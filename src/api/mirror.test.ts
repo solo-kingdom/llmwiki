@@ -636,5 +636,20 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(localReadOut).toContain("# [Mirror/architecture] 电商整体架构");
     expect(localReadOut).toContain("## Nodes");
     expect(localReadOut).toContain("drill->flows/trade-e2e");
+
+    // 11. Enforce canonical kebab-case path & display_name on mirror folder creation
+    const nonKebabRes = await app.request("/api/v1/mirror/folders", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({ category: "entities", path: "交易/订单", display_name: "交易订单" }),
+    });
+    expect(nonKebabRes.status).toBe(400);
+
+    const validFolderRes = await app.request("/api/v1/mirror/folders", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({ category: "entities", path: "trade/order", display_name: "交易订单", description: "订单域实体" }),
+    });
+    expect(validFolderRes.status).toBe(201);
   });
 });

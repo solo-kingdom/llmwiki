@@ -1115,14 +1115,14 @@ export function parseSessionMsgEventsMaxCount(raw: string): number {
 
 export type MirrorCategoryType =
   | "architecture"
+  | "flows"
   | "entities"
-  | "identifiers"
   | "enums"
   | "configs"
   | "data"
-  | "interfaces"
-  | "rules"
-  | "flows";
+  | "interfaces";
+
+export type MirrorCategoryGroupType = "atlas" | "registry";
 
 export type MirrorItemStatusType = "draft" | "verified" | "deprecated";
 
@@ -1217,6 +1217,7 @@ export interface MirrorSearchOptions {
   folder?: string;
   tags?: string[];
   limit?: number;
+  min_cosine?: number;
 }
 
 export interface MirrorSearchHit {
@@ -1232,11 +1233,37 @@ export interface MirrorSearchHit {
   tags: string[];
   snippet: string;
   score: number;
+  match_type?: "keyword" | "semantic";
   updated_at: string;
+}
+
+export interface MirrorEmbedding {
+  item_id: string;
+  space_id: string;
+  model: string;
+  dim: number;
+  content_hash: string;
+  embedding: number[];
+}
+
+export interface MirrorEmbeddingCandidate {
+  item_id: string;
+  space_id: string;
+  category: MirrorCategoryType;
+  slug: string;
+  title: string;
+  subtitle: string;
+  plain: string;
+  aliases: string[];
+  tags: string[];
+  search_text: string;
+  embed_text: string;
+  content_hash: string;
 }
 
 export interface MirrorCategoryOverview {
   category: MirrorCategoryType;
+  group?: MirrorCategoryGroupType;
   label: string;
   description: string;
   total: number;
@@ -1250,6 +1277,7 @@ export interface MirrorOverview {
   total_items: number;
   verified_items: number;
   categories: MirrorCategoryOverview[];
+  top_architectures?: MirrorItemSummary[];
   top_flows: MirrorItemSummary[];
   recent_items: MirrorItemSummary[];
 }

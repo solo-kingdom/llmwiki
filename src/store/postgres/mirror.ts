@@ -3,7 +3,10 @@ import type { Pool, PoolClient } from "pg";
 import {
   MIRROR_CATEGORIES,
   ancestorMirrorFolderPaths,
+  buildMirrorEmbeddingText,
   buildMirrorSearchText,
+  computeMirrorContentHash,
+  isMirrorAtlasCategory,
   normalizeMirrorFolderPath,
   normalizeMirrorSlug,
   normalizeMirrorStatus,
@@ -17,6 +20,8 @@ import {
   type FolderDeleteMode,
   type MirrorCategoryOverview,
   type MirrorCategoryType,
+  type MirrorEmbedding,
+  type MirrorEmbeddingCandidate,
   type MirrorFolder,
   type MirrorFolderWithCounts,
   type MirrorItem,
@@ -32,6 +37,7 @@ import {
   type MoveMirrorFolderResult,
 } from "../types.js";
 import { escapeLikePattern, extractSearchSnippet } from "./archives.js";
+import { formatVector } from "./chunks.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
 
 export class MirrorValidationError extends Error {
@@ -197,11 +203,15 @@ async function assertNoParentFlowCycle(
   pool: Pool | PoolClient,
   spaceId: string,
   itemId: string,
+  expectedCategory: MirrorCategoryType,
   candidateParentId: string | null,
 ): Promise<void> {
   if (!candidateParentId) return;
+  if (!isMirrorAtlasCategory(expectedCategory)) {
+    throw new MirrorValidationError(`parent_flow_id is only supported for architecture or flows items`);
+  }
   if (candidateParentId === itemId) {
-    throw new MirrorValidationError("flow cannot be its own parent");
+    throw new MirrorValidationError("atlas item cannot be its own parent");
   }
   const visited = new Set<string>([itemId]);
   let cursor: string | null = candidateParentId;
@@ -219,8 +229,8 @@ async function assertNoParentFlowCycle(
     if (!row) {
       throw new MirrorValidationError(`parent_flow_id not found: ${cursor}`);
     }
-    if (asString(row[0]) !== "flows") {
-      throw new MirrorValidationError("parent_flow_id must reference a flow item");
+    if (asString(row[0]) !== expectedCategory) {
+      throw new MirrorValidationError(`parent_flow_id must reference an item in category "${expectedCategory}"`);
     }
     const nextParent: string | null = row[1] == null || asString(row[1]) === "" ? null : asString(row[1]);
     cursor = nextParent;
@@ -376,12 +386,21 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         const stats = countMap.get(meta.key) ?? { total: 0, verified: 0, draft: 0, deprecated: 0 };
         return {
           category: meta.key,
+          group: meta.group,
           label: meta.label,
           description: meta.description,
           ...stats,
         };
       });
 
+      const topArchRows = await queryRows<unknown[]>(
+        pool,
+        `SELECT ${ITEM_SUMMARY_SELECT} FROM mirror_items
+         WHERE space_id = $1 AND category = 'architecture' AND parent_flow_id IS NULL AND deleted_at = ''
+         ORDER BY sort_order ASC, updated_at DESC
+         LIMIT 12`,
+        [primarySpaceId],
+      );
       const topFlowRows = await queryRows<unknown[]>(
         pool,
         `SELECT ${ITEM_SUMMARY_SELECT} FROM mirror_items
@@ -404,6 +423,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         total_items: totalItems,
         verified_items: verifiedItems,
         categories,
+        top_architectures: topArchRows.map(scanItemSummary),
         top_flows: topFlowRows.map(scanItemSummary),
         recent_items: recentRows.map(scanItemSummary),
       };
@@ -691,7 +711,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       const validatedPayload = wrapValidationError(() => validateMirrorPayload(category, input.payload ?? {}));
       const aliases = (input.aliases ?? []).map((s) => s.trim()).filter(Boolean);
       const tags = [...new Set((input.tags ?? []).map((s) => s.trim()).filter(Boolean))];
-      const parentFlowId = category === "flows" ? input.parent_flow_id?.trim() || null : null;
+      const parentFlowId = isMirrorAtlasCategory(category) ? input.parent_flow_id?.trim() || null : null;
       const id = input.id?.trim() || randomUUID();
 
       const searchText = buildMirrorSearchText({
@@ -716,7 +736,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           throw new MirrorConflictError(`mirror item already exists: ${category}/${slug}`);
         }
         if (parentFlowId) {
-          await assertNoParentFlowCycle(client, primarySpaceId, id, parentFlowId);
+          await assertNoParentFlowCycle(client, primarySpaceId, id, category, parentFlowId);
         }
         if (folderPath) {
           await ensureAncestorsTx(client, primarySpaceId, category, folderPath);
@@ -811,12 +831,11 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           patch.tags !== undefined
             ? [...new Set(patch.tags.map((s) => s.trim()).filter(Boolean))]
             : existing.tags;
-        const nextParentFlowId =
-          existing.category === "flows"
-            ? patch.parent_flow_id !== undefined
-              ? patch.parent_flow_id?.trim() || null
-              : existing.parent_flow_id
-            : null;
+        const nextParentFlowId = isMirrorAtlasCategory(existing.category)
+          ? patch.parent_flow_id !== undefined
+            ? patch.parent_flow_id?.trim() || null
+            : existing.parent_flow_id
+          : null;
         const nextSortOrder = patch.sort_order !== undefined ? patch.sort_order : existing.sort_order;
         const nextPayload =
           patch.payload !== undefined
@@ -825,7 +844,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         const nextMarkdown = patch.markdown_body !== undefined ? patch.markdown_body : existing.markdown_body;
 
         if (nextParentFlowId && nextParentFlowId !== existing.parent_flow_id) {
-          await assertNoParentFlowCycle(client, primarySpaceId, id, nextParentFlowId);
+          await assertNoParentFlowCycle(client, primarySpaceId, id, existing.category, nextParentFlowId);
         }
         if (nextFolderPath) {
           await ensureAncestorsTx(client, primarySpaceId, existing.category, nextFolderPath);
@@ -899,6 +918,10 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         if ((res.rowCount ?? 0) === 0) return false;
         await client.query(
           `DELETE FROM mirror_links WHERE space_id = $1 AND (source_item_id = $2 OR (target_type = 'mirror_item' AND target_id = $2))`,
+          [primarySpaceId, id],
+        );
+        await client.query(
+          `DELETE FROM mirror_embeddings WHERE space_id = $1 AND item_id = $2`,
           [primarySpaceId, id],
         );
         return true;
@@ -986,8 +1009,171 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           tags: parseJsonArray(r[9]),
           snippet: extractSearchSnippet(plain || searchText, cleanQuery, 180),
           score: asNumber(r[12]) || 1,
+          match_type: "keyword",
           updated_at: asUtcTimestamp(r[11]),
         };
+      });
+    },
+
+    async searchMirrorVector(
+      vector: number[],
+      model: string,
+      limit: number,
+      options: MirrorSearchOptions = {},
+    ): Promise<MirrorSearchHit[]> {
+      if (vector.length === 0 || limit <= 0 || !model.trim()) return [];
+      const cappedLimit = Math.min(Math.max(Math.floor(limit), 1), 100);
+      const args: unknown[] = [formatVector(vector), model.trim(), spaceIds];
+      const clauses: string[] = [
+        `me.model = $2`,
+        `mi.space_id = ANY($3::text[])`,
+        `mi.deleted_at = ''`,
+      ];
+
+      if (options.category) {
+        args.push(wrapValidationError(() => parseMirrorCategory(options.category!)));
+        clauses.push(`mi.category = $${args.length}`);
+      }
+      if (options.status) {
+        args.push(wrapValidationError(() => normalizeMirrorStatus(options.status)));
+        clauses.push(`mi.status = $${args.length}`);
+      }
+      if (options.folder?.trim()) {
+        const norm = wrapValidationError(() => normalizeMirrorFolderPath(options.folder!));
+        if (norm) {
+          args.push(norm);
+          const eqIdx = args.length;
+          args.push(`${escapeLikePattern(norm)}/%`);
+          clauses.push(`(mi.folder_path = $${eqIdx} OR mi.folder_path LIKE $${args.length} ESCAPE '\\')`);
+        }
+      }
+      for (const tag of options.tags ?? []) {
+        if (!tag.trim()) continue;
+        args.push(`%"${escapeLikePattern(tag.trim())}"%`);
+        clauses.push(`mi.tags_json LIKE $${args.length} ESCAPE '\\'`);
+      }
+      if (typeof options.min_cosine === "number" && Number.isFinite(options.min_cosine) && options.min_cosine > 0) {
+        args.push(Math.min(1, options.min_cosine));
+        clauses.push(`(1 - (me.embedding <=> $1::vector)) >= $${args.length}`);
+      }
+
+      args.push(cappedLimit);
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT mi.id, mi.space_id, mi.category, mi.folder_path, mi.slug, mi.title, mi.subtitle,
+                mi.plain, mi.status, mi.tags_json, mi.search_text, mi.updated_at,
+                (1 - (me.embedding <=> $1::vector)) AS score
+         FROM mirror_embeddings me
+         JOIN mirror_items mi ON mi.id = me.item_id
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY me.embedding <=> $1::vector ASC
+         LIMIT $${args.length}`,
+        args,
+      );
+
+      return rows.map((r) => {
+        const plain = asString(r[7]);
+        const searchText = asString(r[10]);
+        const fallbackSnippet = (plain || searchText).trim().slice(0, 180);
+        return {
+          item_id: asString(r[0]),
+          space_id: asString(r[1]),
+          category: parseMirrorCategory(asString(r[2])),
+          folder_path: asString(r[3]),
+          slug: asString(r[4]),
+          title: asString(r[5]),
+          subtitle: asString(r[6]),
+          plain,
+          status: normalizeMirrorStatus(asString(r[8])),
+          tags: parseJsonArray(r[9]),
+          snippet: fallbackSnippet,
+          score: Number(r[12] ?? 0),
+          match_type: "semantic",
+          updated_at: asUtcTimestamp(r[11]),
+        };
+      });
+    },
+
+    async mirrorItemsMissingEmbedding(model: string, limit: number): Promise<MirrorEmbeddingCandidate[]> {
+      if (limit <= 0 || !model.trim()) return [];
+      const fetchCap = Math.min(Math.max(Math.floor(limit) * 3, 64), 500);
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT mi.id, mi.space_id, mi.category, mi.slug, mi.title, mi.subtitle, mi.plain,
+                mi.aliases_json, mi.tags_json, mi.search_text, COALESCE(me.content_hash, '')
+         FROM mirror_items mi
+         LEFT JOIN mirror_embeddings me ON me.item_id = mi.id AND me.model = $1
+         WHERE mi.space_id = $2 AND mi.deleted_at = ''
+         ORDER BY (me.item_id IS NULL) DESC, mi.updated_at DESC
+         LIMIT $3`,
+        [model.trim(), primarySpaceId, fetchCap],
+      );
+      const out: MirrorEmbeddingCandidate[] = [];
+      for (const r of rows) {
+        if (out.length >= limit) break;
+        const category = parseMirrorCategory(asString(r[2]));
+        const slug = asString(r[3]);
+        const title = asString(r[4]);
+        const subtitle = asString(r[5]);
+        const plain = asString(r[6]);
+        const aliases = parseJsonArray(r[7]);
+        const tags = parseJsonArray(r[8]);
+        const searchText = asString(r[9]);
+        const existingHash = asString(r[10]);
+        const embedText = buildMirrorEmbeddingText({
+          category,
+          slug,
+          title,
+          subtitle,
+          plain,
+          aliases,
+          tags,
+          search_text: searchText,
+        });
+        const contentHash = computeMirrorContentHash(embedText);
+        if (existingHash && existingHash === contentHash) continue;
+        out.push({
+          item_id: asString(r[0]),
+          space_id: asString(r[1]),
+          category,
+          slug,
+          title,
+          subtitle,
+          plain,
+          aliases,
+          tags,
+          search_text: searchText,
+          embed_text: embedText,
+          content_hash: contentHash,
+        });
+      }
+      return out;
+    },
+
+    async storeMirrorEmbeddings(embeddings: MirrorEmbedding[]): Promise<void> {
+      if (embeddings.length === 0) return;
+      await withTransaction(pool, async (client) => {
+        for (const item of embeddings) {
+          const dim = item.dim > 0 ? item.dim : item.embedding.length;
+          await client.query(
+            `INSERT INTO mirror_embeddings (item_id, space_id, model, dim, content_hash, embedding, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6::vector, ${NOW_TEXT})
+             ON CONFLICT (item_id, model) DO UPDATE
+             SET space_id = EXCLUDED.space_id,
+                 dim = EXCLUDED.dim,
+                 content_hash = EXCLUDED.content_hash,
+                 embedding = EXCLUDED.embedding,
+                 created_at = ${NOW_TEXT}`,
+            [
+              item.item_id,
+              item.space_id || primarySpaceId,
+              item.model,
+              dim,
+              item.content_hash,
+              formatVector(item.embedding),
+            ],
+          );
+        }
       });
     },
 
@@ -1145,16 +1331,20 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       const trail: Array<{ id: string; slug: string; title: string }> = [];
       const visited = new Set<string>();
       let cursor: string | null = flowId;
+      let expectedCategory: string | null = null;
       let depth = 0;
       while (cursor && depth < 16 && !visited.has(cursor)) {
         visited.add(cursor);
         const row: unknown[] | null = await queryOne<unknown[]>(
           pool,
-          `SELECT id, slug, title, parent_flow_id FROM mirror_items
-           WHERE id = $1 AND space_id = $2 AND category = 'flows' AND deleted_at = ''`,
+          `SELECT id, slug, title, parent_flow_id, category FROM mirror_items
+           WHERE id = $1 AND space_id = $2 AND category IN ('architecture', 'flows') AND deleted_at = ''`,
           [cursor, primarySpaceId],
         );
         if (!row) break;
+        const rowCat = asString(row[4]);
+        if (expectedCategory && rowCat !== expectedCategory) break;
+        expectedCategory = rowCat;
         trail.push({ id: asString(row[0]), slug: asString(row[1]), title: asString(row[2]) });
         cursor = row[3] == null || asString(row[3]) === "" ? null : asString(row[3]);
         depth += 1;

@@ -259,15 +259,27 @@ export function computeSpineRects(
   })
 }
 
-export function deriveNodeQuickMap(
-  spec: FlowAtlasSpec,
-): Map<string, { configs: string[]; enums: string[] }> {
+export interface NodeQuickRefs {
+  entities: string[]
+  configs: string[]
+  enums: string[]
+}
+
+export function deriveNodeQuickMap(spec: FlowAtlasSpec): Map<string, NodeQuickRefs> {
   const configsMap = spec.configs ?? {}
   const concepts = spec.concepts ?? []
+  const entityIdSet = new Set(concepts.filter((c) => c.cat === "entity").map((c) => c.id))
   const enumIdSet = new Set(concepts.filter((c) => c.cat === "enum").map((c) => c.id))
-  const out = new Map<string, { configs: string[]; enums: string[] }>()
+  const out = new Map<string, NodeQuickRefs>()
 
   for (const n of spec.nodes ?? []) {
+    let ents: string[] = []
+    if (n.quickEntities !== undefined) {
+      ents = n.quickEntities.filter((id) => entityIdSet.has(id))
+    } else {
+      ents = concepts.filter((c) => c.cat === "entity" && c.nodes.includes(n.id)).map((c) => c.id)
+    }
+
     let cfgs: string[] = []
     if (n.quickConfigs !== undefined) {
       cfgs = n.quickConfigs.filter((k) => Boolean(configsMap[k]))
@@ -290,18 +302,48 @@ export function deriveNodeQuickMap(
     if (n.quickEnums !== undefined) {
       enms = n.quickEnums.filter((e) => enumIdSet.has(e))
     } else {
-      enms = concepts
-        .filter((c) => c.cat === "enum" && c.nodes.includes(n.id))
-        .map((c) => c.id)
+      enms = concepts.filter((c) => c.cat === "enum" && c.nodes.includes(n.id)).map((c) => c.id)
     }
 
+    // Also include explicit flow[].uses[] references
+    for (const step of n.flow ?? []) {
+      if (typeof step === "string" || !step.uses) continue
+      for (const u of step.uses) {
+        if (u.kind === "entity" && entityIdSet.has(u.ref)) ents.push(u.ref)
+        else if (u.kind === "config" && configsMap[u.ref]) cfgs.push(u.ref)
+        else if (u.kind === "enum" && enumIdSet.has(u.ref)) enms.push(u.ref)
+      }
+    }
+
+    ents = [...new Set(ents)]
     cfgs = [...new Set(cfgs)]
     enms = [...new Set(enms)]
-    if (cfgs.length > 0 || enms.length > 0) {
-      out.set(n.id, { configs: cfgs, enums: enms })
+    if (ents.length > 0 || cfgs.length > 0 || enms.length > 0) {
+      out.set(n.id, { entities: ents, configs: cfgs, enums: enms })
     }
   }
   return out
+}
+
+export function deriveMainlineNodeIds(spec: FlowAtlasSpec): Set<string> {
+  const nodes = spec.nodes ?? []
+  const hasExplicit = nodes.some((n) => n.mainline === true)
+  const set = new Set<string>()
+  for (const n of nodes) {
+    if (hasExplicit ? n.mainline === true : n.kind !== "config") {
+      set.add(n.id)
+    }
+  }
+  return set
+}
+
+export type StepUseOpTone = "write" | "read" | "map"
+
+export function classifyStepUseOp(op?: string): StepUseOpTone {
+  const clean = (op ?? "").trim()
+  if (/产出|写入?|回填|输出|创建|生成|更新|落库|发[送布]/.test(clean)) return "write"
+  if (/映射|控|加权|排序|路由|转换|降级|开关|限流|打分|决策/.test(clean)) return "map"
+  return "read"
 }
 
 export interface SymbolSegment {

@@ -1,9 +1,15 @@
 import type { ApiContext } from "../api/context.js";
-import { hybridSearchDetailed, type EmbeddingClientResolver } from "../api/search.js";
+import {
+  hybridMirrorSearchDetailed,
+  hybridSearchDetailed,
+  type EmbeddingClientResolver,
+} from "../api/search.js";
 import type { Store } from "../store/interfaces.js";
+import type { MirrorSearchHit } from "../store/types.js";
 import type { RelatedSubsetEntry, WikiPageBody, WikiRefInput } from "./types.js";
 
 const MAX_RELATED_SUBSET_ENTRIES = 8;
+const MAX_RELATED_MIRROR_ENTRIES = 5;
 const MAX_GRAPH_EXPAND_NODES = 20;
 const MAX_FTS_SEEDS = 5;
 const MAX_WIKI_REF_INJECT_LEN = 120000;
@@ -99,6 +105,26 @@ export class ContextResolver {
     return out.slice(0, MAX_RELATED_SUBSET_ENTRIES);
   }
 
+  async resolveRelatedMirrorSubset(userQuery: string): Promise<MirrorSearchHit[]> {
+    if (!this.db || typeof this.db.searchMirrorItems !== "function") return [];
+    const query = userQuery.trim();
+    if (!query) return [];
+    try {
+      const detailed = await hybridMirrorSearchDetailed(
+        { db: this.db, globalDb: this.db, workspace: this.workspace } as ApiContext,
+        query,
+        MAX_RELATED_MIRROR_ENTRIES,
+        {},
+        "hybrid",
+        this.db,
+        this.resolveEmbeddingClient,
+      );
+      return detailed.results.slice(0, MAX_RELATED_MIRROR_ENTRIES);
+    } catch {
+      return [];
+    }
+  }
+
   private async buildAdjacency(): Promise<Map<string, string[]>> {
     if (!this.db) return new Map();
     const edges = await this.db.listWikiGraphEdges();
@@ -125,6 +151,27 @@ export function formatRelatedSubsetSection(
       ? "## Related wiki subset (index only — use read tool for full text)\n\n"
       : "## 相关 wiki 子集（仅索引，全文请用 read 工具）\n\n";
   return header + entries.map((entry) => `- \`${entry.relativePath}\` — ${entry.title || entry.relativePath}\n`).join("");
+}
+
+export function formatRelatedMirrorSection(
+  docLang: string,
+  hits: MirrorSearchHit[],
+): string {
+  if (hits.length === 0) return "";
+  const header =
+    docLang === "en"
+      ? "## Related Mirror assets (system atlases & registries — use mirror_read for details)\n\n"
+      : "## 相关魔镜资产（系统图谱与结构化字典 — 详情请用 mirror_read 工具）\n\n";
+  return (
+    header +
+    hits
+      .map((hit) => {
+        const summary = hit.plain || hit.subtitle || hit.snippet || "";
+        const brief = summary.length > 120 ? `${summary.slice(0, 120)}…` : summary;
+        return `- \`${hit.category}/${hit.slug}\` (id: \`${hit.item_id}\`) — **${hit.title}**${brief ? `：${brief}` : ""}\n`;
+      })
+      .join("")
+  );
 }
 
 export function injectWikiRefsIntoUserContent(

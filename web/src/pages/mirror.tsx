@@ -11,6 +11,7 @@ import {
   GitBranchIcon,
   GitForkIcon,
   Link2Icon,
+  NetworkIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
@@ -83,6 +84,7 @@ import {
 import {
   MIRROR_CATEGORY_LIST,
   getMirrorCategoryUi,
+  isMirrorAtlasCategory,
   isMirrorCategoryKey,
   mirrorStatusLabel,
 } from "./mirror-meta"
@@ -113,6 +115,7 @@ export function MirrorPage() {
   const focusNodeParam = searchParams.get("node")
 
   const [expandedCats, setExpandedCats] = React.useState<Record<string, boolean>>(() => ({
+    architecture: true,
     flows: true,
     entities: true,
     configs: true,
@@ -132,6 +135,7 @@ export function MirrorPage() {
   }>({ open: false, mode: "create", category: "entities" })
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false)
   const [importDialogOpen, setImportDialogOpen] = React.useState(false)
+  const [importTargetCategory, setImportTargetCategory] = React.useState<"flows" | "architecture">("flows")
   const [linkDialogOpen, setLinkDialogOpen] = React.useState(false)
 
   useSearchShortcut(() => setSearchOpen(true))
@@ -209,7 +213,9 @@ export function MirrorPage() {
 
   const allItems = React.useMemo(() => treeQuery.data?.items ?? [], [treeQuery.data?.items])
   const allFolders = React.useMemo(() => treeQuery.data?.folders ?? [], [treeQuery.data?.folders])
+  const allArchitectures = React.useMemo(() => allItems.filter((i) => i.category === "architecture"), [allItems])
   const allFlows = React.useMemo(() => allItems.filter((i) => i.category === "flows"), [allItems])
+  const architectureHierarchy = React.useMemo(() => buildFlowHierarchy(allArchitectures), [allArchitectures])
   const flowHierarchy = React.useMemo(() => buildFlowHierarchy(allFlows), [allFlows])
 
   const itemsByCategory = React.useMemo(() => {
@@ -241,8 +247,8 @@ export function MirrorPage() {
           title="当前空间尚未启用魔镜"
           description={
             isGlobalAdmin
-              ? "采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或在「设置 › 空间管理」新建专用魔镜空间。"
-              : "采用「1 空间 = 1 魔镜」模型：每个启用魔镜的空间都拥有独立的固定 9 大维度数字孪生资产库与层级 Flow Atlas 图谱。可为当前空间一键开启，或联系管理员在空间管理中配置。"
+              ? "采用「1 空间 = 1 魔镜」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典（实体/枚举/配置/数据/接口），并与 Wiki 经验/ADR 双向互链。"
+              : "采用「1 空间 = 1 魔镜」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典，可为当前空间开启或联系管理员配置。"
           }
           action={
             <Inline gap="sm">
@@ -266,26 +272,32 @@ export function MirrorPage() {
     )
   }
 
-  const renderFlowTreeNodes = (parentId: string, depth: number): React.ReactNode => {
-    const children = flowHierarchy.get(parentId) ?? []
-    return children.map((flow) => {
-      const subChildren = flowHierarchy.get(flow.id) ?? []
+  const renderAtlasTreeNodes = (
+    hierarchy: Map<string, MirrorItemSummary[]>,
+    category: "architecture" | "flows",
+    parentId: string,
+    depth: number,
+  ): React.ReactNode => {
+    const children = hierarchy.get(parentId) ?? []
+    const ItemIcon = category === "architecture" ? NetworkIcon : GitBranchIcon
+    return children.map((node) => {
+      const subChildren = hierarchy.get(node.id) ?? []
       return (
-        <React.Fragment key={flow.id}>
+        <React.Fragment key={node.id}>
           <NavItem
-            active={activeItemId === flow.id}
+            active={activeItemId === node.id}
             depth={depth + 1}
-            onSelect={() => navigate(`/mirror/item/${flow.id}`)}
-            icon={<GitBranchIcon className="size-3.5 text-muted-foreground" />}
+            onSelect={() => navigate(`/mirror/item/${node.id}`)}
+            icon={<ItemIcon className="size-3.5 text-muted-foreground" />}
             trailing={
               subChildren.length > 0 ? (
                 <span className="text-xs tabular-nums text-muted-foreground">{subChildren.length}</span>
               ) : undefined
             }
           >
-            {flow.title}
+            {node.title}
           </NavItem>
-          {subChildren.length > 0 ? renderFlowTreeNodes(flow.id, depth + 1) : null}
+          {subChildren.length > 0 ? renderAtlasTreeNodes(hierarchy, category, node.id, depth + 1) : null}
         </React.Fragment>
       )
     })
@@ -302,16 +314,23 @@ export function MirrorPage() {
         魔镜总览
       </NavItem>
 
-      {MIRROR_CATEGORY_LIST.map((cat) => {
+      {MIRROR_CATEGORY_LIST.map((cat, idx) => {
         const Icon = cat.icon
         const catItems = itemsByCategory.get(cat.key) ?? []
         const catFolders = foldersByCategory.get(cat.key) ?? []
         const defaultOpen = activeCategory === cat.key || itemQuery.data?.category === cat.key
         const isOpen = expandedCats[cat.key] ?? defaultOpen
         const directItems = catItems.filter((i) => !i.folder_path)
+        const prevGroup = idx > 0 ? MIRROR_CATEGORY_LIST[idx - 1]?.group : null
+        const showGroupHeader = prevGroup !== cat.group
 
         return (
           <React.Fragment key={cat.key}>
+            {showGroupHeader ? (
+              <div className="mirror-nav-group-label">
+                {cat.group === "atlas" ? "全景图谱 · Flow Atlas" : "结构化字典"}
+              </div>
+            ) : null}
             <NavItem
               active={activeCategory === cat.key && !activeItemId}
               onSelect={() => navigate(`/mirror/${cat.key}`)}
@@ -347,8 +366,10 @@ export function MirrorPage() {
             </NavItem>
 
             {isOpen ? (
-              cat.key === "flows" ? (
-                renderFlowTreeNodes("__root__", 0)
+              cat.key === "architecture" ? (
+                renderAtlasTreeNodes(architectureHierarchy, "architecture", "__root__", 0)
+              ) : cat.key === "flows" ? (
+                renderAtlasTreeNodes(flowHierarchy, "flows", "__root__", 0)
               ) : (
                 <>
                   {catFolders.map((folder) => {
@@ -418,17 +439,25 @@ export function MirrorPage() {
         <Section
           size="lg"
           title={`${activeSpace?.name ?? activeSpaceId} · 魔镜数字孪生`}
-          description="固定 9 大结构化维度统一组织系统模型，并由原生 Flow Atlas 按层级串联全链路业务流程。"
+          description="聚焦 2 类 Flow Atlas 交互图谱（整体/局部架构、业务流程）与 5 类强结构化字典（实体/枚举/配置/数据/接口）；叙事文档、ADR 与排障经验留在 Wiki 双向互链。"
           actions={
             <Inline gap="xs">
-              <Button type="button" size="sm" variant="outline" onClick={() => setImportDialogOpen(true)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setImportTargetCategory("architecture")
+                  setImportDialogOpen(true)
+                }}
+              >
                 <UploadIcon />
                 <span>导入 Flow Atlas</span>
               </Button>
               <Button
                 type="button"
                 size="sm"
-                onClick={() => setItemDialog({ open: true, mode: "create", category: "entities" })}
+                onClick={() => setItemDialog({ open: true, mode: "create", category: "architecture" })}
               >
                 <PlusIcon />
                 <span>新建条目</span>
@@ -467,6 +496,55 @@ export function MirrorPage() {
         </Section>
 
         <Section
+          title="整体系统架构（Architecture Flow Atlas）"
+          description="以交互画布展示系统分层、子域边界与服务拓扑，点击节点下钻局部架构或跳转业务流程。"
+        >
+          {(overview?.top_architectures ?? []).length > 0 ? (
+            <Panel padding="none">
+              <Rows label="顶层架构">
+                {(overview?.top_architectures ?? []).map((arch) => (
+                  <Row key={arch.id}>
+                    <div className="min-w-0 flex-1">
+                      <Inline gap="xs">
+                        <NetworkIcon className="size-4 llmwiki-tone-indigo" />
+                        <AppLink to={`/mirror/item/${arch.id}`} className="inline-flex min-h-6 items-center text-sm font-medium hover:text-primary hover:underline">
+                          {arch.title}
+                        </AppLink>
+                        <Badge variant="outline">{mirrorStatusLabel(arch.status)}</Badge>
+                      </Inline>
+                      {arch.plain ? (
+                        <div className="truncate text-xs text-muted-foreground">{arch.plain}</div>
+                      ) : null}
+                    </div>
+                    <Button type="button" size="sm" variant="outline" onClick={() => navigate(`/mirror/item/${arch.id}`)}>
+                      打开架构图
+                    </Button>
+                  </Row>
+                ))}
+              </Rows>
+            </Panel>
+          ) : (
+            <EmptyState
+              title="暂无架构图谱"
+              description="通过 flow-spec.json 导入整体与局部架构 Flow Atlas，告别静态文档式架构列表。"
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setImportTargetCategory("architecture")
+                    setImportDialogOpen(true)
+                  }}
+                >
+                  <UploadIcon />
+                  <span>导入架构 Flow Atlas</span>
+                </Button>
+              }
+            />
+          )}
+        </Section>
+
+        <Section
           title="顶层业务流程（L0 Flow Atlas）"
           description="点击进入全功能交互图谱，从顶层节点逐级下钻子流程。"
         >
@@ -477,7 +555,7 @@ export function MirrorPage() {
                   <Row key={flow.id}>
                     <div className="min-w-0 flex-1">
                       <Inline gap="xs">
-                        <GitBranchIcon className="size-4 llmwiki-tone-indigo" />
+                        <GitBranchIcon className="size-4 llmwiki-tone-violet" />
                         <AppLink to={`/mirror/item/${flow.id}`} className="inline-flex min-h-6 items-center text-sm font-medium hover:text-primary hover:underline">
                           {flow.title}
                         </AppLink>
@@ -497,9 +575,16 @@ export function MirrorPage() {
           ) : (
             <EmptyState
               title="暂无流程"
-              description="可直接导入现有 flow-spec.json，自动去重拆解服务/配置/实体/枚举并生成交互式 Flow Atlas。"
+              description="可直接导入现有 flow-spec.json，自动去重拆解实体/枚举/配置/数据/接口并生成交互式 Flow Atlas。"
               action={
-                <Button type="button" size="sm" onClick={() => setImportDialogOpen(true)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setImportTargetCategory("flows")
+                    setImportDialogOpen(true)
+                  }}
+                >
                   <UploadIcon />
                   <span>导入 flow-spec.json</span>
                 </Button>
@@ -563,8 +648,16 @@ export function MirrorPage() {
                   <SelectItem value="deprecated">已废弃</SelectItem>
                 </SelectContent>
               </Select>
-              {category === "flows" ? (
-                <Button type="button" size="sm" variant="outline" onClick={() => setImportDialogOpen(true)}>
+              {isMirrorAtlasCategory(category) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setImportTargetCategory(category)
+                    setImportDialogOpen(true)
+                  }}
+                >
                   <UploadIcon />
                   <span>导入 flow-spec.json</span>
                 </Button>
@@ -651,7 +744,7 @@ export function MirrorPage() {
     const outgoing = item.references?.outgoing ?? []
     const incoming = item.references?.incoming ?? []
 
-    if (item.category === "flows") {
+    if (isMirrorAtlasCategory(item.category)) {
       const spec = (item.hydrated?.spec ??
         (item.payload as { spec?: FlowAtlasSpec }).spec ?? {
           meta: { title: item.title, width: 1680, height: 680 },
@@ -878,10 +971,12 @@ export function MirrorPage() {
         }
       }
 
-      if (activeItem.category === "flows") {
+      if (isMirrorAtlasCategory(activeItem.category)) {
+        const isArch = activeItem.category === "architecture"
         const ancestors = (activeItem.breadcrumbs ?? []).filter((b) => b.id !== activeItem.id)
         const childFlows = activeItem.child_flows ?? []
         const linkCount = (activeItem.references?.outgoing?.length ?? 0) + (activeItem.references?.incoming?.length ?? 0)
+        const childLabel = isArch ? "局部子架构" : "下级子流程"
 
         const actions: HeaderAction[] = [
           {
@@ -891,7 +986,7 @@ export function MirrorPage() {
               setItemDialog({
                 open: true,
                 mode: "edit",
-                category: "flows",
+                category: activeItem.category,
                 editingItem: activeItem,
               }),
           },
@@ -901,7 +996,7 @@ export function MirrorPage() {
             onSelect: () => setLinkDialogOpen(true),
           },
           {
-            label: "删除流程",
+            label: isArch ? "删除架构图" : "删除流程",
             icon: <Trash2Icon />,
             destructive: true,
             onSelect: () => void handleDeleteItem(activeItem),
@@ -912,7 +1007,7 @@ export function MirrorPage() {
           title: activeItem.title,
           breadcrumbs: [
             { label: "魔镜", to: "/mirror" },
-            { label: "流程", to: "/mirror/flows" },
+            { label: isArch ? "架构" : "流程", to: `/mirror/${activeItem.category}` },
             ...ancestors.map((b) => ({ label: b.title, to: `/mirror/item/${b.id}` })),
           ],
           toolbar: (
@@ -921,7 +1016,7 @@ export function MirrorPage() {
                 <Inline gap="xs">
                   <Tabs value={flowViewTab} onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links")}>
                     <TabsList>
-                      <TabsTrigger value="canvas">交互图谱</TabsTrigger>
+                      <TabsTrigger value="canvas">{isArch ? "架构画布" : "交互图谱"}</TabsTrigger>
                       <TabsTrigger value="spec">Spec 编辑</TabsTrigger>
                       <TabsTrigger value="links">关联清单 ({linkCount})</TabsTrigger>
                     </TabsList>
@@ -933,15 +1028,15 @@ export function MirrorPage() {
                           type="button"
                           variant="ghost"
                           size="sm"
-                          aria-label={`下级子流程（${childFlows.length}）`}
-                          title={`下级子流程（${childFlows.length}）`}
+                          aria-label={`${childLabel}（${childFlows.length}）`}
+                          title={`${childLabel}（${childFlows.length}）`}
                         >
                           <GitForkIcon />
                           <span className="text-xs tabular-nums text-muted-foreground">{childFlows.length}</span>
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-auto max-w-md">
-                        <DropdownMenuLabel>下级子流程（{childFlows.length}）</DropdownMenuLabel>
+                        <DropdownMenuLabel>{childLabel}（{childFlows.length}）</DropdownMenuLabel>
                         <DropdownMenuSeparator />
                         {childFlows.map((cf) => (
                           <DropdownMenuItem key={cf.id} onSelect={() => navigate(`/mirror/item/${cf.id}`)}>
@@ -1077,7 +1172,10 @@ export function MirrorPage() {
               type="button"
               size="icon-sm"
               variant="ghost"
-              onClick={() => setImportDialogOpen(true)}
+              onClick={() => {
+                setImportTargetCategory(activeCategory === "architecture" ? "architecture" : "flows")
+                setImportDialogOpen(true)
+              }}
               aria-label="导入 Flow Atlas"
               title="导入 flow-spec.json"
             >
@@ -1133,6 +1231,7 @@ export function MirrorPage() {
           initialCategory={itemDialog.category}
           initialFolder={itemDialog.folder ?? ""}
           editingItem={itemDialog.editingItem ?? null}
+          allArchitectures={allArchitectures}
           allFlows={allFlows}
           onSaved={async (saved) => {
             await invalidateMirror()
@@ -1151,6 +1250,8 @@ export function MirrorPage() {
       <MirrorImportFlowDialog
         open={importDialogOpen}
         onOpenChange={setImportDialogOpen}
+        initialTargetCategory={importTargetCategory}
+        allArchitectures={allArchitectures}
         allFlows={allFlows}
         onImported={async (flowId) => {
           await invalidateMirror()

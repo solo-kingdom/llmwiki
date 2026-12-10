@@ -545,7 +545,7 @@ export function MirrorSearchDialog({
       open={open}
       onOpenChange={handleOpenChange}
       title="搜索魔镜"
-      description="按标题、标识、摘要或结构化内容检索魔镜条目，并支持按 9 大类型筛选"
+      description="按标题、标识、摘要或结构化内容检索魔镜条目（支持语义/混合召回与 7 大维度筛选）"
       placeholder="搜索魔镜标题、标识、摘要或正文内容…"
       query={query}
       onQueryChange={setQuery}

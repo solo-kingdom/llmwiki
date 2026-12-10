@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { MirrorCategory } from "./categories.js";
 
 // ---------------------------------------------------------------------------
-// Shared sub-schemas (Flow steps, samples, myths, Flow Atlas spec)
+// Shared sub-schemas (Flow steps, uses, samples, myths, Flow Atlas spec)
+// Synced with solo-skills/skills/flow-atlas (b5df3bf) + Mirror twin refs
 // ---------------------------------------------------------------------------
 
 export const FlowSampleBlockSchema = z.object({
@@ -18,10 +19,18 @@ export const FlowStepSampleSchema = z.object({
   blocks: z.array(FlowSampleBlockSchema).default([]),
 });
 
+export const FlowStepUseSchema = z.object({
+  kind: z.enum(["entity", "config", "enum"]),
+  ref: z.string().min(1),
+  op: z.string().optional(),
+  note: z.string().optional(),
+});
+
 export const FlowStepObjectSchema = z.object({
   text: z.string(),
   depth: z.number().int().min(0).max(3).optional(),
   tag: z.string().optional(),
+  uses: z.array(FlowStepUseSchema).optional(),
   sample: FlowStepSampleSchema.optional(),
 });
 
@@ -31,6 +40,13 @@ export const MythItemSchema = z.object({
   no: z.string(),
   yes: z.string(),
   detail: z.string().optional(),
+});
+
+export const EntityStorageLocationSchema = z.object({
+  layer: z.string().optional(),
+  location: z.string().min(1),
+  pk: z.string().optional(),
+  sync: z.string().optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -123,6 +139,7 @@ export const FlowAtlasNodeSchema = z.object({
   h: z.number().positive(),
   container: z.boolean().optional(),
   milestone: z.boolean().optional(),
+  mainline: z.boolean().optional(),
   plain: z.string().optional(),
   source: z.string().optional(),
   desc: z.string().optional(),
@@ -130,6 +147,7 @@ export const FlowAtlasNodeSchema = z.object({
   outputs: z.string().optional(),
   configRef: z.string().optional(),
   configRefs: z.array(z.string()).optional(),
+  quickEntities: z.array(z.string()).optional(),
   quickConfigs: z.array(z.string()).optional(),
   quickEnums: z.array(z.string()).optional(),
   flow: z.array(FlowStepSchema).optional(),
@@ -175,6 +193,8 @@ export const FlowAtlasConceptSchema = z.object({
   configRef: z.string().optional(),
   configRefs: z.array(z.string()).optional(),
   code: z.string().optional(),
+  storage: z.array(EntityStorageLocationSchema).optional(),
+  fields: z.array(z.array(z.string())).optional(),
   values: z.array(z.array(z.string())).optional(),
   fromTo: z.string().optional(),
   why: z.string().optional(),
@@ -276,32 +296,27 @@ export type FlowAtlasLane = z.infer<typeof FlowAtlasLaneSchema>;
 export type FlowAtlasConfigEntry = z.infer<typeof FlowAtlasConfigEntrySchema>;
 export type FlowAtlasLogicExplainer = z.infer<typeof FlowAtlasLogicExplainerSchema>;
 export type FlowStep = z.infer<typeof FlowStepSchema>;
+export type FlowStepUse = z.infer<typeof FlowStepUseSchema>;
+export type EntityStorageLocation = z.infer<typeof EntityStorageLocationSchema>;
 
 // ---------------------------------------------------------------------------
-// Per-category structured payload schemas (9 fixed mirror dimensions)
+// Per-category structured payload schemas (7 converged mirror dimensions)
+// 2 Atlas dimensions (architecture, flows) + 5 Spec Registry dimensions
 // ---------------------------------------------------------------------------
 
-export const ArchitecturePayloadSchema = z.object({
-  kind: z
-    .enum(["layer", "subdomain", "service", "module", "storage", "infra"])
-    .default("service"),
-  repo: z.string().optional(),
-  language: z.string().optional(),
-  owner: z.string().optional(),
-  entrypoints: z.array(z.string()).default([]),
-  responsibilities: z.array(z.string()).default([]),
-  dependencies: z
-    .array(
-      z.object({
-        targetRef: z.string().optional(),
-        name: z.string(),
-        protocol: z.string().optional(),
-        desc: z.string().optional(),
-      }),
-    )
-    .default([]),
-  deployInfo: z.string().optional(),
+export const AtlasPayloadSchema = z.object({
+  spec: FlowAtlasSpecSchema.default({
+    meta: { title: "", width: 1680, height: 720 },
+    lanes: [],
+    services: [],
+    nodes: [],
+    edges: [],
+    concepts: [],
+  }),
 });
+
+export const ArchitecturePayloadSchema = AtlasPayloadSchema;
+export const FlowsPayloadSchema = AtlasPayloadSchema;
 
 export const EntityFieldSchema = z.object({
   name: z.string(),
@@ -317,17 +332,8 @@ export const EntitiesPayloadSchema = z.object({
   primaryKey: z.string().optional(),
   lifecycle: z.string().optional(),
   schemaCode: z.string().optional(),
+  storage: z.array(EntityStorageLocationSchema).default([]),
   fields: z.array(EntityFieldSchema).default([]),
-});
-
-export const IdentifiersPayloadSchema = z.object({
-  kind: z.enum(["id", "key", "term"]).default("id"),
-  format: z.string().optional(),
-  example: z.string().optional(),
-  scope: z.string().optional(),
-  generationRule: z.string().optional(),
-  mappingNotes: z.string().optional(),
-  confusionWarnings: z.array(z.string()).default([]),
 });
 
 export const EnumValueRowSchema = z.object({
@@ -404,60 +410,31 @@ export const InterfacesPayloadSchema = z.object({
     .optional(),
 });
 
-export const RulesPayloadSchema = z.object({
-  ruleKind: z
-    .enum(["business", "algorithm", "transform", "formula", "filter"])
-    .default("business"),
-  fromTo: z.string().optional(),
-  why: z.string().optional(),
-  formula: z.string().optional(),
-  steps: z.array(FlowStepSchema).optional(),
-  pseudocode: z.string().optional(),
-  myths: z.array(MythItemSchema).optional(),
-});
-
-export const FlowsPayloadSchema = z.object({
-  spec: FlowAtlasSpecSchema.default({
-    meta: { title: "", width: 1680, height: 720 },
-    lanes: [],
-    services: [],
-    nodes: [],
-    edges: [],
-    concepts: [],
-  }),
-});
-
-export type ArchitecturePayload = z.infer<typeof ArchitecturePayloadSchema>;
+export type AtlasPayload = z.infer<typeof AtlasPayloadSchema>;
+export type ArchitecturePayload = AtlasPayload;
+export type FlowsPayload = AtlasPayload;
 export type EntitiesPayload = z.infer<typeof EntitiesPayloadSchema>;
-export type IdentifiersPayload = z.infer<typeof IdentifiersPayloadSchema>;
 export type EnumsPayload = z.infer<typeof EnumsPayloadSchema>;
 export type ConfigsPayload = z.infer<typeof ConfigsPayloadSchema>;
 export type DataPayload = z.infer<typeof DataPayloadSchema>;
 export type InterfacesPayload = z.infer<typeof InterfacesPayloadSchema>;
-export type RulesPayload = z.infer<typeof RulesPayloadSchema>;
-export type FlowsPayload = z.infer<typeof FlowsPayloadSchema>;
 
 export type MirrorPayload =
-  | ArchitecturePayload
+  | AtlasPayload
   | EntitiesPayload
-  | IdentifiersPayload
   | EnumsPayload
   | ConfigsPayload
   | DataPayload
-  | InterfacesPayload
-  | RulesPayload
-  | FlowsPayload;
+  | InterfacesPayload;
 
 const PAYLOAD_SCHEMAS: Record<MirrorCategory, z.ZodTypeAny> = {
   architecture: ArchitecturePayloadSchema,
+  flows: FlowsPayloadSchema,
   entities: EntitiesPayloadSchema,
-  identifiers: IdentifiersPayloadSchema,
   enums: EnumsPayloadSchema,
   configs: ConfigsPayloadSchema,
   data: DataPayloadSchema,
   interfaces: InterfacesPayloadSchema,
-  rules: RulesPayloadSchema,
-  flows: FlowsPayloadSchema,
 };
 
 export function validateMirrorPayload(

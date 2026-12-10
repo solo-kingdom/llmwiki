@@ -1,5 +1,18 @@
 import type { ApiContext } from "../api/context.js";
-import { hybridSearchDetailed } from "../api/search.js";
+import { hybridMirrorSearchDetailed, hybridSearchDetailed } from "../api/search.js";
+import {
+  MIRROR_CATEGORY_KEYS,
+  collectFlowSpecRefIds,
+  hydrateFlowSpec,
+  isMirrorAtlasCategory,
+  parseMirrorCategory,
+  type ConfigsPayload,
+  type DataPayload,
+  type EntitiesPayload,
+  type EnumsPayload,
+  type FlowAtlasSpec,
+  type InterfacesPayload,
+} from "../mirror/index.js";
 import {
   formatFolderOverviewMarkdown,
   formatRootOverviewMarkdown,
@@ -22,6 +35,10 @@ import type {
   ArchiveFilter,
   ArchiveSearchHit,
   Document,
+  MirrorCategoryType,
+  MirrorItem,
+  MirrorLinkView,
+  MirrorSearchHit,
   SearchChunk,
   SearchMatchMode,
   SearchOptions,
@@ -43,19 +60,24 @@ import { executeWebFetch, webFetchTool } from "./web_fetch.js";
 export const searchTool: Tool = {
   name: "search",
   description:
-    "Browse or search the knowledge vault. Modes: list, search, references, lint. Search supports search_mode (hybrid/keyword/semantic), match (fuzzy/all_terms/phrase/regex), folder, tags, and scope (wiki/archives/all).",
+    "Browse or search the knowledge vault (Wiki, Archives, and Mirror system atlases/registries). Modes: list, search, references, lint. Search supports search_mode (hybrid/keyword/semantic), match (fuzzy/all_terms/phrase/regex), folder, tags, category (for mirror), and scope (wiki/archives/mirror/all).",
   inputSchema: {
     type: "object",
     properties: {
       mode: { type: "string", enum: ["list", "search", "references", "lint"], default: "list" },
       query: { type: "string", default: "" },
       path: { type: "string", default: "*" },
-      folder: { type: "string", description: "Optional wiki/archive subfolder filter" },
+      folder: { type: "string", description: "Optional wiki/archive/mirror subfolder filter" },
       limit: { type: "integer", default: 10 },
       search_mode: { type: "string", enum: ["hybrid", "keyword", "semantic"], default: "hybrid" },
       match: { type: "string", enum: ["fuzzy", "all_terms", "phrase", "regex"], default: "fuzzy" },
       case_sensitive: { type: "boolean", default: false },
-      scope: { type: "string", enum: ["wiki", "archives", "all"], default: "wiki" },
+      scope: { type: "string", enum: ["wiki", "archives", "mirror", "all"], default: "wiki" },
+      category: {
+        type: "string",
+        enum: [...MIRROR_CATEGORY_KEYS],
+        description: "Optional Mirror category filter when scope is mirror or all",
+      },
       sort: { type: "string", enum: ["relevance", "updated_desc", "updated_asc"], default: "relevance" },
       types: { type: "array", items: { type: "string" } },
       kinds: { type: "array", items: { type: "string" } },
@@ -98,12 +120,27 @@ export const referencesTool: Tool = {
   },
 };
 
+export const mirrorReadTool: Tool = {
+  name: "mirror_read",
+  description:
+    "Read a Mirror digital-twin item (architecture/flows Flow Atlas or entities/enums/configs/data/interfaces registry) by id or by (category + slug). For atlases, returns a clean coordinate-free structured summary with hydrated references and links.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "Mirror item ID" },
+      category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS], description: "Mirror category (used with slug)" },
+      slug: { type: "string", description: "Mirror item slug within category" },
+    },
+    required: [],
+  },
+};
+
 export function builtinReadonlyToolDefinitions(): Tool[] {
-  return [searchTool, readTool, webFetchTool];
+  return [searchTool, readTool, mirrorReadTool, webFetchTool];
 }
 
 export function builtinToolDefinitionsForMode(mode: string): Tool[] {
-  const base = [searchTool, readTool, webFetchTool];
+  const base = [searchTool, readTool, mirrorReadTool, webFetchTool];
   switch (mode) {
     case "qa":
       return [...base, referencesTool];
@@ -165,6 +202,9 @@ export async function executeLocalReadonlyTool(
     case "read":
       if (!db) return "Error: database not connected";
       return executeLocalRead(db, args, options);
+    case "mirror_read":
+      if (!db) return "Error: database not connected";
+      return executeLocalMirrorRead(db, args, options);
     case "references":
       if (!db) return "Error: database not connected";
       return executeLocalReferences(db, args);
@@ -326,11 +366,24 @@ export async function executeLocalSearch(
         }
       }
       const rawScope = typeof args["scope"] === "string" ? args["scope"].trim().toLowerCase() : "wiki";
-      const scope = rawScope === "archives" || rawScope === "all" ? rawScope : "wiki";
+      const scope =
+        rawScope === "archives" || rawScope === "mirror" || rawScope === "all" ? rawScope : "wiki";
       const rawSearchMode =
         typeof args["search_mode"] === "string" ? args["search_mode"].trim().toLowerCase() : "hybrid";
       const searchMode =
         rawSearchMode === "keyword" || rawSearchMode === "semantic" ? rawSearchMode : "hybrid";
+      const rawMirrorCategory =
+        typeof args["category"] === "string" && args["category"].trim()
+          ? args["category"].trim().toLowerCase()
+          : undefined;
+      let mirrorCategory: MirrorCategoryType | undefined;
+      if (rawMirrorCategory) {
+        try {
+          mirrorCategory = parseMirrorCategory(rawMirrorCategory);
+        } catch (err) {
+          return `Error: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
 
       let results: SearchChunk[] = [];
       let effectiveMode = "keyword";
@@ -380,12 +433,38 @@ export async function executeLocalSearch(
         });
       }
 
-      if (results.length === 0 && archiveHits.length === 0) {
+      let mirrorHits: MirrorSearchHit[] = [];
+      const mirrorReader = multiReader ?? db;
+      if ((scope === "mirror" || scope === "all") && typeof mirrorReader.searchMirrorItems === "function") {
+        const detailedMirror = await hybridMirrorSearchDetailed(
+          { db, globalDb: rootDb, workspace } as ApiContext,
+          query.trim(),
+          limit,
+          {
+            category: mirrorCategory,
+            folder: folder || undefined,
+            tags: searchOptions.tags?.length ? searchOptions.tags : undefined,
+          },
+          searchMode,
+          mirrorReader,
+        );
+        mirrorHits = detailedMirror.results;
+        if (scope === "mirror") {
+          effectiveMode = detailedMirror.effectiveMode;
+          degradedReason = detailedMirror.degradedReason;
+        }
+      }
+
+      if (results.length === 0 && archiveHits.length === 0 && mirrorHits.length === 0) {
         return `No results found for: ${query}`;
       }
 
       const modeNote = degradedReason ? ` [effective_mode: ${effectiveMode}; degraded: ${degradedReason}]` : "";
-      let output = `Found ${results.length} wiki results${scope !== "wiki" ? ` and ${archiveHits.length} archive results` : ""} for "${query}"${modeNote}:\n\n`;
+      const summaryParts: string[] = [];
+      if (scope === "wiki" || scope === "all") summaryParts.push(`${results.length} wiki results`);
+      if (scope === "archives" || scope === "all") summaryParts.push(`${archiveHits.length} archive results`);
+      if (scope === "mirror" || scope === "all") summaryParts.push(`${mirrorHits.length} mirror results`);
+      let output = `Found ${summaryParts.join(", ")} for "${query}"${modeNote}:\n\n`;
       for (const result of results) {
         const meta = [result.page_type, result.experience_kind, result.page_status, result.confidence]
           .filter(Boolean)
@@ -412,6 +491,16 @@ export async function executeLocalSearch(
           if (hit.matched_lines && hit.matched_lines.length > 0) {
             output += `  Matched lines: ${hit.matched_lines.map((ml) => `L${ml.line}: ${ml.text}`).join(" | ")}\n`;
           }
+        }
+        output += "\n";
+      }
+      if (mirrorHits.length > 0) {
+        output += `## Mirror Results (${mirrorHits.length}, use mirror_read for details):\n\n`;
+        for (const hit of mirrorHits) {
+          const spaceTag = hit.space_id && hit.space_id !== currentSpaceId ? ` [space:${hit.space_id}]` : "";
+          output += `- **${hit.title}** (\`${hit.category}/${hit.slug}\`, id: \`${hit.item_id}\`)${spaceTag} [${hit.match_type ?? "keyword"} · score: ${hit.score.toFixed(2)}]\n`;
+          if (hit.plain) output += `  定位: ${hit.plain}\n`;
+          else if (hit.snippet) output += `  ${hit.snippet}\n`;
         }
       }
       return output;
@@ -554,6 +643,259 @@ export async function executeLocalRead(
   }
   if (!doc) return `Document not found: ${requested}`;
   return formatDocumentRead(doc, parseReadFormatOptions(args));
+}
+
+function formatAtlasSpecSummary(
+  spec: FlowAtlasSpec,
+  drillDownFlows: Record<string, { id: string; category: string; slug: string; title: string }>,
+): string {
+  const parts: string[] = [];
+  if (spec.services?.length) {
+    parts.push("## Services / Boundaries");
+    for (const svc of spec.services) {
+      parts.push(
+        `- **${svc.name}**${svc.tag ? ` (${svc.tag})` : ""}${svc.repo ? ` · repo: \`${svc.repo}\`` : ""}${svc.desc ? ` — ${svc.desc}` : ""}`,
+      );
+    }
+    parts.push("");
+  }
+  if (spec.nodes?.length) {
+    parts.push("## Nodes");
+    for (const node of spec.nodes) {
+      const drill = node.drillDownFlowId ? drillDownFlows[node.drillDownFlowId] : undefined;
+      const tags = [
+        node.kind,
+        node.lane ? `lane:${node.lane}` : "",
+        node.milestone ? "milestone" : "",
+        node.mainline === true ? "mainline" : "",
+        drill ? `drill->${drill.category}/${drill.slug}(${drill.id})` : "",
+        node.refItemId ? `ref:${node.refCategory ?? "mirror"}/${node.refSlug ?? node.refItemId}` : "",
+      ].filter(Boolean);
+      parts.push(`### ${node.entity}${node.name ? ` (${node.name})` : ""} [${tags.join(" · ")}]`);
+      if (node.plain) parts.push(`- 定位: ${node.plain}`);
+      if (node.inputs) parts.push(`- 输入: ${node.inputs}`);
+      if (node.outputs) parts.push(`- 输出: ${node.outputs}`);
+      if (node.desc) parts.push(`- 说明: ${node.desc}`);
+      if (node.flow?.length) {
+        parts.push("- 处理步骤:");
+        for (const step of node.flow) {
+          if (typeof step === "string") {
+            parts.push(`  - ${step}`);
+          } else {
+            const indent = "  ".repeat((step.depth ?? 0) + 1);
+            const tag = step.tag ? `[${step.tag}] ` : "";
+            const uses = step.uses?.length
+              ? ` (uses: ${step.uses.map((u) => `${u.op ? `${u.op}:` : ""}${u.kind}:${u.ref}`).join(", ")})`
+              : "";
+            parts.push(`${indent}- ${tag}${step.text}${uses}`);
+          }
+        }
+      }
+      if (node.pseudocode?.trim()) {
+        parts.push("```text\n" + node.pseudocode.trim() + "\n```");
+      }
+    }
+    parts.push("");
+  }
+  if (spec.edges?.length) {
+    parts.push("## Edges");
+    for (const edge of spec.edges) {
+      const desc = edge.plain || edge.desc || "";
+      parts.push(`- \`${edge.from}\` → \`${edge.to}\`${edge.label ? ` [${edge.label}]` : ""}${desc ? `: ${desc}` : ""}`);
+    }
+    parts.push("");
+  }
+  if (spec.concepts?.length) {
+    parts.push("## Concepts / Referenced Assets");
+    for (const c of spec.concepts) {
+      parts.push(
+        `- **${c.name}** [${c.cat}]${c.refItemId ? ` (mirror:${c.refCategory ?? c.cat}/${c.refSlug ?? c.refItemId})` : ""}${c.plain ? `: ${c.plain}` : c.desc ? `: ${c.desc.slice(0, 160)}` : ""}`,
+      );
+    }
+    parts.push("");
+  }
+  if (spec.logicExplainers?.length) {
+    parts.push("## Core Logic Explainers");
+    for (const exp of spec.logicExplainers) {
+      parts.push(`- **${exp.tab}**: ${exp.tldr}`);
+    }
+    parts.push("");
+  }
+  return parts.join("\n").trim();
+}
+
+export function formatMirrorItemForChat(
+  item: MirrorItem,
+  opts: {
+    hydratedSpec?: FlowAtlasSpec;
+    drillDownFlows?: Record<string, { id: string; category: string; slug: string; title: string }>;
+    breadcrumbs?: Array<{ id: string; slug: string; title: string }>;
+    references?: { outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] };
+  } = {},
+): string {
+  const lines: string[] = [
+    `# [Mirror/${item.category}] ${item.title}`,
+    `ID: ${item.id}  Slug: ${item.category}/${item.slug}  Status: ${item.status}  Version: ${item.version}`,
+  ];
+  if (item.subtitle) lines.push(`Subtitle: ${item.subtitle}`);
+  if (item.folder_path) lines.push(`Folder: ${item.folder_path}`);
+  if (item.source_ref) lines.push(`Source: ${item.source_ref}`);
+  if (item.aliases.length > 0) lines.push(`Aliases: ${item.aliases.join(", ")}`);
+  if (item.tags.length > 0) lines.push(`Tags: ${item.tags.join(", ")}`);
+  if (opts.breadcrumbs && opts.breadcrumbs.length > 1) {
+    lines.push(`Hierarchy: ${opts.breadcrumbs.map((b) => `${b.title} (${b.slug})`).join(" > ")}`);
+  }
+  if (item.plain) lines.push(`\n> ${item.plain}`);
+
+  lines.push("\n---");
+  if (isMirrorAtlasCategory(item.category)) {
+    const spec = opts.hydratedSpec ?? (item.payload as { spec?: FlowAtlasSpec }).spec;
+    if (spec) {
+      lines.push(formatAtlasSpecSummary(spec, opts.drillDownFlows ?? {}));
+    }
+  } else if (item.category === "entities") {
+    const p = item.payload as EntitiesPayload;
+    if (p.primaryKey) lines.push(`Primary Key: ${p.primaryKey}`);
+    if (p.lifecycle) lines.push(`Lifecycle: ${p.lifecycle}`);
+    if (p.storage?.length) {
+      lines.push("\n## Storage");
+      for (const s of p.storage) {
+        lines.push(`- ${s.layer ? `[${s.layer}] ` : ""}\`${s.location}\`${s.pk ? ` (pk: ${s.pk})` : ""}${s.sync ? ` — ${s.sync}` : ""}`);
+      }
+    }
+    if (p.fields?.length) {
+      lines.push("\n## Fields");
+      for (const f of p.fields) {
+        lines.push(`- \`${f.name}\` (${f.type}${f.required ? ", required" : ""}): ${f.desc}`);
+      }
+    }
+    if (p.schemaCode) lines.push(`\n\`\`\`\n${p.schemaCode.slice(0, 4000)}\n\`\`\``);
+  } else if (item.category === "enums") {
+    const p = item.payload as EnumsPayload;
+    lines.push(`Value Type: ${p.valueType ?? "int"}`);
+    if (p.collisionNotes) lines.push(`Collision Notes: ${p.collisionNotes}`);
+    if (p.values?.length) {
+      lines.push("\n## Values");
+      for (const v of p.values) {
+        lines.push(`- \`${v.value}\` **${v.name}** [${v.status}]: ${v.desc}`);
+      }
+    }
+  } else if (item.category === "configs") {
+    const p = item.payload as ConfigsPayload;
+    if (p.location) lines.push(`Location: ${p.location}`);
+    if (p.ttl) lines.push(`TTL: ${p.ttl}`);
+    if (p.effectiveTiming) lines.push(`Effective: ${p.effectiveTiming}`);
+    if (p.note) lines.push(`Note: ${p.note}`);
+    if (p.content) {
+      const content = p.content.length > 6000 ? `${p.content.slice(0, 6000)}\n...(truncated)` : p.content;
+      lines.push(`\n\`\`\`${p.format ?? "json"}\n${content}\n\`\`\``);
+    }
+  } else if (item.category === "data") {
+    const p = item.payload as DataPayload;
+    lines.push(`Data Kind: ${p.dataKind}`);
+    if (p.storage) lines.push(`Storage: ${p.storage}`);
+    if (p.columns?.length) {
+      lines.push("\n## Columns");
+      for (const col of p.columns) lines.push(`- \`${col.name}\` (${col.type}): ${col.desc}`);
+    }
+    if (p.lineageRows?.length) {
+      lines.push("\n## Lineage");
+      for (const row of p.lineageRows) {
+        lines.push(`- \`${row.field}\`: ${row.upstream} → ${row.transform} → ${row.downstream}`);
+      }
+    }
+    if (p.sampleContent) lines.push(`\n\`\`\`${p.sampleFormat ?? "json"}\n${p.sampleContent.slice(0, 4000)}\n\`\`\``);
+  } else if (item.category === "interfaces") {
+    const p = item.payload as InterfacesPayload;
+    lines.push(`Protocol: ${p.protocol}${p.methodOrTopic ? ` · ${p.methodOrTopic}` : ""}${p.endpoint ? ` · ${p.endpoint}` : ""}`);
+    if (p.caller || p.callee) lines.push(`Caller → Callee: ${p.caller ?? "?"} → ${p.callee ?? "?"}`);
+    if (p.requestSchema) lines.push(`\n### Request\n\`\`\`\n${p.requestSchema.slice(0, 3000)}\n\`\`\``);
+    if (p.responseSchema) lines.push(`\n### Response\n\`\`\`\n${p.responseSchema.slice(0, 3000)}\n\`\`\``);
+  }
+
+  if (item.markdown_body.trim()) {
+    lines.push(`\n## Notes\n${item.markdown_body.trim().slice(0, 4000)}`);
+  }
+
+  if (opts.references && (opts.references.outgoing.length > 0 || opts.references.incoming.length > 0)) {
+    lines.push("\n## Links");
+    for (const l of opts.references.outgoing.slice(0, 15)) {
+      lines.push(`- → [${l.target_type}] ${l.peer_title} (${l.relation})`);
+    }
+    for (const l of opts.references.incoming.slice(0, 15)) {
+      lines.push(`- ← [${l.peer_category ?? "mirror"}] ${l.peer_title} (${l.relation})`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export async function executeLocalMirrorRead(
+  db: Store,
+  args: Record<string, unknown>,
+  options?: LocalReadonlyToolOptions,
+): Promise<string> {
+  const id = typeof args["id"] === "string" ? args["id"].trim() : "";
+  const rawCategory = typeof args["category"] === "string" ? args["category"].trim() : "";
+  const slug = typeof args["slug"] === "string" ? args["slug"].trim() : "";
+  if (!id && (!rawCategory || !slug)) {
+    return "Error: provide either id or both category and slug";
+  }
+
+  const lookupIn = async (targetDb: Store): Promise<{ item: MirrorItem; ownerDb: Store } | null> => {
+    if (id && typeof targetDb.getMirrorItem === "function") {
+      const found = await targetDb.getMirrorItem(id);
+      if (found) return { item: found, ownerDb: targetDb };
+    }
+    if (rawCategory && slug && typeof targetDb.getMirrorItemBySlug === "function") {
+      const cat = parseMirrorCategory(rawCategory);
+      const found = await targetDb.getMirrorItemBySlug(cat, slug);
+      if (found) return { item: found, ownerDb: targetDb };
+    }
+    return null;
+  };
+
+  let resolved: { item: MirrorItem; ownerDb: Store } | null = null;
+  try {
+    resolved = await lookupIn(db);
+    if (!resolved && options?.mountedSpaceIds?.length) {
+      const rootDb = options.rootDb ?? db;
+      if (typeof rootDb.forSpace === "function") {
+        for (const sid of options.mountedSpaceIds) {
+          resolved = await lookupIn(rootDb.forSpace(sid));
+          if (resolved) break;
+        }
+      }
+    }
+  } catch (err) {
+    return `Error: ${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  if (!resolved) {
+    return `Mirror item not found: ${id || `${rawCategory}/${slug}`}`;
+  }
+
+  const { item, ownerDb } = resolved;
+  const references =
+    typeof ownerDb.listMirrorLinks === "function" ? await ownerDb.listMirrorLinks(item.id) : undefined;
+  let hydratedSpec: FlowAtlasSpec | undefined;
+  let drillDownFlows: Record<string, { id: string; category: string; slug: string; title: string }> | undefined;
+  let breadcrumbs: Array<{ id: string; slug: string; title: string }> | undefined;
+
+  if (isMirrorAtlasCategory(item.category)) {
+    const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
+    if (spec && typeof ownerDb.batchGetMirrorItems === "function") {
+      const refIds = collectFlowSpecRefIds(spec);
+      const refItems = refIds.length > 0 ? await ownerDb.batchGetMirrorItems(refIds) : [];
+      const res = hydrateFlowSpec(spec, new Map(refItems.map((r) => [r.id, r])));
+      hydratedSpec = res.spec;
+      drillDownFlows = res.drillDownFlows;
+    }
+    if (typeof ownerDb.getMirrorFlowBreadcrumbs === "function") {
+      breadcrumbs = await ownerDb.getMirrorFlowBreadcrumbs(item.id);
+    }
+  }
+
+  return formatMirrorItemForChat(item, { hydratedSpec, drillDownFlows, breadcrumbs, references });
 }
 
 export function formatLintMcp(report: LintReport): string {

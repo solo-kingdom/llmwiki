@@ -1,10 +1,6 @@
-import * as React from "react"
-import { ChevronDownIcon, ChevronRightIcon, CopyIcon } from "lucide-react"
-import { notify } from "@/components/blocks/notify"
 import { Inline, Stack } from "@/components/blocks/surfaces"
+import { JsonConfigViewer } from "@/components/flow-atlas/json-config-viewer"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { prettyJson } from "@/components/flow-atlas/geometry"
 import type { MirrorCategory } from "@/types"
 
 interface MirrorPayloadViewProps {
@@ -26,108 +22,13 @@ function asRecArr(v: unknown): Array<Record<string, unknown>> {
     : []
 }
 
-function CopyableCodeBlock({
-  title,
-  code,
-  defaultOpen = true,
-}: {
-  title: string
-  code: string
-  defaultOpen?: boolean
-}) {
-  const [open, setOpen] = React.useState(defaultOpen)
-  const formatted = React.useMemo(() => prettyJson(code), [code])
-  if (!code.trim()) return null
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(formatted)
-      notify.success("已复制到剪贴板")
-    } catch {
-      notify.error("复制失败")
-    }
-  }
-
-  return (
-    <div className="fa-fold-card">
-      <div className="fa-fold-head">
-        <Button type="button" variant="ghost" size="sm" onClick={() => setOpen((v) => !v)}>
-          {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
-          <span>{title}</span>
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={() => void handleCopy()}>
-          <CopyIcon />
-          <span>复制</span>
-        </Button>
-      </div>
-      {open ? (
-        <div className="fa-fold-body">
-          <pre className="fa-code-block">{formatted}</pre>
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
 export function MirrorPayloadView({ category, payload }: MirrorPayloadViewProps) {
-  if (category === "architecture") {
-    const kind = asStr(payload.kind)
-    const repo = asStr(payload.repo)
-    const language = asStr(payload.language)
-    const owner = asStr(payload.owner)
-    const deployInfo = asStr(payload.deployInfo)
-    const entrypoints = asStrArr(payload.entrypoints)
-    const responsibilities = asStrArr(payload.responsibilities)
-    const dependencies = asRecArr(payload.dependencies)
-
-    return (
-      <Stack gap="sm">
-        <div className="mirror-meta-bar">
-          {kind ? <Badge variant="secondary">类型：{kind}</Badge> : null}
-          {language ? <Badge variant="outline">语言：{language}</Badge> : null}
-          {owner ? <span>负责方：{owner}</span> : null}
-          {repo ? <span>仓库：<code>{repo}</code></span> : null}
-        </div>
-        {responsibilities.length > 0 ? (
-          <Stack gap="xs">
-            <span className="text-xs font-semibold text-muted-foreground">核心职责</span>
-            {responsibilities.map((r, i) => (
-              <div key={i} className="text-sm">• {r}</div>
-            ))}
-          </Stack>
-        ) : null}
-        {entrypoints.length > 0 ? (
-          <CopyableCodeBlock title={`关键入口路径（${entrypoints.length}）`} code={entrypoints.join("\n")} />
-        ) : null}
-        {dependencies.length > 0 ? (
-          <Stack gap="xs">
-            <span className="text-xs font-semibold text-muted-foreground">依赖关系</span>
-            <div className="mirror-kv-list" role="table" aria-label="依赖关系表">
-              <div className="mirror-kv-head" role="row">
-                <span role="columnheader">目标服务/组件</span>
-                <span role="columnheader">协议</span>
-                <span role="columnheader">说明</span>
-              </div>
-              {dependencies.map((d, i) => (
-                <div key={i} className="mirror-kv-row" role="row">
-                  <span role="cell"><code>{asStr(d.name)}</code></span>
-                  <span role="cell">{asStr(d.protocol) || "-"}</span>
-                  <span role="cell">{asStr(d.desc) || "-"}</span>
-                </div>
-              ))}
-            </div>
-          </Stack>
-        ) : null}
-        {deployInfo ? <div className="text-xs text-muted-foreground">部署信息：{deployInfo}</div> : null}
-      </Stack>
-    )
-  }
-
   if (category === "entities") {
     const kind = asStr(payload.kind)
     const primaryKey = asStr(payload.primaryKey)
     const lifecycle = asStr(payload.lifecycle)
     const schemaCode = asStr(payload.schemaCode)
+    const storage = asRecArr(payload.storage)
     const fields = asRecArr(payload.fields)
     return (
       <Stack gap="sm">
@@ -136,6 +37,29 @@ export function MirrorPayloadView({ category, payload }: MirrorPayloadViewProps)
           {primaryKey ? <span>主键：<code>{primaryKey}</code></span> : null}
           {lifecycle ? <span>生命周期：{lifecycle}</span> : null}
         </div>
+        {storage.length > 0 ? (
+          <Stack gap="xs">
+            <span className="text-xs font-semibold text-muted-foreground">多级保存位置（{storage.length}）</span>
+            <div className="mirror-kv-list" role="table" aria-label="实体保存位置表">
+              <div className="mirror-kv-head" role="row">
+                <span role="columnheader">存储层</span>
+                <span role="columnheader">物理位置</span>
+                <span role="columnheader">主键 / Key</span>
+                <span role="columnheader">同步说明</span>
+              </div>
+              {storage.map((s, i) => (
+                <div key={i} className="mirror-kv-row" role="row">
+                  <span role="cell">
+                    <Badge variant="outline">{asStr(s.layer) || "Storage"}</Badge>
+                  </span>
+                  <span role="cell"><code>{asStr(s.location)}</code></span>
+                  <span role="cell"><code>{asStr(s.pk) || "-"}</code></span>
+                  <span role="cell">{asStr(s.sync) || "-"}</span>
+                </div>
+              ))}
+            </div>
+          </Stack>
+        ) : null}
         {fields.length > 0 ? (
           <Stack gap="xs">
             <span className="text-xs font-semibold text-muted-foreground">字段 Schema（{fields.length}）</span>
@@ -160,36 +84,12 @@ export function MirrorPayloadView({ category, payload }: MirrorPayloadViewProps)
             </div>
           </Stack>
         ) : null}
-        <CopyableCodeBlock title="结构定义（Proto / Struct / DDL）" code={schemaCode} />
-      </Stack>
-    )
-  }
-
-  if (category === "identifiers") {
-    const kind = asStr(payload.kind)
-    const format = asStr(payload.format)
-    const example = asStr(payload.example)
-    const scope = asStr(payload.scope)
-    const generationRule = asStr(payload.generationRule)
-    const mappingNotes = asStr(payload.mappingNotes)
-    const warnings = asStrArr(payload.confusionWarnings)
-    return (
-      <Stack gap="sm">
-        <div className="mirror-meta-bar">
-          {kind ? <Badge variant="secondary">{kind}</Badge> : null}
-          {scope ? <span>作用域：{scope}</span> : null}
-          {format ? <span>格式：<code>{format}</code></span> : null}
-          {example ? <span>示例：<code>{example}</code></span> : null}
-        </div>
-        {generationRule ? <div className="text-sm">生成规则：{generationRule}</div> : null}
-        {mappingNotes ? <div className="text-sm">映射与换算：{mappingNotes}</div> : null}
-        {warnings.length > 0 ? (
-          <div className="fa-warn-box">
-            <div className="text-xs font-semibold">易混淆警示</div>
-            {warnings.map((w, i) => (
-              <div key={i}>• {w}</div>
-            ))}
-          </div>
+        {schemaCode.trim() ? (
+          <JsonConfigViewer
+            title="源码定义（Proto / Struct / DDL）"
+            content={schemaCode}
+            defaultOpen={fields.length === 0}
+          />
         ) : null}
       </Stack>
     )
@@ -250,7 +150,13 @@ export function MirrorPayloadView({ category, payload }: MirrorPayloadViewProps)
         </div>
         {note ? <div className="text-sm">{note}</div> : null}
         {emptyReason ? <div className="fa-warn-box">现网空值说明：{emptyReason}</div> : null}
-        <CopyableCodeBlock title="真实全量配置正文" code={content} defaultOpen={content.length < 1200} />
+        {content.trim() ? (
+          <JsonConfigViewer
+            title="真实全量配置正文"
+            content={content}
+            defaultOpen
+          />
+        ) : null}
       </Stack>
     )
   }
@@ -330,7 +236,9 @@ export function MirrorPayloadView({ category, payload }: MirrorPayloadViewProps)
             </div>
           </Stack>
         ) : null}
-        <CopyableCodeBlock title="数据样例 / 快照" code={sampleContent} />
+        {sampleContent.trim() ? (
+          <JsonConfigViewer title="数据样例 / 快照" content={sampleContent} defaultOpen={sampleContent.length < 1200} />
+        ) : null}
       </Stack>
     )
   }
@@ -358,8 +266,8 @@ export function MirrorPayloadView({ category, payload }: MirrorPayloadViewProps)
             <span className="text-xs text-muted-foreground">提供方：{callee || "-"}</span>
           </Inline>
         ) : null}
-        <CopyableCodeBlock title="请求 Schema" code={requestSchema} />
-        <CopyableCodeBlock title="响应 Schema" code={responseSchema} />
+        {requestSchema.trim() ? <JsonConfigViewer title="请求 Schema" content={requestSchema} defaultOpen /> : null}
+        {responseSchema.trim() ? <JsonConfigViewer title="响应 Schema" content={responseSchema} defaultOpen /> : null}
         {errorCodes.length > 0 ? (
           <div className="mirror-kv-list" role="table" aria-label="错误码表">
             <div className="mirror-kv-head" role="row">
@@ -373,37 +281,6 @@ export function MirrorPayloadView({ category, payload }: MirrorPayloadViewProps)
               </div>
             ))}
           </div>
-        ) : null}
-      </Stack>
-    )
-  }
-
-  if (category === "rules") {
-    const ruleKind = asStr(payload.ruleKind)
-    const fromTo = asStr(payload.fromTo)
-    const why = asStr(payload.why)
-    const formula = asStr(payload.formula)
-    const pseudocode = asStr(payload.pseudocode)
-    const myths = asRecArr(payload.myths)
-    return (
-      <Stack gap="sm">
-        <div className="mirror-meta-bar">
-          {ruleKind ? <Badge variant="secondary">规则类型：{ruleKind}</Badge> : null}
-          {fromTo ? <span>路径：{fromTo}</span> : null}
-        </div>
-        {why ? <div className="text-sm">设计原因：{why}</div> : null}
-        <CopyableCodeBlock title="公式 / 表达式" code={formula} />
-        <CopyableCodeBlock title="标准伪代码" code={pseudocode} />
-        {myths.length > 0 ? (
-          <Stack gap="xs">
-            {myths.map((m, i) => (
-              <div key={i} className="fa-warn-box">
-                <div className="text-xs font-semibold">误区：{asStr(m.no)}</div>
-                <div className="text-xs font-semibold">真相：{asStr(m.yes)}</div>
-                {asStr(m.detail) ? <div className="text-xs">{asStr(m.detail)}</div> : null}
-              </div>
-            ))}
-          </Stack>
         ) : null}
       </Stack>
     )

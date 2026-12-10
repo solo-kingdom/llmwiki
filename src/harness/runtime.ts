@@ -16,7 +16,11 @@ import {
   type HarnessToolChoice,
   type PermissionHandler,
 } from "harnix";
-import { ContextResolver, formatRelatedSubsetSection } from "../ingest/context.js";
+import {
+  ContextResolver,
+  formatRelatedMirrorSection,
+  formatRelatedSubsetSection,
+} from "../ingest/context.js";
 import { loadWorkspaceRules, promptStepForMode } from "../ingest/prompts.js";
 import { assembleIngestChatMessages } from "../ingest/session_chat.js";
 import { ChatWikiExecutor, recordToolReadReference } from "../ingest/tools.js";
@@ -301,8 +305,13 @@ export class HarnixChatRuntime implements Runtime {
     const resolver = new ContextResolver(this.db, this.workspace);
     let subsetSection = "";
     try {
-      const subset = await resolver.resolveRelatedSubset(displayContent, request.wikiRefs);
-      subsetSection = formatRelatedSubsetSection(request.docLang, subset);
+      const [subset, mirrorHits] = await Promise.all([
+        resolver.resolveRelatedSubset(displayContent, request.wikiRefs),
+        resolver.resolveRelatedMirrorSubset(displayContent),
+      ]);
+      const wikiPart = formatRelatedSubsetSection(request.docLang, subset);
+      const mirrorPart = formatRelatedMirrorSection(request.docLang, mirrorHits);
+      subsetSection = [wikiPart, mirrorPart].filter(Boolean).join("\n");
     } catch (error) {
       logger.warn({ error, sessionId: request.sessionId }, "harness subset resolve failed");
     }

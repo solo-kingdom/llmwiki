@@ -1,5 +1,5 @@
 import { scopedStore, type Store } from "../store/interfaces.js";
-import { DEFAULT_SPACE_ID, type ChunkEmbedding } from "../store/types.js";
+import { DEFAULT_SPACE_ID, type ChunkEmbedding, type MirrorEmbedding } from "../store/types.js";
 import type { Client } from "./client.js";
 import { embeddingClient } from "./embeddings.js";
 import type { EmbeddingSettings } from "./types.js";
@@ -139,6 +139,57 @@ export async function backfillMissingEmbeddings(
         spaceTotal: bySpace[spaceId],
         grandTotal,
       });
+    }
+
+    if (
+      !stopped &&
+      typeof scoped.mirrorItemsMissingEmbedding === "function" &&
+      typeof scoped.storeMirrorEmbeddings === "function"
+    ) {
+      for (;;) {
+        if (options.signal?.aborted || (options.shouldContinue && !options.shouldContinue())) {
+          stopped = true;
+          break;
+        }
+        const items = await scoped.mirrorItemsMissingEmbedding(settings.model, batch);
+        if (items.length === 0) break;
+
+        const inputs = items.map((item) => item.embed_text);
+        const vectors = await client.embeddings(settings.model, inputs, options.signal);
+        if (vectors.length !== items.length) {
+          throw new Error(
+            `mirror embedding vector count mismatch: got ${vectors.length} for ${items.length} item(s)`,
+          );
+        }
+
+        const mirrorEmbeddings: MirrorEmbedding[] = items.map((item, index) => {
+          const vector = vectors[index] ?? [];
+          if (settings.dim > 0 && vector.length !== settings.dim) {
+            throw new Error(
+              `mirror embedding dimension mismatch: got ${vector.length}, configured ${settings.dim}`,
+            );
+          }
+          return {
+            item_id: item.item_id,
+            space_id: item.space_id || spaceId,
+            model: settings.model,
+            dim: vector.length,
+            content_hash: item.content_hash,
+            embedding: vector,
+          };
+        });
+
+        await scoped.storeMirrorEmbeddings(mirrorEmbeddings);
+        batches += 1;
+        bySpace[spaceId] += mirrorEmbeddings.length;
+        grandTotal += mirrorEmbeddings.length;
+        options.onBatch?.({
+          spaceId,
+          batchCount: mirrorEmbeddings.length,
+          spaceTotal: bySpace[spaceId],
+          grandTotal,
+        });
+      }
     }
 
     if (stopped) break;

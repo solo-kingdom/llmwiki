@@ -52,7 +52,7 @@ export class PipelineMcpExecutor implements ToolExecutor {
   }
 }
 
-const LOCAL_PIPELINE_TOOLS = new Set(["search", "read", "web_fetch", "references", "audit", "structure", "gaps", "similar"]);
+const LOCAL_PIPELINE_TOOLS = new Set(["search", "read", "mirror_read", "web_fetch", "references", "audit", "structure", "gaps", "similar"]);
 
 export class PipelineToolExecutor implements ToolExecutor {
   constructor(

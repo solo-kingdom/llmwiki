@@ -26,7 +26,7 @@
 | `/wiki` | tree-nav | 左树：按主题自由建多级目录 + `page_type` 筛选；默认仅当前页祖先展开；支持增删改移、拖拽与定位展折 |
 | `/wiki/:id` | reader | 单页头（真实目录面包屑）+ 正文（无卡片、不限宽）+ 右目录（滚动跟踪、可隐藏并持久化）；元信息（含 `page_type` 切换与移动）/引用/历史进页头弹窗 |
 | `/wiki/graph` | canvas | 无卡片全宽；节点 hover 浮层；选中详情进页头弹窗 |
-| `/mirror`、`/mirror/:category`、`/mirror/item/:id` | tree-nav + canvas | 魔镜系统数字孪生（1 空间 = 1 魔镜，`mirror_enabled` 开关控制）：左树固定 9 大维度 + 层级流程树，右侧自适应总览/8 类结构化查看与编辑/原生 Flow Atlas 全功能交互画布（支持实时水合资产跳转、节点下钻与 Spec 校验编辑） |
+| `/mirror`、`/mirror/:category`、`/mirror/item/:id` | tree-nav + canvas | 魔镜系统数字孪生（1 空间 = 1 魔镜，`mirror_enabled` 开关控制）：收敛为固定 7 大维度（2 类 Flow Atlas 层级交互图谱：整体/局部架构 + 业务流程；5 类强结构化字典：实体/枚举/配置/数据/接口）；同步 `solo-skills/flow-atlas` 仅看主线、融合 4-Tab 详情弹窗、三色步骤关联、实体存储/字段速查与大型 JSON 折叠树快搜；支持实时水合、跨/同维度下钻、向量混合检索与 Chat 联动 |
 | `/archives`、`/archives/:id` | tree-nav + reader | 独立于 Wiki 逻辑层的「档案」文件树：支持多级目录管理、多格式直传/拖拽、在线预览（Markdown/HTML 沙箱/图片/音视频 Range/PDF/文本编辑）、下载与关联 Wiki 跳转 |
 | `/help` | page | 章节目录用 NavList |
 

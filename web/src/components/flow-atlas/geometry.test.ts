@@ -3,8 +3,10 @@ import {
   autoEdgePoints,
   bestLabelPos,
   buildSymbolMatcher,
+  classifyStepUseOp,
   computeServiceRect,
   countLines,
+  deriveMainlineNodeIds,
   deriveNodeQuickMap,
   estTextWidth,
   fitTextToWidth,
@@ -55,7 +57,7 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
       ],
     }
     const quickMap = deriveNodeQuickMap(spec)
-    expect(quickMap.get("n1")).toEqual({ configs: ["route_cfg"], enums: ["c1"] })
+    expect(quickMap.get("n1")).toEqual({ entities: [], configs: ["route_cfg"], enums: ["c1"] })
 
     const matcher = buildSymbolMatcher(spec.concepts)
     const segs = tokenizeWithSymbols("检查 OrderStatus 是否有效 (order_status)", matcher)
@@ -93,5 +95,92 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
     expect(resolveEdgeMarkerId("#ea580c")).toBe("fa-arrow-orange")
     expect(resolveEdgeMarkerId("#0891b2")).toBe("fa-arrow-teal")
     expect(resolveEdgeMarkerId("#64748b")).toBe("fa-arrow")
+  })
+
+  it("merges quickEntities and flow[].uses[] into node quick refs", () => {
+    const spec: FlowAtlasSpec = {
+      meta: { title: "QuickDemo", width: 1200, height: 600 },
+      configs: {
+        pricing_cfg: { title: "pricing_cfg", source: "apollo", content: "{}" },
+      },
+      lanes: [],
+      services: [],
+      nodes: [
+        {
+          id: "n1",
+          entity: "OrderService",
+          name: "订单服务",
+          kind: "process",
+          lane: "",
+          x: 50,
+          y: 50,
+          w: 180,
+          h: 80,
+          quickEntities: ["ent_order"],
+          flow: [
+            {
+              text: "写入订单并读取计价配置",
+              uses: [
+                { kind: "entity", ref: "ent_item", op: "写入" },
+                { kind: "config", ref: "pricing_cfg", op: "读取" },
+                { kind: "enum", ref: "enum_pay", op: "映射" },
+                { kind: "entity", ref: "ent_order", op: "更新" },
+              ],
+            },
+          ],
+        },
+      ],
+      edges: [],
+      concepts: [
+        { id: "ent_order", cat: "entity", name: "Order", nodes: ["n1"], desc: "订单" },
+        { id: "ent_item", cat: "entity", name: "OrderItem", nodes: [], desc: "订单项" },
+        { id: "enum_pay", cat: "enum", name: "PayChannel", nodes: [], desc: "支付渠道" },
+      ],
+    }
+
+    const quickMap = deriveNodeQuickMap(spec)
+    expect(quickMap.get("n1")).toEqual({
+      entities: ["ent_order", "ent_item"],
+      configs: ["pricing_cfg"],
+      enums: ["enum_pay"],
+    })
+  })
+
+  it("derives mainline nodes from explicit mainline flag or non-config fallback", () => {
+    const baseSpec: FlowAtlasSpec = {
+      meta: { title: "Mainline", width: 1200, height: 600 },
+      configs: {},
+      lanes: [],
+      services: [],
+      nodes: [
+        { id: "n1", entity: "A", name: "A", kind: "process", lane: "", x: 0, y: 0, w: 120, h: 60 },
+        { id: "n2", entity: "B", name: "B", kind: "config", lane: "", x: 0, y: 0, w: 120, h: 60 },
+        { id: "n3", entity: "C", name: "C", kind: "entity", lane: "", x: 0, y: 0, w: 120, h: 60 },
+      ],
+      edges: [],
+      concepts: [],
+    }
+    expect([...deriveMainlineNodeIds(baseSpec)]).toEqual(["n1", "n3"])
+
+    const explicitSpec: FlowAtlasSpec = {
+      ...baseSpec,
+      nodes: [
+        { ...baseSpec.nodes[0]!, mainline: true },
+        { ...baseSpec.nodes[1]!, mainline: true },
+        { ...baseSpec.nodes[2]!, mainline: false },
+      ],
+    }
+    expect([...deriveMainlineNodeIds(explicitSpec)]).toEqual(["n1", "n2"])
+  })
+
+  it("classifies flow step use operations into write/map/read tones", () => {
+    expect(classifyStepUseOp("写入")).toBe("write")
+    expect(classifyStepUseOp("落库")).toBe("write")
+    expect(classifyStepUseOp("发送")).toBe("write")
+    expect(classifyStepUseOp("路由")).toBe("map")
+    expect(classifyStepUseOp("映射")).toBe("map")
+    expect(classifyStepUseOp("加权排序")).toBe("map")
+    expect(classifyStepUseOp("读取")).toBe("read")
+    expect(classifyStepUseOp(undefined)).toBe("read")
   })
 })

@@ -1715,14 +1715,16 @@ export function getMirrorTree(): Promise<MirrorTreeResponse> {
 
 export function searchMirrorItems(params: {
   q: string
+  mode?: "hybrid" | "keyword" | "semantic"
   category?: MirrorCategory
   status?: MirrorItemStatus
   folder?: string
   tag?: string
   limit?: number
-}): Promise<{ query: string; results: MirrorSearchHit[]; total: number }> {
+}): Promise<{ query: string; results: MirrorSearchHit[]; total: number; effective_mode?: string; degraded_reason?: string }> {
   const sp = new URLSearchParams()
   if (params.q) sp.set("q", params.q)
+  if (params.mode) sp.set("mode", params.mode)
   if (params.category) sp.set("category", params.category)
   if (params.status) sp.set("status", params.status)
   if (params.folder) sp.set("folder", params.folder)
@@ -1871,6 +1873,7 @@ export function validateMirrorFlowSpec(spec: unknown): Promise<FlowValidationRes
 
 export function importMirrorFlowSpec(body: {
   spec: unknown
+  target_category?: "flows" | "architecture"
   slug?: string
   title?: string
   subtitle?: string

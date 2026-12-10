@@ -417,7 +417,7 @@ export function SpacesSection() {
               <Stack gap="xs">
                 <Label htmlFor="create-space-mirror">魔镜空间（系统数字孪生）</Label>
                 <p className="text-xs text-muted-foreground">
-                  开启后在左侧导航展示「魔镜」（1 空间 = 1 魔镜），提供固定 9 大维度与层级 Flow Atlas 图谱。
+                  开启后在左侧导航展示「魔镜」（1 空间 = 1 魔镜），提供架构/流程 Flow Atlas 图谱与 5 类强结构化字典。
                 </p>
               </Stack>
               <Switch

@@ -1565,20 +1565,20 @@ export interface AutoClusterApplyResponse {
 
 export type MirrorCategory =
   | "architecture"
+  | "flows"
   | "entities"
-  | "identifiers"
   | "enums"
   | "configs"
   | "data"
   | "interfaces"
-  | "rules"
-  | "flows"
 
+export type MirrorCategoryGroup = "atlas" | "registry"
 export type MirrorItemStatus = "draft" | "verified" | "deprecated"
 export type MirrorLinkTargetType = "mirror_item" | "wiki_document" | "archive_file"
 
 export interface MirrorCategoryMeta {
   key: MirrorCategory
+  group?: MirrorCategoryGroup
   label: string
   enLabel: string
   description: string
@@ -1660,7 +1660,10 @@ export interface MirrorItemResolved extends MirrorItem {
   hydrated?: {
     spec: FlowAtlasSpec
     resolved_items: Record<string, MirrorHydratedRefSummary>
-    drill_down_flows: Record<string, { id: string; slug: string; title: string; subtitle: string }>
+    drill_down_flows: Record<
+      string,
+      { id: string; category?: MirrorCategory; slug: string; title: string; subtitle: string }
+    >
   }
   breadcrumbs?: Array<{ id: string; slug: string; title: string }>
   child_flows?: MirrorItemSummary[]
@@ -1668,6 +1671,7 @@ export interface MirrorItemResolved extends MirrorItem {
 
 export interface MirrorCategoryOverview {
   category: MirrorCategory
+  group?: MirrorCategoryGroup
   label: string
   description: string
   total: number
@@ -1681,6 +1685,7 @@ export interface MirrorOverviewResponse {
   total_items: number
   verified_items: number
   categories: MirrorCategoryOverview[]
+  top_architectures?: MirrorItemSummary[]
   top_flows: MirrorItemSummary[]
   recent_items: MirrorItemSummary[]
   fixed_categories: MirrorCategoryMeta[]
@@ -1707,7 +1712,22 @@ export interface MirrorSearchHit {
   tags: string[]
   snippet: string
   score: number
+  match_type?: "keyword" | "semantic"
   updated_at: string
+}
+
+export interface FlowStepUse {
+  kind: "entity" | "config" | "enum"
+  ref: string
+  op?: string
+  note?: string
+}
+
+export interface EntityStorageLocation {
+  layer?: string
+  location: string
+  pk?: string
+  sync?: string
 }
 
 export interface FlowStepSampleBlock {
@@ -1722,6 +1742,7 @@ export interface FlowStepObject {
   text: string
   depth?: number
   tag?: string
+  uses?: FlowStepUse[]
   sample?: {
     title?: string
     blocks: FlowStepSampleBlock[]
@@ -1803,6 +1824,7 @@ export interface FlowAtlasNode {
   h: number
   container?: boolean
   milestone?: boolean
+  mainline?: boolean
   plain?: string
   source?: string
   desc?: string
@@ -1810,6 +1832,7 @@ export interface FlowAtlasNode {
   outputs?: string
   configRef?: string
   configRefs?: string[]
+  quickEntities?: string[]
   quickConfigs?: string[]
   quickEnums?: string[]
   flow?: FlowStep[]
@@ -1854,6 +1877,8 @@ export interface FlowAtlasConcept {
   configRef?: string
   configRefs?: string[]
   code?: string
+  storage?: EntityStorageLocation[]
+  fields?: string[][]
   values?: string[][]
   fromTo?: string
   why?: string

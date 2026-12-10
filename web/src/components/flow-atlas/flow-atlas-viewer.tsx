@@ -2,12 +2,10 @@ import * as React from "react"
 import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  CopyIcon,
   CornerDownRightIcon,
   EyeIcon,
   EyeOffIcon,
+  FilterIcon,
   LayersIcon,
   Maximize2Icon,
   Minimize2Icon,
@@ -17,7 +15,6 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from "lucide-react"
-import { notify } from "@/components/blocks/notify"
 import { Inline, Stack } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -29,23 +26,27 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import type {
+  EntityStorageLocation,
   FlowAtlasConfigEntry,
   FlowAtlasNode,
   FlowAtlasSpec,
   FlowStep,
+  FlowStepUse,
+  MirrorCategory,
   MirrorHydratedRefSummary,
 } from "@/types"
 import {
   DEFAULT_FLOW_CATEGORIES,
   bestLabelPos,
   buildSymbolMatcher,
+  classifyStepUseOp,
   computeServiceRect,
   computeSpineRects,
   countLines,
+  deriveMainlineNodeIds,
   deriveNodeQuickMap,
   estTextWidth,
   fitTextToWidth,
-  formatByteSize,
   parseInlineTokens,
   prettyJson,
   resolveEdgeMarkerId,
@@ -55,18 +56,23 @@ import {
   type Rect,
   type SymbolMatcher,
 } from "./geometry"
+import { JsonConfigViewer } from "./json-config-viewer"
 
 export interface FlowAtlasViewerProps {
   spec: FlowAtlasSpec
   resolvedItems?: Record<string, MirrorHydratedRefSummary> | undefined
-  drillDownFlows?: Record<string, { id: string; slug: string; title: string; subtitle: string }> | undefined
+  drillDownFlows?:
+    | Record<string, { id: string; category?: MirrorCategory; slug: string; title: string; subtitle: string }>
+    | undefined
   initialFocusNodeId?: string | null | undefined
   onOpenMirrorItem?: ((itemId: string) => void) | undefined
   onDrillDownFlow?: ((flowId: string) => void) | undefined
 }
 
+type NodeModalTab = "detail" | "entities" | "configs" | "enums"
+
 type SelectionTarget =
-  | { type: "node"; id: string }
+  | { type: "node"; id: string; tab?: NodeModalTab }
   | { type: "edge"; id: string }
   | { type: "service"; id: string }
   | { type: "concept"; id: string }
@@ -182,6 +188,55 @@ function EnumTable({
   )
 }
 
+function EntityStorageTable({
+  storage,
+  fallbackSource,
+}: {
+  storage?: EntityStorageLocation[] | undefined
+  fallbackSource?: string | undefined
+}) {
+  if (!storage || storage.length === 0) {
+    if (!fallbackSource) return null
+    return (
+      <div className="fa-storage-single">
+        <code>{fallbackSource}</code>
+      </div>
+    )
+  }
+  return (
+    <div className="fa-storage-table" role="table" aria-label="实体保存位置">
+      {storage.map((st, idx) => (
+        <div key={idx} className="fa-storage-row" role="row">
+          {st.layer ? <span className="fa-storage-layer">{st.layer}</span> : null}
+          <code className="fa-storage-loc">{st.location}</code>
+          {st.pk ? <span className="fa-storage-pk">PK: {st.pk}</span> : null}
+          {st.sync ? <span className="fa-storage-sync">{st.sync}</span> : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function EntityFieldsTable({ fields, ariaLabel }: { fields: string[][]; ariaLabel: string }) {
+  if (!fields.length) return null
+  return (
+    <div className="fa-fields-table" role="table" aria-label={ariaLabel}>
+      <div className="fa-fields-head" role="row">
+        <span role="columnheader">字段</span>
+        <span role="columnheader">类型</span>
+        <span role="columnheader">说明</span>
+      </div>
+      {fields.map((row, idx) => (
+        <div key={idx} className="fa-fields-row" role="row">
+          <span role="cell"><code>{row[0] ?? ""}</code></span>
+          <span role="cell"><code className="fa-field-type">{row[1] ?? ""}</code></span>
+          <span role="cell">{row[2] ?? "-"}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function FoldableConfigCard({
   entry,
   defaultOpen = false,
@@ -191,64 +246,33 @@ function FoldableConfigCard({
   defaultOpen?: boolean | undefined
   onOpenMirrorItem?: ((itemId: string) => void) | undefined
 }) {
-  const [open, setOpen] = React.useState(defaultOpen)
-  const formatted = React.useMemo(() => prettyJson(entry.content || ""), [entry.content])
-  const lines = React.useMemo(() => countLines(formatted), [formatted])
-  const byteSize = React.useMemo(() => formatByteSize(formatted), [formatted])
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(formatted)
-      notify.success("已复制配置正文")
-    } catch {
-      notify.error("复制失败")
-    }
-  }
+  const subtitleParts = [
+    entry.source ? `来源：${entry.source}` : "",
+    entry.verifiedAt ? `核实：${entry.verifiedAt}` : "",
+  ].filter(Boolean)
 
   return (
-    <div className="fa-fold-card">
-      <div className={`fa-fold-head ${open ? "fa-fold-head-open" : ""}`}>
-        <div className="fa-fold-title-group">
-          <Button type="button" variant="ghost" size="sm" onClick={() => setOpen((v) => !v)}>
-            {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
-            <span>{entry.title}</span>
+    <div className="fa-cfg-card-wrap">
+      {entry.refItemId && onOpenMirrorItem ? (
+        <div className="fa-cfg-asset-bar">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onOpenMirrorItem(entry.refItemId!)}
+          >
+            <ArrowUpRightIcon />
+            <span>打开配置魔镜资产</span>
           </Button>
-          <span className="fa-fold-meta">
-            {lines} 行 · {byteSize}
-          </span>
-          {entry.verifiedAt ? (
-            <span className="fa-fold-verified">核实 {entry.verifiedAt}</span>
-          ) : null}
-        </div>
-        <div className="fa-fold-actions">
-          {entry.refItemId && onOpenMirrorItem ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => onOpenMirrorItem(entry.refItemId!)}
-            >
-              <ArrowUpRightIcon />
-              <span>资产</span>
-            </Button>
-          ) : null}
-          <Button type="button" variant="ghost" size="sm" onClick={() => void handleCopy()}>
-            <CopyIcon />
-            <span>复制</span>
-          </Button>
-        </div>
-      </div>
-      {open ? (
-        <div className="fa-fold-body">
-          {entry.source ? (
-            <div className="text-xs text-muted-foreground">
-              来源：<code className="fa-inline-code">{entry.source}</code>
-            </div>
-          ) : null}
-          {entry.note ? <div className="text-xs text-muted-foreground">{entry.note}</div> : null}
-          <pre className="fa-code-block">{formatted || "(空)"}</pre>
         </div>
       ) : null}
+      <JsonConfigViewer
+        title={entry.title}
+        subtitle={subtitleParts.join(" · ") || undefined}
+        note={entry.note}
+        content={entry.content || "(空)"}
+        defaultOpen={defaultOpen}
+      />
     </div>
   )
 }
@@ -257,12 +281,18 @@ function FlowStepsBlock({
   steps,
   pseudocode,
   matcher,
+  configsMap,
+  conceptMap,
   onSelectConcept,
+  onSelectUse,
 }: {
   steps?: FlowStep[] | undefined
   pseudocode?: string | undefined
   matcher: SymbolMatcher
+  configsMap?: Record<string, FlowAtlasConfigEntry> | undefined
+  conceptMap?: Map<string, FlowAtlasSpec["concepts"][number]> | undefined
   onSelectConcept: (conceptId: string) => void
+  onSelectUse?: ((use: FlowStepUse) => void) | undefined
 }) {
   const [view, setView] = React.useState<"steps" | "pseudo">("steps")
   const [openSamples, setOpenSamples] = React.useState<Record<number, boolean>>({})
@@ -354,6 +384,36 @@ function FlowStepsBlock({
                       </Button>
                     ) : null}
                   </div>
+                  {step.uses && step.uses.length > 0 ? (
+                    <div className="fa-uses-list">
+                      {step.uses.map((u, uIdx) => {
+                        const tone = classifyStepUseOp(u.op)
+                        const label =
+                          u.kind === "config"
+                            ? configsMap?.[u.ref]?.title ?? u.ref
+                            : conceptMap?.get(u.ref)?.name ?? u.ref
+                        return (
+                          <div key={uIdx} className="fa-use-item">
+                            <button
+                              type="button"
+                              className={`fa-use-chip fa-use-op-${tone}`}
+                              onClick={() => {
+                                if (onSelectUse) onSelectUse(u)
+                                else if (u.kind !== "config" && conceptMap?.has(u.ref)) onSelectConcept(u.ref)
+                              }}
+                            >
+                              {u.op ? <span className="fa-use-op">{u.op}</span> : null}
+                              <span className="fa-use-kind">
+                                {u.kind === "entity" ? "实体" : u.kind === "config" ? "配置" : "枚举"}
+                              </span>
+                              <span className="fa-use-ref">{label}</span>
+                            </button>
+                            {u.note ? <span className="fa-use-note">{u.note}</span> : null}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : null}
                   {step.sample && sampleOpen ? (
                     <div className="fa-sample-box">
                       {step.sample.title ? (
@@ -395,118 +455,6 @@ function FlowStepsBlock({
   )
 }
 
-function QuickLookupBody({
-  quickData,
-  configsMap,
-  conceptMap,
-  onOpenMirrorItem,
-  onClose,
-}: {
-  quickData: { configs: string[]; enums: string[] }
-  configsMap: Record<string, FlowAtlasConfigEntry>
-  conceptMap: Map<string, FlowAtlasSpec["concepts"][number]>
-  onOpenMirrorItem?: ((itemId: string) => void) | undefined
-  onClose: () => void
-}) {
-  const [tab, setTab] = React.useState<"configs" | "enums">(
-    quickData.configs.length > 0 ? "configs" : "enums",
-  )
-
-  return (
-    <>
-      <div className="fa-quick-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "configs"}
-          className={`fa-qtab ${tab === "configs" ? "fa-qtab-cfg-active" : ""}`}
-          onClick={() => setTab("configs")}
-        >
-          真实配置 ({quickData.configs.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "enums"}
-          className={`fa-qtab ${tab === "enums" ? "fa-qtab-enm-active" : ""}`}
-          onClick={() => setTab("enums")}
-        >
-          关联枚举 ({quickData.enums.length})
-        </button>
-      </div>
-      <div className="fa-quick-body">
-        {tab === "configs" ? (
-          quickData.configs.length === 0 ? (
-            <div className="text-xs text-muted-foreground">该节点暂无关联配置</div>
-          ) : (
-            quickData.configs.map((k) => {
-              const entry = configsMap[k]
-              if (!entry) return null
-              return (
-                <FoldableConfigCard
-                  key={k}
-                  entry={entry}
-                  defaultOpen
-                  onOpenMirrorItem={
-                    onOpenMirrorItem
-                      ? (id) => {
-                          onClose()
-                          onOpenMirrorItem(id)
-                        }
-                      : undefined
-                  }
-                />
-              )
-            })
-          )
-        ) : quickData.enums.length === 0 ? (
-          <div className="text-xs text-muted-foreground">该节点暂无关联枚举</div>
-        ) : (
-          quickData.enums.map((eid) => {
-            const c = conceptMap.get(eid)
-            if (!c) return null
-            return (
-              <div key={eid} className="fa-fold-card">
-                <div className="fa-fold-head fa-fold-head-open">
-                  <Inline gap="xs">
-                    <span className="font-mono font-semibold">{c.name}</span>
-                    {c.alias ? <span className="font-mono text-xs text-muted-foreground">{c.alias}</span> : null}
-                  </Inline>
-                  {c.refItemId && onOpenMirrorItem ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        onClose()
-                        onOpenMirrorItem(c.refItemId!)
-                      }}
-                    >
-                      <ArrowUpRightIcon />
-                      <span>资产</span>
-                    </Button>
-                  ) : null}
-                </div>
-                <div className="fa-fold-body">
-                  {c.plain ? (
-                    <div className="fa-plain-box fa-plain-box-compact">
-                      <span className="fa-plain-tag">大白话</span>
-                      {c.plain}
-                    </div>
-                  ) : null}
-                  {c.values && c.values.length > 0 ? (
-                    <EnumTable values={c.values} ariaLabel={`${c.name} 枚举值`} />
-                  ) : null}
-                </div>
-              </div>
-            )
-          })
-        )}
-      </div>
-    </>
-  )
-}
-
 export function FlowAtlasViewer({
   spec,
   resolvedItems = {},
@@ -535,6 +483,7 @@ export function FlowAtlasViewer({
 
   const [showServices, setShowServices] = React.useState(true)
   const [showQuickIcons, setShowQuickIcons] = React.useState(false)
+  const [mainlineOnly, setMainlineOnly] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
 
   const [activeCat, setActiveCat] = React.useState<string>("all")
@@ -545,7 +494,6 @@ export function FlowAtlasViewer({
 
   const [miniTarget, setMiniTarget] = React.useState<SelectionTarget | null>(null)
   const [modalStack, setModalStack] = React.useState<SelectionTarget[]>([])
-  const [quickNodeId, setQuickNodeId] = React.useState<string | null>(null)
   const [logicOpen, setLogicOpen] = React.useState(false)
   const [logicTabId, setLogicTabId] = React.useState<string>("")
 
@@ -582,6 +530,24 @@ export function FlowAtlasViewer({
     [spec.concepts],
   )
   const nodeQuickMap = React.useMemo(() => deriveNodeQuickMap(spec), [spec])
+  const mainlineNodeIds = React.useMemo(() => deriveMainlineNodeIds(spec), [spec])
+  const hasNonMainlineNodes = React.useMemo(
+    () => (spec.nodes ?? []).some((n) => !mainlineNodeIds.has(n.id)),
+    [spec.nodes, mainlineNodeIds],
+  )
+  const nodeNeighbors = React.useMemo(() => {
+    const incoming = new Map<string, string[]>()
+    const outgoing = new Map<string, string[]>()
+    for (const e of spec.edges ?? []) {
+      const inc = incoming.get(e.to) ?? []
+      if (!inc.includes(e.from)) inc.push(e.from)
+      incoming.set(e.to, inc)
+      const out = outgoing.get(e.from) ?? []
+      if (!out.includes(e.to)) out.push(e.to)
+      outgoing.set(e.from, out)
+    }
+    return { incoming, outgoing }
+  }, [spec.edges])
   const spineRects = React.useMemo(
     () => computeSpineRects(spec.spine, spec.lanes ?? []),
     [spec.spine, spec.lanes],
@@ -722,7 +688,7 @@ export function FlowAtlasViewer({
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return
-      if (currentModal !== null || logicOpen || quickNodeId !== null) return
+      if (currentModal !== null || logicOpen) return
       if (searchOpen) {
         setSearchOpen(false)
       } else if (miniTarget !== null) {
@@ -733,7 +699,7 @@ export function FlowAtlasViewer({
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [currentModal, logicOpen, quickNodeId, searchOpen, miniTarget, fullscreen])
+  }, [currentModal, logicOpen, searchOpen, miniTarget, fullscreen])
 
   // Reset modal scroll when navigating within detail stack
   React.useEffect(() => {
@@ -792,8 +758,22 @@ export function FlowAtlasViewer({
   const openModalTarget = React.useCallback((target: SelectionTarget) => {
     setModalStack((prev) => {
       const top = prev[prev.length - 1]
-      if (top && top.type === target.type && top.id === target.id) return prev
+      if (top && top.type === target.type && top.id === target.id) {
+        if (target.type === "node" && top.type === "node" && (target.tab ?? "detail") !== (top.tab ?? "detail")) {
+          return [...prev.slice(0, -1), { ...top, tab: target.tab ?? "detail" }]
+        }
+        return prev
+      }
       return [...prev, target]
+    })
+  }, [])
+
+  const setActiveNodeTab = React.useCallback((tab: NodeModalTab) => {
+    setModalStack((prev) => {
+      if (prev.length === 0) return prev
+      const top = prev[prev.length - 1]!
+      if (top.type !== "node") return prev
+      return [...prev.slice(0, -1), { ...top, tab }]
     })
   }, [])
 
@@ -840,254 +820,479 @@ export function FlowAtlasViewer({
     if (target.type === "node") {
       const node = nodeMap.get(target.id)
       if (!node) return null
+      const activeTab: NodeModalTab = target.tab ?? "detail"
       const relatedConcepts = (spec.concepts ?? []).filter((c) => c.nodes.includes(node.id))
       const cfgKeys = [...new Set([...(node.configRef ? [node.configRef] : []), ...(node.configRefs ?? [])])]
       const cfgEntries = cfgKeys
         .map((k) => configsMap[k])
         .filter((e): e is FlowAtlasConfigEntry => Boolean(e))
       const drill = node.drillDownFlowId ? drillDownFlows[node.drillDownFlowId] : undefined
+      const drillLabel = drill?.category === "architecture" ? "进入局部架构" : "进入子流程"
       const refSummary = node.refItemId ? resolvedItems[node.refItemId] : undefined
       const quick = nodeQuickMap.get(node.id)
-      const quickTotal = (quick?.configs.length ?? 0) + (quick?.enums.length ?? 0)
+      const qEntities = quick?.entities ?? []
+      const qConfigs = quick?.configs ?? []
+      const qEnums = quick?.enums ?? []
+      const hasQuickTabs = qEntities.length > 0 || qConfigs.length > 0 || qEnums.length > 0
+      const upIds = nodeNeighbors.incoming.get(node.id) ?? []
+      const downIds = nodeNeighbors.outgoing.get(node.id) ?? []
+      const primaryEntityStorage = qEntities
+        .map((eid) => conceptMap.get(eid))
+        .find((c) => c?.storage && c.storage.length > 0)?.storage
+
+      const handleStepUseClick = (u: FlowStepUse) => {
+        if (u.kind === "config") {
+          setActiveNodeTab("configs")
+        } else if (u.kind === "enum") {
+          if (qEnums.includes(u.ref)) setActiveNodeTab("enums")
+          else if (conceptMap.has(u.ref)) openModalTarget({ type: "concept", id: u.ref })
+        } else if (u.kind === "entity") {
+          if (qEntities.includes(u.ref)) setActiveNodeTab("entities")
+          else if (conceptMap.has(u.ref)) openModalTarget({ type: "concept", id: u.ref })
+        }
+      }
 
       return (
-        <div className="fa-modal-body-grid">
-          <div data-fa-scroll="1" className="fa-modal-col fa-modal-col-left">
-            {node.plain ? (
-              <div className="fa-plain-box">
-                <span className="fa-plain-tag">大白话</span>
-                <LinkedText
-                  text={node.plain}
-                  matcher={symbolMatcher}
-                  onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
-                />
-              </div>
-            ) : null}
+        <div className="fa-node-modal-wrap">
+          {hasQuickTabs ? (
+            <div className="fa-modal-tabs" role="tablist" aria-label="节点详情分页">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "detail"}
+                className={`fa-mtab ${activeTab === "detail" ? "fa-mtab-active" : ""}`}
+                onClick={() => setActiveNodeTab("detail")}
+              >
+                ◉ 详情
+              </button>
+              {qEntities.length > 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "entities"}
+                  className={`fa-mtab ${activeTab === "entities" ? "fa-mtab-active" : ""}`}
+                  onClick={() => setActiveNodeTab("entities")}
+                >
+                  ◫ 实体与存储 ({qEntities.length})
+                </button>
+              ) : null}
+              {qConfigs.length > 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "configs"}
+                  className={`fa-mtab ${activeTab === "configs" ? "fa-mtab-active" : ""}`}
+                  onClick={() => setActiveNodeTab("configs")}
+                >
+                  ⚙ 配置 ({qConfigs.length})
+                </button>
+              ) : null}
+              {qEnums.length > 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "enums"}
+                  className={`fa-mtab ${activeTab === "enums" ? "fa-mtab-active" : ""}`}
+                  onClick={() => setActiveNodeTab("enums")}
+                >
+                  ☰ 枚举 ({qEnums.length})
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
-            {node.refItemId || node.drillDownFlowId || quickTotal > 0 ? (
-              <Inline gap="xs">
-                {node.refItemId && onOpenMirrorItem ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setModalStack([])
-                      onOpenMirrorItem(node.refItemId!)
-                    }}
-                  >
-                    <ArrowUpRightIcon />
-                    <span>魔镜资产{refSummary ? `：${refSummary.title}` : ""}</span>
-                  </Button>
-                ) : null}
-                {node.drillDownFlowId && onDrillDownFlow ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => {
-                      setModalStack([])
-                      onDrillDownFlow(node.drillDownFlowId!)
-                    }}
-                  >
-                    <CornerDownRightIcon />
-                    <span>进入子流程{drill ? `：${drill.title}` : ""}</span>
-                  </Button>
-                ) : null}
-                {quickTotal > 0 ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setModalStack([])
-                      setQuickNodeId(node.id)
-                    }}
-                  >
-                    <LayersIcon />
-                    <span>配置与枚举速查 ({quickTotal})</span>
-                  </Button>
-                ) : null}
-              </Inline>
-            ) : null}
-
-            {node.source ? (
-              <div className="fa-sec">
-                <span className="fa-sec-label">源码 / 物理出处</span>
-                <div className="fa-sec-val">
-                  <code>{node.source}</code>
-                </div>
-              </div>
-            ) : null}
-
-            {node.desc ? (
-              <div className="fa-sec">
-                <span className="fa-sec-label">职责与机制</span>
-                <div className="fa-sec-val">
-                  <LinkedText
-                    text={node.desc}
-                    matcher={symbolMatcher}
-                    onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+          {activeTab === "entities" ? (
+            <div data-fa-scroll="1" className="fa-modal-scroll">
+              {qEntities.map((eid) => {
+                const c = conceptMap.get(eid)
+                if (!c) return null
+                return (
+                  <div key={eid} className="fa-fold-card">
+                    <div className="fa-fold-head fa-fold-head-open">
+                      <Inline gap="xs">
+                        <button
+                          type="button"
+                          className="fa-rel-title-btn"
+                          onClick={() => openModalTarget({ type: "concept", id: c.id })}
+                        >
+                          <span className="font-mono font-semibold">{c.name}</span>
+                        </button>
+                        {c.alias ? <span className="font-mono text-xs text-muted-foreground">{c.alias}</span> : null}
+                      </Inline>
+                      {c.refItemId && onOpenMirrorItem ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setModalStack([])
+                            onOpenMirrorItem(c.refItemId!)
+                          }}
+                        >
+                          <ArrowUpRightIcon />
+                          <span>打开实体资产</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="fa-fold-body">
+                      {c.plain ? (
+                        <div className="fa-plain-box fa-plain-box-compact">
+                          <span className="fa-plain-tag">大白话</span>
+                          {c.plain}
+                        </div>
+                      ) : null}
+                      <EntityStorageTable storage={c.storage} fallbackSource={c.source} />
+                      {c.fields && c.fields.length > 0 ? (
+                        <EntityFieldsTable fields={c.fields} ariaLabel={`${c.name} 字段`} />
+                      ) : null}
+                      {c.code ? (
+                        <JsonConfigViewer
+                          title="源码定义"
+                          content={c.code}
+                          defaultOpen={!c.fields || c.fields.length === 0}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : activeTab === "configs" ? (
+            <div data-fa-scroll="1" className="fa-modal-scroll">
+              {qConfigs.map((k) => {
+                const entry = configsMap[k]
+                if (!entry) return null
+                return (
+                  <FoldableConfigCard
+                    key={k}
+                    entry={entry}
+                    defaultOpen
+                    onOpenMirrorItem={
+                      onOpenMirrorItem
+                        ? (id) => {
+                            setModalStack([])
+                            onOpenMirrorItem(id)
+                          }
+                        : undefined
+                    }
                   />
-                </div>
-              </div>
-            ) : null}
-
-            {node.inputs || node.outputs ? (
-              <div className="fa-sec">
-                <span className="fa-sec-label">输入与输出</span>
-                {node.inputs ? (
-                  <div className="fa-sec-val">
-                    <strong>输入：</strong>
+                )
+              })}
+            </div>
+          ) : activeTab === "enums" ? (
+            <div data-fa-scroll="1" className="fa-modal-scroll">
+              {qEnums.map((eid) => {
+                const c = conceptMap.get(eid)
+                if (!c) return null
+                return (
+                  <div key={eid} className="fa-fold-card">
+                    <div className="fa-fold-head fa-fold-head-open">
+                      <Inline gap="xs">
+                        <button
+                          type="button"
+                          className="fa-rel-title-btn"
+                          onClick={() => openModalTarget({ type: "concept", id: c.id })}
+                        >
+                          <span className="font-mono font-semibold">{c.name}</span>
+                        </button>
+                        {c.alias ? <span className="font-mono text-xs text-muted-foreground">{c.alias}</span> : null}
+                      </Inline>
+                      {c.refItemId && onOpenMirrorItem ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setModalStack([])
+                            onOpenMirrorItem(c.refItemId!)
+                          }}
+                        >
+                          <ArrowUpRightIcon />
+                          <span>打开枚举资产</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="fa-fold-body">
+                      {c.plain ? (
+                        <div className="fa-plain-box fa-plain-box-compact">
+                          <span className="fa-plain-tag">大白话</span>
+                          {c.plain}
+                        </div>
+                      ) : null}
+                      {c.values && c.values.length > 0 ? (
+                        <EnumTable values={c.values} ariaLabel={`${c.name} 枚举值`} />
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="fa-modal-body-grid">
+              <div data-fa-scroll="1" className="fa-modal-col fa-modal-col-left">
+                {node.plain ? (
+                  <div className="fa-plain-box">
+                    <span className="fa-plain-tag">大白话</span>
                     <LinkedText
-                      text={node.inputs}
+                      text={node.plain}
                       matcher={symbolMatcher}
                       onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
                     />
                   </div>
                 ) : null}
-                {node.outputs ? (
-                  <div className="fa-sec-val">
-                    <strong>输出：</strong>
-                    <LinkedText
-                      text={node.outputs}
-                      matcher={symbolMatcher}
-                      onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
-                    />
+
+                {node.refItemId || node.drillDownFlowId ? (
+                  <Inline gap="xs">
+                    {node.refItemId && onOpenMirrorItem ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setModalStack([])
+                          onOpenMirrorItem(node.refItemId!)
+                        }}
+                      >
+                        <ArrowUpRightIcon />
+                        <span>魔镜资产{refSummary ? `：${refSummary.title}` : ""}</span>
+                      </Button>
+                    ) : null}
+                    {node.drillDownFlowId && onDrillDownFlow ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setModalStack([])
+                          onDrillDownFlow(node.drillDownFlowId!)
+                        }}
+                      >
+                        <CornerDownRightIcon />
+                        <span>{drillLabel}{drill ? `：${drill.title}` : ""}</span>
+                      </Button>
+                    ) : null}
+                  </Inline>
+                ) : null}
+
+                {upIds.length > 0 || downIds.length > 0 || node.inputs || node.outputs ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">上下游流向</span>
+                    {upIds.length > 0 || downIds.length > 0 ? (
+                      <div className="fa-flow-nav-row">
+                        {upIds.map((uid) => {
+                          const un = nodeMap.get(uid)
+                          if (!un) return null
+                          return (
+                            <Button
+                              key={`up-${uid}`}
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openModalTarget({ type: "node", id: uid })}
+                            >
+                              ← {un.entity}
+                            </Button>
+                          )
+                        })}
+                        {downIds.map((did) => {
+                          const dn = nodeMap.get(did)
+                          if (!dn) return null
+                          return (
+                            <Button
+                              key={`dn-${did}`}
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openModalTarget({ type: "node", id: did })}
+                            >
+                              {dn.entity} →
+                            </Button>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+                    {node.inputs ? (
+                      <div className="fa-sec-val">
+                        <strong>输入：</strong>
+                        <LinkedText
+                          text={node.inputs}
+                          matcher={symbolMatcher}
+                          onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                        />
+                      </div>
+                    ) : null}
+                    {node.outputs ? (
+                      <div className="fa-sec-val">
+                        <strong>输出：</strong>
+                        <LinkedText
+                          text={node.outputs}
+                          matcher={symbolMatcher}
+                          onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                        />
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
-              </div>
-            ) : null}
 
-            <FlowStepsBlock
-              steps={node.flow}
-              pseudocode={node.pseudocode}
-              matcher={symbolMatcher}
-              onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
-            />
+                {primaryEntityStorage ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">实体保存位置</span>
+                    <EntityStorageTable storage={primaryEntityStorage} />
+                  </div>
+                ) : null}
 
-            {node.details && node.details.length > 0 ? (
-              <div className="fa-sec">
-                <span className="fa-sec-label">补充要点</span>
-                <Stack gap="xs">
-                  {node.details.map((d, i) => (
-                    <div key={i} className="fa-sec-val">
-                      •{" "}
+                {node.source ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">源码 / 物理出处</span>
+                    <div className="fa-sec-val">
+                      <code>{node.source}</code>
+                    </div>
+                  </div>
+                ) : null}
+
+                {node.desc ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">职责与机制</span>
+                    <div className="fa-sec-val">
                       <LinkedText
-                        text={d}
+                        text={node.desc}
                         matcher={symbolMatcher}
                         onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
                       />
                     </div>
-                  ))}
-                </Stack>
-              </div>
-            ) : null}
+                  </div>
+                ) : null}
 
-            {node.code ? (
-              <div className="fa-sec">
-                <span className="fa-sec-label">结构 / 代码片段</span>
-                <pre className="fa-code-block">
-                  <LinkedText
-                    text={prettyJson(node.code)}
-                    matcher={symbolMatcher}
-                    onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
-                    inCode
-                  />
-                </pre>
-              </div>
-            ) : null}
-          </div>
+                <FlowStepsBlock
+                  steps={node.flow}
+                  pseudocode={node.pseudocode}
+                  matcher={symbolMatcher}
+                  configsMap={configsMap}
+                  conceptMap={conceptMap}
+                  onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                  onSelectUse={handleStepUseClick}
+                />
 
-          <div data-fa-scroll="1" className="fa-modal-col fa-modal-col-right">
-            {cfgEntries.length > 0 ? (
-              <div className="fa-sec">
-                <span className="fa-sec-label">关联配置（{cfgEntries.length}）</span>
-                <Stack gap="xs">
-                  {cfgEntries.map((entry, idx) => (
-                    <FoldableConfigCard
-                      key={idx}
-                      entry={entry}
-                      defaultOpen={countLines(entry.content || "") <= 20}
-                      onOpenMirrorItem={
-                        onOpenMirrorItem
-                          ? (id) => {
-                              setModalStack([])
-                              onOpenMirrorItem(id)
-                            }
-                          : undefined
-                      }
-                    />
-                  ))}
-                </Stack>
-              </div>
-            ) : null}
-
-            <div className="fa-sec">
-              <span className="fa-sec-label">关联概念（{relatedConcepts.length}）</span>
-              {relatedConcepts.length === 0 ? (
-                <div className="text-xs text-muted-foreground">暂无额外关联概念</div>
-              ) : (
-                <Stack gap="xs">
-                  {relatedConcepts.map((c) => {
-                    const cStyle = catConfig[c.cat]
-                    return (
-                      <div key={c.id} className="fa-rel-card">
-                        <div className="fa-rel-head">
-                          <button
-                            type="button"
-                            className="fa-rel-title-btn"
-                            onClick={() => openModalTarget({ type: "concept", id: c.id })}
-                          >
-                            <span
-                              className="fa-cat-tag"
-                              style={cssVars({ "--fa-cat-bg": cStyle?.bg, "--fa-cat-fg": cStyle?.fg })}
-                            >
-                              {cStyle?.label ?? c.cat}
-                            </span>
-                            <span>{c.name}</span>
-                          </button>
-                          <Inline gap="xs">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => {
-                                setModalStack([])
-                                selectConcept(c.id, false)
-                              }}
-                            >
-                              高亮
-                            </Button>
-                            {c.refItemId && onOpenMirrorItem ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                onClick={() => {
-                                  setModalStack([])
-                                  onOpenMirrorItem(c.refItemId!)
-                                }}
-                                aria-label={`打开 ${c.name} 魔镜资产`}
-                              >
-                                <ArrowUpRightIcon />
-                              </Button>
-                            ) : null}
-                          </Inline>
+                {node.details && node.details.length > 0 ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">补充要点</span>
+                    <Stack gap="xs">
+                      {node.details.map((d, i) => (
+                        <div key={i} className="fa-sec-val">
+                          •{" "}
+                          <LinkedText
+                            text={d}
+                            matcher={symbolMatcher}
+                            onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                          />
                         </div>
-                        {c.plain ? (
-                          <div className="fa-plain-box fa-plain-box-compact">
-                            <span className="fa-plain-tag">大白话</span>
-                            {c.plain}
+                      ))}
+                    </Stack>
+                  </div>
+                ) : null}
+
+                {node.code ? (
+                  <div className="fa-sec">
+                    <JsonConfigViewer
+                      title="结构 / 代码片段"
+                      content={node.code}
+                      defaultOpen={countLines(node.code) <= 14}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              <div data-fa-scroll="1" className="fa-modal-col fa-modal-col-right">
+                {cfgEntries.length > 0 ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">关联配置（{cfgEntries.length}）</span>
+                    <Stack gap="xs">
+                      {cfgEntries.map((entry, idx) => (
+                        <FoldableConfigCard
+                          key={idx}
+                          entry={entry}
+                          defaultOpen={countLines(entry.content || "") <= 20}
+                          onOpenMirrorItem={
+                            onOpenMirrorItem
+                              ? (id) => {
+                                  setModalStack([])
+                                  onOpenMirrorItem(id)
+                                }
+                              : undefined
+                          }
+                        />
+                      ))}
+                    </Stack>
+                  </div>
+                ) : null}
+
+                <div className="fa-sec">
+                  <span className="fa-sec-label">关联概念（{relatedConcepts.length}）</span>
+                  {relatedConcepts.length === 0 ? (
+                    <div className="text-xs text-muted-foreground">暂无额外关联概念</div>
+                  ) : (
+                    <Stack gap="xs">
+                      {relatedConcepts.map((c) => {
+                        const cStyle = catConfig[c.cat]
+                        return (
+                          <div key={c.id} className="fa-rel-card">
+                            <div className="fa-rel-head">
+                              <button
+                                type="button"
+                                className="fa-rel-title-btn"
+                                onClick={() => openModalTarget({ type: "concept", id: c.id })}
+                              >
+                                <span
+                                  className="fa-cat-tag"
+                                  style={cssVars({ "--fa-cat-bg": cStyle?.bg, "--fa-cat-fg": cStyle?.fg })}
+                                >
+                                  {cStyle?.label ?? c.cat}
+                                </span>
+                                <span>{c.name}</span>
+                              </button>
+                              <Inline gap="xs">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    setModalStack([])
+                                    selectConcept(c.id, false)
+                                  }}
+                                >
+                                  高亮
+                                </Button>
+                                {c.refItemId && onOpenMirrorItem ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    onClick={() => {
+                                      setModalStack([])
+                                      onOpenMirrorItem(c.refItemId!)
+                                    }}
+                                    aria-label={`打开 ${c.name} 魔镜资产`}
+                                  >
+                                    <ArrowUpRightIcon />
+                                  </Button>
+                                ) : null}
+                              </Inline>
+                            </div>
+                            {c.plain ? (
+                              <div className="fa-plain-box fa-plain-box-compact">
+                                <span className="fa-plain-tag">大白话</span>
+                                {c.plain}
+                              </div>
+                            ) : null}
+                            {c.alias ? <div className="font-mono text-xs text-muted-foreground">别名：{c.alias}</div> : null}
                           </div>
-                        ) : null}
-                        {c.alias ? <div className="font-mono text-xs text-muted-foreground">别名：{c.alias}</div> : null}
-                      </div>
-                    )
-                  })}
-                </Stack>
-              )}
+                        )
+                      })}
+                    </Stack>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )
     }
@@ -1274,7 +1479,12 @@ export function FlowAtlasViewer({
           ) : null}
         </Inline>
 
-        {concept.source ? (
+        {concept.storage && concept.storage.length > 0 ? (
+          <div className="fa-sec">
+            <span className="fa-sec-label">保存位置（{concept.storage.length}）</span>
+            <EntityStorageTable storage={concept.storage} />
+          </div>
+        ) : concept.source ? (
           <div className="fa-sec">
             <span className="fa-sec-label">出处</span>
             <div className="fa-sec-val">
@@ -1296,6 +1506,13 @@ export function FlowAtlasViewer({
                 onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
               />
             </div>
+          </div>
+        ) : null}
+
+        {concept.fields && concept.fields.length > 0 ? (
+          <div className="fa-sec">
+            <span className="fa-sec-label">核心字段（{concept.fields.length}）</span>
+            <EntityFieldsTable fields={concept.fields} ariaLabel={`${concept.name} 核心字段`} />
           </div>
         ) : null}
 
@@ -1324,15 +1541,11 @@ export function FlowAtlasViewer({
 
         {concept.code ? (
           <div className="fa-sec">
-            <span className="fa-sec-label">代码 / 结构</span>
-            <pre className="fa-code-block">
-              <LinkedText
-                text={prettyJson(concept.code)}
-                matcher={symbolMatcher}
-                onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
-                inCode
-              />
-            </pre>
+            <JsonConfigViewer
+              title={concept.fields && concept.fields.length > 0 ? "源码定义" : "代码 / 结构"}
+              content={concept.code}
+              defaultOpen={!concept.fields || concept.fields.length === 0}
+            />
           </div>
         ) : null}
 
@@ -1404,8 +1617,6 @@ export function FlowAtlasViewer({
     }
   }, [currentModal, nodeMap, laneMap, edgeMap, serviceMap, conceptMap, catConfig])
 
-  const quickData = quickNodeId ? nodeQuickMap.get(quickNodeId) : undefined
-  const quickNode = quickNodeId ? nodeMap.get(quickNodeId) : undefined
   const activeLogicExplainer = React.useMemo(
     () => (spec.logicExplainers ?? []).find((e) => e.id === effectiveLogicTabId) ?? null,
     [spec.logicExplainers, effectiveLogicTabId],
@@ -1422,7 +1633,10 @@ export function FlowAtlasViewer({
     let desc = ""
     let refItemId: string | undefined
     let drillFlowId: string | undefined
-    let quickCount = 0
+    let drillCategory: MirrorCategory | undefined
+    let qEntCount = 0
+    let qCfgCount = 0
+    let qEnmCount = 0
 
     if (miniTarget.type === "node") {
       const n = nodeMap.get(miniTarget.id)
@@ -1437,8 +1651,11 @@ export function FlowAtlasViewer({
       desc = n.desc ?? ""
       refItemId = n.refItemId
       drillFlowId = n.drillDownFlowId
+      drillCategory = drillFlowId ? drillDownFlows[drillFlowId]?.category : undefined
       const q = nodeQuickMap.get(n.id)
-      quickCount = (q?.configs.length ?? 0) + (q?.enums.length ?? 0)
+      qEntCount = q?.entities.length ?? 0
+      qCfgCount = q?.configs.length ?? 0
+      qEnmCount = q?.enums.length ?? 0
     } else if (miniTarget.type === "edge") {
       const e = edgeMap.get(miniTarget.id)
       if (!e) return null
@@ -1469,7 +1686,7 @@ export function FlowAtlasViewer({
     }
 
     const hasFooterActions =
-      (miniTarget.type === "node" && quickCount > 0) ||
+      (miniTarget.type === "node" && (qEntCount > 0 || qCfgCount > 0 || qEnmCount > 0)) ||
       Boolean(drillFlowId && onDrillDownFlow) ||
       Boolean(refItemId && onOpenMirrorItem)
 
@@ -1518,15 +1735,40 @@ export function FlowAtlasViewer({
 
         {hasFooterActions ? (
           <div className="fa-mini-actions">
-            {miniTarget.type === "node" && quickCount > 0 ? (
-              <Button type="button" size="sm" variant="outline" onClick={() => setQuickNodeId(miniTarget.id)}>
-                速查 ({quickCount})
+            {miniTarget.type === "node" && qEntCount > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => openModalTarget({ type: "node", id: miniTarget.id, tab: "entities" })}
+              >
+                实体 ({qEntCount})
+              </Button>
+            ) : null}
+            {miniTarget.type === "node" && qCfgCount > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => openModalTarget({ type: "node", id: miniTarget.id, tab: "configs" })}
+              >
+                配置 ({qCfgCount})
+              </Button>
+            ) : null}
+            {miniTarget.type === "node" && qEnmCount > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => openModalTarget({ type: "node", id: miniTarget.id, tab: "enums" })}
+              >
+                枚举 ({qEnmCount})
               </Button>
             ) : null}
             {drillFlowId && onDrillDownFlow ? (
               <Button type="button" size="sm" variant="secondary" onClick={() => onDrillDownFlow(drillFlowId!)}>
                 <CornerDownRightIcon />
-                <span>进入子流程</span>
+                <span>{drillCategory === "architecture" ? "进入局部架构" : "进入子流程"}</span>
               </Button>
             ) : null}
             {refItemId && onOpenMirrorItem ? (
@@ -1685,12 +1927,24 @@ export function FlowAtlasViewer({
             </>
           ) : null}
 
+          {hasNonMainlineNodes ? (
+            <button
+              type="button"
+              className={`fa-tool-btn ${mainlineOnly ? "fa-tool-btn-active" : ""}`}
+              onClick={() => setMainlineOnly((v) => !v)}
+              title="一键淡化配置与旁路节点，聚焦核心主线"
+            >
+              <FilterIcon />
+              <span>仅看主线</span>
+            </button>
+          ) : null}
+
           {nodeQuickMap.size > 0 ? (
             <button
               type="button"
               className={`fa-tool-btn ${showQuickIcons ? "fa-tool-btn-active" : ""}`}
               onClick={() => setShowQuickIcons((v) => !v)}
-              title="显隐节点右上角配置/枚举快捷徽章"
+              title="显隐节点右上角实体/配置/枚举快捷徽章"
             >
               <LayersIcon />
               <span>快捷图标</span>
@@ -1736,7 +1990,11 @@ export function FlowAtlasViewer({
           }
         }}
       >
-        <svg className="fa-svg" role="img" aria-label={spec.meta?.title || "Flow Atlas"}>
+        <svg
+          className={`fa-svg ${mainlineOnly ? "fa-mainline-only" : ""}`}
+          role="img"
+          aria-label={spec.meta?.title || "Flow Atlas"}
+        >
           <defs>
             <marker id="fa-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
               <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fa-arrow-default" />
@@ -1920,13 +2178,14 @@ export function FlowAtlasViewer({
                 !highlightedNodeIds.has(edge.from) &&
                 !highlightedNodeIds.has(edge.to)
               const isActive = miniTarget?.type === "edge" && miniTarget.id === edge.id
+              const isEdgeMainline = mainlineNodeIds.has(edge.from) && mainlineNodeIds.has(edge.to)
               const markerId = resolveEdgeMarkerId(edge.color)
               return (
                 <g
                   key={edge.id}
                   data-fa-interactive="1"
                   style={cssVars({ "--fa-spec-color": edge.color })}
-                  className={`fa-edge-group ${isDimmed ? "fa-dimmed" : ""} ${isActive ? "fa-edge-active" : ""}`}
+                  className={`fa-edge-group ${isDimmed ? "fa-dimmed" : ""} ${isActive ? "fa-edge-active" : ""} ${isEdgeMainline ? "fa-is-mainline" : ""}`}
                   onClick={() => {
                     if (dragMovedRef.current) return
                     setMiniTarget({ type: "edge", id: edge.id })
@@ -1953,8 +2212,12 @@ export function FlowAtlasViewer({
               const isMilestone = Boolean(node.milestone)
               const visualTone = isMilestone ? "milestone" : kind
               const quick = nodeQuickMap.get(node.id)
-              const quickTotal = (quick?.configs.length ?? 0) + (quick?.enums.length ?? 0)
+              const quickTotal =
+                (quick?.entities.length ?? 0) + (quick?.configs.length ?? 0) + (quick?.enums.length ?? 0)
+              const isNodeMainline = mainlineNodeIds.has(node.id)
               const hasDrill = Boolean(node.drillDownFlowId && onDrillDownFlow)
+              const drillInfo = node.drillDownFlowId ? drillDownFlows[node.drillDownFlowId] : undefined
+              const drillBadgeText = drillInfo?.category === "architecture" ? "↘ 子架构" : "↘ 子流程"
               const rx = node.container || kind === "hub" || isMilestone ? 14 : 11
               const rectClass = [
                 "fa-node-box",
@@ -1999,6 +2262,7 @@ export function FlowAtlasViewer({
                     isDimmed ? "fa-dimmed" : "",
                     isHit ? "fa-node-hit" : "",
                     isSelected ? "fa-node-selected" : "",
+                    isNodeMainline ? "fa-is-mainline" : "",
                   ]
                     .filter(Boolean)
                     .join(" ")}
@@ -2096,17 +2360,17 @@ export function FlowAtlasViewer({
                     </text>
                   )}
 
-                  {/* Lazy Quick Config/Enum Badge (top-right edge, clear of node text) */}
+                  {/* Lazy Quick Entity/Config/Enum Badge (opens fused wide detail modal) */}
                   {showQuickIcons && quickTotal > 0 ? (
                     <g
-                      className="fa-quick-badge-group"
+                      className={`fa-quick-badge-group ${isNodeMainline ? "fa-is-mainline" : ""}`}
                       onClick={(e) => {
                         e.stopPropagation()
                         if (dragMovedRef.current) return
-                        setQuickNodeId(node.id)
+                        openModalTarget({ type: "node", id: node.id, tab: "detail" })
                       }}
                     >
-                      <title>{`速查：${quick?.configs.length ?? 0} 项配置 · ${quick?.enums.length ?? 0} 项枚举`}</title>
+                      <title>{`速查：${quick?.entities.length ?? 0} 项实体 · ${quick?.configs.length ?? 0} 项配置 · ${quick?.enums.length ?? 0} 项枚举`}</title>
                       <rect x={quickBadgeX} y={node.y - 9} width={32} height={18} rx={9} className="fa-quick-badge" />
                       <text x={quickBadgeX + 16} y={node.y + 3.5} textAnchor="middle" className="fa-quick-badge-text">
                         ⚡{quickTotal}
@@ -2114,7 +2378,7 @@ export function FlowAtlasViewer({
                     </g>
                   ) : null}
 
-                  {/* Drill-Down Sub-Flow Badge (top-edge, never overlaps subtitle pill) */}
+                  {/* Drill-Down Sub-Flow / Sub-Architecture Badge */}
                   {hasDrill ? (
                     <g
                       className="fa-drill-badge-group"
@@ -2124,10 +2388,10 @@ export function FlowAtlasViewer({
                         onDrillDownFlow!(node.drillDownFlowId!)
                       }}
                     >
-                      <title>点击进入子流程</title>
+                      <title>{drillInfo?.title ? `下钻：${drillInfo.title}` : "点击下钻"}</title>
                       <rect x={drillBadgeX} y={node.y - 9} width={56} height={18} rx={9} className="fa-drill-badge" />
                       <text x={drillBadgeX + 28} y={node.y + 3.5} textAnchor="middle" className="fa-drill-badge-text">
-                        ↘ 子流程
+                        {drillBadgeText}
                       </text>
                     </g>
                   ) : null}
@@ -2142,13 +2406,14 @@ export function FlowAtlasViewer({
                 highlightedNodeIds !== null &&
                 !highlightedNodeIds.has(edge.from) &&
                 !highlightedNodeIds.has(edge.to)
+              const isEdgeMainline = mainlineNodeIds.has(edge.from) && mainlineNodeIds.has(edge.to)
               const labelW = Math.max(52, Math.ceil(estTextWidth(edge.label, 10.5) + 18))
               return (
                 <g
                   key={`lbl-${edge.id}`}
                   data-fa-interactive="1"
                   style={cssVars({ "--fa-spec-color": edge.color })}
-                  className={`fa-edge-label-group ${isDimmed ? "fa-dimmed" : ""}`}
+                  className={`fa-edge-label-group ${isDimmed ? "fa-dimmed" : ""} ${isEdgeMainline ? "fa-is-mainline" : ""}`}
                   onClick={() => {
                     if (dragMovedRef.current) return
                     setMiniTarget({ type: "edge", id: edge.id })
@@ -2254,47 +2519,6 @@ export function FlowAtlasViewer({
             ) : null}
           </DialogHeader>
           {currentModal ? renderModalContent(currentModal) : null}
-        </DialogContent>
-      </Dialog>
-
-      {/* Quick Config & Enum Lookup Modal */}
-      <Dialog open={quickNodeId !== null} onOpenChange={(open) => { if (!open) setQuickNodeId(null) }}>
-        <DialogContent className="fa-dialog-quick">
-          <DialogHeader className="fa-modal-head">
-            <div className="fa-modal-title-group">
-              <DialogTitle className="fa-modal-entity">速查：{quickNode?.entity}</DialogTitle>
-              <DialogDescription className="fa-modal-sub">
-                {quickNode?.name ? `${quickNode.name} · ` : ""}节点关联的真实配置与枚举值
-              </DialogDescription>
-            </div>
-            {quickNodeId ? (
-              <div className="fa-modal-head-actions">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    const nid = quickNodeId
-                    setQuickNodeId(null)
-                    openModalTarget({ type: "node", id: nid })
-                  }}
-                >
-                  <span>节点完整详情</span>
-                  <ArrowUpRightIcon />
-                </Button>
-              </div>
-            ) : null}
-          </DialogHeader>
-          {quickData && quickNodeId ? (
-            <QuickLookupBody
-              key={quickNodeId}
-              quickData={quickData}
-              configsMap={configsMap}
-              conceptMap={conceptMap}
-              onOpenMirrorItem={onOpenMirrorItem}
-              onClose={() => setQuickNodeId(null)}
-            />
-          ) : null}
         </DialogContent>
       </Dialog>
 

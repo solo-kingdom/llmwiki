@@ -35,6 +35,7 @@ import {
   MIRROR_CATEGORY_LIST,
   defaultPayloadForCategory,
   getMirrorCategoryUi,
+  isMirrorAtlasCategory,
   slugifyForMirror,
 } from "./mirror-meta"
 
@@ -45,6 +46,7 @@ export interface ItemFormDialogProps {
   initialCategory: MirrorCategory
   initialFolder?: string
   editingItem?: MirrorItem | null
+  allArchitectures: MirrorItemSummary[]
   allFlows: MirrorItemSummary[]
   onSaved: (item: MirrorItem) => void
 }
@@ -56,6 +58,7 @@ export function MirrorItemFormDialog({
   initialCategory,
   initialFolder = "",
   editingItem,
+  allArchitectures,
   allFlows,
   onSaved,
 }: ItemFormDialogProps) {
@@ -94,7 +97,11 @@ export function MirrorItemFormDialog({
       }
       const cleanAliases = aliases.split(/[,，]+/).map((s) => s.trim()).filter(Boolean)
       const cleanTags = tags.split(/[,，]+/).map((s) => s.trim()).filter(Boolean)
-      const resolvedParent = category === "flows" ? (parentFlowId === "__none__" ? null : parentFlowId) : null
+      const resolvedParent = isMirrorAtlasCategory(category)
+        ? parentFlowId === "__none__"
+          ? null
+          : parentFlowId
+        : null
 
       if (mode === "edit" && editingItem) {
         return updateMirrorItem(editingItem.id, {
@@ -141,7 +148,8 @@ export function MirrorItemFormDialog({
     onError: (err: Error) => notify.error(err, "保存失败"),
   })
 
-  const availableParentFlows = allFlows.filter((f) => f.id !== editingItem?.id)
+  const parentPool = category === "architecture" ? allArchitectures : allFlows
+  const availableParentAtlases = parentPool.filter((f) => f.id !== editingItem?.id)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -149,7 +157,7 @@ export function MirrorItemFormDialog({
         <DialogHeader>
           <DialogTitle>{mode === "edit" ? `编辑：${editingItem?.title}` : "新建魔镜条目"}</DialogTitle>
           <DialogDescription>
-            清晰填写大白话说明、结构化字段与出处；流程条目可在创建后进入 Flow Atlas 交互视图或校验编辑 Spec。
+            魔镜聚焦现行态图谱（架构/流程）与强结构化字典（实体/枚举/配置/数据/接口）；架构与流程条目创建后进入 Flow Atlas 交互画布。
           </DialogDescription>
         </DialogHeader>
 
@@ -165,6 +173,7 @@ export function MirrorItemFormDialog({
                   setCategory(nextCat)
                   if (mode === "create") {
                     setPayloadJson(JSON.stringify(defaultPayloadForCategory(nextCat, title), null, 2))
+                    setParentFlowId("__none__")
                   }
                 }}
               >
@@ -282,16 +291,22 @@ export function MirrorItemFormDialog({
             </Stack>
           </div>
 
-          {category === "flows" ? (
+          {isMirrorAtlasCategory(category) ? (
             <Stack gap="xs">
-              <Label htmlFor="mirror-item-parent-flow">上级父流程（构建 L0 → L1 → L2 层级树）</Label>
+              <Label htmlFor="mirror-item-parent-flow">
+                {category === "architecture"
+                  ? "上级父架构（构建整体架构 → 局部架构层级树）"
+                  : "上级父流程（构建 L0 → L1 → L2 层级树）"}
+              </Label>
               <Select value={parentFlowId} onValueChange={setParentFlowId}>
-                <SelectTrigger id="mirror-item-parent-flow" aria-label="上级父流程">
+                <SelectTrigger id="mirror-item-parent-flow" aria-label="上级父图谱">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__none__">无（顶层 L0 流程）</SelectItem>
-                  {availableParentFlows.map((f) => (
+                  <SelectItem value="__none__">
+                    {category === "architecture" ? "无（顶层整体架构）" : "无（顶层 L0 流程）"}
+                  </SelectItem>
+                  {availableParentAtlases.map((f) => (
                     <SelectItem key={f.id} value={f.id}>
                       {f.title}（{f.slug}）
                     </SelectItem>
@@ -394,7 +409,7 @@ export function MirrorFolderDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建子目录</DialogTitle>
-          <DialogDescription>在 9 个固定一级维度下建立多级子目录以清晰分组。</DialogDescription>
+          <DialogDescription>在 7 个固定一级维度下建立多级子目录以清晰分组。</DialogDescription>
         </DialogHeader>
         <Stack gap="md">
           <Stack gap="xs">
@@ -441,14 +456,20 @@ export function MirrorFolderDialog({
 export function MirrorImportFlowDialog({
   open,
   onOpenChange,
+  initialTargetCategory = "flows",
+  allArchitectures,
   allFlows,
   onImported,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialTargetCategory?: "flows" | "architecture"
+  allArchitectures: MirrorItemSummary[]
   allFlows: MirrorItemSummary[]
   onImported: (flowItemId: string) => void
 }) {
+  const [selectedCategory, setSelectedCategory] = React.useState<"flows" | "architecture" | null>(null)
+  const targetCategory = selectedCategory ?? initialTargetCategory
   const [rawJson, setRawJson] = React.useState("")
   const [slug, setSlug] = React.useState("")
   const [folderPath, setFolderPath] = React.useState("")
@@ -456,6 +477,16 @@ export function MirrorImportFlowDialog({
   const [strategy, setStrategy] = React.useState<"reuse" | "update" | "skip">("reuse")
   const [preview, setPreview] = React.useState<FlowImportResponse | null>(null)
   const [parseErr, setParseErr] = React.useState<string | null>(null)
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setSelectedCategory(null)
+      setParentFlowId("__none__")
+    }
+    onOpenChange(nextOpen)
+  }
+
+  const parentCandidates = targetCategory === "architecture" ? allArchitectures : allFlows
 
   const runImport = useMutation({
     mutationFn: async (dryRun: boolean) => {
@@ -470,6 +501,7 @@ export function MirrorImportFlowDialog({
       }
       return importMirrorFlowSpec({
         spec: parsed,
+        target_category: targetCategory,
         ...(slug.trim() ? { slug: slug.trim() } : {}),
         folder_path: folderPath.trim(),
         parent_flow_id: parentFlowId === "__none__" ? null : parentFlowId,
@@ -481,8 +513,9 @@ export function MirrorImportFlowDialog({
     onSuccess: (res) => {
       setPreview(res)
       if (!res.dry_run && res.flow_item) {
-        notify.success(`已导入流程「${res.flow_item.title}」（新建 ${res.summary.created} / 复用 ${res.summary.reused}）`)
-        onOpenChange(false)
+        const label = targetCategory === "architecture" ? "架构图谱" : "流程图谱"
+        notify.success(`已导入${label}「${res.flow_item.title}」（新建 ${res.summary.created} / 复用 ${res.summary.reused}）`)
+        handleOpenChange(false)
         onImported(res.flow_item.id)
       }
     },
@@ -498,33 +531,55 @@ export function MirrorImportFlowDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="fa-dialog-medium max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>导入 Flow Atlas Spec（flow-spec.json）</DialogTitle>
           <DialogDescription>
-            自动校验并把服务、配置、实体、枚举、标识、规则去重沉淀至魔镜对应维度，同时生成实时联动的 Flow Atlas 流程页。
+            支持导入为「架构图谱」或「流程图谱」，自动校验并去重沉淀实体、枚举、配置、数据、接口字典，生成实时联动的交互画布。
           </DialogDescription>
         </DialogHeader>
         <Stack gap="md">
           <div className="mirror-form-grid">
             <Stack gap="xs">
-              <Label htmlFor="imp-slug">流程 Slug（可选，留空按标题生成）</Label>
-              <Input id="imp-slug" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="order-payment-e2e" />
+              <Label htmlFor="imp-target-cat">导入目标维度</Label>
+              <Select
+                value={targetCategory}
+                onValueChange={(v) => {
+                  setSelectedCategory(v as "flows" | "architecture")
+                  setParentFlowId("__none__")
+                }}
+              >
+                <SelectTrigger id="imp-target-cat" aria-label="导入目标维度">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="architecture">架构（Architecture Flow Atlas）</SelectItem>
+                  <SelectItem value="flows">流程（Flows Flow Atlas）</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="imp-slug">图谱 Slug（可选，留空按标题生成）</Label>
+              <Input id="imp-slug" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="system-overall-arch / order-payment-e2e" />
             </Stack>
             <Stack gap="xs">
               <Label htmlFor="imp-folder">目标子目录（可选）</Label>
               <Input id="imp-folder" value={folderPath} onChange={(e) => setFolderPath(e.target.value)} placeholder="trade" />
             </Stack>
             <Stack gap="xs">
-              <Label htmlFor="imp-parent">上级父流程（可选）</Label>
+              <Label htmlFor="imp-parent">
+                {targetCategory === "architecture" ? "上级父架构（可选）" : "上级父流程（可选）"}
+              </Label>
               <Select value={parentFlowId} onValueChange={setParentFlowId}>
                 <SelectTrigger id="imp-parent">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__none__">无（顶层 L0 流程）</SelectItem>
-                  {allFlows.map((f) => (
+                  <SelectItem value="__none__">
+                    {targetCategory === "architecture" ? "无（顶层整体架构）" : "无（顶层 L0 流程）"}
+                  </SelectItem>
+                  {parentCandidates.map((f) => (
                     <SelectItem key={f.id} value={f.id}>
                       {f.title}
                     </SelectItem>

@@ -2,18 +2,17 @@ import {
   BoxesIcon,
   CableIcon,
   DatabaseIcon,
-  FingerprintIcon,
   GitBranchIcon,
   ListOrderedIcon,
   NetworkIcon,
-  ScaleIcon,
   SlidersHorizontalIcon,
   type LucideIcon,
 } from "lucide-react"
-import type { MirrorCategory, MirrorItemStatus } from "@/types"
+import type { MirrorCategory, MirrorCategoryGroup, MirrorItemStatus } from "@/types"
 
 export interface MirrorCategoryUiMeta {
   key: MirrorCategory
+  group: MirrorCategoryGroup
   label: string
   enLabel: string
   description: string
@@ -24,30 +23,34 @@ export interface MirrorCategoryUiMeta {
 export const MIRROR_CATEGORY_LIST: readonly MirrorCategoryUiMeta[] = [
   {
     key: "architecture",
+    group: "atlas",
     label: "架构",
     enLabel: "Architecture",
-    description: "系统分层、子域边界、服务/模块名册、代码仓映射与跨服务依赖",
+    description: "整体与局部系统架构 Flow Atlas 交互图谱，支持分层下钻与资产/流程联动",
     icon: NetworkIcon,
     toneClass: "llmwiki-tone-indigo",
   },
   {
+    key: "flows",
+    group: "atlas",
+    label: "流程",
+    enLabel: "Flows",
+    description: "按层级树组织的业务与数据流 Flow Atlas 交互图谱，支持下钻与实时资产水合",
+    icon: GitBranchIcon,
+    toneClass: "llmwiki-tone-violet",
+  },
+  {
     key: "entities",
+    group: "registry",
     label: "实体",
     enLabel: "Entities",
-    description: "核心业务对象、Proto/Struct 领域模型与字段 Schema",
+    description: "核心业务对象、Proto/Struct 领域模型、多级存储位置与字段 Schema",
     icon: BoxesIcon,
     toneClass: "llmwiki-tone-sky",
   },
   {
-    key: "identifiers",
-    label: "标识",
-    enLabel: "Identifiers",
-    description: "ID / Key 编码规范、多号换算规则与领域术语词典",
-    icon: FingerprintIcon,
-    toneClass: "llmwiki-tone-violet",
-  },
-  {
     key: "enums",
+    group: "registry",
     label: "枚举",
     enLabel: "Enums",
     description: "状态码、类型码、常量字典与跨枚举重号警示",
@@ -56,6 +59,7 @@ export const MIRROR_CATEGORY_LIST: readonly MirrorCategoryUiMeta[] = [
   },
   {
     key: "configs",
+    group: "registry",
     label: "配置",
     enLabel: "Configs",
     description: "动态规则、配置表、词表、开关/阈值与真实全量配置正文",
@@ -64,6 +68,7 @@ export const MIRROR_CATEGORY_LIST: readonly MirrorCategoryUiMeta[] = [
   },
   {
     key: "data",
+    group: "registry",
     label: "数据",
     enLabel: "Data",
     description: "物理存储库表、字段血缘账本、真实样本/抓包与组合矩阵",
@@ -72,27 +77,12 @@ export const MIRROR_CATEGORY_LIST: readonly MirrorCategoryUiMeta[] = [
   },
   {
     key: "interfaces",
+    group: "registry",
     label: "接口",
     enLabel: "Interfaces",
     description: "外部协议与内部 RPC / HTTP / MQ 接口契约",
     icon: CableIcon,
     toneClass: "llmwiki-tone-emerald",
-  },
-  {
-    key: "rules",
-    label: "规则",
-    enLabel: "Rules",
-    description: "跨流程复用的业务规则、算法公式、字段转换逻辑与伪代码",
-    icon: ScaleIcon,
-    toneClass: "llmwiki-tone-rose",
-  },
-  {
-    key: "flows",
-    label: "流程",
-    enLabel: "Flows",
-    description: "按层级树组织的业务流程与原生 Flow Atlas 交互图谱",
-    icon: GitBranchIcon,
-    toneClass: "llmwiki-tone-indigo",
   },
 ] as const
 
@@ -109,6 +99,10 @@ export function isMirrorCategoryKey(raw?: string): raw is MirrorCategory {
   return MAP.has(raw as MirrorCategory)
 }
 
+export function isMirrorAtlasCategory(cat?: string | null): cat is "architecture" | "flows" {
+  return cat === "architecture" || cat === "flows"
+}
+
 export function mirrorStatusLabel(status: MirrorItemStatus): string {
   if (status === "verified") return "已核实"
   if (status === "deprecated") return "已废弃"
@@ -118,21 +112,16 @@ export function mirrorStatusLabel(status: MirrorItemStatus): string {
 export function defaultPayloadForCategory(category: MirrorCategory, title = ""): Record<string, unknown> {
   switch (category) {
     case "architecture":
-      return { kind: "service", repo: "", language: "", owner: "", entrypoints: [], responsibilities: [], dependencies: [] }
-    case "entities":
-      return { kind: "domain", primaryKey: "", lifecycle: "", schemaCode: "", fields: [] }
-    case "identifiers":
-      return { kind: "id", format: "", example: "", scope: "", generationRule: "", mappingNotes: "", confusionWarnings: [] }
-    case "enums":
-      return { valueType: "int", values: [], collisionNotes: "" }
-    case "configs":
-      return { format: "json", location: "", ttl: "", effectiveTiming: "", content: "", note: "" }
-    case "data":
-      return { dataKind: "table_schema", storage: "", columns: [], note: "" }
-    case "interfaces":
-      return { protocol: "http", methodOrTopic: "", endpoint: "", caller: "", callee: "", requestSchema: "", responseSchema: "" }
-    case "rules":
-      return { ruleKind: "business", fromTo: "", why: "", formula: "", pseudocode: "", myths: [] }
+      return {
+        spec: {
+          meta: { title: title || "新系统架构图谱", subtitle: "", width: 1680, height: 680 },
+          lanes: [],
+          services: [],
+          nodes: [],
+          edges: [],
+          concepts: [],
+        },
+      }
     case "flows":
       return {
         spec: {
@@ -144,6 +133,16 @@ export function defaultPayloadForCategory(category: MirrorCategory, title = ""):
           concepts: [],
         },
       }
+    case "entities":
+      return { kind: "domain", primaryKey: "", lifecycle: "", schemaCode: "", storage: [], fields: [] }
+    case "enums":
+      return { valueType: "int", values: [], collisionNotes: "" }
+    case "configs":
+      return { format: "json", location: "", ttl: "", effectiveTiming: "", content: "", note: "" }
+    case "data":
+      return { dataKind: "table_schema", storage: "", columns: [], note: "" }
+    case "interfaces":
+      return { protocol: "http", methodOrTopic: "", endpoint: "", caller: "", callee: "", requestSchema: "", responseSchema: "" }
   }
 }
 

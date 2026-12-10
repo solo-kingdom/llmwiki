@@ -1397,6 +1397,17 @@
   gap: 14px;
 }
 
+/* Flexbox §4.5 resolves min-height: auto to 0 on flex items with overflow !== visible
+   (e.g. cards with overflow: hidden, code blocks/JSON trees with overflow: auto).
+   Prevent vertical flex scroll containers from shrinking children instead of scrolling. */
+.fa-modal-scroll > *,
+.fa-modal-col > *,
+.fa-logic-body > *,
+.fa-quick-body > *,
+.fa-mini-body > * {
+  flex-shrink: 0;
+}
+
 @media (max-width: 900px) {
   .fa-modal-body-grid {
     grid-template-columns: 1fr;
@@ -1538,6 +1549,7 @@
 }
 
 .fa-code-block {
+  flex-shrink: 0;
   background: var(--fa-code-bg);
   color: var(--fa-code-fg);
   border: 1px solid var(--fa-code-border);
@@ -1700,6 +1712,7 @@
 
 /* Foldable Config Card & Related Concept Card */
 .fa-fold-card {
+  flex-shrink: 0;
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
@@ -1805,6 +1818,7 @@
 
 /* Structured CSS Table (avoids raw <table> lint rule while keeping true table layout) */
 .fa-table-wrap {
+  flex-shrink: 0;
   width: 100%;
   overflow-x: auto;
   background: var(--card);
@@ -2272,6 +2286,7 @@
 }
 
 .mirror-table-wrap {
+  flex-shrink: 0;
   width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border);
@@ -2305,6 +2320,7 @@
 }
 
 .mirror-kv-list {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -2584,6 +2600,7 @@
 }
 
 .fa-fields-table {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -2759,6 +2776,7 @@
 }
 
 .fa-json-tree {
+  flex-shrink: 0;
   max-height: 420px;
   overflow: auto;
   padding: 10px 12px;

@@ -1,0 +1,360 @@
+import { expect, test } from "@playwright/test"
+
+const sampleSpace = {
+  id: "personal",
+  name: "个人空间",
+  description: "Flow scroll regression space",
+  kind: "private",
+  visibility: "private",
+  allow_public: false,
+  mirror_enabled: true,
+  sort_order: 0,
+  role: "admin",
+  mounted_space_ids: [],
+}
+
+const shortProtoCode = [
+  "message SampleContext {",
+  "  SupplyInfo supply_info = 1;",
+  "  DeviceInfo device_info = 2;",
+  "  RequestInfo request_info = 3;",
+  "  DemandInfo demand_info = 4;",
+  "  ExtraInfo extra_info = 5; // url(14), burl(15), nurl(20)",
+  "  AuditInfo audit_info = 6;",
+  "  MetricsInfo metrics_info = 7;",
+  "}",
+].join("\n")
+
+const longProtoCode = [
+  "message LargeTrackingPayload {",
+  ...Array.from({ length: 44 }, (_, i) => `  string field_${i + 1} = ${i + 1}; // tracking field ${i + 1}`),
+  "}",
+].join("\n")
+
+const largeJsonConfig = JSON.stringify(
+  Object.fromEntries(
+    Array.from({ length: 30 }, (_, i) => [
+      `rule_group_${String(i + 1).padStart(2, "0")}`,
+      { enabled: i % 2 === 0, timeoutMs: 100 + i * 10, endpoint: `https://example.invalid/v1/step-${i + 1}` },
+    ]),
+  ),
+  null,
+  2,
+)
+
+const longPlainText = Array.from(
+  { length: 12 },
+  (_, i) => `第 ${i + 1} 段说明：用于确保悬浮概述卡的 .fa-mini-body 产生真实纵向溢出以验证滚轮不劫持画布缩放。`,
+).join(" ")
+
+const mockFlowItem = {
+  id: "flow-scroll-fixture",
+  space_id: "personal",
+  category: "flows",
+  folder_path: "core",
+  slug: "sample-tracking-pipe",
+  title: "SampleTrackingPipe",
+  plain: "测试流程",
+  summary: "",
+  tags: [],
+  markdown_body: "",
+  version: 1,
+  created_at: "2026-12-10T00:00:00Z",
+  updated_at: "2026-12-10T00:00:00Z",
+  payload: {
+    spec: {
+      meta: { title: "SampleTrackingPipe", subtitle: "测试 4 步追踪管线", width: 1200, height: 600 },
+      lanes: [{ id: "lane1", label: "在线追踪", x: 20, y: 40, w: 1100, h: 480 }],
+      services: [],
+      nodes: [
+        {
+          id: "n1",
+          lane: "lane1",
+          kind: "process",
+          entity: "SampleTrackingPipe",
+          name: "供给侧 4 步追踪管线",
+          plain: longPlainText,
+          desc: "完整节点描述用于验证双栏详情页和悬浮概述卡的垂直滚动。",
+          source: "engine/pipeline/sample_tracking_pipe.go:1-240",
+          x: 120,
+          y: 160,
+          w: 220,
+          h: 88,
+          configRefs: ["cfg_main", "cfg_backup"],
+          flow: [
+            {
+              text: "步骤 1：还原上下文并写出计费与曝光日志",
+              uses: [
+                { kind: "entity", ref: "e1", op: "读取" },
+                { kind: "entity", ref: "e2", op: "写入" },
+                { kind: "entity", ref: "e3", op: "写入" },
+                { kind: "entity", ref: "e4", op: "写入" },
+                { kind: "config", ref: "cfg_main", op: "读取" },
+                { kind: "config", ref: "cfg_backup", op: "读取" },
+              ],
+            },
+          ],
+          pseudocode: longProtoCode,
+          code: longProtoCode,
+        },
+      ],
+      edges: [],
+      concepts: [
+        {
+          id: "e1",
+          cat: "entity",
+          name: "SampleContext",
+          alias: "sample_context",
+          plain: "竞价阶段打包的上下文快照，默认保留 3 小时供追踪阶段还原现场。",
+          source: "proto/sample_context.proto:9-241",
+          code: shortProtoCode,
+          nodes: ["n1"],
+        },
+        {
+          id: "e2",
+          cat: "entity",
+          name: "LargeTrackingPayload",
+          alias: "large_tracking_payload",
+          plain: "包含大量字段的扩展实体，用于验证超过 max-height 的源码定义块可独立垂直滚动。",
+          source: "proto/large_tracking_payload.proto:1-200",
+          code: longProtoCode,
+          nodes: ["n1"],
+        },
+        {
+          id: "e3",
+          cat: "entity",
+          name: "ImpressionLog",
+          alias: "impression_log",
+          plain: "广告曝光业务日志，用于撑高实体列表并验证外层卡片列表垂直滚动。",
+          nodes: ["n1"],
+        },
+        {
+          id: "e4",
+          cat: "entity",
+          name: "ClickLog",
+          alias: "click_log",
+          plain: "广告点击业务日志，滚动到底部后整张卡片应完整可见不被裁切。",
+          nodes: ["n1"],
+        },
+      ],
+      configs: {
+        cfg_main: {
+          title: "tracking_rules.json",
+          source: "configs/tracking_rules.json",
+          content: largeJsonConfig,
+        },
+        cfg_backup: {
+          title: "tracking_fallback.proto",
+          source: "configs/tracking_fallback.proto",
+          content: longProtoCode,
+        },
+      },
+      logicExplainers: [
+        {
+          id: "exp1",
+          tab: "追踪机制拆解",
+          tldr: "核心机制白话总结，验证核心逻辑解读弹窗的垂直滚动与内部卡片不被压缩。",
+          demos: [
+            {
+              title: "样例 1：完整载荷结构",
+              code: longProtoCode,
+              foldableConfigs: [{ configRef: "cfg_backup", open: true }],
+            },
+            {
+              title: "样例 2：二级回退载荷",
+              code: longProtoCode,
+            },
+          ],
+        },
+      ],
+    },
+  },
+  references: { outgoing: [], incoming: [] },
+}
+
+test.describe("Flow Atlas modal cards, source code blocks, and mini-card vertical scrolling", () => {
+  test("scrolls entity cards, nested code blocks, JSON tree, logic modal, and mini-card without clipping", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+
+    await page.route("**/api/v1/**", async (route) => {
+      const url = route.request().url()
+      if (url.includes("/auth/me")) {
+        return route.fulfill({
+          json: {
+            auth_required: false,
+            authenticated: true,
+            auth_kind: "none",
+            is_global_admin: true,
+            default_space_id: "personal",
+            user: { id: "u1", username: "admin", display_name: "管理员", role: "admin" },
+            visible_spaces: [sampleSpace],
+            role_by_space: { personal: "admin" },
+          },
+        })
+      }
+      if (url.includes("/spaces")) {
+        return route.fulfill({ json: { spaces: [sampleSpace], items: [sampleSpace] } })
+      }
+      if (url.includes("/workspace")) {
+        return route.fulfill({ json: { id: "ws1", name: "E2E", mirror_enabled: true } })
+      }
+      if (url.includes("/mirror/tree")) {
+        return route.fulfill({
+          json: {
+            space_id: "personal",
+            folders: [],
+            items: [
+              {
+                id: "flow-scroll-fixture",
+                category: "flows",
+                folder_path: "core",
+                slug: "sample-tracking-pipe",
+                title: "SampleTrackingPipe",
+                plain: "测试流程",
+                updated_at: "2026-12-10T00:00:00Z",
+              },
+            ],
+          },
+        })
+      }
+      if (url.includes("/mirror/overview")) {
+        return route.fulfill({
+          json: {
+            space_id: "personal",
+            total_items: 1,
+            verified_items: 1,
+            categories: [],
+            top_flows: [],
+            recent_items: [],
+            fixed_categories: [],
+          },
+        })
+      }
+      if (url.includes("/mirror/items/flow-scroll-fixture")) {
+        return route.fulfill({ json: mockFlowItem })
+      }
+      return route.fulfill({ json: {} })
+    })
+
+    await page.goto("/mirror/item/flow-scroll-fixture", { waitUntil: "networkidle" })
+    const node = page.locator(".fa-node-group").first()
+    await expect(node).toBeVisible()
+
+    // 1. Open detail modal and switch to 实体与存储 tab
+    await node.dblclick()
+    await expect(page.locator(".fa-dialog-detail")).toBeVisible()
+    await page.getByRole("tab", { name: /实体与存储/ }).click()
+
+    const scroller = page.locator(".fa-dialog-detail .fa-modal-scroll")
+    await expect(scroller).toBeVisible()
+
+    const entityMetrics = await scroller.evaluate((el) => {
+      const cards = Array.from(el.querySelectorAll<HTMLElement>(".fa-fold-card"))
+      const pres = Array.from(el.querySelectorAll<HTMLElement>("pre.fa-code-block"))
+      return {
+        scrollerCanScroll: el.scrollHeight > el.clientHeight + 20,
+        clippedCards: cards.filter((c) => c.scrollHeight > c.clientHeight + 1).length,
+        shortPreClipped: pres[0] ? pres[0].scrollHeight > pres[0].clientHeight + 1 : true,
+        longPreCanScroll: pres[1] ? pres[1].scrollHeight > pres[1].clientHeight + 20 : false,
+      }
+    })
+    expect(entityMetrics.scrollerCanScroll).toBe(true)
+    expect(entityMetrics.clippedCards).toBe(0)
+    expect(entityMetrics.shortPreClipped).toBe(false)
+    expect(entityMetrics.longPreCanScroll).toBe(true)
+
+    // Wheel scroll outer card list
+    const scrollerBox = (await scroller.boundingBox())!
+    await page.mouse.move(scrollerBox.x + 24, scrollerBox.y + 24)
+    await page.mouse.wheel(0, 420)
+    await expect
+      .poll(async () => scroller.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(0)
+
+    // Wheel scroll long source code block directly
+    const longPre = scroller.locator("pre.fa-code-block").nth(1)
+    await longPre.scrollIntoViewIfNeeded()
+    const longPreBox = (await longPre.boundingBox())!
+    await page.mouse.move(longPreBox.x + 40, longPreBox.y + 40)
+    await page.mouse.wheel(0, 220)
+    await expect
+      .poll(async () => longPre.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(0)
+
+    // 2. Switch to 配置 tab and verify JSON tree + raw code cards are not clipped and scroll
+    await page.getByRole("tab", { name: /配置/ }).click()
+    const cfgMetrics = await scroller.evaluate((el) => {
+      const cards = Array.from(el.querySelectorAll<HTMLElement>(".fa-fold-card"))
+      const jsonTree = el.querySelector<HTMLElement>(".fa-json-tree")
+      return {
+        scrollerCanScroll: el.scrollHeight > el.clientHeight + 20,
+        clippedCards: cards.filter((c) => c.scrollHeight > c.clientHeight + 1).length,
+        jsonTreeCanScroll: jsonTree ? jsonTree.scrollHeight > jsonTree.clientHeight + 20 : false,
+      }
+    })
+    expect(cfgMetrics.scrollerCanScroll).toBe(true)
+    expect(cfgMetrics.clippedCards).toBe(0)
+    expect(cfgMetrics.jsonTreeCanScroll).toBe(true)
+
+    const jsonTree = scroller.locator(".fa-json-tree").first()
+    const jsonTreeBox = (await jsonTree.boundingBox())!
+    await page.mouse.move(jsonTreeBox.x + 40, jsonTreeBox.y + 40)
+    await page.mouse.wheel(0, 180)
+    await expect
+      .poll(async () => jsonTree.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(0)
+
+    // 3. Switch to 详情 tab -> 伪代码 and verify two-column modal scroll
+    await page.getByRole("tab", { name: /详情/ }).click()
+    await page.getByRole("tab", { name: "伪代码" }).click()
+    const leftCol = page.locator(".fa-dialog-detail .fa-modal-col-left")
+    const leftMetrics = await leftCol.evaluate((el) => ({
+      canScroll: el.scrollHeight > el.clientHeight + 20,
+      clippedCards: Array.from(el.querySelectorAll<HTMLElement>(".fa-fold-card")).filter(
+        (c) => c.scrollHeight > c.clientHeight + 1,
+      ).length,
+    }))
+    expect(leftMetrics.canScroll).toBe(true)
+    expect(leftMetrics.clippedCards).toBe(0)
+
+    // Close detail modal
+    await page.keyboard.press("Escape")
+    await expect(page.locator(".fa-dialog-detail")).toHaveCount(0)
+
+    // 4. Open Core Logic Explainer modal and verify .fa-logic-body scrolls without clipping
+    await page.getByRole("button", { name: /核心逻辑解读/ }).click()
+    const logicBody = page.locator(".fa-dialog-logic .fa-logic-body")
+    await expect(logicBody).toBeVisible()
+    const logicMetrics = await logicBody.evaluate((el) => ({
+      canScroll: el.scrollHeight > el.clientHeight + 20,
+      clippedCards: Array.from(el.querySelectorAll<HTMLElement>(".fa-fold-card")).filter(
+        (c) => c.scrollHeight > c.clientHeight + 1,
+      ).length,
+    }))
+    expect(logicMetrics.canScroll).toBe(true)
+    expect(logicMetrics.clippedCards).toBe(0)
+    const logicBox = (await logicBody.boundingBox())!
+    await page.mouse.move(logicBox.x + 30, logicBox.y + 30)
+    await page.mouse.wheel(0, 300)
+    await expect
+      .poll(async () => logicBody.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(0)
+
+    await page.keyboard.press("Escape")
+    await expect(page.locator(".fa-dialog-logic")).toHaveCount(0)
+
+    // 5. Click node to open .fa-mini-card and verify wheel over .fa-mini-body does NOT zoom the SVG canvas
+    await node.click()
+    const miniBody = page.locator(".fa-mini-card .fa-mini-body")
+    await expect(miniBody).toBeVisible()
+    const zoomBefore = (await page.locator(".fa-zoom-val").textContent())?.trim()
+    const miniBox = (await miniBody.boundingBox())!
+    await page.mouse.move(miniBox.x + 40, miniBox.y + 20)
+    await page.mouse.wheel(0, 200)
+    await page.waitForTimeout(150)
+    const zoomAfter = (await page.locator(".fa-zoom-val").textContent())?.trim()
+    expect(zoomAfter).toBe(zoomBefore)
+  })
+})

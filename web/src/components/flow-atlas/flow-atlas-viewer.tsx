@@ -651,6 +651,7 @@ export function FlowAtlasViewer({
     const el = viewportRef.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement | null)?.closest("[data-fa-hud='1']")) return
       e.preventDefault()
       const rect = el.getBoundingClientRect()
       const cx = e.clientX - rect.left

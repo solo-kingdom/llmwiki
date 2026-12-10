@@ -141,7 +141,7 @@ export function MirrorItemFormDialog({
       })
     },
     onSuccess: (saved) => {
-      notify.success(mode === "edit" ? "已保存更改" : "已创建魔镜条目")
+      notify.success(mode === "edit" ? "已保存更改" : "已创建蓝图条目")
       onOpenChange(false)
       onSaved(saved)
     },
@@ -155,9 +155,9 @@ export function MirrorItemFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="fa-dialog-medium max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{mode === "edit" ? `编辑：${editingItem?.title}` : "新建魔镜条目"}</DialogTitle>
+          <DialogTitle>{mode === "edit" ? `编辑：${editingItem?.title}` : "新建蓝图条目"}</DialogTitle>
           <DialogDescription>
-            魔镜聚焦现行态图谱（架构/流程）与强结构化字典（实体/枚举/配置/数据/接口）；架构与流程条目创建后进入 Flow Atlas 交互画布。
+            蓝图聚焦现行态图谱（架构/流程）与强结构化字典（实体/枚举/配置/数据/接口）；架构与流程条目创建后进入 Flow Atlas 交互画布。
           </DialogDescription>
         </DialogHeader>
 
@@ -701,7 +701,7 @@ export function MirrorLinkDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>添加关联</DialogTitle>
-          <DialogDescription>将当前魔镜条目关联到其他魔镜资产、Wiki 排障/经验页或原始档案。</DialogDescription>
+          <DialogDescription>将当前蓝图条目关联到其他蓝图资产、Wiki 排障/经验页或原始档案。</DialogDescription>
         </DialogHeader>
         <Stack gap="md">
           <Stack gap="xs">
@@ -717,7 +717,7 @@ export function MirrorLinkDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="mirror_item">魔镜资产 / 流程</SelectItem>
+                <SelectItem value="mirror_item">蓝图资产 / 流程</SelectItem>
                 <SelectItem value="wiki_document">Wiki 页面（如排障/ADR）</SelectItem>
                 <SelectItem value="archive_file">原始档案文件</SelectItem>
               </SelectContent>
@@ -726,7 +726,7 @@ export function MirrorLinkDialog({
 
           {targetType === "mirror_item" ? (
             <Stack gap="xs">
-              <Label htmlFor="ml-peer">选择目标魔镜条目</Label>
+              <Label htmlFor="ml-peer">选择目标蓝图条目</Label>
               <Select value={targetId} onValueChange={setTargetId}>
                 <SelectTrigger id="ml-peer">
                   <SelectValue placeholder="选择一个条目…" />

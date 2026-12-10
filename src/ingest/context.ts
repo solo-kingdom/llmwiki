@@ -161,7 +161,7 @@ export function formatRelatedMirrorSection(
   const header =
     docLang === "en"
       ? "## Related Mirror assets (system atlases & registries — use mirror_read for details)\n\n"
-      : "## 相关魔镜资产（系统图谱与结构化字典 — 详情请用 mirror_read 工具）\n\n";
+      : "## 相关蓝图资产（系统图谱与结构化字典 — 详情请用 mirror_read 工具）\n\n";
   return (
     header +
     hits

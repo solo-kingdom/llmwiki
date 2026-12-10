@@ -262,7 +262,7 @@ function FoldableConfigCard({
             onClick={() => onOpenMirrorItem(entry.refItemId!)}
           >
             <ArrowUpRightIcon />
-            <span>打开配置魔镜资产</span>
+            <span>打开配置蓝图资产</span>
           </Button>
         </div>
       ) : null}
@@ -1054,7 +1054,7 @@ export function FlowAtlasViewer({
                         }}
                       >
                         <ArrowUpRightIcon />
-                        <span>魔镜资产{refSummary ? `：${refSummary.title}` : ""}</span>
+                        <span>蓝图资产{refSummary ? `：${refSummary.title}` : ""}</span>
                       </Button>
                     ) : null}
                     {node.drillDownFlowId && onDrillDownFlow ? (
@@ -1270,7 +1270,7 @@ export function FlowAtlasViewer({
                                       setModalStack([])
                                       onOpenMirrorItem(c.refItemId!)
                                     }}
-                                    aria-label={`打开 ${c.name} 魔镜资产`}
+                                    aria-label={`打开 ${c.name} 蓝图资产`}
                                   >
                                     <ArrowUpRightIcon />
                                   </Button>
@@ -1474,7 +1474,7 @@ export function FlowAtlasViewer({
               }}
             >
               <ArrowUpRightIcon />
-              <span>打开魔镜资产页</span>
+              <span>打开蓝图资产页</span>
             </Button>
           ) : null}
         </Inline>
@@ -1774,7 +1774,7 @@ export function FlowAtlasViewer({
             {refItemId && onOpenMirrorItem ? (
               <Button type="button" size="sm" variant="outline" onClick={() => onOpenMirrorItem(refItemId!)}>
                 <ArrowUpRightIcon />
-                <span>魔镜资产</span>
+                <span>蓝图资产</span>
               </Button>
             ) : null}
             <span className="fa-mini-hint">双击画布元素直达详情</span>

@@ -460,7 +460,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     const spaceRes = await app.request("/api/v1/spaces", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: "shop-twin", name: "电商魔镜", mirror_enabled: true }),
+      body: JSON.stringify({ id: "shop-twin", name: "电商蓝图", mirror_enabled: true }),
     });
     expect(spaceRes.status).toBe(201);
     const spaceJson = (await spaceRes.json()) as { id: string; mirror_enabled: boolean };
@@ -541,7 +541,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     // 7. Built-in skill llmwiki-mirror is served
     const skillRes = await app.request("/skills/llmwiki-mirror.zh.md");
     expect(skillRes.status).toBe(200);
-    expect(await skillRes.text()).toContain("魔镜");
+    expect(await skillRes.text()).toContain("蓝图");
 
     // 8. Import an architecture Flow Atlas with hierarchy and verify resolve=1
     const archParentRes = await app.request("/api/v1/mirror/flows/import-spec", {

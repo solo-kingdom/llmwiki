@@ -123,7 +123,7 @@ export function MirrorPage() {
   }))
   const [expandedFolders, setExpandedFolders] = React.useState<Record<string, boolean>>({})
   const [statusFilter, setStatusFilter] = React.useState<"all" | MirrorItemStatus>("all")
-  const [flowViewTab, setFlowViewTab] = React.useState<"canvas" | "spec" | "links">("canvas")
+  const [flowViewTab, setFlowViewTab] = React.useState<"canvas" | "spec" | "links" | "notes">("canvas")
 
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [itemDialog, setItemDialog] = React.useState<{
@@ -756,23 +756,26 @@ export function MirrorPage() {
         }) as FlowAtlasSpec
 
       const hasNotes = Boolean(item.markdown_body.trim())
+      const currentTab = flowViewTab === "notes" && !hasNotes ? "canvas" : flowViewTab
 
-      return (
-        <div className={`mirror-flow-layout ${hasNotes ? "mirror-flow-has-notes" : ""}`}>
-          {flowViewTab === "canvas" ? (
-            <div className="mirror-flow-canvas-tab">
-              <FlowAtlasViewer
-                spec={spec}
-                resolvedItems={item.hydrated?.resolved_items}
-                drillDownFlows={item.hydrated?.drill_down_flows}
-                initialFocusNodeId={focusNodeParam}
-                onOpenMirrorItem={(targetId) => navigate(`/mirror/item/${targetId}`)}
-                onDrillDownFlow={(targetFlowId) => navigate(`/mirror/item/${targetFlowId}`)}
-              />
-            </div>
-          ) : null}
+      if (currentTab === "canvas") {
+        return (
+          <div className="mirror-flow-canvas-stage">
+            <FlowAtlasViewer
+              spec={spec}
+              resolvedItems={item.hydrated?.resolved_items}
+              drillDownFlows={item.hydrated?.drill_down_flows}
+              initialFocusNodeId={focusNodeParam}
+              onOpenMirrorItem={(targetId) => navigate(`/mirror/item/${targetId}`)}
+              onDrillDownFlow={(targetFlowId) => navigate(`/mirror/item/${targetFlowId}`)}
+            />
+          </div>
+        )
+      }
 
-          {flowViewTab === "spec" ? (
+      if (currentTab === "spec") {
+        return (
+          <div className="mirror-flow-layout">
             <FlowAtlasSpecEditor
               key={`${item.id}:${item.version}`}
               spec={(item.payload as { spec?: FlowAtlasSpec }).spec ?? spec}
@@ -781,17 +784,39 @@ export function MirrorPage() {
                 await saveFlowSpecMut.mutateAsync({ item, nextSpec })
               }}
             />
-          ) : null}
+          </div>
+        )
+      }
 
-          {flowViewTab === "links" ? renderLinksPanel(item.id, outgoing, incoming) : null}
+      if (currentTab === "notes" && hasNotes) {
+        return (
+          <Panel
+            title="补充说明"
+            actions={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setItemDialog({
+                    open: true,
+                    mode: "edit",
+                    category: item.category,
+                    editingItem: item,
+                  })
+                }
+              >
+                <PencilIcon />
+                <span>编辑</span>
+              </Button>
+            }
+          >
+            <Markdown>{item.markdown_body}</Markdown>
+          </Panel>
+        )
+      }
 
-          {hasNotes ? (
-            <Section title="补充说明">
-              <Markdown>{item.markdown_body}</Markdown>
-            </Section>
-          ) : null}
-        </div>
-      )
+      return <div className="mirror-flow-layout">{renderLinksPanel(item.id, outgoing, incoming)}</div>
     }
 
     // Non-flow structured asset view (8 fixed categories)
@@ -823,9 +848,29 @@ export function MirrorPage() {
         </Section>
 
         {item.markdown_body.trim() ? (
-          <Section title="详细说明">
+          <Panel
+            title="详细说明"
+            actions={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setItemDialog({
+                    open: true,
+                    mode: "edit",
+                    category: item.category,
+                    editingItem: item,
+                  })
+                }
+              >
+                <PencilIcon />
+                <span>编辑</span>
+              </Button>
+            }
+          >
             <Markdown>{item.markdown_body}</Markdown>
-          </Section>
+          </Panel>
         ) : null}
 
         <Section title={`双向关联与引用流程（${incoming.length + outgoing.length}）`}>
@@ -954,6 +999,13 @@ export function MirrorPage() {
   }
 
   const activeItem = activeItemId ? itemQuery.data ?? null : null
+  const activeAtlasHasNotes = Boolean(
+    activeItem && isMirrorAtlasCategory(activeItem.category) && activeItem.markdown_body.trim(),
+  )
+  const effectiveFlowTab = flowViewTab === "notes" && !activeAtlasHasNotes ? "canvas" : flowViewTab
+  const isAtlasCanvasActive = Boolean(
+    activeItem && isMirrorAtlasCategory(activeItem.category) && effectiveFlowTab === "canvas",
+  )
 
   const headerProps: {
     title: string
@@ -1014,11 +1066,15 @@ export function MirrorPage() {
             <Toolbar
               end={
                 <Inline gap="xs">
-                  <Tabs value={flowViewTab} onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links")}>
+                  <Tabs
+                    value={effectiveFlowTab}
+                    onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links" | "notes")}
+                  >
                     <TabsList>
                       <TabsTrigger value="canvas">{isArch ? "架构画布" : "交互图谱"}</TabsTrigger>
                       <TabsTrigger value="spec">Spec 编辑</TabsTrigger>
                       <TabsTrigger value="links">关联清单 ({linkCount})</TabsTrigger>
+                      {activeAtlasHasNotes ? <TabsTrigger value="notes">补充说明</TabsTrigger> : null}
                     </TabsList>
                   </Tabs>
                   {childFlows.length > 0 ? (
@@ -1210,15 +1266,19 @@ export function MirrorPage() {
           leading={<SplitSideTrigger />}
           layout="fill"
         >
-          <ScrollRegion name="main">
-            <Body width="full" align="start">
-              {activeItemId
-                ? renderItemDetail()
-                : activeCategory
-                  ? renderCategoryView(activeCategory)
-                  : renderOverview()}
-            </Body>
-          </ScrollRegion>
+          {isAtlasCanvasActive ? (
+            renderItemDetail()
+          ) : (
+            <ScrollRegion name="main">
+              <Body width="full" align="start">
+                {activeItemId
+                  ? renderItemDetail()
+                  : activeCategory
+                    ? renderCategoryView(activeCategory)
+                    : renderOverview()}
+              </Body>
+            </ScrollRegion>
+          )}
         </Page>
       </Split>
 

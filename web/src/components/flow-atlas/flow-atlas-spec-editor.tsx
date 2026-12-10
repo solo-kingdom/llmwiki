@@ -65,7 +65,7 @@ export function FlowAtlasSpecEditor({ spec, saving = false, onSave }: FlowAtlasS
   }
 
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" grow>
       <Inline gap="xs">
         <Button type="button" size="sm" variant="outline" onClick={handleFormat}>
           <WandSparklesIcon />
@@ -125,7 +125,7 @@ export function FlowAtlasSpecEditor({ spec, saving = false, onSave }: FlowAtlasS
         value={rawJson}
         onChange={(e) => setRawJson(e.target.value)}
         rows={24}
-        className="font-mono text-xs"
+        className="field-sizing-fixed min-h-[420px] flex-1 resize-y font-mono text-xs"
         aria-label="Flow Atlas Spec JSON"
       />
     </Stack>

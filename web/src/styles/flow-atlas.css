@@ -236,6 +236,16 @@
   gap: 8px;
 }
 
+.mirror-flow-canvas-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
 .mirror-flow-canvas-tab {
   display: flex;
   flex-direction: column;
@@ -266,15 +276,18 @@
   background-size: 24px 24px;
 }
 
+.mirror-flow-canvas-stage .fa-shell {
+  flex: 1 1 0%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+
 .mirror-flow-canvas-tab .fa-shell {
   flex: 1;
   height: 100%;
   min-height: 440px;
-}
-
-.mirror-flow-has-notes .mirror-flow-canvas-tab .fa-shell {
-  flex: none;
-  height: clamp(480px, calc(100dvh - 17rem), 760px);
 }
 
 /* Keep fullscreen above sidebar/split (z-10..30) and strictly BELOW Radix Dialog/Popover (z-50) */
@@ -2693,7 +2706,7 @@
   padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--background);
+  background: var(--card);
 }
 
 .fa-cfg-search-ico {

@@ -1,9 +1,14 @@
 import type { MirrorAtlasCategory } from "./categories.js";
-import { FlowAtlasSpecSchema, type FlowAtlasSpec, type FlowStep } from "./payload_schema.js";
+import { layoutAtlasSpec, needsAutoLayout, resolveDiagramType } from "./atlas_layout.js";
+import { FlowAtlasSpecSchema, type AtlasDiagramType, type FlowAtlasSpec, type FlowStep } from "./payload_schema.js";
 
 export interface FlowValidationOptions {
   category?: MirrorAtlasCategory;
   markdownBody?: string;
+  /** When true, materialize missing pixel coordinates with built-in layout before validating. */
+  autoLayout?: boolean;
+  /** Force full coordinate re-layout before validating. */
+  forceLayout?: boolean;
 }
 
 export interface FlowValidationIssue {
@@ -15,6 +20,7 @@ export interface FlowValidationIssue {
 
 export interface FlowValidationResult {
   valid: boolean;
+  diagramType?: AtlasDiagramType;
   errors: FlowValidationIssue[];
   warnings: FlowValidationIssue[];
   stats: {
@@ -91,7 +97,16 @@ export function validateFlowAtlasSpec(
   const category = options.category;
   const markdownBody = (options.markdownBody ?? "").trim();
 
-  const parsed = FlowAtlasSpecSchema.safeParse(raw);
+  let candidateRaw: unknown = raw;
+  if (options.forceLayout === true || (options.autoLayout === true && needsAutoLayout(raw))) {
+    try {
+      candidateRaw = layoutAtlasSpec(raw, { force: options.forceLayout === true });
+    } catch {
+      // Fall through to FlowAtlasSpecSchema.safeParse to report structured schema issues
+    }
+  }
+
+  const parsed = FlowAtlasSpecSchema.safeParse(candidateRaw);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
       errors.push({
@@ -109,6 +124,7 @@ export function validateFlowAtlasSpec(
   }
 
   const spec: FlowAtlasSpec = parsed.data;
+  const diagramType = resolveDiagramType(spec);
   const mode = spec.meta.mode ?? "standard";
   const lanes = spec.lanes ?? [];
   const services = spec.services ?? [];
@@ -199,11 +215,82 @@ export function validateFlowAtlasSpec(
   }
 
   const laneIds = new Set<string>();
+  const laneById = new Map<string, (typeof lanes)[number]>();
   for (const lane of lanes) {
     if (laneIds.has(lane.id)) {
       errors.push({ severity: "error", code: "DUPLICATE_LANE_ID", message: `duplicate lane id "${lane.id}"`, target: lane.id });
     }
     laneIds.add(lane.id);
+    laneById.set(lane.id, lane);
+  }
+
+  // Nested zone/layer parent integrity & cycle detection (2D architecture diagrams)
+  const isLaneAncestor = (ancestorId: string, childId: string): boolean => {
+    const seen = new Set<string>([childId]);
+    let cur = laneById.get(childId)?.parent?.trim();
+    while (cur) {
+      if (cur === ancestorId) return true;
+      if (seen.has(cur)) return false;
+      seen.add(cur);
+      cur = laneById.get(cur)?.parent?.trim();
+    }
+    return false;
+  };
+
+  for (const lane of lanes) {
+    const parentId = lane.parent?.trim();
+    if (!parentId) continue;
+    if (parentId === lane.id || !laneIds.has(parentId)) {
+      errors.push({
+        severity: "error",
+        code: "DANGLING_LANE_PARENT",
+        message: `lane/zone "${lane.id}" references missing or self parent "${parentId}"`,
+        target: lane.id,
+      });
+      continue;
+    }
+    if (isLaneAncestor(lane.id, parentId)) {
+      errors.push({
+        severity: "error",
+        code: "LANE_PARENT_CYCLE",
+        message: `lane/zone "${lane.id}" has a cyclic parent chain via "${parentId}"`,
+        target: lane.id,
+      });
+    }
+  }
+
+  if (diagramType === "architecture") {
+    // Non-ancestor/descendant lane/zone boxes should not overlap
+    for (let i = 0; i < lanes.length; i += 1) {
+      for (let j = i + 1; j < lanes.length; j += 1) {
+        const a = lanes[i]!;
+        const b = lanes[j]!;
+        if (isLaneAncestor(a.id, b.id) || isLaneAncestor(b.id, a.id)) continue;
+        if (rectsOverlap(a, b)) {
+          errors.push({
+            severity: "error",
+            code: "LANE_OVERLAP",
+            message: `architecture regions "${a.id}" (${a.label}) and "${b.id}" (${b.label}) overlap`,
+            target: `${a.id},${b.id}`,
+          });
+        }
+      }
+    }
+    if (lanes.length < 2 && !nodes.some((n) => Boolean(n.parent))) {
+      warnings.push({
+        severity: "warning",
+        code: "ARCH_FLAT_NO_LAYERS",
+        message:
+          "architecture diagram has fewer than 2 layers/zones and no container nesting; organize components into clear layers (e.g. online/nearline/offline) or domain zones",
+      });
+    }
+    if (lanes.length >= 3 && spec.meta.height > 0 && spec.meta.width / spec.meta.height > 3.2) {
+      warnings.push({
+        severity: "warning",
+        code: "ARCH_ASPECT_TOO_WIDE",
+        message: `architecture canvas aspect ratio is ${(spec.meta.width / spec.meta.height).toFixed(1)}:1 (>3.2:1); use 2D horizontal bands + nested zones instead of a single wide linear strip`,
+      });
+    }
   }
 
   const nodeIds = new Set<string>();
@@ -235,7 +322,7 @@ export function validateFlowAtlasSpec(
       });
     }
     const isMainline = hasExplicitMainline ? node.mainline === true : node.kind !== "config";
-    const checkProcessFlow = mode === "deep" || node.milestone === true;
+    const checkProcessFlow = diagramType === "flow" && (mode === "deep" || node.milestone === true);
     if (isMainline && node.kind === "process" && !node.container && checkProcessFlow && (!node.flow || node.flow.length === 0)) {
       warnings.push({
         severity: "warning",
@@ -563,6 +650,7 @@ export function validateFlowAtlasSpec(
 
   return {
     valid: errors.length === 0,
+    diagramType,
     errors,
     warnings,
     stats: {

@@ -554,31 +554,66 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(searchData.mirror_total).toBeGreaterThanOrEqual(1);
     expect(searchData.mirror_results[0]?.slug).toBe("order-status");
 
-    // 7. Built-in skill llmwiki-mirror is served (EN & ZH aligned with flow-atlas workflow)
+    // 7. Built-in skills llmwiki-mirror, llmwiki-arch-atlas, llmwiki-flow-atlas are served (self-contained, zero external scripts)
+    const skillsIndexRes = await app.request("/api/v1/skills");
+    expect(skillsIndexRes.status).toBe(200);
+    const skillsIndex = (await skillsIndexRes.json()) as {
+      skills: Array<{ name: string; url: string; url_zh?: string }>;
+    };
+    const skillNames = skillsIndex.skills.map((s) => s.name);
+    expect(skillNames).toContain("llmwiki-mirror");
+    expect(skillNames).toContain("llmwiki-arch-atlas");
+    expect(skillNames).toContain("llmwiki-flow-atlas");
+
     const skillRes = await app.request("/skills/llmwiki-mirror.zh.md");
     expect(skillRes.status).toBe(200);
     const skillZh = await skillRes.text();
     expect(skillZh).toContain("蓝图");
     expect(skillZh).toContain("meta.mode");
-    expect(skillZh).toContain("build_atlas.py");
+    expect(skillZh).toContain("llmwiki-arch-atlas");
+    expect(skillZh).toContain("llmwiki-flow-atlas");
+    expect(skillZh).toContain("/api/v1/mirror/flows/layout");
     expect(skillZh).toContain("语义准入判断门");
+    expect(skillZh).not.toContain("build_atlas.py");
     expect(skillZh).not.toContain("solo-skills");
 
     const skillEnRes = await app.request("/skills/llmwiki-mirror.md");
     expect(skillEnRes.status).toBe(200);
     const skillEn = await skillEnRes.text();
     expect(skillEn).toContain("meta.mode");
-    expect(skillEn).toContain("build_atlas.py");
+    expect(skillEn).toContain("llmwiki-arch-atlas");
+    expect(skillEn).toContain("llmwiki-flow-atlas");
+    expect(skillEn).toContain("/api/v1/mirror/flows/layout");
     expect(skillEn).toContain("Semantic Admission Gate");
+    expect(skillEn).not.toContain("build_atlas.py");
     expect(skillEn).not.toContain("solo-skills");
+
+    for (const path of [
+      "/skills/llmwiki-arch-atlas.md",
+      "/skills/llmwiki-arch-atlas.zh.md",
+      "/skills/llmwiki-flow-atlas.md",
+      "/skills/llmwiki-flow-atlas.zh.md",
+    ]) {
+      const r = await app.request(path);
+      expect(r.status, `expected 200 for ${path}`).toBe(200);
+      const body = await r.text();
+      expect(body).not.toContain("build_atlas.py");
+      expect(body).not.toContain("solo-skills");
+    }
 
     const entryZhRes = await app.request("/skills/llmwiki.zh.md");
     expect(entryZhRes.status).toBe(200);
-    expect(await entryZhRes.text()).toContain("llmwiki-mirror.zh.md");
+    const entryZhText = await entryZhRes.text();
+    expect(entryZhText).toContain("llmwiki-mirror.zh.md");
+    expect(entryZhText).toContain("llmwiki-arch-atlas.zh.md");
+    expect(entryZhText).toContain("llmwiki-flow-atlas.zh.md");
 
     const entryEnRes = await app.request("/skill.md");
     expect(entryEnRes.status).toBe(200);
-    expect(await entryEnRes.text()).toContain("llmwiki-mirror.md");
+    const entryEnText = await entryEnRes.text();
+    expect(entryEnText).toContain("llmwiki-mirror.md");
+    expect(entryEnText).toContain("llmwiki-arch-atlas.md");
+    expect(entryEnText).toContain("llmwiki-flow-atlas.md");
 
     // 8. Import an architecture Flow Atlas with hierarchy and verify resolve=1
     const archParentRes = await app.request("/api/v1/mirror/flows/import-spec", {
@@ -810,5 +845,93 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(mcpBadUpsert.status).toBe(200);
     const mcpBadJson = (await mcpBadUpsert.json()) as { result: { content: Array<{ text: string }> } };
     expect(mcpBadJson.result.content[0]?.text).toContain("ATLAS_SPEC_REQUIRED");
+
+    // 10. Built-in /api/v1/mirror/flows/layout + logical 2D architecture import + MCP mirror_layout_spec
+    const logicalArch = {
+      meta: {
+        title: "示例多维分层系统架构",
+        subtitle: "在线层 x 离线层 x 基础设施底座",
+        diagramType: "architecture",
+        mode: "standard",
+      },
+      lanes: [
+        { id: "layer_online", label: "在线交易层", shortLabel: "在线层", role: "layer", band: 0 },
+        { id: "zone_edge", label: "接入域", shortLabel: "接入", role: "zone", parent: "layer_online", col: 0 },
+        { id: "zone_engine", label: "引擎域", shortLabel: "引擎", role: "zone", parent: "layer_online", col: 1 },
+        { id: "layer_offline", label: "离线数据层", shortLabel: "离线层", role: "layer", band: 1 },
+        { id: "layer_infra", label: "多云基础设施底座", shortLabel: "底座", role: "infra" },
+      ],
+      nodes: [
+        { id: "n_gw", entity: "ApiGateway", name: "流量网关", kind: "process", archRole: "entry", lane: "zone_edge", milestone: true, plain: "统一流量入口" },
+        { id: "n_eng", entity: "CoreEngine", name: "核心引擎", kind: "process", archRole: "engine", lane: "zone_engine", milestone: true, plain: "核心决策与计算" },
+        { id: "n_dw", entity: "BatchWarehouse", name: "离线数仓", kind: "hub", archRole: "storage", lane: "layer_offline", plain: "离线分析与模型样本" },
+        { id: "n_k8s", entity: "ClusterBase", name: "容器集群", kind: "hub", archRole: "infra", lane: "layer_infra", plain: "弹性编排与监控底座" },
+      ],
+      edges: [
+        { id: "e_gw_eng", from: "n_gw", to: "n_eng", label: "RPC", edgeKind: "sync", plain: "同步请求" },
+        { id: "e_eng_dw", from: "n_eng", to: "n_dw", edgeKind: "async", plain: "异步日志落仓" },
+        { id: "e_dw_eng", from: "n_dw", to: "n_eng", label: "模型回推", dashed: true, edgeKind: "feedback", plain: "模型更新回流" },
+      ],
+      services: [],
+      concepts: [],
+    };
+
+    const layoutRes = await app.request("/api/v1/mirror/flows/layout", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({ category: "architecture", spec: logicalArch }),
+    });
+    expect(layoutRes.status).toBe(200);
+    const layoutJson = (await layoutRes.json()) as {
+      spec: { meta: { diagramType: string; width: number; height: number }; nodes: Array<{ x: number; y: number }> };
+      validation: { valid: boolean; diagramType: string; errors: unknown[]; warnings: unknown[] };
+    };
+    expect(layoutJson.validation.valid).toBe(true);
+    expect(layoutJson.validation.diagramType).toBe("architecture");
+    expect(layoutJson.validation.errors).toEqual([]);
+    expect(layoutJson.validation.warnings).toEqual([]);
+    expect(layoutJson.spec.meta.diagramType).toBe("architecture");
+    expect(layoutJson.spec.nodes.every((n) => typeof n.x === "number" && typeof n.y === "number")).toBe(true);
+
+    // Import logical 2D architecture spec directly without pre-computed coordinates
+    const archLogicalImportRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+      }),
+    });
+    expect(archLogicalImportRes.status).toBe(201);
+    const archLogicalImportJson = (await archLogicalImportRes.json()) as {
+      layout_applied: boolean;
+      flow_item: { id: string; category: string; payload: { spec: { meta: { diagramType: string } } } };
+    };
+    expect(archLogicalImportJson.layout_applied).toBe(true);
+    expect(archLogicalImportJson.flow_item.category).toBe("architecture");
+    expect(archLogicalImportJson.flow_item.payload.spec.meta.diagramType).toBe("architecture");
+
+    // MCP mirror_layout_spec works without mutating state
+    const mcpLayoutRes = await app.request("/mcp", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "mirror_layout_spec",
+          arguments: { category: "architecture", spec: logicalArch },
+        },
+      }),
+    });
+    expect(mcpLayoutRes.status).toBe(200);
+    const mcpLayoutJson = (await mcpLayoutRes.json()) as { result: { content: Array<{ text: string }> } };
+    const mcpLayoutPayload = JSON.parse(mcpLayoutJson.result.content[0]!.text) as {
+      validation: { valid: boolean; diagramType: string };
+    };
+    expect(mcpLayoutPayload.validation.valid).toBe(true);
+    expect(mcpLayoutPayload.validation.diagramType).toBe("architecture");
   });
 });

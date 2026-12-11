@@ -381,6 +381,7 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/v1/mirror/items/:id/references", api.listMirrorReferences);
   app.post("/api/v1/mirror/items/:id/links", api.createMirrorLink);
   app.delete("/api/v1/mirror/items/:id/links/:linkId", api.deleteMirrorLink);
+  app.post("/api/v1/mirror/flows/layout", api.layoutMirrorFlow);
   app.post("/api/v1/mirror/flows/validate", api.validateMirrorFlow);
   app.post("/api/v1/mirror/flows/import-spec", api.importMirrorFlowSpec);
 

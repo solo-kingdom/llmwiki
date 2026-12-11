@@ -62,6 +62,7 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "mirror_read",
       "mirror_search",
       "mirror_references",
+      "mirror_layout_spec",
     ]),
     writeTools: new Set([
       "write",

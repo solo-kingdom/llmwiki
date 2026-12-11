@@ -10,6 +10,8 @@ import {
   importFlowAtlasSpec,
   isMirrorAtlasCategory,
   isSpaceMirrorEnabled,
+  layoutAtlasSpec,
+  needsAutoLayout,
   parseMirrorCategory,
   validateFlowAtlasSpec,
   validateMirrorAtlasPayload,
@@ -814,6 +816,32 @@ export function mirrorApi(ctx: ApiContext) {
       }
     },
 
+    async layoutMirrorFlow(c: Context): Promise<Response> {
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      const rawCat = typeof body.category === "string" ? body.category.trim().toLowerCase() : "";
+      let category: MirrorAtlasCategory | undefined;
+      if (rawCat) {
+        if (rawCat !== "architecture" && rawCat !== "flows") {
+          return writeError(c, 400, 'category must be "architecture" or "flows"');
+        }
+        category = rawCat;
+      }
+      const force = body.force === true || body.force_layout === true;
+      const rawSpec = body.spec !== undefined ? body.spec : body;
+      try {
+        const laidOut = layoutAtlasSpec(rawSpec, { force });
+        const validation = validateFlowAtlasSpec(laidOut, { category });
+        return writeJson(c, 200, { spec: laidOut, validation });
+      } catch (err) {
+        const validation = validateFlowAtlasSpec(rawSpec, { category });
+        return writeJson(c, 400, {
+          error: errorMessage(err),
+          validation,
+        });
+      }
+    },
+
     async validateMirrorFlow(c: Context): Promise<Response> {
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");
@@ -827,7 +855,14 @@ export function mirrorApi(ctx: ApiContext) {
       }
       const markdownBody = typeof body.markdown_body === "string" ? body.markdown_body : undefined;
       const spec = body.spec !== undefined ? body.spec : body;
-      const validation = validateFlowAtlasSpec(spec, { category, markdownBody });
+      const forceLayout = body.force_layout === true;
+      const autoLayout = forceLayout || (body.auto_layout !== false && needsAutoLayout(spec));
+      const validation = validateFlowAtlasSpec(spec, {
+        category,
+        markdownBody,
+        autoLayout,
+        forceLayout,
+      });
       return writeJson(c, 200, validation);
     },
 
@@ -891,6 +926,8 @@ export function mirrorApi(ctx: ApiContext) {
             extract_assets: body.extract_assets !== false,
             conflict_strategy: rawStrategy,
             dry_run: body.dry_run === true,
+            auto_layout: body.auto_layout !== false,
+            force_layout: body.force_layout === true,
           },
         );
         if (!result.validation.valid) {

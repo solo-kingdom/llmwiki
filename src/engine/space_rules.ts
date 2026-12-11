@@ -239,7 +239,7 @@ function summarizeMirrorFolders(folders: MirrorFolderWithCounts[]): SpaceMirrorF
 }
 
 export async function loadSpaceRulesView(
-  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace" | "listMirrorFolders">> | null | undefined,
+  db: Partial<Pick<Store, "spaceId" | "forSpace" | "getConfig" | "getSpace" | "listMirrorFolders">> | null | undefined,
   explicitSpaceId?: string,
 ): Promise<SpaceRulesView> {
   const spaceId = (explicitSpaceId ?? db?.spaceId ?? "").trim() || DEFAULT_SPACE_ID;
@@ -258,8 +258,10 @@ export async function loadSpaceRulesView(
   ]);
 
   let mirrorFolders: SpaceMirrorFolderSummary[] | undefined;
-  if (policies.mirror_enabled && typeof db?.listMirrorFolders === "function") {
-    const rawFolders = await db.listMirrorFolders().catch(() => [] as MirrorFolderWithCounts[]);
+  const folderDb =
+    db && typeof db.forSpace === "function" && db.spaceId !== spaceId ? db.forSpace(spaceId) : db;
+  if (policies.mirror_enabled && typeof folderDb?.listMirrorFolders === "function") {
+    const rawFolders = await folderDb.listMirrorFolders().catch(() => [] as MirrorFolderWithCounts[]);
     const summarized = summarizeMirrorFolders(rawFolders);
     if (summarized.length > 0) {
       mirrorFolders = summarized;

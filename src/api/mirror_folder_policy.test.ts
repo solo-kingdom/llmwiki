@@ -581,7 +581,9 @@ describe("Mirror folder placement policy, import-spec, MCP parity, space_rules &
     });
 
     // space_rules includes L0 blueprint folder contract and registered mirror_folders summary
-    const rulesView = await loadSpaceRulesView(store, "trade-space");
+    // even when queried via a root store scoped to a different space (e.g. default -> trade-space)
+    const rootDb = store.forSpace("default");
+    const rulesView = await loadSpaceRulesView(rootDb, "trade-space");
     expect(rulesView.mirror_folders?.find((f) => f.path === "trade")?.categories).toEqual(["entities", "configs"]);
     expect(rulesView.rendered_markdown).toContain("蓝图字典目录规范");
     expect(rulesView.rendered_markdown).toContain("蓝图已有字典目录");

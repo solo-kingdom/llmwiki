@@ -58,6 +58,13 @@ export interface PagePlanReviewMeta {
   autoReviewNote?: string;
 }
 
+export class GenerationPlanMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GenerationPlanMismatchError";
+  }
+}
+
 export class PagePlanReviewRequiredError extends Error {
   readonly reasonCode?: ReviewTriggerCode;
   readonly reasonDetail?: string;
@@ -210,17 +217,17 @@ export function assertGenerationMatchesPagePlan(
   const expected = new Map(plan.pages.map((page) => [page.path, page]));
   for (const [rawPath] of blocks) {
     const relPath = normalizeWikiFilePath(rawPath);
-    if (!expected.has(relPath)) throw new Error(`生成路径未包含在 page plan 中: ${relPath}`);
+    if (!expected.has(relPath)) throw new GenerationPlanMismatchError(`生成路径未包含在 page plan 中: ${relPath}`);
   }
   for (const page of plan.pages) {
     const content = blocks.get(page.path);
-    if (content === undefined) throw new Error(`生成结果缺少 page plan 页面: ${page.path}`);
+    if (content === undefined) throw new GenerationPlanMismatchError(`生成结果缺少 page plan 页面: ${page.path}`);
     const fm = parseFrontmatter(content);
     if (fm.type !== page.type) {
-      throw new Error(`页面 type 偏离 page plan: ${page.path}，期望 ${page.type}，实际 ${fm.type || "(missing)"}`);
+      throw new GenerationPlanMismatchError(`页面 type 偏离 page plan: ${page.path}，期望 ${page.type}，实际 ${fm.type || "(missing)"}`);
     }
     if ((fm.title ?? "").trim() !== page.title) {
-      throw new Error(`页面 title 偏离 page plan: ${page.path}`);
+      throw new GenerationPlanMismatchError(`页面 title 偏离 page plan: ${page.path}`);
     }
   }
 }
@@ -414,7 +421,7 @@ export function assertBlocksMatchApprovedPlan(
     if (content === "---DELETE---\n") continue;
     const rel = normalizeWikiRelPath(normalizeWikiFilePath(rawPath));
     if (!allowed.has(rel)) {
-      throw new Error(`生成路径未包含在已批准计划中: ${rel}`);
+      throw new GenerationPlanMismatchError(`生成路径未包含在已批准计划中: ${rel}`);
     }
   }
 }

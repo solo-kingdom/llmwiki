@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  GenerationPlanMismatchError,
   PagePlanReviewRequiredError,
   assertBlocksMatchApprovedPlan,
   assertGenerationMatchesPagePlan,
@@ -64,9 +65,11 @@ describe("analysis page plan", () => {
     expect(() => assertGenerationMatchesPagePlan(valid, plan)).not.toThrow();
 
     const wrongPath = new Map([["wiki/concepts/Provider协议错配导致401.md", valid.values().next().value!]]);
+    expect(() => assertGenerationMatchesPagePlan(wrongPath, plan)).toThrow(GenerationPlanMismatchError);
     expect(() => assertGenerationMatchesPagePlan(wrongPath, plan)).toThrow("未包含在 page plan");
 
     const wrongType = new Map([[plan.pages[0]!.path, "---\ntitle: Provider协议错配导致401\ntype: concept\n---\n"]]);
+    expect(() => assertGenerationMatchesPagePlan(wrongType, plan)).toThrow(GenerationPlanMismatchError);
     expect(() => assertGenerationMatchesPagePlan(wrongType, plan)).toThrow("type");
   });
 
@@ -103,6 +106,7 @@ describe("analysis page plan", () => {
     const approved = JSON.stringify({
       changes: [{ path: "wiki/system-network/proxy-dns/allowed.md", action: "create" }],
     });
+    expect(() => assertBlocksMatchApprovedPlan(blocks, approved)).toThrow(GenerationPlanMismatchError);
     expect(() => assertBlocksMatchApprovedPlan(blocks, approved)).toThrow("未包含在已批准计划中");
   });
 

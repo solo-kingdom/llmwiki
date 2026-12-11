@@ -46,7 +46,11 @@ import { findSimilarWikiPairs } from "../engine/similar_pages.js";
 import { NoWikiFilesWrittenError } from "./fileblocks.js";
 import { computeRulesHash, loadWorkspaceRules } from "./prompts.js";
 import { normalizeJobSource } from "./normalize.js";
-import { PagePlanReviewRequiredError, ensureApprovedPlanFolders } from "./page_plan.js";
+import {
+  GenerationPlanMismatchError,
+  PagePlanReviewRequiredError,
+  ensureApprovedPlanFolders,
+} from "./page_plan.js";
 import { PageLockManager } from "./lock.js";
 import { Pipeline, type AutoReviewAudit } from "./pipeline.js";
 import { formatFeedbackForPlan, parseReviewIdFromRef, reviewSourceRef } from "./review.js";
@@ -1630,6 +1634,7 @@ export function classifyPipelineError(error: unknown): string {
   if (!error) return "";
   if (error instanceof PagePlanReviewRequiredError) return "review_required";
   if (error instanceof CanonicalPageConflictError) return "canonical_duplicate";
+  if (error instanceof GenerationPlanMismatchError) return "generation_plan_mismatch";
   const message = errorMessage(error);
   if (message.includes("analysis is empty") || message.includes("page plan")) return "invalid_page_plan";
   if (
@@ -1665,6 +1670,8 @@ export function remediationForCode(code: string): string {
       return "update the existing canonical page identified in the error instead of creating another path";
     case "invalid_page_plan":
       return "retry analysis with a non-empty structured page plan; generation/apply was not attempted";
+    case "generation_plan_mismatch":
+      return "generation output drifted from the verified page plan (missing frontmatter or wrong path/type/title); inspect generation events or retry the job";
     case "llm_config_invalid":
       return "configure Provider and base URL in Settings (Provider instances)";
     case "llm_auth_failed":

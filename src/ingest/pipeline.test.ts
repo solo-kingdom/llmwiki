@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IngestRunner, IngestStepInput, IngestStepResult } from "../harness/ingest_runner.js";
 import type { Store } from "../store/interfaces.js";
+import { GenerationPlanMismatchError } from "./page_plan.js";
 import { Pipeline } from "./pipeline.js";
 
 const tempDirs: string[] = [];
@@ -712,5 +713,123 @@ describe("Pipeline page plan gate", () => {
     expect(written).toEqual(["wiki/products/third-party-platforms/sight-studio.md"]);
     expect(repairSystemPrompt).toContain("display_name");
     expect(repairSystemPrompt).toContain("禁止输出字符串数组");
+  });
+
+  it("auto-repairs missing frontmatter opening --- fence in generation output without extra LLM retry", async () => {
+    let generationCalls = 0;
+    const db = {
+      ...mockStore(),
+      listFolders: async () => [
+        { path: "backend-databases", display_name: "后端与数据库", description: "", sort_order: 0 },
+        { path: "backend-databases/postgresql", display_name: "PostgreSQL", description: "", sort_order: 0 },
+      ],
+    } as unknown as Store;
+
+    const targetPath = "wiki/backend-databases/postgresql/pg-param-type-mismatch.md";
+    const pipeline = new Pipeline(
+      "",
+      db,
+      makeRunner((input) => {
+        if (input.purpose === "analysis") {
+          return JSON.stringify({
+            summary: "记录 PostgreSQL 同占位符类型推断冲突经验",
+            proposed_folders: [],
+            pages: [
+              {
+                path: targetPath,
+                action: "create",
+                type: "experience",
+                title: "PostgreSQL 参数类型推导冲突",
+                reuse_reason: "同类参数复用报错可复用",
+                relations: [],
+              },
+            ],
+          });
+        }
+        generationCalls += 1;
+        // Real failure shape: model omits the opening `---` right after `---FILE:`
+        return [
+          `---FILE: ${targetPath}`,
+          "title: PostgreSQL 参数类型推导冲突",
+          "type: experience",
+          "kind: pitfall",
+          "status: validated",
+          "date: 2026-12-11",
+          "---",
+          "# PostgreSQL 参数类型推导冲突",
+          "",
+          "## 经验结论",
+          "拆分 SQL 或显式强转。",
+          "---END FILE---",
+        ].join("\n");
+      }),
+    );
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+
+    const written = await pipeline.ingestNormalized(source);
+    expect(written).toEqual([targetPath]);
+    expect(generationCalls).toBe(1);
+  });
+
+  it("retries generation once with feedback when output drifts from page plan and fails with GenerationPlanMismatchError if still drifted", async () => {
+    const db = {
+      ...mockStore(),
+      listFolders: async () => [
+        { path: "backend-databases", display_name: "后端与数据库", description: "", sort_order: 0 },
+        { path: "backend-databases/postgresql", display_name: "PostgreSQL", description: "", sort_order: 0 },
+      ],
+    } as unknown as Store;
+
+    const targetPath = "wiki/backend-databases/postgresql/pg-param-type-mismatch.md";
+    const planJson = JSON.stringify({
+      summary: "记录 PostgreSQL 参数类型推断经验",
+      proposed_folders: [],
+      pages: [
+        {
+          path: targetPath,
+          action: "create",
+          type: "experience",
+          title: "PostgreSQL 参数类型推导冲突",
+          reuse_reason: "同类报错可复用",
+          relations: [],
+        },
+      ],
+    });
+
+    // Case 1: self-heals on retry
+    let genCalls = 0;
+    let retryUserPrompt = "";
+    const recoveringPipeline = new Pipeline(
+      "",
+      db,
+      makeRunner((input) => {
+        if (input.purpose === "analysis") return planJson;
+        genCalls += 1;
+        if (genCalls === 1) {
+          return `---FILE: ${targetPath}\n---\ntitle: PostgreSQL 参数类型推导冲突\ntype: concept\n---\n# PostgreSQL 参数类型推导冲突\n---END FILE---\n`;
+        }
+        retryUserPrompt = input.userPrompt;
+        return `---FILE: ${targetPath}\n---\ntitle: PostgreSQL 参数类型推导冲突\ntype: experience\n---\n# PostgreSQL 参数类型推导冲突\n---END FILE---\n`;
+      }),
+    );
+    recoveringPipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    await expect(recoveringPipeline.ingestNormalized(source)).resolves.toEqual([targetPath]);
+    expect(genCalls).toBe(2);
+    expect(retryUserPrompt).toContain("期望 experience，实际 concept");
+
+    // Case 2: still drifted after 1 retry -> throws GenerationPlanMismatchError
+    let failingGenCalls = 0;
+    const failingPipeline = new Pipeline(
+      "",
+      db,
+      makeRunner((input) => {
+        if (input.purpose === "analysis") return planJson;
+        failingGenCalls += 1;
+        return `---FILE: ${targetPath}\n---\ntitle: PostgreSQL 参数类型推导冲突\ntype: concept\n---\n# PostgreSQL 参数类型推导冲突\n---END FILE---\n`;
+      }),
+    );
+    failingPipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    await expect(failingPipeline.ingestNormalized(source)).rejects.toThrow(GenerationPlanMismatchError);
+    expect(failingGenCalls).toBe(2);
   });
 });

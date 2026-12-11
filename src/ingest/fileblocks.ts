@@ -1,3 +1,5 @@
+import { parse as parseYaml } from "yaml";
+import { parseFrontmatter } from "../engine/frontmatter.js";
 import { validateWikiWritePath } from "../engine/wiki_org.js";
 import { logger } from "../logger.js";
 import { mergeWikiPageContent } from "./merge.js";
@@ -84,6 +86,79 @@ export function normalizeWikiFilePath(input: string): string {
   throw new Error(`unrecognized wiki FILE path prefix: ${value}`);
 }
 
+const FRONTMATTER_KEY_RE = /^[a-z][a-z0-9_]*$/i;
+const OPENING_FENCE_RE = /^---[ \t]*\r?\n/;
+const CLOSING_FENCE_LINE_RE = /^[ \t]*---[ \t]*$/;
+
+/**
+ * Repairs two common LLM formatting slips inside a `---FILE:` block:
+ * 1. Leading BOM / blank lines before the opening `---` frontmatter fence.
+ * 2. Omitting the opening `---` right after `---FILE:` (models often treat
+ *    `---FILE: ...` as the opening fence and emit `title: ...\n...\n---`).
+ */
+export function repairFileBlockFrontmatter(content: string): {
+  content: string;
+  reason?: string;
+} {
+  if (content === "---DELETE---\n" || content.trim() === "---DELETE---") {
+    return { content };
+  }
+  const withoutBom = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  const trimmedLeadingBlankLines = withoutBom.replace(/^(?:[ \t]*\r?\n)+/, "");
+
+  if (OPENING_FENCE_RE.test(trimmedLeadingBlankLines)) {
+    if (trimmedLeadingBlankLines !== content) {
+      return {
+        content: trimmedLeadingBlankLines,
+        reason: "trimmed leading blank lines before frontmatter",
+      };
+    }
+    return { content };
+  }
+
+  const lines = trimmedLeadingBlankLines.split(/\r?\n/);
+  const closingIndex = lines.findIndex((line, idx) => idx > 0 && CLOSING_FENCE_LINE_RE.test(line));
+  if (closingIndex <= 0) return { content };
+
+  const headerLines = lines.slice(0, closingIndex);
+  if (headerLines.some((line) => line.trimStart().startsWith("#") || line.trimStart().startsWith("```"))) {
+    return { content };
+  }
+
+  const headerText = headerLines.join("\n").trim();
+  if (!headerText) return { content };
+
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(headerText);
+  } catch {
+    return { content };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { content };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length === 0 || !keys.every((key) => FRONTMATTER_KEY_RE.test(key))) {
+    return { content };
+  }
+  const hasCoreField =
+    (typeof record.title === "string" && record.title.trim().length > 0) ||
+    (typeof record.type === "string" && record.type.trim().length > 0);
+  if (!hasCoreField) return { content };
+
+  const repaired = `---\n${trimmedLeadingBlankLines}`;
+  const verified = parseFrontmatter(repaired);
+  if (verified.parse_errors?.length || (!verified.title && !verified.type)) {
+    return { content };
+  }
+  return {
+    content: repaired,
+    reason: "repaired missing frontmatter opening fence",
+  };
+}
+
 export function normalizeWikiFileBlocks(blocks: Map<string, string>): {
   blocks: Map<string, string>;
   adjustments: string[];
@@ -94,7 +169,9 @@ export function normalizeWikiFileBlocks(blocks: Map<string, string>): {
     try {
       const normalized = normalizeWikiFilePath(filePath);
       if (normalized !== filePath) adjustments.push(`${filePath} -> ${normalized}`);
-      out.set(normalized, content);
+      const fixed = repairFileBlockFrontmatter(content);
+      if (fixed.reason) adjustments.push(`${normalized}: ${fixed.reason}`);
+      out.set(normalized, fixed.content);
     } catch (error) {
       // A single out-of-vocabulary path (models often emit purpose.md / index.md
       // or bare page names) must not fail the whole ingest; keep the valid pages.

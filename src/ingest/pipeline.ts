@@ -21,6 +21,7 @@ import { NoWikiFilesWrittenError, normalizeWikiFileBlocks, normalizeWikiFilePath
 import { PageLockManager, withPageLocks } from "./lock.js";
 import { normalizeUpload } from "./normalize.js";
 import {
+  GenerationPlanMismatchError,
   PagePlanReviewRequiredError,
   assertBlocksMatchApprovedPlan,
   assertGenerationMatchesPagePlan,
@@ -782,23 +783,41 @@ ${content}
 
 请按 FILE 块格式生成 wiki 页面。`;
     const system = composeSystemPrompt("generation", this.promptContext());
-    const result = await this.runLLMStep(
-      "generation",
-      system,
-      prompt,
-      0.1,
-      { promptStep: "generation", purpose: "generation" },
-    );
+    const runAndValidate = async (userPrompt: string): Promise<Map<string, string>> => {
+      const result = await this.runLLMStep(
+        "generation",
+        system,
+        userPrompt,
+        0.1,
+        { promptStep: "generation", purpose: "generation" },
+      );
 
-    const parsed = parseFileBlocksWithContent(result);
-    const normalized = normalizeWikiFileBlocks(parsed);
-    if (normalized.adjustments.length > 0) {
-      this.recorder?.record("apply_files", "warn", "normalized FILE paths", {
-        adjustments: normalized.adjustments,
+      const parsed = parseFileBlocksWithContent(result);
+      const normalized = normalizeWikiFileBlocks(parsed);
+      if (normalized.adjustments.length > 0) {
+        this.recorder?.record("apply_files", "warn", "normalized FILE blocks", {
+          adjustments: normalized.adjustments,
+        });
+      }
+      assertGenerationMatchesPagePlan(normalized.blocks, pagePlan);
+      return normalized.blocks;
+    };
+
+    let blocks: Map<string, string>;
+    try {
+      blocks = await runAndValidate(prompt);
+    } catch (error) {
+      if (!(error instanceof GenerationPlanMismatchError)) throw error;
+      const mismatchMsg = errorMessage(error);
+      this.recorder?.record("generation", "warn", "generation drifted from page plan; retrying once with correction", {
+        error: mismatchMsg,
       });
+      const retryPrompt = isEn
+        ? `${prompt}\n\nYour previous generation failed page plan validation (${mismatchMsg}). Regenerate ALL FILE blocks strictly matching every path, type, and title in the verified page plan, and ensure each block starts with an opening YAML frontmatter \`---\` line immediately after \`---FILE:\`.`
+        : `${prompt}\n\n上一轮生成未通过 page plan 校验（${mismatchMsg}）。请严格按已验证 page plan 重新输出全部 FILE 块，确保每页的 path、type、title 完全一致，且每个 \`---FILE:\` 下一行以完整的 YAML frontmatter 起始 \`---\` 开头。`;
+      blocks = await runAndValidate(retryPrompt);
     }
-    assertGenerationMatchesPagePlan(normalized.blocks, pagePlan);
-    const applied = await this.applyBlocksLocked(normalized.blocks);
+    const applied = await this.applyBlocksLocked(blocks);
     return applied.written;
   }
 
@@ -1062,11 +1081,11 @@ ${content}
       this.docLang === "en"
         ? `${userPrompt}\n\n` +
           "Your previous reply contained no valid FILE blocks. Output ONLY wiki files using this exact format:\n" +
-          "---FILE: wiki/<domain>/<group>/<slug>.md\n(markdown body)\n---END FILE---\n" +
+          "---FILE: wiki/<domain>/<group>/<slug>.md\n---\ntitle: Page Title\ntype: experience\n---\n# Page Title\n(markdown body)\n---END FILE---\n" +
           "Paths must start with wiki/ using lowercase English kebab-case; emit at least one FILE block with no extra commentary."
         : `${userPrompt}\n\n` +
-          "上一条回复没有可用的 FILE 块。现在只输出 wiki 文件，严格使用如下格式：\n" +
-          "---FILE: wiki/<domain>/<group>/<slug>.md\n（markdown 正文）\n---END FILE---\n" +
+          "上一条回复没有可用的 FILE 块。现在只输出 wiki 文件，严格使用如下格式（`---FILE:` 下一行必须有 YAML frontmatter 起始 `---`）：\n" +
+          "---FILE: wiki/<domain>/<group>/<slug>.md\n---\ntitle: 页面标题\ntype: experience\n---\n# 页面标题\n（markdown 正文）\n---END FILE---\n" +
           "路径必须以 wiki/ 开头且使用全英文小写 kebab-case，至少一个 FILE 块；不要输出分析、解释或任何额外文字。";
     const retry = await this.runner.runTextTurn({
       step,

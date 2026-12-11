@@ -8,7 +8,7 @@ import { resetHelaNotifyDedupeForTests } from "../notify/hela.js";
 import { PageLockManager } from "./lock.js";
 import { Pipeline } from "./pipeline.js";
 import { JobProcessor, classifyPipelineError, remediationForCode } from "./processor.js";
-import { PagePlanReviewRequiredError } from "./page_plan.js";
+import { GenerationPlanMismatchError, PagePlanReviewRequiredError } from "./page_plan.js";
 
 const POLL_MS = 5;
 
@@ -316,6 +316,13 @@ describe("pipeline structure failures", () => {
     expect(remediationForCode("review_required")).toContain("review");
     expect(classifyPipelineError(new Error("analysis is empty; refusing generation and apply"))).toBe("invalid_page_plan");
     expect(remediationForCode("invalid_page_plan")).toContain("not attempted");
+    expect(
+      classifyPipelineError(
+        new GenerationPlanMismatchError("页面 type 偏离 page plan: wiki/demo/page.md，期望 experience，实际 (missing)"),
+      ),
+    ).toBe("generation_plan_mismatch");
+    expect(remediationForCode("generation_plan_mismatch")).toContain("generation output drifted");
+    expect(remediationForCode("generation_plan_mismatch")).not.toContain("not attempted");
     expect(
       classifyPipelineError(
         new Error("analysis tool loop failed; refusing blind generation: tool loop exceeded max rounds (16)"),

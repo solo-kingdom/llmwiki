@@ -100,4 +100,14 @@ describe("ingest prompts A1 folder & path consistency", () => {
     });
     expect(withRetiredStepAppend).not.toContain("SHOULD_NOT_BE_INJECTED_RETIRED");
   });
+
+  it("generation format contract explicitly shows opening --- frontmatter line after ---FILE:", () => {
+    const zhGen = composeSystemPrompt("generation", { ...baseContext, docLang: "zh" });
+    expect(zhGen).toContain("---FILE: 相对路径\n---\n");
+    expect(zhGen).toContain("严禁因 `---FILE:` 省略开头 `---`");
+
+    const enGen = composeSystemPrompt("generation", { ...baseContext, docLang: "en" });
+    expect(enGen).toContain("---FILE: relative/path.md\n---\n");
+    expect(enGen).toContain("never omit the opening `---`");
+  });
 });

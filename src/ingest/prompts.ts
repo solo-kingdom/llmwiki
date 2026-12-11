@@ -151,7 +151,14 @@ function lockedFormatInstruction(step: PromptStep, docLang = "zh"): string {
     switch (step) {
       case "generation":
         return `[Format Contract — Non-negotiable]
-- Output wiki files using FILE blocks: ---FILE: relative/path.md
+- Output wiki files using FILE blocks, with the YAML frontmatter opening \`---\` immediately on the line after \`---FILE:\` (never omit the opening \`---\`):
+---FILE: relative/path.md
+---
+title: Page Title
+type: experience
+...
+---
+# Page Title
 (markdown body)
 ---END FILE---
 - FILE paths MUST start with wiki/, and every folder segment and filename stem MUST be lowercase English kebab-case slug (e.g. wiki/products/llmwiki/provider-protocol-mismatch-401.md)
@@ -185,7 +192,14 @@ function lockedFormatInstruction(step: PromptStep, docLang = "zh"): string {
   switch (step) {
     case "generation":
       return `【格式契约 — 不可违反】
-- 输出 wiki 文件必须使用 FILE 块：---FILE: 相对路径
+- 输出 wiki 文件必须使用 FILE 块，且 \`---FILE:\` 下一行必须紧接 YAML frontmatter 的起始 \`---\`（严禁因 \`---FILE:\` 省略开头 \`---\`）：
+---FILE: 相对路径
+---
+title: 页面标题
+type: experience
+...
+---
+# 页面标题
 （markdown 正文）
 ---END FILE---
 - FILE 路径必须以 wiki/ 开头，目录段与文件 stem 必须使用全英文小写 kebab-case slug（例如 wiki/products/llmwiki/provider-protocol-mismatch-401.md）

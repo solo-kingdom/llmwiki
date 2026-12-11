@@ -41,8 +41,10 @@ import {
   LINT_CODE_GLOBAL_DUPLICATE_PAGE,
   LINT_CODE_KIND_INVALID,
   LINT_CODE_LEGACY_TYPE_ROOT,
+  LINT_CODE_MIRROR_DEAD_LINK,
   LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
   LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
+  LINT_CODE_MIRROR_ORPHAN_FOLDER,
   LINT_CODE_MISPLACED_WIKI_PAGE,
   LINT_CODE_MISSING_FRONTMATTER,
   LINT_CODE_ORPHAN_PAGE,
@@ -842,11 +844,14 @@ export async function lintDocuments(
     }
   }
   if (storedPolicyMode !== "legacy" && currentSpace?.mirror_enabled) {
-    const [mirrorFolders, mirrorItems] = await Promise.all([
+    const [mirrorFolders, mirrorItems, deadLinks] = await Promise.all([
       typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
       typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
+      typeof store.listMirrorDeadLinks === "function" ? store.listMirrorDeadLinks().catch(() => []) : Promise.resolve([]),
     ]);
+    const registeredMirrorFolders = new Set<string>();
     for (const mf of mirrorFolders) {
+      registeredMirrorFolders.add(`${mf.category}|${mf.path.trim()}`);
       const segments = mf.path.split("/").filter(Boolean);
       if (segments.some((seg) => !isCanonicalSlugSegment(seg))) {
         report.issues.push({
@@ -867,14 +872,30 @@ export async function lintDocuments(
     }
     for (const mi of mirrorItems) {
       if (isMirrorAtlasCategory(mi.category)) continue;
-      if (!mi.folder_path.trim()) {
+      const fp = mi.folder_path.trim();
+      if (!fp) {
         report.issues.push({
           severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
           code: LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
           path: `mirror/${mi.category}/${mi.slug}`,
           message: `蓝图字典条目「${mi.title}」未归类（folder_path 为空），请移入已注册子目录`,
         });
+      } else if (!registeredMirrorFolders.has(`${mi.category}|${fp}`)) {
+        report.issues.push({
+          severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+          code: LINT_CODE_MIRROR_ORPHAN_FOLDER,
+          path: `mirror/${mi.category}/${mi.slug}`,
+          message: `蓝图字典条目「${mi.title}」指向未注册目录 "${mi.category}/${fp}"，请注册该目录或迁移至已有目录`,
+        });
       }
+    }
+    for (const dl of deadLinks) {
+      report.issues.push({
+        severity: LINT_SEVERITY_WARNING,
+        code: LINT_CODE_MIRROR_DEAD_LINK,
+        path: `mirror/${dl.source_category}/${dl.source_slug}`,
+        message: `蓝图条目「${dl.source_title}」存在失效关联（${dl.relation} -> ${dl.target_type}:${dl.target_id}）`,
+      });
     }
   }
   return report;

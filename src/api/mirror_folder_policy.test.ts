@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { lintDocuments } from "../engine/lint.js";
 import {
+  LINT_CODE_MIRROR_DEAD_LINK,
   LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
   LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
+  LINT_CODE_MIRROR_ORPHAN_FOLDER,
 } from "../engine/lint_types.js";
 import { loadSpaceRulesView } from "../engine/space_rules.js";
 import { normalizeMirrorFolderPath, normalizeMirrorSlug, parseMirrorCategory } from "../mirror/categories.js";
@@ -212,6 +214,11 @@ function createEnforceMirrorStore(mode: "enforce" | "report" | "legacy" = "enfor
         folders.set(`${spaceId}|${cat}|${toNorm}`, { ...cur, path: toNorm });
         return { category: cat, from: fromNorm, to: toNorm, folders_moved: 1, items_moved: 0 };
       },
+      async deleteMirrorFolder(category: MirrorCategoryType, rawPath: string, mode: string) {
+        const key = `${spaceId}|${parseMirrorCategory(category)}|${normalizeMirrorFolderPath(rawPath)}`;
+        folders.delete(key);
+        return { category: parseMirrorCategory(category), path: normalizeMirrorFolderPath(rawPath), folders_deleted: 1, items_affected: 0, mode };
+      },
       async listMirrorItems(filter: MirrorItemListFilter = {}) {
         return [...items.values()].filter(
           (i) => i.space_id === spaceId && (!filter.category || i.category === filter.category),
@@ -303,6 +310,24 @@ function createEnforceMirrorStore(mode: "enforce" | "report" | "legacy" = "enfor
       },
       async listMirrorLinks() {
         return { outgoing: [], incoming: [] };
+      },
+      async listMirrorDeadLinks() {
+        return [...links.values()]
+          .filter((l) => l.target_type === "mirror_item" && !items.has(l.target_id))
+          .map((l) => {
+            const src = items.get(l.source_item_id);
+            return {
+              id: l.id,
+              source_item_id: l.source_item_id,
+              source_category: src?.category ?? ("flows" as MirrorCategoryType),
+              source_slug: src?.slug ?? "unknown",
+              source_title: src?.title ?? "Unknown",
+              target_type: l.target_type,
+              target_id: l.target_id,
+              relation: l.relation,
+              auto_derived: l.auto_derived,
+            };
+          });
       },
     } as unknown as Store;
     return store;
@@ -503,13 +528,39 @@ describe("Mirror folder placement policy, import-spec, MCP parity, space_rules &
     expect(updateImport.status).toBe(201);
     const movedEnum = await store.getMirrorItem!(enumItem.id);
     expect(movedEnum?.folder_path).toBe("trade");
+
+    // 10. Deleting top-level registry folder with move_to_parent is rejected under enforce
+    const badDelTop = await app.request("/api/v1/mirror/folders", {
+      method: "DELETE",
+      headers,
+      body: JSON.stringify({ category: "entities", path: "trade", mode: "move_to_parent" }),
+    });
+    expect(badDelTop.status).toBe(400);
+    expect(await badDelTop.text()).toContain("move_to_parent");
+
+    // Deleting a nested subfolder with move_to_parent is allowed
+    const subCreate = await app.request("/api/v1/mirror/folders", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ category: "entities", path: "trade/sub", display_name: "子域" }),
+    });
+    expect(subCreate.status).toBe(201);
+    const okDelSub = await app.request("/api/v1/mirror/folders", {
+      method: "DELETE",
+      headers,
+      body: JSON.stringify({ category: "entities", path: "trade/sub", mode: "move_to_parent" }),
+    });
+    expect(okDelSub.status).toBe(200);
   });
 
   it("enforces parity in MCP mirror_folder, mirror_upsert, and mirror_import_flow_spec", async () => {
     const { store } = createEnforceMirrorStore("enforce");
     const server = new McpServer("llmwiki", "");
     server.setToolPolicy(defaultToolPolicy(true));
-    registerMirrorTools((t, h) => server.registerTool(t, h), store);
+    let wakeCalls = 0;
+    registerMirrorTools((t, h) => server.registerTool(t, h), store, () => {
+      wakeCalls += 1;
+    });
 
     const call = async (name: string, args: Record<string, unknown>) => {
       const resp = await server.handleRequest({
@@ -550,7 +601,7 @@ describe("Mirror folder placement policy, import-spec, MCP parity, space_rules &
     expect(badUpsert).toContain("Error:");
     expect(badUpsert).toContain("folder_path is required");
 
-    // mirror_upsert succeeds with registered folder_path
+    // mirror_upsert succeeds with registered folder_path and wakes embedding worker
     const okUpsert = await call("mirror_upsert", {
       category: "entities",
       folder_path: "trade",
@@ -558,16 +609,28 @@ describe("Mirror folder placement policy, import-spec, MCP parity, space_rules &
       title: "FooEntity",
     });
     expect(okUpsert).toContain('"folder_path": "trade"');
+    expect(wakeCalls).toBe(1);
 
-    // mirror_import_flow_spec rejects missing folder_path under enforce
+    // mirror_folder delete top-level with move_to_parent is rejected under enforce
+    const badDelMcp = await call("mirror_folder", {
+      action: "delete",
+      category: "entities",
+      path: "trade",
+      mode: "move_to_parent",
+    });
+    expect(badDelMcp).toContain("Error:");
+    expect(badDelMcp).toContain("move_to_parent");
+
+    // mirror_import_flow_spec rejects missing folder_path under enforce without waking embeddings
     const badImport = await call("mirror_import_flow_spec", {
       spec: sampleFlowSpec(),
       slug: "mcp-flow",
     });
     expect(badImport).toContain("MIRROR_FOLDER_REQUIRED");
+    expect(wakeCalls).toBe(1);
   });
 
-  it("exposes mirror folders in space_rules and flags uncategorized items & bare folders in lint", async () => {
+  it("exposes mirror folders in space_rules and flags uncategorized items, orphan folders, dead links & bare folders in lint", async () => {
     const { store } = createEnforceMirrorStore("enforce");
     await store.createMirrorFolder!("entities", "trade", "交易", "交易实体", true);
     await store.createMirrorFolder!("configs", "trade", "交易", "交易配置", true);
@@ -579,22 +642,49 @@ describe("Mirror folder placement policy, import-spec, MCP parity, space_rules &
       title: "StrayEntity",
       payload: { kind: "domain", fields: [] },
     });
+    await store.createMirrorItem!({
+      category: "entities",
+      folder_path: "ghost-dir",
+      slug: "orphan-folder-entity",
+      title: "OrphanFolderEntity",
+      payload: { kind: "domain", fields: [] },
+    });
+    const flow = await store.createMirrorItem!({
+      category: "flows",
+      folder_path: "",
+      slug: "sample-flow",
+      title: "SampleFlow",
+      payload: { spec: sampleFlowSpec() },
+    });
+    await store.syncAutoMirrorLinks!(flow.id, [
+      { target_type: "mirror_item", target_id: "missing-target-id", relation: "references", meta: {} },
+    ]);
 
     // space_rules includes L0 blueprint folder contract and registered mirror_folders summary
     // even when queried via a root store scoped to a different space (e.g. default -> trade-space)
-    const rootDb = store.forSpace("default");
+    const rootDb = store.forSpace!("default");
     const rulesView = await loadSpaceRulesView(rootDb, "trade-space");
     expect(rulesView.mirror_folders?.find((f) => f.path === "trade")?.categories).toEqual(["entities", "configs"]);
     expect(rulesView.rendered_markdown).toContain("蓝图字典目录规范");
     expect(rulesView.rendered_markdown).toContain("蓝图已有字典目录");
     expect(rulesView.rendered_markdown).toContain("`trade`（交易）");
 
-    // lint detects uncategorized registry item (error in enforce) and missing folder metadata (warning)
+    // lint detects uncategorized item, orphan folder, dead link, and missing folder metadata
     const report = await lintDocuments(store);
     const uncat = report.issues.find((i) => i.code === LINT_CODE_MIRROR_ITEM_UNCATEGORIZED);
     expect(uncat).toBeDefined();
     expect(uncat?.severity).toBe("error");
     expect(uncat?.path).toBe("mirror/entities/stray-entity");
+
+    const orphan = report.issues.find((i) => i.code === LINT_CODE_MIRROR_ORPHAN_FOLDER);
+    expect(orphan).toBeDefined();
+    expect(orphan?.severity).toBe("error");
+    expect(orphan?.path).toBe("mirror/entities/orphan-folder-entity");
+
+    const deadLink = report.issues.find((i) => i.code === LINT_CODE_MIRROR_DEAD_LINK);
+    expect(deadLink).toBeDefined();
+    expect(deadLink?.severity).toBe("warning");
+    expect(deadLink?.path).toBe("mirror/flows/sample-flow");
 
     const metaMissing = report.issues.find((i) => i.code === LINT_CODE_MIRROR_FOLDER_METADATA_MISSING);
     expect(metaMissing).toBeDefined();

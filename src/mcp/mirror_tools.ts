@@ -32,6 +32,7 @@ const READONLY_MIRROR_TOOLS = new Set([
 export function registerMirrorTools(
   register: (tool: Tool, handler: ToolHandler) => void,
   rootDb: Store,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
 ): void {
   const reg = (
     tool: Tool,
@@ -327,6 +328,9 @@ export function registerMirrorTools(
           await db.syncAutoMirrorLinks(saved.id, extractDerivedLinksFromFlowSpec(spec));
         }
       }
+      if (saved) {
+        wakeEmbeddingWorker?.();
+      }
       return JSON.stringify(saved, null, 2);
     },
   );
@@ -423,7 +427,13 @@ export function registerMirrorTools(
           | "empty"
           | "move_to_parent"
           | "cascade";
-        const res = await db.deleteMirrorFolder?.(category, path, mode);
+        const checked = await validateMirrorFolderMutation(db, {
+          action: "delete",
+          category,
+          path,
+          deleteMode: mode,
+        });
+        const res = await db.deleteMirrorFolder?.(checked.category, checked.normPath, mode);
         return JSON.stringify(res, null, 2);
       }
       return `Error: unsupported action "${action}"`;
@@ -556,6 +566,9 @@ export function registerMirrorTools(
           dry_run: args.dry_run === true,
         },
       );
+      if (!res.dry_run && res.validation.valid) {
+        wakeEmbeddingWorker?.();
+      }
       return JSON.stringify(res, null, 2);
     },
   );

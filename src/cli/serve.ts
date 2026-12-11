@@ -42,20 +42,20 @@ export async function runServe(options: ServeOptions): Promise<void> {
     const harnessManager = new HarnessManager();
 
     const lockMgr = new PageLockManager();
-    const apiCtx = createApiContext({ db: store, workspace, lockMgr });
+    const embeddingWorker = new EmbeddingWorker(store);
+    const wakeEmbeddingWorker = (opts?: { resetBackoff?: boolean }) => embeddingWorker.wake(opts);
+    const apiCtx = createApiContext({ db: store, workspace, lockMgr, wakeEmbeddingWorker });
 
     const mcpServer = new McpServer(
       "LLM Wiki",
       "You are connected to an LLM Wiki workspace. Call `guide` first to see available spaces, and ALWAYS call `space_rules` for the target space before writing, organizing, moving, ingesting, or archiving any content.",
     );
     const activity = mcpActivity(apiCtx);
-    registerTools(mcpServer, workspace, store, activity);
+    registerTools(mcpServer, workspace, store, activity, { wakeEmbeddingWorker });
     mcpServer.setAuditDb(createAuditAdapter(store, activity));
 
     const statsCollector = new ApiStatsCollector(store);
     statsCollector.start(true);
-
-    const embeddingWorker = new EmbeddingWorker(store);
 
     const app = createApp({
       db: store,
@@ -67,7 +67,7 @@ export async function runServe(options: ServeOptions): Promise<void> {
       lockMgr,
       mcpServer,
       statsCollector,
-      wakeEmbeddingWorker: (opts) => embeddingWorker.wake(opts),
+      wakeEmbeddingWorker,
     });
 
     // Jobs and the HTTP API write the same wiki pages, so they queue on one lock manager.

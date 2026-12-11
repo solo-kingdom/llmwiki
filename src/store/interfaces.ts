@@ -720,6 +720,19 @@ export interface MirrorStore {
   storeMirrorEmbeddings?(embeddings: MirrorEmbedding[]): Promise<void>;
 
   listMirrorLinks?(itemId: string): Promise<{ outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] }>;
+  listMirrorDeadLinks?(): Promise<
+    Array<{
+      id: string;
+      source_item_id: string;
+      source_category: MirrorCategoryType;
+      source_slug: string;
+      source_title: string;
+      target_type: MirrorLinkTargetType;
+      target_id: string;
+      relation: string;
+      auto_derived: boolean;
+    }>
+  >;
   createMirrorLink?(input: {
     source_item_id: string;
     target_type: MirrorLinkTargetType;

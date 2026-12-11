@@ -228,7 +228,13 @@ export function mirrorApi(ctx: ApiContext) {
         if (!VALID_DELETE_MODES.has(rawMode)) {
           throw new MirrorValidationError("mode must be empty, move_to_parent, or cascade");
         }
-        const result = await ctx.db.deleteMirrorFolder(category, path, rawMode);
+        const checked = await validateMirrorFolderMutation(ctx.db, {
+          action: "delete",
+          category,
+          path,
+          deleteMode: rawMode,
+        });
+        const result = await ctx.db.deleteMirrorFolder(checked.category, checked.normPath, rawMode);
         return writeJson(c, 200, result);
       } catch (err) {
         return handleMirrorError(c, err);

@@ -53,12 +53,13 @@ export function validateMirrorFolderSegments(normPath: string, mode: StructurePo
 export async function validateMirrorFolderMutation(
   db: MirrorPolicyStore | null | undefined,
   options: {
-    action: "create" | "update" | "move";
+    action: "create" | "update" | "move" | "delete";
     category: string;
     path: string;
     toPath?: string;
     displayName?: string;
     existOk?: boolean;
+    deleteMode?: "empty" | "move_to_parent" | "cascade";
   },
 ): Promise<{
   category: MirrorCategoryType;
@@ -123,6 +124,20 @@ export async function validateMirrorFolderMutation(
           `target parent mirror folder(s) [${missingAncestors.join(", ")}] under "${category}" must be created with display_name first under enforce policy`,
         );
       }
+    }
+  } else if (options.action === "delete") {
+    if (!normPath) {
+      throw new MirrorValidationError("cannot delete fixed top-level category");
+    }
+    if (
+      mode === "enforce" &&
+      !isMirrorAtlasCategory(category) &&
+      options.deleteMode === "move_to_parent" &&
+      !normPath.includes("/")
+    ) {
+      throw new MirrorValidationError(
+        `cannot use move_to_parent on top-level mirror folder "${category}/${normPath}" under enforce policy (would drop registry items into root); move items to another registered folder or use mode=empty/cascade`,
+      );
     }
   }
 

@@ -15,6 +15,7 @@ import {
   assertCanonicalWikiWritePath,
   resolveEffectiveDocLanguage,
   resolveSpaceIngestPolicy,
+  validateWikiFolderEnforceMutation,
 } from "../engine/placement_policy.js";
 import {
   folderPathFromWikiRelPath,
@@ -158,11 +159,16 @@ async function resolveReadableMountIds(
   return [...new Set(out)];
 }
 
+export interface RegisterToolsOptions {
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null;
+}
+
 export function registerTools(
   server: McpServer,
   workspace: string,
   db: Store,
   activity?: McpActivity,
+  options?: RegisterToolsOptions,
 ): void {
   const registeredTools: Tool[] = [];
   const register = (tool: Tool, handler: ToolHandler) => {
@@ -540,7 +546,7 @@ export function registerTools(
   );
 
   registerArchiveTools(register, workspace, db);
-  registerMirrorTools(register, db);
+  registerMirrorTools(register, db, options?.wakeEmbeddingWorker);
 
   register(
     {
@@ -1293,10 +1299,15 @@ async function folderToolHandler(
       }
       case "create": {
         if (!folderPath) return "Error: path is required";
-        const canonicalPath = await assertCanonicalWikiFolderPath(db, folderPath);
+        const displayName = typeof args["display_name"] === "string" ? args["display_name"] : undefined;
+        const { canonicalPath } = await validateWikiFolderEnforceMutation(db, {
+          action: "create",
+          path: folderPath,
+          displayName,
+        });
         const created = await db.createFolder({
           path: canonicalPath,
-          display_name: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
+          display_name: displayName,
           description: typeof args["description"] === "string" ? args["description"] : undefined,
           sort_order: typeof args["sort_order"] === "number" ? args["sort_order"] : undefined,
         });
@@ -1304,8 +1315,14 @@ async function folderToolHandler(
       }
       case "update": {
         if (!folderPath) return "Error: path is required";
+        const displayName = typeof args["display_name"] === "string" ? args["display_name"] : undefined;
+        await validateWikiFolderEnforceMutation(db, {
+          action: "update",
+          path: folderPath,
+          displayName,
+        });
         const updated = await db.updateFolder(folderPath, {
-          display_name: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
+          display_name: displayName,
           description: typeof args["description"] === "string" ? args["description"] : undefined,
           sort_order: typeof args["sort_order"] === "number" ? args["sort_order"] : undefined,
         });
@@ -1336,6 +1353,12 @@ async function folderToolHandler(
         const canonicalTarget = targetFolder.trim()
           ? await assertCanonicalWikiFolderPath(db, targetFolder, { allowEmpty: true })
           : "";
+        await validateWikiFolderEnforceMutation(db, {
+          action: "delete",
+          path: folderPath,
+          deleteMode: mode,
+          targetFolder: canonicalTarget,
+        });
         const result = await db.deleteFolder(folderPath, mode, canonicalTarget, "mcp");
         await activity?.logDocument(db, "folder_deleted", folderPath, `wiki/${result.path}`, "mcp");
         return `Deleted folder: ${result.path} (mode=${result.mode}, moved=${result.moved_documents}, deleted=${result.deleted_documents})`;

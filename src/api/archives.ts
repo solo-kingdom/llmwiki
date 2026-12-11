@@ -8,6 +8,7 @@ import {
   isDefaultSemanticArchiveFolder,
   isSystemAutoArchiveFolder,
   syncArchiveFolderMetaFromWiki,
+  validateArchiveFolderEnforceMutation,
   validateCanonicalArchiveFolderPath,
 } from "../archive/path_policy.js";
 import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
@@ -310,11 +311,11 @@ export function archivesApi(ctx: ApiContext) {
         }
 
         if (policy.structurePolicyMode === "enforce" && !isSystemFolder) {
-          if (!resolvedDisplayName) {
+          if (isBareSlugDisplayName(resolvedDisplayName, canonicalPath)) {
             return writeError(
               c,
               400,
-              `display_name is required for archive folder "${canonicalPath}" under enforce policy`,
+              `display_name is required for archive folder "${canonicalPath}" under enforce policy (do not leave empty or bare English slug)`,
             );
           }
           const parentPaths = ancestorArchiveFolderPaths(canonicalPath).slice(0, -1);
@@ -418,6 +419,11 @@ export function archivesApi(ctx: ApiContext) {
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
+        await validateArchiveFolderEnforceMutation(ctx.db, {
+          action: "update",
+          path: req.path,
+          displayName: req.display_name,
+        });
         const syncPolicy =
           req.sync_policy !== undefined
             ? parseArchiveNodeSyncPolicy(String(req.sync_policy))
@@ -499,6 +505,12 @@ export function archivesApi(ctx: ApiContext) {
           targetFolder !== undefined && targetFolder !== ""
             ? validateCanonicalArchiveFolderPath(targetFolder, { allowEmpty: true })
             : targetFolder;
+        await validateArchiveFolderEnforceMutation(ctx.db, {
+          action: "delete",
+          path: folderPath,
+          deleteMode: rawMode as FolderDeleteMode,
+          targetFolder: validatedTarget,
+        });
         const result = await storage().deleteFolder(
           folderPath,
           rawMode as FolderDeleteMode,
@@ -951,7 +963,10 @@ export function archivesApi(ctx: ApiContext) {
         if (req.folder_path !== undefined || req.filename !== undefined) {
           const nextFolder =
             req.folder_path !== undefined
-              ? validateCanonicalArchiveFolderPath(req.folder_path, { allowEmpty: true })
+              ? await evaluateArchiveFolderPlacement(ctx.db, req.folder_path, {
+                  origin: "move",
+                  allowEmpty: true,
+                })
               : existing.folder_path;
           const nextFilename = req.filename !== undefined ? req.filename : existing.filename;
           updated = await ctx.db.updateArchiveFileLocation(id, nextFolder, nextFilename);
@@ -1206,7 +1221,10 @@ export function archivesApi(ctx: ApiContext) {
           }
           const nextFolder =
             item.folder_path !== undefined
-              ? validateCanonicalArchiveFolderPath(item.folder_path, { allowEmpty: true })
+              ? await evaluateArchiveFolderPlacement(ctx.db, item.folder_path, {
+                  origin: "move",
+                  allowEmpty: true,
+                })
               : file.folder_path;
           const nextFilename =
             item.filename !== undefined ? validateArchiveFilename(item.filename) : file.filename;

@@ -4,6 +4,8 @@ import { SUPPORTED_INGEST_EXTENSIONS } from "../api/ingest_jobs.js";
 import {
   defaultDirectUploadFolder,
   evaluateArchiveFolderPlacement,
+  syncArchiveFolderMetaFromWiki,
+  validateArchiveFolderEnforceMutation,
   validateCanonicalArchiveFolderPath,
 } from "../archive/path_policy.js";
 import { ArchiveStorageService, isTextEditableKind } from "../archive/storage.js";
@@ -278,17 +280,23 @@ export function registerArchiveTools(
       if (!db) return "Error: database not connected";
       const folderPath = typeof args["path"] === "string" ? args["path"] : "";
       if (!folderPath.trim()) return "Error: path is required";
-      const canonicalPath = validateCanonicalArchiveFolderPath(folderPath);
+      const checked = await validateArchiveFolderEnforceMutation(db, {
+        action: "create",
+        path: folderPath,
+        displayName: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
+        description: typeof args["description"] === "string" ? args["description"] : undefined,
+      });
       const syncPolicy =
         typeof args["sync_policy"] === "string"
           ? parseArchiveNodeSyncPolicy(args["sync_policy"])
           : undefined;
       const folder = await db.createArchiveFolder({
-        path: canonicalPath,
-        display_name: typeof args["display_name"] === "string" ? args["display_name"] : undefined,
-        description: typeof args["description"] === "string" ? args["description"] : undefined,
+        path: checked.canonicalPath,
+        display_name: checked.resolvedDisplayName || undefined,
+        description: checked.resolvedDescription || undefined,
         sync_policy: syncPolicy,
       });
+      await syncArchiveFolderMetaFromWiki(db, checked.canonicalPath).catch(() => undefined);
       return `Created archive folder: ${folder.path}`;
     },
   );
@@ -578,7 +586,10 @@ export function registerArchiveTools(
         const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, existing);
         const toFolder =
           typeof args["to_folder"] === "string"
-            ? validateCanonicalArchiveFolderPath(args["to_folder"], { allowEmpty: true })
+            ? await evaluateArchiveFolderPlacement(db, args["to_folder"], {
+                origin: "move",
+                allowEmpty: true,
+              })
             : existing.folder_path;
         const newFilename =
           typeof args["new_filename"] === "string" ? args["new_filename"] : existing.filename;
@@ -647,6 +658,11 @@ export function registerArchiveTools(
         const folderPath = typeof args["path"] === "string" ? args["path"] : "";
         if (!folderPath) return "Error: path is required";
         const mode = (typeof args["mode"] === "string" ? args["mode"] : "empty") as FolderDeleteMode;
+        await validateArchiveFolderEnforceMutation(db, {
+          action: "delete",
+          path: folderPath,
+          deleteMode: mode,
+        });
         const res = await storage().deleteFolder(folderPath, mode);
         return `Deleted archive folder ${res.path} (mode=${res.mode}, deleted_files=${res.deleted_files})`;
       }

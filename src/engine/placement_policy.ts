@@ -1,5 +1,6 @@
 import { FolderValidationError } from "../store/postgres/folders.js";
 import {
+  ancestorFolderPaths,
   folderPathFromWikiRelPath,
   isCanonicalSlugSegment,
   isCanonicalWikiSlugPath,
@@ -375,4 +376,72 @@ export async function assertCanonicalWikiWritePath(
     existing: Boolean(options.existing),
     folders,
   });
+}
+
+function isBareWikiFolderDisplayName(displayName: string | undefined | null, folderPath: string): boolean {
+  const dn = (displayName ?? "").trim();
+  if (!dn) return true;
+  const norm = normalizeFolderPath(folderPath);
+  if (!norm) return false;
+  const leaf = norm.split("/").pop() ?? norm;
+  const lower = dn.toLowerCase();
+  return lower === leaf.toLowerCase() || lower === norm.toLowerCase();
+}
+
+export async function validateWikiFolderEnforceMutation(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace" | "getFolder">> | null | undefined,
+  options: {
+    action: "create" | "update" | "delete";
+    path: string;
+    displayName?: string;
+    providedAncestorPaths?: ReadonlySet<string>;
+    deleteMode?: "empty" | "move_to_parent" | "cascade";
+    targetFolder?: string;
+  },
+): Promise<{ canonicalPath: string; mode: StructurePolicyMode }> {
+  const canonicalPath =
+    options.action === "create"
+      ? await assertCanonicalWikiFolderPath(db, options.path)
+      : normalizeFolderPath(options.path);
+  const policy = await resolveSpaceIngestPolicy(db);
+  const mode = policy.structurePolicyMode;
+  if (mode !== "enforce") {
+    return { canonicalPath, mode };
+  }
+
+  if (options.action === "create") {
+    if (isBareWikiFolderDisplayName(options.displayName, canonicalPath)) {
+      throw new FolderValidationError(
+        `display_name is required for folder "${canonicalPath}" under enforce policy (do not leave empty or bare English slug)`,
+      );
+    }
+    const parentPaths = ancestorFolderPaths(canonicalPath).slice(0, -1);
+    for (const parentPath of parentPaths) {
+      if (options.providedAncestorPaths?.has(parentPath)) continue;
+      const existingParent =
+        typeof db?.getFolder === "function"
+          ? await db.getFolder(parentPath).catch(() => null)
+          : null;
+      if (!existingParent) {
+        throw new FolderValidationError(
+          `parent folder "${parentPath}" does not exist under enforce policy; create it with display_name first or pass ancestors[]`,
+        );
+      }
+    }
+  } else if (options.action === "update") {
+    if (options.displayName !== undefined && isBareWikiFolderDisplayName(options.displayName, canonicalPath)) {
+      throw new FolderValidationError(
+        `display_name cannot be empty or bare English slug for folder "${canonicalPath}" under enforce policy`,
+      );
+    }
+  } else if (options.action === "delete") {
+    const cleanTarget = normalizeFolderPath(options.targetFolder ?? "");
+    if (options.deleteMode === "move_to_parent" && !cleanTarget && !canonicalPath.includes("/")) {
+      throw new FolderValidationError(
+        `cannot use move_to_parent on top-level folder "${canonicalPath}" under enforce policy without explicit target_folder (would drop pages into wiki root)`,
+      );
+    }
+  }
+
+  return { canonicalPath, mode };
 }

@@ -1346,6 +1346,54 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       });
     },
 
+    async listMirrorDeadLinks(): Promise<
+      Array<{
+        id: string;
+        source_item_id: string;
+        source_category: MirrorCategoryType;
+        source_slug: string;
+        source_title: string;
+        target_type: MirrorLinkTargetType;
+        target_id: string;
+        relation: string;
+        auto_derived: boolean;
+      }>
+    > {
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT l.id, l.source_item_id, s.category, s.slug, s.title, l.target_type, l.target_id, l.relation, l.auto_derived
+         FROM mirror_links l
+         JOIN mirror_items s ON s.id = l.source_item_id AND s.deleted_at = ''
+         LEFT JOIN mirror_items mi ON l.target_type = 'mirror_item' AND mi.id = l.target_id AND mi.deleted_at = ''
+         LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = ''
+         LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND af.deleted_at = ''
+         WHERE l.space_id = $1
+           AND (
+             (l.target_type = 'mirror_item' AND mi.id IS NULL)
+             OR (l.target_type = 'wiki_document' AND d.id IS NULL)
+             OR (l.target_type = 'archive_file' AND af.id IS NULL)
+           )
+         ORDER BY s.category ASC, s.slug ASC, l.created_at ASC`,
+        [primarySpaceId],
+      );
+      return rows.map((r) => {
+        const rawTargetType = asString(r[5]);
+        const targetType: MirrorLinkTargetType =
+          rawTargetType === "wiki_document" || rawTargetType === "archive_file" ? rawTargetType : "mirror_item";
+        return {
+          id: asString(r[0]),
+          source_item_id: asString(r[1]),
+          source_category: parseMirrorCategory(asString(r[2])),
+          source_slug: asString(r[3]),
+          source_title: asString(r[4]),
+          target_type: targetType,
+          target_id: asString(r[6]),
+          relation: asString(r[7]) || "references",
+          auto_derived: Boolean(r[8]),
+        };
+      });
+    },
+
     async getMirrorFlowBreadcrumbs(flowId: string): Promise<Array<{ id: string; slug: string; title: string }>> {
       const trail: Array<{ id: string; slug: string; title: string }> = [];
       const visited = new Set<string>();

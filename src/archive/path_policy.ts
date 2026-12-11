@@ -276,13 +276,20 @@ export async function evaluateArchiveFolderPlacement(
   const norm = validateCanonicalArchiveFolderPath(rawFolderPath, {
     allowEmpty: options.allowEmpty,
   });
-  if (!norm) return norm;
-  if (!db || (options.origin !== "upload" && options.origin !== "ingest")) {
+  if (!db || (options.origin !== "upload" && options.origin !== "ingest" && options.origin !== "move")) {
+    return norm;
+  }
+  const policy = await resolveSpaceIngestPolicy(db);
+  if (!norm) {
+    if (options.origin === "move" && policy.structurePolicyMode === "enforce") {
+      throw new ArchiveValidationError(
+        "archive folder_path cannot be empty when moving files under enforce policy; specify a registered folder",
+      );
+    }
     return norm;
   }
   if (isSystemAutoArchiveFolder(norm) || isDefaultSemanticArchiveFolder(norm)) return norm;
 
-  const policy = await resolveSpaceIngestPolicy(db);
   if (policy.structurePolicyMode !== "enforce") {
     return norm;
   }
@@ -303,4 +310,100 @@ export async function evaluateArchiveFolderPlacement(
   throw new ArchiveValidationError(
     `archive folder "${norm}" is not registered under enforce policy. Reuse an existing folder${available ? ` [${available}]` : ""} or create it explicitly with a description first.`,
   );
+}
+
+export async function validateArchiveFolderEnforceMutation(
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace" | "getArchiveFolder" | "getFolder">> | null | undefined,
+  options: {
+    action: "create" | "update" | "delete";
+    path: string;
+    displayName?: string;
+    description?: string;
+    providedAncestorPaths?: ReadonlySet<string>;
+    deleteMode?: "empty" | "move_to_parent" | "cascade";
+    targetFolder?: string;
+  },
+): Promise<{
+  canonicalPath: string;
+  resolvedDisplayName: string;
+  resolvedDescription: string;
+}> {
+  const canonicalPath =
+    options.action === "create"
+      ? validateCanonicalArchiveFolderPath(options.path)
+      : normalizeArchiveFolderPath(options.path);
+  const policy = await resolveSpaceIngestPolicy(db);
+  const isSystemFolder = isSystemAutoArchiveFolder(canonicalPath);
+
+  let resolvedDisplayName = (options.displayName ?? "").trim();
+  let resolvedDescription = (options.description ?? "").trim();
+
+  if (options.action === "create") {
+    if ((!resolvedDisplayName || !resolvedDescription) && typeof db?.getFolder === "function") {
+      const wikiMatch = await db.getFolder(canonicalPath).catch(() => null);
+      if (wikiMatch) {
+        if (!resolvedDisplayName && !isBareSlugDisplayName(wikiMatch.display_name, canonicalPath)) {
+          resolvedDisplayName = wikiMatch.display_name.trim();
+        }
+        if (!resolvedDescription && wikiMatch.description?.trim()) {
+          resolvedDescription = wikiMatch.description.trim();
+        }
+      }
+    }
+    if (policy.structurePolicyMode === "enforce" && !isSystemFolder) {
+      if (isBareSlugDisplayName(resolvedDisplayName, canonicalPath)) {
+        throw new ArchiveValidationError(
+          `display_name is required for archive folder "${canonicalPath}" under enforce policy (do not leave empty or bare English slug)`,
+        );
+      }
+      const parentPaths = ancestorArchiveFolderPaths(canonicalPath).slice(0, -1);
+      for (const parentPath of parentPaths) {
+        if (options.providedAncestorPaths?.has(parentPath)) continue;
+        const existingParent =
+          typeof db?.getArchiveFolder === "function"
+            ? await db.getArchiveFolder(parentPath).catch(() => null)
+            : null;
+        if (existingParent) continue;
+        const wikiParent =
+          typeof db?.getFolder === "function"
+            ? await db.getFolder(parentPath).catch(() => null)
+            : null;
+        const wikiParentDn =
+          wikiParent && !isBareSlugDisplayName(wikiParent.display_name, parentPath)
+            ? wikiParent.display_name.trim()
+            : "";
+        if (!wikiParentDn) {
+          throw new ArchiveValidationError(
+            `parent archive folder "${parentPath}" does not exist under enforce policy; create it with display_name first or pass ancestors[]`,
+          );
+        }
+      }
+    }
+  } else if (options.action === "update") {
+    if (
+      policy.structurePolicyMode === "enforce" &&
+      !isSystemFolder &&
+      options.displayName !== undefined &&
+      isBareSlugDisplayName(options.displayName, canonicalPath)
+    ) {
+      throw new ArchiveValidationError(
+        `display_name cannot be empty or bare English slug for archive folder "${canonicalPath}" under enforce policy`,
+      );
+    }
+  } else if (options.action === "delete") {
+    const cleanTarget = normalizeArchiveFolderPath(options.targetFolder ?? "");
+    if (
+      policy.structurePolicyMode === "enforce" &&
+      !isSystemFolder &&
+      options.deleteMode === "move_to_parent" &&
+      !cleanTarget &&
+      !canonicalPath.includes("/")
+    ) {
+      throw new ArchiveValidationError(
+        `cannot use move_to_parent on top-level archive folder "${canonicalPath}" under enforce policy without explicit target_folder (would drop files into archive root)`,
+      );
+    }
+  }
+
+  return { canonicalPath, resolvedDisplayName, resolvedDescription };
 }

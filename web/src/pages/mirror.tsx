@@ -103,6 +103,24 @@ function buildFlowHierarchy(flows: MirrorItemSummary[]) {
   return byParent
 }
 
+function parentFolderPathOf(path: string): string {
+  const idx = path.lastIndexOf("/")
+  return idx < 0 ? "" : path.slice(0, idx)
+}
+
+function buildMirrorFolderHierarchy(folders: MirrorFolder[]) {
+  const byParent = new Map<string, MirrorFolder[]>()
+  const pathSet = new Set(folders.map((f) => f.path))
+  for (const f of folders) {
+    const rawParent = parentFolderPathOf(f.path)
+    const parentKey = rawParent && pathSet.has(rawParent) ? rawParent : "__root__"
+    const list = byParent.get(parentKey) ?? []
+    list.push(f)
+    byParent.set(parentKey, list)
+  }
+  return { byParent, pathSet }
+}
+
 export function MirrorPage() {
   const params = useParams<{ category?: string; id?: string }>()
   const [searchParams] = useSearchParams()
@@ -350,9 +368,60 @@ export function MirrorPage() {
         const catFolders = foldersByCategory.get(cat.key) ?? []
         const defaultOpen = activeCategory === cat.key || itemQuery.data?.category === cat.key
         const isOpen = expandedCats[cat.key] ?? defaultOpen
+        const { byParent: folderChildren, pathSet: registeredFolderPaths } = buildMirrorFolderHierarchy(catFolders)
         const directItems = catItems.filter((i) => !i.folder_path)
+        const orphanItems = catItems.filter((i) => Boolean(i.folder_path) && !registeredFolderPaths.has(i.folder_path))
         const prevGroup = idx > 0 ? MIRROR_CATEGORY_LIST[idx - 1]?.group : null
         const showGroupHeader = prevGroup !== cat.group
+
+        const renderRegistryFolders = (parentKey: string, depth: number): React.ReactNode => {
+          const nodes = folderChildren.get(parentKey) ?? []
+          return nodes.map((folder) => {
+            const fKey = `${cat.key}|${folder.path}`
+            const fOpen = Boolean(expandedFolders[fKey])
+            const directFolderItems = catItems.filter((i) => i.folder_path === folder.path)
+            const subtreeItemCount = catItems.filter(
+              (i) => i.folder_path === folder.path || i.folder_path.startsWith(`${folder.path}/`),
+            ).length
+            const childFolders = folderChildren.get(folder.path) ?? []
+            return (
+              <React.Fragment key={folder.id}>
+                <NavItem
+                  depth={depth}
+                  onSelect={() => setExpandedFolders((prev) => ({ ...prev, [fKey]: !prev[fKey] }))}
+                  icon={<FolderIcon className="text-muted-foreground" />}
+                  trailing={
+                    <Inline gap="xs">
+                      <span className="text-xs tabular-nums text-muted-foreground">{subtreeItemCount}</span>
+                      <Button size="icon-xs" variant="ghost" asChild>
+                        <span aria-hidden="true">
+                          {fOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                        </span>
+                      </Button>
+                    </Inline>
+                  }
+                >
+                  {folder.display_name || folder.path}
+                </NavItem>
+                {fOpen ? (
+                  <>
+                    {childFolders.length > 0 ? renderRegistryFolders(folder.path, depth + 1) : null}
+                    {directFolderItems.map((item) => (
+                      <NavItem
+                        key={item.id}
+                        depth={depth + 1}
+                        active={activeItemId === item.id}
+                        onSelect={() => navigate(`/mirror/item/${item.id}`)}
+                      >
+                        {item.title}
+                      </NavItem>
+                    ))}
+                  </>
+                ) : null}
+              </React.Fragment>
+            )
+          })
+        }
 
         return (
           <React.Fragment key={cat.key}>
@@ -402,50 +471,28 @@ export function MirrorPage() {
                 renderAtlasTreeNodes(flowHierarchy, "flows", "__root__", 0)
               ) : (
                 <>
-                  {catFolders.map((folder) => {
-                    const fKey = `${cat.key}|${folder.path}`
-                    const fOpen = Boolean(expandedFolders[fKey])
-                    const folderItems = catItems.filter((i) => i.folder_path === folder.path)
-                    return (
-                      <React.Fragment key={folder.id}>
-                        <NavItem
-                          depth={1}
-                          onSelect={() => setExpandedFolders((prev) => ({ ...prev, [fKey]: !prev[fKey] }))}
-                          icon={<FolderIcon className="text-muted-foreground" />}
-                          trailing={
-                            <Inline gap="xs">
-                              <span className="text-xs tabular-nums text-muted-foreground">{folderItems.length}</span>
-                              <Button size="icon-xs" variant="ghost" asChild>
-                                <span aria-hidden="true">
-                                  {fOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                                </span>
-                              </Button>
-                            </Inline>
-                          }
-                        >
-                          {folder.display_name || folder.path}
-                        </NavItem>
-                        {fOpen
-                          ? folderItems.map((item) => (
-                              <NavItem
-                                key={item.id}
-                                depth={2}
-                                active={activeItemId === item.id}
-                                onSelect={() => navigate(`/mirror/item/${item.id}`)}
-                              >
-                                {item.title}
-                              </NavItem>
-                            ))
-                          : null}
-                      </React.Fragment>
-                    )
-                  })}
+                  {renderRegistryFolders("__root__", 1)}
                   {directItems.map((item) => (
                     <NavItem
                       key={item.id}
                       depth={1}
                       active={activeItemId === item.id}
                       onSelect={() => navigate(`/mirror/item/${item.id}`)}
+                    >
+                      {item.title}
+                    </NavItem>
+                  ))}
+                  {orphanItems.map((item) => (
+                    <NavItem
+                      key={item.id}
+                      depth={1}
+                      active={activeItemId === item.id}
+                      onSelect={() => navigate(`/mirror/item/${item.id}`)}
+                      trailing={
+                        <span className="truncate font-mono text-[10px] text-amber-600 dark:text-amber-400">
+                          {item.folder_path}
+                        </span>
+                      }
                     >
                       {item.title}
                     </NavItem>

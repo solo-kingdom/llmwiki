@@ -9,6 +9,7 @@ import {
   assertCanonicalWikiFolderPath,
   resolveEffectiveDocLanguage,
   resolveSpaceIngestPolicy,
+  validateWikiFolderEnforceMutation,
 } from "../engine/placement_policy.js";
 import { ancestorFolderPaths } from "../engine/wiki_org.js";
 import { rebuildReferences } from "../ingest/dbapply.js";
@@ -130,13 +131,17 @@ export function foldersApi(ctx: ApiContext) {
 
         const parentPaths = ancestorFolderPaths(canonicalPath).slice(0, -1);
         if (policy.structurePolicyMode === "enforce") {
-          if (!(req.display_name ?? "").trim()) {
-            return writeError(
-              c,
-              400,
-              `display_name is required for folder "${canonicalPath}" under enforce policy`,
-            );
-          }
+          const providedWithNames = new Set(
+            [...ancestorMeta.entries()]
+              .filter(([, meta]) => Boolean(meta.display_name?.trim()))
+              .map(([p]) => p),
+          );
+          await validateWikiFolderEnforceMutation(ctx.db, {
+            action: "create",
+            path: canonicalPath,
+            displayName: req.display_name,
+            providedAncestorPaths: providedWithNames,
+          });
           for (const parentPath of parentPaths) {
             const existingParent =
               typeof ctx.db.getFolder === "function"
@@ -239,6 +244,11 @@ export function foldersApi(ctx: ApiContext) {
       }>(c);
       if (!req || !req.path) return writeError(c, 400, "path is required");
       try {
+        await validateWikiFolderEnforceMutation(ctx.db, {
+          action: "update",
+          path: req.path,
+          displayName: req.display_name,
+        });
         const updated = await ctx.db.updateFolder(req.path, {
           display_name: req.display_name,
           description: req.description,
@@ -301,6 +311,12 @@ export function foldersApi(ctx: ApiContext) {
         const canonicalTarget = targetFolder
           ? await assertCanonicalWikiFolderPath(ctx.db, targetFolder, { allowEmpty: true })
           : "";
+        await validateWikiFolderEnforceMutation(ctx.db, {
+          action: "delete",
+          path: folderPath,
+          deleteMode: rawMode as FolderDeleteMode,
+          targetFolder: canonicalTarget,
+        });
         const result = await ctx.db.deleteFolder(
           folderPath,
           rawMode as FolderDeleteMode,

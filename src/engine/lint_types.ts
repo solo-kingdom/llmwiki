@@ -39,6 +39,8 @@ export const LINT_CODE_EXPERIENCE_SHAPE_MISMATCH = "experience_shape_mismatch";
 export const LINT_CODE_REDACTION_TERM_HIT = "redaction_term_hit";
 export const LINT_CODE_MIRROR_ITEM_UNCATEGORIZED = "mirror_item_uncategorized";
 export const LINT_CODE_MIRROR_FOLDER_METADATA_MISSING = "mirror_folder_metadata_missing";
+export const LINT_CODE_MIRROR_ORPHAN_FOLDER = "mirror_orphan_folder";
+export const LINT_CODE_MIRROR_DEAD_LINK = "mirror_dead_link";
 
 export interface LintIssue {
   severity: string;

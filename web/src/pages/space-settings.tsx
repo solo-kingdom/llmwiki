@@ -138,12 +138,9 @@ export function SpaceSettingsPage() {
               <button
                 type="button"
                 aria-label="当前空间说明"
-                className="inline-flex min-w-0 items-center gap-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground @4xl/header:flex-1"
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
-                <InfoIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden min-w-0 truncate @4xl/header:inline">
-                  {spaceDescription}
-                </span>
+                <InfoIcon className="size-3.5" aria-hidden="true" />
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" align="start" className="max-w-sm leading-relaxed">

@@ -554,31 +554,66 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(searchData.mirror_total).toBeGreaterThanOrEqual(1);
     expect(searchData.mirror_results[0]?.slug).toBe("order-status");
 
-    // 7. Built-in skill llmwiki-mirror is served (EN & ZH aligned with flow-atlas workflow)
+    // 7. Built-in skills llmwiki-mirror, llmwiki-arch-atlas, llmwiki-flow-atlas are served (self-contained, zero external scripts)
+    const skillsIndexRes = await app.request("/api/v1/skills");
+    expect(skillsIndexRes.status).toBe(200);
+    const skillsIndex = (await skillsIndexRes.json()) as {
+      skills: Array<{ name: string; url: string; url_zh?: string }>;
+    };
+    const skillNames = skillsIndex.skills.map((s) => s.name);
+    expect(skillNames).toContain("llmwiki-mirror");
+    expect(skillNames).toContain("llmwiki-arch-atlas");
+    expect(skillNames).toContain("llmwiki-flow-atlas");
+
     const skillRes = await app.request("/skills/llmwiki-mirror.zh.md");
     expect(skillRes.status).toBe(200);
     const skillZh = await skillRes.text();
     expect(skillZh).toContain("蓝图");
     expect(skillZh).toContain("meta.mode");
-    expect(skillZh).toContain("build_atlas.py");
+    expect(skillZh).toContain("llmwiki-arch-atlas");
+    expect(skillZh).toContain("llmwiki-flow-atlas");
+    expect(skillZh).toContain("/api/v1/mirror/flows/layout");
     expect(skillZh).toContain("语义准入判断门");
+    expect(skillZh).not.toContain("build_atlas.py");
     expect(skillZh).not.toContain("solo-skills");
 
     const skillEnRes = await app.request("/skills/llmwiki-mirror.md");
     expect(skillEnRes.status).toBe(200);
     const skillEn = await skillEnRes.text();
     expect(skillEn).toContain("meta.mode");
-    expect(skillEn).toContain("build_atlas.py");
+    expect(skillEn).toContain("llmwiki-arch-atlas");
+    expect(skillEn).toContain("llmwiki-flow-atlas");
+    expect(skillEn).toContain("/api/v1/mirror/flows/layout");
     expect(skillEn).toContain("Semantic Admission Gate");
+    expect(skillEn).not.toContain("build_atlas.py");
     expect(skillEn).not.toContain("solo-skills");
+
+    for (const path of [
+      "/skills/llmwiki-arch-atlas.md",
+      "/skills/llmwiki-arch-atlas.zh.md",
+      "/skills/llmwiki-flow-atlas.md",
+      "/skills/llmwiki-flow-atlas.zh.md",
+    ]) {
+      const r = await app.request(path);
+      expect(r.status, `expected 200 for ${path}`).toBe(200);
+      const body = await r.text();
+      expect(body).not.toContain("build_atlas.py");
+      expect(body).not.toContain("solo-skills");
+    }
 
     const entryZhRes = await app.request("/skills/llmwiki.zh.md");
     expect(entryZhRes.status).toBe(200);
-    expect(await entryZhRes.text()).toContain("llmwiki-mirror.zh.md");
+    const entryZhText = await entryZhRes.text();
+    expect(entryZhText).toContain("llmwiki-mirror.zh.md");
+    expect(entryZhText).toContain("llmwiki-arch-atlas.zh.md");
+    expect(entryZhText).toContain("llmwiki-flow-atlas.zh.md");
 
     const entryEnRes = await app.request("/skill.md");
     expect(entryEnRes.status).toBe(200);
-    expect(await entryEnRes.text()).toContain("llmwiki-mirror.md");
+    const entryEnText = await entryEnRes.text();
+    expect(entryEnText).toContain("llmwiki-mirror.md");
+    expect(entryEnText).toContain("llmwiki-arch-atlas.md");
+    expect(entryEnText).toContain("llmwiki-flow-atlas.md");
 
     // 8. Import an architecture Flow Atlas with hierarchy and verify resolve=1
     const archParentRes = await app.request("/api/v1/mirror/flows/import-spec", {

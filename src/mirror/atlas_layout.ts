@@ -481,7 +481,7 @@ function placeEdgeLabels(
 }
 
 // ---------------------------------------------------------------------------
-// Engine 1: 1D Flow Atlas Layout (converged from flow-atlas layout_flow.py)
+// Engine 1: 1D Flow Atlas Layout (deterministic left-to-right column & swimlane layout)
 // ---------------------------------------------------------------------------
 
 function inferFlowTier(node: FlowAtlasLogicalNode): "config" | "main" | "aux" {

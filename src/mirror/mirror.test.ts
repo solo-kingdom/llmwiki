@@ -398,7 +398,7 @@ describe("flow validator", () => {
     expect(codes).toContain("DANGLING_EXPLAINER_JUMP");
   });
 
-  it("enforces solo-skills flow-atlas latest checks (secrets, uses, quickEntities, quality warnings)", () => {
+  it("enforces built-in flow-atlas checks (secrets, uses, quickEntities, quality warnings)", () => {
     const spec = sampleOrderFlowSpec();
     spec.configs!.payment_routing_rules!.content = '{"api_key": "super_real_secret_token_987654321"}';
     spec.nodes[0]!.quickEntities = ["missing_entity_ref"];

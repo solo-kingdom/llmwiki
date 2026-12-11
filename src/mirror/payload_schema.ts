@@ -2,8 +2,9 @@ import { z } from "zod";
 import type { MirrorCategory } from "./categories.js";
 
 // ---------------------------------------------------------------------------
-// Shared sub-schemas (Flow steps, uses, samples, myths, Flow Atlas spec)
-// Synced with flow-atlas (5054b47: meta.mode + logical layout hints) + Mirror twin refs
+// Shared sub-schemas (Flow steps, uses, samples, myths, dual-diagram Atlas spec)
+// Self-contained in llmwiki: supports both 1D Flow Atlas ("flow") and 2D layered
+// & nested-zone Architecture Atlas ("architecture") with Mirror twin refs.
 // ---------------------------------------------------------------------------
 
 export const FlowSampleBlockSchema = z.object({
@@ -53,9 +54,34 @@ export const EntityStorageLocationSchema = z.object({
 // Flow Atlas Spec schema (compatible with flow-atlas spec-schema.md + twin refs)
 // ---------------------------------------------------------------------------
 
+export const AtlasDiagramTypeSchema = z.enum(["flow", "architecture"]);
+export type AtlasDiagramType = z.infer<typeof AtlasDiagramTypeSchema>;
+
+export const AtlasLaneRoleSchema = z.enum(["stage", "layer", "zone", "infra"]);
+export type AtlasLaneRole = z.infer<typeof AtlasLaneRoleSchema>;
+
+export const AtlasLaneDirectionSchema = z.enum(["horizontal", "vertical", "grid"]);
+export type AtlasLaneDirection = z.infer<typeof AtlasLaneDirectionSchema>;
+
+export const AtlasNodeArchRoleSchema = z.enum([
+  "entry",
+  "service",
+  "engine",
+  "storage",
+  "bus",
+  "control",
+  "external",
+  "infra",
+]);
+export type AtlasNodeArchRole = z.infer<typeof AtlasNodeArchRoleSchema>;
+
+export const AtlasEdgeKindSchema = z.enum(["sync", "async", "feedback", "control", "data"]);
+export type AtlasEdgeKind = z.infer<typeof AtlasEdgeKindSchema>;
+
 export const FlowAtlasMetaSchema = z.object({
   title: z.string().default(""),
   subtitle: z.string().optional(),
+  diagramType: AtlasDiagramTypeSchema.optional(),
   mode: z.enum(["standard", "deep"]).optional(),
   width: z.number().positive().default(1680),
   height: z.number().positive().default(720),
@@ -97,6 +123,15 @@ export const FlowAtlasLaneSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   shortLabel: z.string().optional(),
+  subtitle: z.string().optional(),
+  role: AtlasLaneRoleSchema.optional(),
+  parent: z.string().optional(),
+  band: z.number().int().min(0).optional(),
+  col: z.number().int().min(0).optional(),
+  colSpan: z.number().int().min(1).optional(),
+  rowSpan: z.number().int().min(1).optional(),
+  direction: AtlasLaneDirectionSchema.optional(),
+  gridCols: z.number().int().min(1).optional(),
   x: z.number(),
   y: z.number(),
   w: z.number().positive(),
@@ -134,12 +169,15 @@ export const FlowAtlasNodeSchema = z.object({
   name: z.string().default(""),
   subtitle: z.string().optional(),
   kind: z.enum(["entity", "config", "process", "hub"]).default("process"),
+  archRole: AtlasNodeArchRoleSchema.optional(),
   lane: z.string().default(""),
   x: z.number(),
   y: z.number(),
   w: z.number().positive(),
   h: z.number().positive(),
+  row: z.number().int().min(0).optional(),
   col: z.number().int().min(0).optional(),
+  colSpan: z.number().int().min(1).optional(),
   tier: z.enum(["config", "main", "aux"]).optional(),
   order: z.number().int().optional(),
   parent: z.string().optional(),
@@ -178,6 +216,8 @@ export const FlowAtlasEdgeSchema = z.object({
   points: z.array(z.tuple([z.number(), z.number()])).optional(),
   color: z.string().optional(),
   dashed: z.boolean().optional(),
+  bidirectional: z.boolean().optional(),
+  edgeKind: AtlasEdgeKindSchema.optional(),
   radius: z.number().optional(),
   source: z.string().optional(),
   desc: z.string().optional(),
@@ -294,12 +334,48 @@ export const FlowAtlasSpecSchema = z.object({
   logicExplainers: z.array(FlowAtlasLogicExplainerSchema).optional(),
 });
 
+export const FlowAtlasLogicalMetaSchema = FlowAtlasMetaSchema.extend({
+  width: z.number().positive().optional(),
+  height: z.number().positive().optional(),
+});
+
+export const FlowAtlasLogicalLaneSchema = FlowAtlasLaneSchema.extend({
+  x: z.number().optional(),
+  y: z.number().optional(),
+  w: z.number().positive().optional(),
+  h: z.number().positive().optional(),
+});
+
+export const FlowAtlasLogicalNodeSchema = FlowAtlasNodeSchema.extend({
+  x: z.number().optional(),
+  y: z.number().optional(),
+  w: z.number().positive().optional(),
+  h: z.number().positive().optional(),
+});
+
+export const FlowAtlasLogicalSpecSchema = z.object({
+  meta: FlowAtlasLogicalMetaSchema.default({ title: "" }),
+  categories: z.record(z.string(), FlowAtlasCategoryStyleSchema).optional(),
+  configs: z.record(z.string(), FlowAtlasConfigEntrySchema).optional(),
+  spine: z.array(FlowAtlasSpineItemSchema).optional(),
+  lanes: z.array(FlowAtlasLogicalLaneSchema).default([]),
+  services: z.array(FlowAtlasServiceSchema).default([]),
+  nodes: z.array(FlowAtlasLogicalNodeSchema).default([]),
+  edges: z.array(FlowAtlasEdgeSchema).default([]),
+  concepts: z.array(FlowAtlasConceptSchema).default([]),
+  logicExplainers: z.array(FlowAtlasLogicExplainerSchema).optional(),
+});
+
 export type FlowAtlasSpec = z.infer<typeof FlowAtlasSpecSchema>;
+export type FlowAtlasLogicalSpec = z.infer<typeof FlowAtlasLogicalSpecSchema>;
+export type FlowAtlasLogicalLane = z.infer<typeof FlowAtlasLogicalLaneSchema>;
+export type FlowAtlasLogicalNode = z.infer<typeof FlowAtlasLogicalNodeSchema>;
 export type FlowAtlasNode = z.infer<typeof FlowAtlasNodeSchema>;
 export type FlowAtlasEdge = z.infer<typeof FlowAtlasEdgeSchema>;
 export type FlowAtlasConcept = z.infer<typeof FlowAtlasConceptSchema>;
 export type FlowAtlasService = z.infer<typeof FlowAtlasServiceSchema>;
 export type FlowAtlasLane = z.infer<typeof FlowAtlasLaneSchema>;
+export type FlowAtlasSpineItem = z.infer<typeof FlowAtlasSpineItemSchema>;
 export type FlowAtlasConfigEntry = z.infer<typeof FlowAtlasConfigEntrySchema>;
 export type FlowAtlasLogicExplainer = z.infer<typeof FlowAtlasLogicExplainerSchema>;
 export type FlowStep = z.infer<typeof FlowStepSchema>;

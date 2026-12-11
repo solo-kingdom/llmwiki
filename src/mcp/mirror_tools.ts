@@ -8,7 +8,9 @@ import {
   importFlowAtlasSpec,
   isMirrorAtlasCategory,
   isSpaceMirrorEnabled,
+  layoutAtlasSpec,
   parseMirrorCategory,
+  validateFlowAtlasSpec,
   validateMirrorAtlasPayload,
   validateMirrorFolderMutation,
   type FlowAtlasSpec,
@@ -27,6 +29,7 @@ const READONLY_MIRROR_TOOLS = new Set([
   "mirror_read",
   "mirror_search",
   "mirror_references",
+  "mirror_layout_spec",
 ]);
 
 export function registerMirrorTools(
@@ -464,22 +467,58 @@ export function registerMirrorTools(
 
   reg(
     {
-      name: "mirror_import_flow_spec",
+      name: "mirror_layout_spec",
       description:
-        "Import a real, coordinate-materialized diagram (flow-spec.json) into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first). Before importing with extract_assets=true (default), call mirror_tree (and space_rules) first and pass a registered folder_path (or asset_folder_path / asset_folders) for extracted entities/enums/configs/data/interfaces — required under enforce policy! Use target_category=architecture ONLY for real system/subdomain topology architecture diagrams; use target_category=flows for step-by-step execution/data flows.",
+        "Run built-in deterministic auto-layout and validation on a logical Flow Atlas (meta.diagramType='flow', 1D left-to-right swimlanes) or Architecture Atlas (meta.diagramType='architecture', 2D horizontal layers x nested domain zones) spec without persisting anything. No external layout script required.",
       inputSchema: {
         type: "object",
         properties: {
           spec: {
             type: "object",
             description:
-              "Coordinate-materialized flow-spec.json object (with x/y/w/h from flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout; must represent a real multi-component diagram, not a single-node card)",
+              "Logical or coordinate-materialized atlas spec JSON (meta.diagramType: 'flow' | 'architecture').",
+          },
+          category: {
+            type: "string",
+            enum: ["flows", "architecture"],
+            description: "Optional target category for diagram-essence validation",
+          },
+          force: {
+            type: "boolean",
+            description: "Force recomputing all pixel coordinates and edge routes even when already present",
+          },
+        },
+        required: ["spec"],
+      },
+    },
+    async (args) => {
+      const category: MirrorAtlasCategory | undefined =
+        args.category === "architecture" || args.category === "flows" ? args.category : undefined;
+      const force = args.force === true;
+      const laidOut = layoutAtlasSpec(args.spec, { force });
+      const validation = validateFlowAtlasSpec(laidOut, { category });
+      return JSON.stringify({ spec: laidOut, validation }, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_import_flow_spec",
+      description:
+        "Import a Flow Atlas (meta.diagramType='flow') or 2D Architecture Atlas (meta.diagramType='architecture') spec into Mirror (target_category: flows or architecture). Accepts logical specs without pixel coordinates and runs built-in server-side deterministic auto-layout by default (auto_layout=true; set force_layout=true to recompute coordinates). Before importing with extract_assets=true (default), call mirror_tree (and space_rules) first and pass a registered folder_path (or asset_folder_path / asset_folders) for extracted entities/enums/configs/data/interfaces.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          spec: {
+            type: "object",
+            description:
+              "Logical or coordinate-materialized atlas spec JSON (meta.diagramType: 'flow' | 'architecture'; x/y/w/h are computed automatically when omitted).",
           },
           target_category: {
             type: "string",
             enum: ["flows", "architecture"],
             description:
-              "Target atlas category (default: flows for execution/data flows; use architecture ONLY for real system/subdomain topology architecture diagrams)",
+              "Target atlas category (default: flows for execution/data flows; use architecture for system/subdomain architecture topology)",
           },
           slug: { type: "string" },
           title: { type: "string" },
@@ -503,6 +542,14 @@ export function registerMirrorTools(
           extract_assets: { type: "boolean" },
           conflict_strategy: { type: "string", enum: ["reuse", "update", "skip"] },
           dry_run: { type: "boolean" },
+          auto_layout: {
+            type: "boolean",
+            description: "Run built-in deterministic auto-layout when coordinates are omitted (default: true)",
+          },
+          force_layout: {
+            type: "boolean",
+            description: "Force recomputing all coordinates and edge routes even when already present",
+          },
         },
         required: ["spec"],
       },
@@ -554,6 +601,8 @@ export function registerMirrorTools(
               ? (args.conflict_strategy as FlowImportConflictStrategy)
               : "reuse",
           dry_run: args.dry_run === true,
+          auto_layout: args.auto_layout !== false,
+          force_layout: args.force_layout === true,
         },
       );
       return JSON.stringify(res, null, 2);

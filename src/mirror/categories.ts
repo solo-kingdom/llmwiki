@@ -35,7 +35,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
     group: "atlas",
     label: "架构",
     enLabel: "Architecture",
-    description: "整体与局部系统架构 Flow Atlas 交互图谱，支持分层下钻与资产/流程联动",
+    description: "整体与局部系统架构交互图谱（支持 2D 分层嵌套架构图与 Flow Atlas），支持分层下钻与资产/流程联动",
     order: 1,
   },
   {

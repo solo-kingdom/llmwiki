@@ -11,6 +11,7 @@ import {
   type MirrorItemStatus,
   type MirrorRegistryCategory,
 } from "./categories.js";
+import { layoutAtlasSpec, needsAutoLayout } from "./atlas_layout.js";
 import { extractDerivedLinksFromFlowSpec } from "./flow_hydrator.js";
 import { validateFlowAtlasSpec, type FlowValidationIssue, type FlowValidationResult } from "./flow_validator.js";
 import { FlowAtlasSpecSchema, type FlowAtlasSpec } from "./payload_schema.js";
@@ -38,6 +39,10 @@ export interface FlowImportOptions {
   conflict_strategy?: FlowImportConflictStrategy;
   dry_run?: boolean;
   allow_warnings?: boolean;
+  /** Run built-in deterministic auto-layout when coordinates are omitted (default: true). */
+  auto_layout?: boolean;
+  /** Force recomputing all coordinates and edge routes even when already present. */
+  force_layout?: boolean;
 }
 
 export interface FlowImportPlannedAction {
@@ -51,6 +56,7 @@ export interface FlowImportPlannedAction {
 
 export interface FlowImportResult {
   dry_run: boolean;
+  layout_applied?: boolean;
   validation: FlowValidationResult;
   flow_item?: MirrorItem;
   actions: FlowImportPlannedAction[];
@@ -149,16 +155,32 @@ export async function importFlowAtlasSpec(
     options.target_category && isMirrorAtlasCategory(options.target_category)
       ? options.target_category
       : "flows";
-  const validation = validateFlowAtlasSpec(options.spec, { category: targetCategory });
+
+  const shouldForceLayout = options.force_layout === true;
+  const shouldAutoLayout = shouldForceLayout || (options.auto_layout !== false && needsAutoLayout(options.spec));
+  let specToValidate: unknown = options.spec;
+  let layoutApplied = false;
+  if (shouldAutoLayout) {
+    try {
+      specToValidate = layoutAtlasSpec(options.spec, { force: shouldForceLayout });
+      layoutApplied = true;
+    } catch {
+      // Let validateFlowAtlasSpec surface structured schema validation errors
+      specToValidate = options.spec;
+    }
+  }
+
+  const validation = validateFlowAtlasSpec(specToValidate, { category: targetCategory });
   if (!validation.valid) {
     return {
       dry_run: Boolean(options.dry_run),
+      layout_applied: layoutApplied,
       validation,
       actions: [],
       summary: { created: 0, reused: 0, updated: 0, skipped: 0 },
     };
   }
-  const parsedSpec: FlowAtlasSpec = FlowAtlasSpecSchema.parse(options.spec);
+  const parsedSpec: FlowAtlasSpec = FlowAtlasSpecSchema.parse(specToValidate);
   const rawDefaultFolder = options.asset_folder_path ?? options.folder_path ?? "";
   const defaultAssetFolder = normalizeMirrorFolderPath(rawDefaultFolder);
   const extractAssets = options.extract_assets !== false;
@@ -620,6 +642,7 @@ export async function importFlowAtlasSpec(
 
   return {
     dry_run: dryRun,
+    layout_applied: layoutApplied,
     validation,
     flow_item: flowItem,
     actions,

@@ -482,6 +482,52 @@ describe("atlas_layout dual-engine deterministic layout & validation", () => {
     expect(validation.diagramType).toBe("architecture");
     expect(validation.errors).toEqual([]);
     expect(validation.warnings).toEqual([]);
+
+    // No non-infra edge should escape above canvas top or cut across the bottom infra bar
+    for (const e of laidOut.edges) {
+      for (const [, py] of e.points ?? []) {
+        expect(py, `edge ${e.id} escaped above diagram top`).toBeGreaterThanOrEqual(online.y - 6);
+        expect(py, `edge ${e.id} crossed bottom infra bar`).toBeLessThanOrEqual(infra.y - 4);
+      }
+    }
+  });
+
+  it("routes same-zone vertical skips cleanly via local side rails without escaping top bounds", () => {
+    const logical = {
+      meta: { title: "Vertical Stack Skip", diagramType: "architecture" as const, mode: "standard" as const },
+      lanes: [
+        { id: "layer_top", label: "Service Tier", role: "layer" as const, band: 0, direction: "horizontal" as const },
+        { id: "zone_stack", label: "Event Pipeline", subtitle: "3-stage fan-out", role: "zone" as const, parent: "layer_top", col: 0, direction: "vertical" as const },
+        { id: "layer_base", label: "Infra Base", role: "infra" as const, band: 1, direction: "horizontal" as const },
+      ],
+      nodes: [
+        { id: "Ingress", entity: "Ingress", name: "Edge Ingress", kind: "entity" as const, lane: "zone_stack", row: 0, col: 0, plain: "Entry point" },
+        { id: "WorkerA", entity: "WorkerA", name: "Worker A", kind: "process" as const, lane: "zone_stack", row: 1, col: 0, plain: "Handles A" },
+        { id: "WorkerB", entity: "WorkerB", name: "Worker B", kind: "process" as const, lane: "zone_stack", row: 2, col: 0, plain: "Handles B" },
+        { id: "WorkerC", entity: "WorkerC", name: "Worker C", kind: "process" as const, lane: "zone_stack", row: 3, col: 0, plain: "Handles C" },
+        { id: "ClusterBase", entity: "ClusterBase", name: "K8s Cluster", kind: "hub" as const, lane: "layer_base", row: 0, col: 0, plain: "Runtime base" },
+      ],
+      edges: [
+        { id: "e_a", from: "Ingress", to: "WorkerA", label: "Path A" },
+        { id: "e_b", from: "Ingress", to: "WorkerB", label: "Path B" },
+        { id: "e_c", from: "Ingress", to: "WorkerC", label: "Path C" },
+      ],
+      services: [],
+      concepts: [],
+    };
+    const laidOut = layoutAtlasSpec(logical, { force: true });
+    const stackZone = laidOut.lanes.find((l) => l.id === "zone_stack")!;
+    const baseLane = laidOut.lanes.find((l) => l.id === "layer_base")!;
+    for (const e of laidOut.edges) {
+      expect(e.points && e.points.length >= 2).toBe(true);
+      for (const [, py] of e.points ?? []) {
+        expect(py).toBeGreaterThanOrEqual(stackZone.y);
+        expect(py).toBeLessThan(baseLane.y);
+      }
+    }
+    const validation = validateFlowAtlasSpec(laidOut, { category: "architecture" });
+    expect(validation.valid).toBe(true);
+    expect(validation.errors).toEqual([]);
   });
 
   it("enforces architecture-specific validation checks (dangling/cyclic parent, sibling overlap, wide ratio)", () => {

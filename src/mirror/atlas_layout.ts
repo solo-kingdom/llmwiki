@@ -39,21 +39,21 @@ const CANVAS_MARGIN = 28;
 const TRACK_SPACING = 20;
 
 // 2D Architecture layout constants
-const ARCH_LAYER_HEADER_H = 52;
+const ARCH_LAYER_HEADER_H = 54;
 const ARCH_ZONE_HEADER_H = 44;
 const ARCH_INFRA_HEADER_H = 44;
-const ARCH_ZONE_PAD_X = 24;
-const ARCH_ZONE_PAD_BOT = 22;
-const ARCH_NODE_HGAP = 36;
-const ARCH_NODE_VGAP = 32;
+const ARCH_ZONE_PAD_X = 28;
+const ARCH_ZONE_PAD_BOT = 24;
+const ARCH_NODE_HGAP = 52;
+const ARCH_NODE_VGAP = 46;
 const ARCH_SVC_EXTRA_X = 18;
 const ARCH_SVC_EXTRA_TOP = 28;
 const ARCH_SVC_EXTRA_BOT = 16;
-const ARCH_ZONE_HGAP = 34;
-const ARCH_ZONE_VGAP = 30;
-const ARCH_BAND_GAP = 44;
-const ARCH_BAND_COL_GAP = 44;
-const ARCH_TRACK_SPACING = 16;
+const ARCH_ZONE_HGAP = 46;
+const ARCH_ZONE_VGAP = 36;
+const ARCH_BAND_GAP = 64;
+const ARCH_BAND_COL_GAP = 56;
+const ARCH_TRACK_SPACING = 11;
 
 export function estTextWidth(text: string, fontSize: number): number {
   let total = 0;
@@ -404,12 +404,25 @@ function placeEdgeLabels(
   services: FlowAtlasService[],
   spineList: FlowAtlasSpineItem[],
   force: boolean,
+  isArchitecture = false,
 ): void {
   const leafRects: Rect[] = [];
-  for (const n of nodesById.values()) {
-    if (!n.container) leafRects.push({ x: n.x, y: n.y, w: n.w, h: n.h });
-  }
   const badgeRects: Rect[] = lanes.map((l) => laneBadgeRect(l));
+  for (const n of nodesById.values()) {
+    if (!n.container) {
+      leafRects.push({ x: n.x, y: n.y, w: n.w, h: n.h });
+      // Protect top-right drill-down badge protrusion so edge labels never cover it
+      if (n.drillDownFlowId) {
+        badgeRects.push({ x: n.x + n.w - 72, y: n.y - 14, w: 76, h: 20 });
+      }
+    }
+  }
+  if (isArchitecture) {
+    // Protect full lane/zone header strips (badge + inline/stacked subtitle) in 2D architecture mode
+    for (const l of lanes) {
+      badgeRects.push({ x: l.x + 8, y: l.y + 6, w: Math.max(80, l.w - 16), h: l.subtitle ? 44 : 34 });
+    }
+  }
   const laneRectMap = new Map<string, Rect>(lanes.map((l) => [l.id, { x: l.x, y: l.y, w: l.w, h: l.h }]));
   for (const s of services) {
     const members = (s.nodes ?? []).filter((id) => nodesById.has(id));
@@ -1095,10 +1108,18 @@ interface ZoneMeasure {
 
 type Side = "top" | "bottom" | "left" | "right";
 
-function archHeaderHeight(lane: FlowAtlasLogicalLane): number {
-  if (lane.role === "layer") return lane.subtitle ? ARCH_LAYER_HEADER_H + 6 : ARCH_LAYER_HEADER_H;
+function archHeaderHeight(lane: FlowAtlasLogicalLane, estimatedW?: number): number {
+  if (lane.role === "layer") return lane.subtitle ? ARCH_LAYER_HEADER_H + 4 : ARCH_LAYER_HEADER_H;
   if (lane.role === "infra") return ARCH_INFRA_HEADER_H;
-  return lane.subtitle ? ARCH_ZONE_HEADER_H + 6 : ARCH_ZONE_HEADER_H;
+  if (lane.subtitle) {
+    const labelW = estTextWidth(lane.label, 11.5) + 34;
+    const subW = estTextWidth(lane.subtitle, 10) + 16;
+    if (estimatedW !== undefined && estimatedW < labelW + subW + 32) {
+      return ARCH_ZONE_HEADER_H + 16;
+    }
+    return ARCH_ZONE_HEADER_H + 6;
+  }
+  return ARCH_ZONE_HEADER_H;
 }
 
 function resolveZoneParentSafe(
@@ -1252,12 +1273,22 @@ function buildLeafGrid(
   return { items, rows: maxRow, cols: maxCol, colWidths, rowHeights, areaW, areaH };
 }
 
+interface CorridorInterval {
+  center: number;
+  min: number;
+  max: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
 function routeArchEdges(
   edges: FlowAtlasEdge[],
   nodesById: Map<string, FlowAtlasNode>,
   lanes: FlowAtlasLane[],
   force: boolean,
-  bandGapsY: number[],
+  bandGapIntervals: CorridorInterval[],
   colGapsX: number[],
   outerBounds: Rect,
 ): { expandedRight: number; expandedBottom: number; expandedLeft: number } {
@@ -1266,6 +1297,8 @@ function routeArchEdges(
     .map((n) => ({ id: n.id, rect: { x: n.x, y: n.y, w: n.w, h: n.h } }));
 
   const laneById = new Map<string, FlowAtlasLane>(lanes.map((l) => [l.id, l]));
+  const infraLanes = lanes.filter((l) => l.role === "infra");
+  const infraTopY = infraLanes.length > 0 ? Math.min(...infraLanes.map((l) => l.y)) : null;
 
   // Decide preferred exit/entry side per edge
   const edgeSides = new Map<string, { srcSide: Side; dstSide: Side; isLongFeedback: boolean }>();
@@ -1297,8 +1330,9 @@ function routeArchEdges(
     let srcSide: Side;
     let dstSide: Side;
     if (isFeedback && vertDist > 240) {
-      // Long upward feedback routes via outer right/left side corridor
-      const useRight = scx >= outerBounds.x + outerBounds.w * 0.45 || dcx >= outerBounds.x + outerBounds.w * 0.45;
+      // Long upward feedback routes via nearest outer/inter-column corridor
+      const midX = outerBounds.x + outerBounds.w * 0.5;
+      const useRight = scx > midX && dcx >= outerBounds.x + outerBounds.w * 0.35;
       srcSide = useRight ? "right" : "left";
       dstSide = useRight ? "right" : "left";
     } else if (dst.y >= src.y + src.h + 12 && Math.abs(dy) >= Math.abs(dx) * 0.55) {
@@ -1344,9 +1378,10 @@ function routeArchEdges(
     }
   }
 
-  // Track usage counters to stagger parallel corridor segments
+  // Track usage counters — ONLY committed when a candidate path actually wins!
   const hTrackUsage = new Map<number, number>();
   const vTrackUsage = new Map<number, number>();
+  const localRailUsage = new Map<string, number>();
   let rightFeedbackIdx = 0;
   let leftFeedbackIdx = 0;
   let bottomFallbackIdx = 0;
@@ -1354,33 +1389,65 @@ function routeArchEdges(
   let expandedBottom = outerBounds.y + outerBounds.h;
   let expandedLeft = outerBounds.x;
 
-  const nextHOffset = (baseY: number): number => {
-    const key = Math.round(baseY / 10);
+  const peekHOffset = (interval: CorridorInterval): { y: number; commit: () => void } => {
+    const key = Math.round(interval.center / 12);
     const idx = hTrackUsage.get(key) ?? 0;
-    hTrackUsage.set(key, idx + 1);
-    if (idx === 0) return baseY;
-    return baseY + Math.ceil(idx / 2) * ARCH_TRACK_SPACING * (idx % 2 === 1 ? 1 : -1);
+    const raw =
+      idx === 0
+        ? interval.center
+        : interval.center + Math.ceil(idx / 2) * ARCH_TRACK_SPACING * (idx % 2 === 1 ? 1 : -1);
+    const y = clamp(raw, interval.min, interval.max);
+    return { y, commit: () => hTrackUsage.set(key, idx + 1) };
   };
 
-  const nextVOffset = (baseX: number): number => {
-    const key = Math.round(baseX / 10);
+  const peekVOffset = (baseX: number, halfWindow = 16): { x: number; commit: () => void } => {
+    const key = Math.round(baseX / 12);
     const idx = vTrackUsage.get(key) ?? 0;
-    vTrackUsage.set(key, idx + 1);
-    if (idx === 0) return baseX;
-    return baseX + Math.ceil(idx / 2) * ARCH_TRACK_SPACING * (idx % 2 === 1 ? 1 : -1);
+    const raw =
+      idx === 0 ? baseX : baseX + Math.ceil(idx / 2) * ARCH_TRACK_SPACING * (idx % 2 === 1 ? 1 : -1);
+    const x = clamp(raw, baseX - halfWindow, baseX + halfWindow);
+    return { x, commit: () => vTrackUsage.set(key, idx + 1) };
   };
 
-  // Collect candidate horizontal corridors from band gaps + lane boundaries
-  const allHGaps = [
-    ...bandGapsY,
-    ...lanes.map((l) => l.y - 14),
-    ...lanes.map((l) => l.y + l.h + 14),
-  ];
-  const allVGaps = [
+  const peekLocalRail = (
+    railKey: string,
+    baseX: number,
+    dir: 1 | -1,
+    step = 6,
+  ): { x: number; commit: () => void } => {
+    const idx = localRailUsage.get(railKey) ?? 0;
+    const x = baseX + dir * idx * step;
+    return { x, commit: () => localRailUsage.set(railKey, idx + 1) };
+  };
+
+  // Deduplicate clean vertical channels (inter-column gaps + zone outer edges)
+  const uniqueVGaps: number[] = [];
+  const rawVGaps = [
     ...colGapsX,
-    ...lanes.map((l) => l.x - 14),
-    ...lanes.map((l) => l.x + l.w + 14),
+    ...lanes.filter((l) => l.role === "zone").flatMap((l) => [l.x - 16, l.x + l.w + 16]),
   ];
+  for (const gx of rawVGaps) {
+    if (!uniqueVGaps.some((u) => Math.abs(u - gx) < 10)) uniqueVGaps.push(gx);
+  }
+
+  // Deduplicate safe horizontal inter-band channels (never above outerBounds.y + 6, never below infraTopY)
+  const safeHIntervals: CorridorInterval[] = bandGapIntervals.filter(
+    (iv) => iv.min >= outerBounds.y + 6 && (infraTopY === null || iv.max <= infraTopY - 6),
+  );
+
+  interface CandidateRoute {
+    pts: Array<[number, number]>;
+    commit: () => void;
+    score?: number;
+  }
+
+  const routeLength = (pts: Array<[number, number]>): number => {
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      total += Math.hypot(pts[i + 1]![0] - pts[i]![0], pts[i + 1]![1] - pts[i]![1]);
+    }
+    return total + pts.length * 14;
+  };
 
   for (const e of edges) {
     const src = nodesById.get(e.from);
@@ -1391,106 +1458,282 @@ function routeArchEdges(
     const info = edgeSides.get(e.id);
     if (!info) continue;
     const ignore = new Set([src.id, dst.id]);
+    const srcLane = laneById.get(src.lane);
+    const dstLane = laneById.get(dst.lane);
     const p0 = portPointMap.get(`${e.id}:${src.id}:${info.srcSide}`) ?? [src.x + src.w / 2, src.y + src.h / 2];
     const pEnd = portPointMap.get(`${e.id}:${dst.id}:${info.dstSide}`) ?? [dst.x + dst.w / 2, dst.y + dst.h / 2];
 
-    const candidates: Array<Array<[number, number]>> = [];
+    const candidates: CandidateRoute[] = [];
+    const addCand = (pts: Array<[number, number]>, commit: () => void = () => {}) => {
+      // Never allow any route point to escape above diagram top or cut through bottom infra bar
+      const crossesInfra =
+        infraTopY !== null &&
+        srcLane?.role !== "infra" &&
+        dstLane?.role !== "infra" &&
+        pts.some(([, py]) => py > infraTopY - 4);
+      if (crossesInfra) return;
+      if (pts.some(([, py]) => py < outerBounds.y - 6)) return;
+      candidates.push({ pts, commit });
+    };
 
+    // 1. Long cross-layer feedback highways (prefer clean outer/inter-column corridor)
     if (info.isLongFeedback) {
-      if (info.srcSide === "right") {
-        const rx = outerBounds.x + outerBounds.w + 26 + rightFeedbackIdx * ARCH_TRACK_SPACING;
+      const rx = outerBounds.x + outerBounds.w + 22 + rightFeedbackIdx * ARCH_TRACK_SPACING;
+      const lx = outerBounds.x - 22 - leftFeedbackIdx * ARCH_TRACK_SPACING;
+      const commitRight = () => {
         rightFeedbackIdx += 1;
         expandedRight = Math.max(expandedRight, rx + 24);
-        candidates.push([p0, [rx, p0[1]], [rx, pEnd[1]], pEnd]);
-      } else {
-        const lx = outerBounds.x - 26 - leftFeedbackIdx * ARCH_TRACK_SPACING;
+      };
+      const commitLeft = () => {
         leftFeedbackIdx += 1;
         expandedLeft = Math.min(expandedLeft, lx - 24);
-        candidates.push([p0, [lx, p0[1]], [lx, pEnd[1]], pEnd]);
-      }
-    }
+      };
 
-    // Direct 2-pt or Z-elbow based on exit/entry sides
-    if ((info.srcSide === "right" && info.dstSide === "left") || (info.srcSide === "left" && info.dstSide === "right")) {
-      if (Math.abs(p0[1] - pEnd[1]) < 4) {
-        candidates.push([p0, pEnd]);
+      // Direct outer-highway U-route if destination is unobstructed on that side
+      if (info.srcSide === "right") {
+        addCand([p0, [rx, p0[1]], [rx, pEnd[1]], pEnd], commitRight);
       } else {
-        const mx = nextVOffset((p0[0] + pEnd[0]) / 2);
-        candidates.push([p0, [mx, p0[1]], [mx, pEnd[1]], pEnd]);
+        addCand([p0, [lx, p0[1]], [lx, pEnd[1]], pEnd], commitLeft);
       }
-    } else if ((info.srcSide === "bottom" && info.dstSide === "top") || (info.srcSide === "top" && info.dstSide === "bottom")) {
-      if (Math.abs(p0[0] - pEnd[0]) < 4) {
-        candidates.push([p0, pEnd]);
-      } else {
-        // Prefer an inter-band horizontal gap lying between p0[1] and pEnd[1]
-        const minY = Math.min(p0[1], pEnd[1]);
-        const maxY = Math.max(p0[1], pEnd[1]);
-        const betweenGaps = allHGaps
-          .filter((gy) => gy > minY + 8 && gy < maxY - 8)
-          .sort((a, b) => Math.abs(a - (minY + maxY) / 2) - Math.abs(b - (minY + maxY) / 2));
-        const baseMy = betweenGaps[0] ?? (p0[1] + pEnd[1]) / 2;
-        const my = nextHOffset(baseMy);
-        candidates.push([p0, [p0[0], my], [pEnd[0], my], pEnd]);
-        if (betweenGaps.length > 1) {
-          const altMy = nextHOffset(betweenGaps[1]!);
-          candidates.push([p0, [p0[0], altMy], [pEnd[0], altMy], pEnd]);
+
+      // If destination sits inside a middle zone (e.g. NpsPredictCluster / UssAndFeatureStore),
+      // route cleanly through nearest inter-band bus + vertical gap beside destination zone!
+      const nearestBandToDst = [...safeHIntervals].sort(
+        (a, b) => Math.abs(a.center - (dst.y + dst.h)) - Math.abs(b.center - (dst.y + dst.h)),
+      )[0];
+      if (nearestBandToDst) {
+        const hSlot = peekHOffset(nearestBandToDst);
+        const dstSideXs = [
+          ...(dstLane ? [dstLane.x + dstLane.w + 14, dstLane.x - 14] : []),
+          ...uniqueVGaps,
+        ].sort((a, b) => Math.abs(a - (dst.x + dst.w / 2)) - Math.abs(b - (dst.x + dst.w / 2)));
+
+        for (const vxBase of dstSideXs.slice(0, 3)) {
+          const vSlot = peekVOffset(vxBase, 14);
+          const enterPt: [number, number] =
+            vSlot.x >= dst.x + dst.w
+              ? [dst.x + dst.w, dst.y + dst.h * 0.62]
+              : [dst.x, dst.y + dst.h * 0.62];
+          if (info.srcSide === "right") {
+            addCand(
+              [
+                [src.x + src.w, src.y + src.h * 0.5],
+                [rx, src.y + src.h * 0.5],
+                [rx, hSlot.y],
+                [vSlot.x, hSlot.y],
+                [vSlot.x, enterPt[1]],
+                enterPt,
+              ],
+              () => {
+                commitRight();
+                hSlot.commit();
+                vSlot.commit();
+              },
+            );
+          } else {
+            addCand(
+              [
+                [src.x, src.y + src.h * 0.5],
+                [lx, src.y + src.h * 0.5],
+                [lx, hSlot.y],
+                [vSlot.x, hSlot.y],
+                [vSlot.x, enterPt[1]],
+                enterPt,
+              ],
+              () => {
+                commitLeft();
+                hSlot.commit();
+                vSlot.commit();
+              },
+            );
+          }
+          // Also direct vertical corridor up from src (when src is directly below a clean gap)
+          const srcTop: [number, number] = [src.x + src.w * 0.5, src.y];
+          addCand(
+            [srcTop, [srcTop[0], hSlot.y], [vSlot.x, hSlot.y], [vSlot.x, enterPt[1]], enterPt],
+            () => {
+              hSlot.commit();
+              vSlot.commit();
+            },
+          );
         }
       }
     }
 
-    // Try nearest clean inter-band horizontal corridor exiting bottom/top
-    const srcLane = laneById.get(src.lane);
-    const dstLane = laneById.get(dst.lane);
-    const corridorYs = [
-      ...bandGapsY,
-      ...(srcLane ? [srcLane.y + srcLane.h + 12, srcLane.y - 12] : []),
-      ...(dstLane ? [dstLane.y - 12, dstLane.y + dstLane.h + 12] : []),
-    ];
-    corridorYs.sort((a, b) => Math.abs(a - (p0[1] + pEnd[1]) / 2) - Math.abs(b - (p0[1] + pEnd[1]) / 2));
-    for (const cy of corridorYs.slice(0, 4)) {
-      const sy = nextHOffset(cy);
-      const exitX = p0[0] <= pEnd[0] ? src.x + src.w + 18 : src.x - 18;
-      const enterX = p0[0] <= pEnd[0] ? dst.x - 18 : dst.x + dst.w + 18;
-      const pSrcHoriz: [number, number] = p0[0] <= pEnd[0] ? [src.x + src.w, src.y + src.h / 2] : [src.x, src.y + src.h / 2];
-      const pDstHoriz: [number, number] = p0[0] <= pEnd[0] ? [dst.x, dst.y + dst.h / 2] : [dst.x + dst.w, dst.y + dst.h / 2];
-      const pSrcVert: [number, number] = sy >= src.y + src.h ? [src.x + src.w / 2, src.y + src.h] : [src.x + src.w / 2, src.y];
-      const pDstVert: [number, number] = sy >= dst.y + dst.h ? [dst.x + dst.w / 2, dst.y + dst.h] : [dst.x + dst.w / 2, dst.y];
-      candidates.push([pSrcVert, [pSrcVert[0], sy], [pDstVert[0], sy], pDstVert]);
-      candidates.push([pSrcHoriz, [exitX, pSrcHoriz[1]], [exitX, sy], [pDstVert[0], sy], pDstVert]);
-      candidates.push([pSrcVert, [pSrcVert[0], sy], [enterX, sy], [enterX, pDstHoriz[1]], pDstHoriz]);
-      candidates.push([pSrcHoriz, [exitX, pSrcHoriz[1]], [exitX, sy], [enterX, sy], [enterX, pDstHoriz[1]], pDstHoriz]);
+    // 2. Direct 2-pt or Z-elbow based on exit/entry sides
+    if ((info.srcSide === "right" && info.dstSide === "left") || (info.srcSide === "left" && info.dstSide === "right")) {
+      if (Math.abs(p0[1] - pEnd[1]) < 4) {
+        addCand([p0, pEnd]);
+      } else {
+        const vSlot = peekVOffset((p0[0] + pEnd[0]) / 2, 16);
+        addCand([p0, [vSlot.x, p0[1]], [vSlot.x, pEnd[1]], pEnd], vSlot.commit);
+      }
+    } else if ((info.srcSide === "bottom" && info.dstSide === "top") || (info.srcSide === "top" && info.dstSide === "bottom")) {
+      if (Math.abs(p0[0] - pEnd[0]) < 4) {
+        addCand([p0, pEnd]);
+      } else {
+        const minY = Math.min(p0[1], pEnd[1]);
+        const maxY = Math.max(p0[1], pEnd[1]);
+        const between = safeHIntervals
+          .filter((iv) => iv.center > minY + 8 && iv.center < maxY - 8)
+          .sort((a, b) => Math.abs(a.center - (minY + maxY) / 2) - Math.abs(b.center - (minY + maxY) / 2));
+        if (between.length > 0) {
+          for (const iv of between.slice(0, 2)) {
+            const hSlot = peekHOffset(iv);
+            addCand([p0, [p0[0], hSlot.y], [pEnd[0], hSlot.y], pEnd], hSlot.commit);
+          }
+        } else {
+          const midY = (p0[1] + pEnd[1]) / 2;
+          const hSlot = peekHOffset({ center: midY, min: minY + 8, max: maxY - 8 });
+          addCand([p0, [p0[0], hSlot.y], [pEnd[0], hSlot.y], pEnd], hSlot.commit);
+        }
+      }
     }
 
-    // Try nearest vertical inter-zone corridor
-    const corridorXs = [...allVGaps].sort(
+    // 3. Same-zone vertical skip local side-rail (keeps intra-zone skips crisp inside their zone!)
+    if (srcLane && dstLane && srcLane.id === dstLane.id && Math.abs(src.x - dst.x) < src.w * 0.75) {
+      const leftRail = peekLocalRail(`${srcLane.id}:L`, srcLane.x + 12, -1, 5);
+      const rightRail = peekLocalRail(`${srcLane.id}:R`, srcLane.x + srcLane.w - 12, 1, 5);
+      addCand(
+        [
+          [src.x, src.y + src.h * 0.55],
+          [leftRail.x, src.y + src.h * 0.55],
+          [leftRail.x, dst.y + dst.h * 0.45],
+          [dst.x, dst.y + dst.h * 0.45],
+        ],
+        leftRail.commit,
+      );
+      addCand(
+        [
+          [src.x + src.w, src.y + src.h * 0.55],
+          [rightRail.x, src.y + src.h * 0.55],
+          [rightRail.x, dst.y + dst.h * 0.45],
+          [dst.x + dst.w, dst.y + dst.h * 0.45],
+        ],
+        rightRail.commit,
+      );
+    }
+
+    // 4. Clean inter-band horizontal highway routes (strictly inside safe band gaps!)
+    const sortedH = [...safeHIntervals].sort(
+      (a, b) => Math.abs(a.center - (p0[1] + pEnd[1]) / 2) - Math.abs(b.center - (p0[1] + pEnd[1]) / 2),
+    );
+    const srcExitXs = [
+      src.x + src.w / 2,
+      ...(srcLane ? [srcLane.x - 14, srcLane.x + srcLane.w + 14] : []),
+      src.x + src.w + 16,
+      src.x - 16,
+    ];
+    const dstEnterXs = [
+      dst.x + dst.w / 2,
+      ...(dstLane ? [dstLane.x - 14, dstLane.x + dstLane.w + 14] : []),
+      dst.x - 16,
+      dst.x + dst.w + 16,
+    ];
+
+    for (const iv of sortedH.slice(0, 3)) {
+      const hSlot = peekHOffset(iv);
+      const sy = hSlot.y;
+      const pSrcVert: [number, number] =
+        sy >= src.y + src.h ? [src.x + src.w / 2, src.y + src.h] : [src.x + src.w / 2, src.y];
+      const pDstVert: [number, number] =
+        sy >= dst.y + dst.h ? [dst.x + dst.w / 2, dst.y + dst.h] : [dst.x + dst.w / 2, dst.y];
+
+      // Pure vertical exit & entry into horizontal bus
+      addCand([pSrcVert, [pSrcVert[0], sy], [pDstVert[0], sy], pDstVert], hSlot.commit);
+
+      // Horizontal exit to clean zone gap -> horizontal bus -> vertical or horizontal entry
+      for (const exBase of srcExitXs.slice(1, 4)) {
+        const exSlot = peekVOffset(exBase, 14);
+        const pSrcH: [number, number] =
+          exSlot.x >= src.x + src.w ? [src.x + src.w, src.y + src.h / 2] : [src.x, src.y + src.h / 2];
+        addCand(
+          [pSrcH, [exSlot.x, pSrcH[1]], [exSlot.x, sy], [pDstVert[0], sy], pDstVert],
+          () => {
+            hSlot.commit();
+            exSlot.commit();
+          },
+        );
+        for (const ixBase of dstEnterXs.slice(1, 3)) {
+          const ixSlot = peekVOffset(ixBase, 14);
+          const pDstH: [number, number] =
+            ixSlot.x >= dst.x + dst.w ? [dst.x + dst.w, dst.y + dst.h / 2] : [dst.x, dst.y + dst.h / 2];
+          addCand(
+            [pSrcH, [exSlot.x, pSrcH[1]], [exSlot.x, sy], [ixSlot.x, sy], [ixSlot.x, pDstH[1]], pDstH],
+            () => {
+              hSlot.commit();
+              exSlot.commit();
+              ixSlot.commit();
+            },
+          );
+        }
+      }
+      // Vertical exit -> horizontal bus -> clean zone gap entry
+      for (const ixBase of dstEnterXs.slice(1, 4)) {
+        const ixSlot = peekVOffset(ixBase, 14);
+        const pDstH: [number, number] =
+          ixSlot.x >= dst.x + dst.w ? [dst.x + dst.w, dst.y + dst.h / 2] : [dst.x, dst.y + dst.h / 2];
+        addCand(
+          [pSrcVert, [pSrcVert[0], sy], [ixSlot.x, sy], [ixSlot.x, pDstH[1]], pDstH],
+          () => {
+            hSlot.commit();
+            ixSlot.commit();
+          },
+        );
+      }
+    }
+
+    // 5. Clean vertical inter-zone corridor routes
+    const corridorXs = [...uniqueVGaps].sort(
       (a, b) => Math.abs(a - (p0[0] + pEnd[0]) / 2) - Math.abs(b - (p0[0] + pEnd[0]) / 2),
     );
-    for (const cx of corridorXs.slice(0, 3)) {
-      const sx = nextVOffset(cx);
-      const pSrcH: [number, number] = sx >= src.x + src.w ? [src.x + src.w, src.y + src.h / 2] : [src.x, src.y + src.h / 2];
-      const pDstH: [number, number] = sx >= dst.x + dst.w ? [dst.x + dst.w, dst.y + dst.h / 2] : [dst.x, dst.y + dst.h / 2];
-      candidates.push([pSrcH, [sx, pSrcH[1]], [sx, pDstH[1]], pDstH]);
+    for (const cx of corridorXs.slice(0, 4)) {
+      const vSlot = peekVOffset(cx, 16);
+      const pSrcH: [number, number] =
+        vSlot.x >= src.x + src.w ? [src.x + src.w, src.y + src.h / 2] : [src.x, src.y + src.h / 2];
+      const pDstH: [number, number] =
+        vSlot.x >= dst.x + dst.w ? [dst.x + dst.w, dst.y + dst.h / 2] : [dst.x, dst.y + dst.h / 2];
+      addCand([pSrcH, [vSlot.x, pSrcH[1]], [vSlot.x, pDstH[1]], pDstH], vSlot.commit);
     }
 
-    // Guaranteed obstacle-free outer corridor fallback
-    const chosen = candidates.find((cand) => !pathCrossesAny(cand, obstacles, ignore, 2));
+    // Pick shortest obstacle-free route (preferring first valid feedback route when isLongFeedback)
+    const validCandidates = candidates.filter((c) => !pathCrossesAny(c.pts, obstacles, ignore, 2));
+    let chosen: CandidateRoute | undefined;
+    if (validCandidates.length > 0) {
+      if (info.isLongFeedback) {
+        chosen = validCandidates[0];
+      } else {
+        validCandidates.sort((a, b) => routeLength(a.pts) - routeLength(b.pts));
+        chosen = validCandidates[0];
+      }
+    }
+
     if (chosen) {
-      e.points = roundPts(chosen);
+      chosen.commit();
+      e.points = roundPts(chosen.pts);
     } else {
-      const by = outerBounds.y + outerBounds.h + 24 + bottomFallbackIdx * ARCH_TRACK_SPACING;
-      bottomFallbackIdx += 1;
-      expandedBottom = Math.max(expandedBottom, by + 24);
-      const exitX = src.x + src.w + 18;
-      const enterX = dst.x - 18;
-      const fallback: Array<[number, number]> = [
+      // Last-resort obstacle-free fallback routed via outer right perimeter (never cutting infra bar)
+      const rx = outerBounds.x + outerBounds.w + 24 + rightFeedbackIdx * ARCH_TRACK_SPACING;
+      rightFeedbackIdx += 1;
+      expandedRight = Math.max(expandedRight, rx + 24);
+      const fallbackGap = safeHIntervals[safeHIntervals.length - 1];
+      const by = fallbackGap
+        ? peekHOffset(fallbackGap).y
+        : outerBounds.y + outerBounds.h + 24 + bottomFallbackIdx * ARCH_TRACK_SPACING;
+      if (!fallbackGap) {
+        bottomFallbackIdx += 1;
+        expandedBottom = Math.max(expandedBottom, by + 24);
+      }
+      const exitX = srcLane ? srcLane.x + srcLane.w + 14 : src.x + src.w + 16;
+      const enterX = dstLane ? dstLane.x - 14 : dst.x - 16;
+      e.points = roundPts([
         [src.x + src.w, src.y + src.h / 2],
         [exitX, src.y + src.h / 2],
         [exitX, by],
         [enterX, by],
         [enterX, dst.y + dst.h / 2],
         [dst.x, dst.y + dst.h / 2],
-      ];
-      e.points = roundPts(fallback);
+      ]);
     }
   }
 
@@ -1676,14 +1919,14 @@ export function layoutArchAtlas(rawSpec: unknown, options: { force?: boolean } =
       }
     }
 
-    const headerH = archHeaderHeight(z);
     const labelNeedW = Math.ceil(
-      Math.max(estTextWidth(z.label, 12) + 64, z.subtitle ? estTextWidth(z.subtitle, 10) + 56 : 0),
+      Math.max(estTextWidth(z.label, 12) + 56, z.subtitle ? estTextWidth(z.subtitle, 10) + 48 : 0),
     );
     const contentW = Math.max(lg.areaW, childAreaW);
+    const minW = Math.max(220, labelNeedW, contentW + ARCH_ZONE_PAD_X * 2);
+    const headerH = archHeaderHeight(z, minW);
     const contentH =
       lg.areaH + childAreaH + (lg.areaH > 0 && childAreaH > 0 ? ARCH_ZONE_VGAP : 0);
-    const minW = Math.max(220, labelNeedW, contentW + ARCH_ZONE_PAD_X * 2);
     const minH = Math.max(headerH + 84, headerH + contentH + ARCH_ZONE_PAD_BOT);
 
     const res: ZoneMeasure = {
@@ -1828,13 +2071,17 @@ export function layoutArchAtlas(rawSpec: unknown, options: { force?: boolean } =
   }
 
   const bandY: number[] = [];
-  const bandGapsY: number[] = [];
+  const bandGapIntervals: CorridorInterval[] = [];
   let cy = CANVAS_MARGIN;
   for (let b = 0; b < numBands; b += 1) {
     bandY.push(cy);
     cy += bandHeights[b]!;
     if (b < numBands - 1) {
-      bandGapsY.push(cy + ARCH_BAND_GAP / 2);
+      bandGapIntervals.push({
+        center: cy + ARCH_BAND_GAP / 2,
+        min: cy + 10,
+        max: cy + ARCH_BAND_GAP - 10,
+      });
       cy += ARCH_BAND_GAP;
     }
   }
@@ -1882,7 +2129,13 @@ export function layoutArchAtlas(rawSpec: unknown, options: { force?: boolean } =
           const kh = i === kids.length - 1 ? Math.max(km.minH, cursorY + availH - ky) : km.minH + share;
           placeZone(kids[i]!, innerX, ky, innerW, kh);
           ky += kh + ARCH_ZONE_VGAP;
-          if (i < kids.length - 1) bandGapsY.push(ky - ARCH_ZONE_VGAP / 2);
+          if (i < kids.length - 1) {
+            bandGapIntervals.push({
+              center: ky - ARCH_ZONE_VGAP / 2,
+              min: ky - ARCH_ZONE_VGAP + 8,
+              max: ky - 8,
+            });
+          }
         }
         cursorY += availH + (m.leafAreaH > 0 ? ARCH_ZONE_VGAP : 0);
       } else {
@@ -2010,7 +2263,7 @@ export function layoutArchAtlas(rawSpec: unknown, options: { force?: boolean } =
     nodesById,
     matLanes,
     true,
-    bandGapsY,
+    bandGapIntervals,
     colGapsX,
     { x: minX, y: minY, w: maxX - minX, h: maxY - minY },
   );
@@ -2029,7 +2282,7 @@ export function layoutArchAtlas(rawSpec: unknown, options: { force?: boolean } =
     }
   }
 
-  placeEdgeLabels(edges, nodesById, matLanes, services, spineList, true);
+  placeEdgeLabels(edges, nodesById, matLanes, services, spineList, true, true);
 
   const totalW = Math.round(Math.max(maxX, expandedRight) + shiftX + CANVAS_MARGIN);
   const totalH = Math.round(Math.max(maxY, expandedBottom) + CANVAS_MARGIN);

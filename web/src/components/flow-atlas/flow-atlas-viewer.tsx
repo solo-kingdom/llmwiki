@@ -2145,17 +2145,22 @@ export function FlowAtlasViewer({
                 "--fa-spec-badge-bg": lane.badgeBg,
                 "--fa-spec-badge-fg": lane.badgeFg,
               })
-              const labelMaxW = Math.max(80, lane.w - (lane.subtitle ? 180 : 44))
+              const labelMaxW = Math.max(96, lane.w - (isNestedZone ? 30 : 38))
               const labelFit = fitTextToWidth(lane.label, labelMaxW, isNestedZone ? 11.5 : 12, 9.5)
               const bw = Math.min(
-                lane.w - 28,
-                Math.max(84, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 26)),
+                lane.w - (isNestedZone ? 26 : 34),
+                Math.max(84, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 24)),
               )
-              const subMaxW = lane.w - bw - 48
-              const subFit =
-                lane.subtitle && subMaxW > 64
-                  ? fitTextToWidth(lane.subtitle, subMaxW, 10.5, 9)
-                  : null
+              const inlineSubMaxW = lane.w - bw - (isNestedZone ? 40 : 48)
+              const stackedSub = Boolean(lane.subtitle && inlineSubMaxW < 88)
+              const subFit = lane.subtitle
+                ? fitTextToWidth(
+                    lane.subtitle,
+                    stackedSub ? Math.max(80, lane.w - 32) : inlineSubMaxW,
+                    stackedSub ? 9.8 : 10.5,
+                    8.5,
+                  )
+                : null
               const rectClass = isInfraBar
                 ? "fa-lane-rect fa-infra-rect"
                 : isNestedZone
@@ -2192,8 +2197,8 @@ export function FlowAtlasViewer({
                   </text>
                   {subFit ? (
                     <text
-                      x={badgeX + bw + 12}
-                      y={badgeY + (isNestedZone ? 15.5 : 17)}
+                      x={stackedSub ? badgeX + 4 : badgeX + bw + 12}
+                      y={stackedSub ? badgeY + badgeH + 14 : badgeY + (isNestedZone ? 15.5 : 17)}
                       fontSize={subFit.fontSize}
                       className="fa-lane-sub"
                     >

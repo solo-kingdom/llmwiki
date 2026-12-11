@@ -1,6 +1,6 @@
 import type { Store } from "../store/interfaces.js";
 import type { Client } from "./client.js";
-import { clientFromInstance } from "./instance_client.js";
+import { clientFromInstance, type ClientInstanceOverrides } from "./instance_client.js";
 import type { EmbeddingSettings } from "./types.js";
 
 export const CONFIG_EMBEDDING_INSTANCE_ID = "embedding_instance_id";
@@ -78,9 +78,10 @@ export async function loadEmbeddingSettings(db: Store | null): Promise<Embedding
 
 export async function embeddingClient(
   db: Store,
+  overrides: ClientInstanceOverrides = {},
 ): Promise<{ client: Client; settings: EmbeddingSettings }> {
   const settings = await loadEmbeddingSettings(db);
-  const client = await clientFromInstance(db, settings.instanceId, settings.model);
+  const client = await clientFromInstance(db, settings.instanceId, settings.model, overrides);
   if (client.provider !== "openai") {
     throw new Error(`embeddings require an OpenAI-compatible provider, got "${client.provider}"`);
   }

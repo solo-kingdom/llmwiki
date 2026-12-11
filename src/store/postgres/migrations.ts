@@ -1041,6 +1041,92 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE oauth_providers ADD COLUMN IF NOT EXISTS trusted_client_ids_json TEXT NOT NULL DEFAULT '[]'`,
     ],
   },
+  {
+    version: 26,
+    statements: [
+      // 1. Materialized chunk content hash, contextual FTS tsvector, and poison-pill embed error isolation
+      `ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS content_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS content_tsv TSVECTOR`,
+      `ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS embed_error TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_document_chunks_tsv ON document_chunks USING GIN (content_tsv)`,
+
+      // 2. Denormalize space_id onto chunk_embeddings for index-backed space/model/dim filtering
+      `ALTER TABLE chunk_embeddings ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT 'default'`,
+      `UPDATE chunk_embeddings ce
+       SET space_id = d.space_id
+       FROM document_chunks dc
+       JOIN documents d ON d.id = dc.document_id
+       WHERE ce.chunk_id = dc.id AND ce.space_id <> d.space_id`,
+      `CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_space_model ON chunk_embeddings (space_id, model, dim)`,
+
+      // 3. Guarded partial HNSW indexes for chunk_embeddings (vector max 2000 dims; 3072 via halfvec)
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_hnsw_768
+           ON chunk_embeddings USING hnsw ((embedding::vector(768)) vector_cosine_ops)
+           WHERE dim = 768;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_hnsw_1024
+           ON chunk_embeddings USING hnsw ((embedding::vector(1024)) vector_cosine_ops)
+           WHERE dim = 1024;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_hnsw_1536
+           ON chunk_embeddings USING hnsw ((embedding::vector(1536)) vector_cosine_ops)
+           WHERE dim = 1536;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_hnsw_3072_hv
+           ON chunk_embeddings USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops)
+           WHERE dim = 3072;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+
+      // 4. Mirror embeddings composite index + guarded partial HNSW indexes
+      `CREATE INDEX IF NOT EXISTS idx_mirror_embeddings_space_model_dim ON mirror_embeddings (space_id, model, dim)`,
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_mirror_embeddings_hnsw_768
+           ON mirror_embeddings USING hnsw ((embedding::vector(768)) vector_cosine_ops)
+           WHERE dim = 768;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_mirror_embeddings_hnsw_1024
+           ON mirror_embeddings USING hnsw ((embedding::vector(1024)) vector_cosine_ops)
+           WHERE dim = 1024;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_mirror_embeddings_hnsw_1536
+           ON mirror_embeddings USING hnsw ((embedding::vector(1536)) vector_cosine_ops)
+           WHERE dim = 1536;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+      `DO $$ BEGIN
+         CREATE INDEX IF NOT EXISTS idx_mirror_embeddings_hnsw_3072_hv
+           ON mirror_embeddings USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops)
+           WHERE dim = 3072;
+       EXCEPTION WHEN OTHERS THEN NULL;
+       END $$`,
+
+      // 5. Mirror persisted embed_content_hash + materialized search_tsv
+      `ALTER TABLE mirror_items ADD COLUMN IF NOT EXISTS embed_content_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE mirror_items ADD COLUMN IF NOT EXISTS search_tsv TSVECTOR`,
+      `CREATE INDEX IF NOT EXISTS idx_mirror_items_search_tsv ON mirror_items USING GIN (search_tsv)`,
+
+      // 6. Archive materialized search_tsv (includes tags_json)
+      `ALTER TABLE archive_files ADD COLUMN IF NOT EXISTS search_tsv TSVECTOR`,
+      `CREATE INDEX IF NOT EXISTS idx_archive_files_search_tsv ON archive_files USING GIN (search_tsv)`,
+
+      // 7. Prefix pattern indexes for LIKE 'prefix/%' folder/path queries
+      `CREATE INDEX IF NOT EXISTS idx_documents_space_relpath_pattern ON documents (space_id, relative_path text_pattern_ops)`,
+      `CREATE INDEX IF NOT EXISTS idx_archive_files_space_folder_pattern ON archive_files (space_id, folder_path text_pattern_ops)`,
+      `CREATE INDEX IF NOT EXISTS idx_mirror_items_space_cat_folder_pattern ON mirror_items (space_id, category, folder_path text_pattern_ops)`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

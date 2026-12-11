@@ -113,4 +113,50 @@ describe("local_tools search & read contract", () => {
     expect(out).not.toContain("id-2");
     expect(out).not.toContain("id-3");
   });
+
+  it("executes wiki, archives, and mirror searches concurrently in scope=all", async () => {
+    let releaseWiki!: () => void;
+    const wikiGate = new Promise<void>((resolve) => {
+      releaseWiki = resolve;
+    });
+    let archiveStartedBeforeWikiDone = false;
+    let mirrorStartedBeforeWikiDone = false;
+
+    const db = {
+      searchChunks: vi.fn(async () => {
+        await wikiGate;
+        return [];
+      }),
+      searchArchiveFiles: vi.fn(async () => {
+        archiveStartedBeforeWikiDone = true;
+        if (mirrorStartedBeforeWikiDone) releaseWiki();
+        return [];
+      }),
+      searchMirrorItems: vi.fn(async () => {
+        mirrorStartedBeforeWikiDone = true;
+        if (archiveStartedBeforeWikiDone) releaseWiki();
+        return [];
+      }),
+    } as unknown as Store;
+
+    await executeLocalSearch("", db, {
+      mode: "search",
+      query: "gateway",
+      scope: "all",
+      search_mode: "keyword",
+      tags: ["net"],
+      statuses: ["verified"],
+    });
+
+    expect(archiveStartedBeforeWikiDone).toBe(true);
+    expect(mirrorStartedBeforeWikiDone).toBe(true);
+    expect(db.searchArchiveFiles).toHaveBeenCalledWith(
+      "gateway",
+      expect.objectContaining({ tags: ["net"], tag_mode: "any" }),
+    );
+    expect(db.searchMirrorItems).toHaveBeenCalledWith(
+      "gateway",
+      expect.objectContaining({ status: "verified", tags: ["net"] }),
+    );
+  });
 });

@@ -1,6 +1,12 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
+  buildFolderPolicyMap,
+  resolveEffectiveArchiveSyncPolicy,
+  resolveSpaceArchiveDefaultSyncPolicy,
+} from "../archive/sync_policy.js";
+import { stripYamlFrontmatter } from "../engine/chunker.js";
+import {
   LINT_CODE_AMBIGUOUS_LINK,
   LINT_CODE_ARCHIVE_METADATA_INVALID,
   LINT_CODE_ARCHIVED_REFERENCE,
@@ -21,10 +27,15 @@ import {
   LINT_CODE_GLOBAL_DUPLICATE_PAGE,
   LINT_CODE_KIND_INVALID,
   LINT_CODE_LEGACY_TYPE_ROOT,
+  LINT_CODE_MIRROR_DEAD_LINK,
+  LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
+  LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
+  LINT_CODE_MIRROR_ORPHAN_FOLDER,
   LINT_CODE_MISPLACED_WIKI_PAGE,
   LINT_CODE_MISSING_FRONTMATTER,
   LINT_CODE_ORPHAN_PAGE,
   LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT,
+  LINT_CODE_REDACTION_TERM_HIT,
   LINT_CODE_REVIEW_OVERDUE,
   LINT_CODE_SOURCE_INVALID,
   LINT_CODE_SOURCE_METADATA_MISSING,
@@ -42,7 +53,7 @@ import { LEGACY_TYPE_ROOTS, type StructurePolicyMode } from "../engine/placement
 import { classifyWikiPath, folderPathFromWikiRelPath, isWikiSystemPath, wikiSubdirFromPath } from "../engine/wiki_org.js";
 import { findSimilarWikiPairs } from "../engine/similar_pages.js";
 import type { Store } from "../store/interfaces.js";
-import type { Document, WikiFolderWithCounts } from "../store/types.js";
+import type { ArchiveFile, Document, WikiFolderWithCounts } from "../store/types.js";
 import { createEngineStoreAdapter } from "./store_adapter.js";
 import type { Tool } from "./types.js";
 
@@ -99,15 +110,22 @@ export const similarTool: Tool = {
   },
 };
 
+async function loadDocsWithContent(db: Store): Promise<Document[]> {
+  return typeof db.listDocumentsWithContent === "function"
+    ? db.listDocumentsWithContent()
+    : db.listDocuments();
+}
+
 export async function executeLocalAudit(
   workspace: string,
   db: Store,
   args: Record<string, unknown>,
 ): Promise<string> {
+  void workspace;
   const focus = typeof args["focus"] === "string" && args["focus"] ? args["focus"] : "all";
   let output = "# Wiki 诊断报告\n\n";
 
-  const docs = await db.listDocuments();
+  const docs = await loadDocsWithContent(db);
   const wikiDocs = filterBySourceKind(docs, "wiki");
   const sourceDocs = filterBySourceKind(docs, "source");
 
@@ -127,13 +145,21 @@ export async function executeLocalAudit(
   }
 
   if (focus === "all" || focus === "content") {
-    const shortPages = wikiDocs.filter((doc) => [...doc.content].length < 200).length;
+    const shortPages = wikiDocs.filter(
+      (doc) => [...stripYamlFrontmatter(doc.content ?? "").body.trim()].length < 200,
+    ).length;
     if (shortPages > 0) {
       output += `\n### 内容问题\n\n- **内容过短** (< 200 字): ${shortPages} 页\n`;
     }
   }
 
-  if (focus === "all" || focus === "structure" || focus === "links" || focus === "metadata") {
+  if (
+    focus === "all" ||
+    focus === "structure" ||
+    focus === "links" ||
+    focus === "metadata" ||
+    focus === "content"
+  ) {
     if (db) {
       try {
         const report = await lintDocuments(db);
@@ -148,11 +174,20 @@ export async function executeLocalAudit(
   }
 
   if (focus === "all" || focus === "structure") {
-    const uncited = await findUncitedSources(db, sourceDocs);
+    const [uncited, unlinkedArchives] = await Promise.all([
+      findUncitedSources(db, sourceDocs),
+      findUnlinkedArchiveSources(db),
+    ]);
     if (uncited.length > 0) {
       output += `\n## 未被引用的源文件 (${uncited.length})\n\n`;
       for (const doc of uncited) {
         output += `- ${doc.title || doc.filename} — \`${doc.relative_path}\`\n`;
+      }
+    }
+    if (unlinkedArchives.length > 0) {
+      output += `\n## 未沉淀的档案源文件 (${unlinkedArchives.length})\n\n`;
+      for (const file of unlinkedArchives) {
+        output += `- ${file.title || file.filename} — \`${file.relative_path}\` (${file.kind}, sync_policy=${file.sync_policy ?? "inherit"})\n`;
       }
     }
   }
@@ -161,21 +196,23 @@ export async function executeLocalAudit(
 }
 
 function formatAuditLintSection(report: LintReport, focus: string): string {
+  const filtered =
+    focus === "all" ? report.issues : report.issues.filter((issue) => matchesFocus(issue.code, focus));
+  if (filtered.length === 0) return "";
   let errors = 0;
   let warnings = 0;
-  for (const issue of report.issues) {
+  for (const issue of filtered) {
     if (issue.severity === LINT_SEVERITY_ERROR) errors += 1;
     else if (issue.severity === LINT_SEVERITY_WARNING) warnings += 1;
   }
   let output = `\n## Lint 检查 (${errors} 错误, ${warnings} 警告)\n\n`;
-  for (const issue of report.issues) {
-    if (focus !== "all" && !matchesFocus(issue.code, focus)) continue;
+  for (const issue of filtered) {
     output += `- **${issue.severity}** \`${issue.path}\` — ${issue.message}\n`;
   }
   return output;
 }
 
-function matchesFocus(code: string, focus: string): boolean {
+export function matchesFocus(code: string, focus: string): boolean {
   switch (focus) {
     case "structure":
       return [
@@ -193,6 +230,9 @@ function matchesFocus(code: string, focus: string): boolean {
         LINT_CODE_FILENAME_NONCANONICAL,
         LINT_CODE_EXPERIENCE_SHAPE_MISMATCH,
         LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT,
+        LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
+        LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
+        LINT_CODE_MIRROR_ORPHAN_FOLDER,
       ].includes(code);
     case "links":
       return [
@@ -200,6 +240,7 @@ function matchesFocus(code: string, focus: string): boolean {
         LINT_CODE_AMBIGUOUS_LINK,
         LINT_CODE_ARCHIVED_REFERENCE,
         LINT_CODE_SOURCE_INVALID,
+        LINT_CODE_MIRROR_DEAD_LINK,
       ].includes(code);
     case "metadata":
       return [
@@ -217,6 +258,13 @@ function matchesFocus(code: string, focus: string): boolean {
         LINT_CODE_DESCRIPTION_MISSING,
         LINT_CODE_SYMPTOMS_MISSING,
         LINT_CODE_REVIEW_OVERDUE,
+        LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
+      ].includes(code);
+    case "content":
+      return [
+        LINT_CODE_REDACTION_TERM_HIT,
+        LINT_CODE_EXPERIENCE_SHAPE_MISMATCH,
+        LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT,
       ].includes(code);
     default:
       return true;
@@ -437,12 +485,23 @@ export async function executeLocalGaps(
   if (mode === "all" || mode === "uncited") {
     const docs = await db.listDocuments();
     const sourceDocs = filterBySourceKind(docs, "source");
-    const uncited = await findUncitedSources(db, sourceDocs);
+    const [uncited, unlinkedArchives] = await Promise.all([
+      findUncitedSources(db, sourceDocs),
+      findUnlinkedArchiveSources(db),
+    ]);
     output += `\n## 未被引用的源文件 (${uncited.length})\n\n`;
     if (uncited.length > 0) {
       for (const doc of uncited) output += `- ${doc.title || doc.filename} — \`${doc.relative_path}\`\n`;
     } else {
       output += "所有源文件都被 wiki 页面引用\n";
+    }
+    output += `\n## 未沉淀的档案源文件 (${unlinkedArchives.length})\n\n`;
+    if (unlinkedArchives.length > 0) {
+      for (const file of unlinkedArchives) {
+        output += `- ${file.title || file.filename} — \`${file.relative_path}\` (${file.kind}, sync_policy=${file.sync_policy ?? "inherit"})\n`;
+      }
+    } else {
+      output += "所有档案源文件都已沉淀或标记为忽略\n";
     }
   }
   return output;
@@ -493,6 +552,50 @@ async function findUncitedSources(db: Store, sourceDocs: Document[]): Promise<Do
   return uncited;
 }
 
+export async function findUnlinkedArchiveSources(db: Store): Promise<ArchiveFile[]> {
+  if (!db) return [];
+  let candidates: ArchiveFile[] = [];
+  try {
+    if (typeof db.listUnlinkedArchiveFiles === "function") {
+      candidates = await db.listUnlinkedArchiveFiles();
+    } else if (typeof db.listArchiveFiles === "function") {
+      const all = await db.listArchiveFiles();
+      const eligible = all.filter((file) => !file.deleted_at && file.sync_policy !== "ignore");
+      if (typeof db.listArchiveFileDocuments === "function") {
+        for (const file of eligible) {
+          const linked = await db.listArchiveFileDocuments(file.id).catch(() => []);
+          if (linked.length === 0) candidates.push(file);
+        }
+      } else {
+        candidates = eligible;
+      }
+    }
+  } catch {
+    return [];
+  }
+  if (candidates.length === 0) return [];
+
+  // Respect inherited folder-level / space-level `ignore` sync policy
+  const folders =
+    typeof db.listArchiveFolders === "function" ? await db.listArchiveFolders().catch(() => []) : [];
+  const folderPolicies = buildFolderPolicyMap(folders);
+  const spaceDefaultPolicy =
+    typeof db.getConfig === "function"
+      ? await resolveSpaceArchiveDefaultSyncPolicy(db).catch(() => "manual" as const)
+      : ("manual" as const);
+
+  return candidates.filter((file) => {
+    if (file.sync_policy === "ignore") return false;
+    const effective = resolveEffectiveArchiveSyncPolicy({
+      filePolicy: file.sync_policy,
+      folderPath: file.folder_path,
+      folderPolicies,
+      spaceDefaultPolicy,
+    });
+    return effective !== "ignore";
+  });
+}
+
 export async function executeLocalSimilar(
   db: Store,
   args: Record<string, unknown>,
@@ -500,7 +603,7 @@ export async function executeLocalSimilar(
   const specificPath = typeof args["path"] === "string" ? args["path"] : "";
   const limit = typeof args["limit"] === "number" ? args["limit"] : 50;
 
-  const docs = await db.listDocuments();
+  const docs = await loadDocsWithContent(db);
   let wikiDocs = filterBySourceKind(docs, "wiki");
   if (wikiDocs.length > limit) wikiDocs = wikiDocs.slice(0, limit);
 

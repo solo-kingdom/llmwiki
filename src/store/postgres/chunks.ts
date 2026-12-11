@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import {
+  computeChunkContentHash,
+  formatContextualChunkText,
+  resolveChunkConfig,
+  type ChunkConfig,
+} from "../../engine/chunker.js";
 import { wikiPageTypeFromPaths, WIKI_HIDDEN_SUBDIRS } from "../../engine/wiki_org.js";
 import type { IndexStore } from "../interfaces.js";
 import {
@@ -14,13 +20,20 @@ import {
   type SimilarDocumentsVectorResult,
 } from "../types.js";
 import { parseStringArrayJson, todayIsoDate } from "./doc_meta.js";
-import { asNumber, asString, asUtcTimestamp, exec, queryRows } from "./sql.js";
+import {
+  buildCoverageTermTsqueries,
+  buildGroupTsqueries,
+  buildSearchTsvectorText,
+  buildTsqueryFromGroups,
+} from "./fts_text.js";
+import { asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
 
 export const MAX_SEARCH_TOKENS = 24;
 const MAX_REGEX_LENGTH = 256;
 const CJK_SEQ_RE = /[\u4e00-\u9fff]+/g;
 // Split on whitespace, symbols, and punctuation except underscore so snake_case identifiers stay intact.
 const SEGMENT_SPLIT_RE = /(?:[\s\p{S}]|(?!_)\p{P})+/u;
+const HNSW_VECTOR_DIMS = new Set([768, 1024, 1536]);
 
 export class SearchValidationError extends Error {
   public readonly status = 400;
@@ -181,6 +194,207 @@ export function buildTokenGroupMatchSql(
   };
 }
 
+export async function loadChunkConfigTx(client: Pool | PoolClient): Promise<ChunkConfig> {
+  try {
+    const rows = await queryRows<[string, string]>(
+      client,
+      `SELECT key, value FROM app_config WHERE key IN ('chunk_size', 'chunk_overlap')`,
+    );
+    let rawSize = "";
+    let rawOverlap = "";
+    for (const row of rows) {
+      const k = asString(row[0]);
+      if (k === "chunk_size") rawSize = asString(row[1]);
+      else if (k === "chunk_overlap") rawOverlap = asString(row[1]);
+    }
+    return resolveChunkConfig(rawSize, rawOverlap);
+  } catch {
+    return resolveChunkConfig();
+  }
+}
+
+/**
+ * Incremental hash-diff chunk replacement inside an existing transaction or pool.
+ * Reuses existing `document_chunks.id` (preserving `chunk_embeddings` without cascade deletion)
+ * whenever the contextual chunk `content_hash` matches an existing chunk in the document.
+ * Always writes materialized `content_hash` & `content_tsv` and clears `embed_error` on rewrite.
+ */
+export async function replaceChunksInTx(
+  client: Pool | PoolClient,
+  docID: string,
+  chunks: Chunk[],
+  docTitle?: string,
+): Promise<{ reused: number; inserted: number; deleted: number }> {
+  if (chunks.length === 0) {
+    const deleted = await exec(client, "DELETE FROM document_chunks WHERE document_id = $1", [docID]);
+    return { reused: 0, inserted: 0, deleted };
+  }
+
+  let resolvedTitle = docTitle?.trim() ?? "";
+  if (!resolvedTitle) {
+    const titleRow = await queryOne<[string]>(
+      client,
+      `SELECT COALESCE(NULLIF(title, ''), filename) FROM documents WHERE id = $1`,
+      [docID],
+    );
+    resolvedTitle = titleRow ? asString(titleRow[0]).trim() : "";
+  }
+
+  const existingRows = await queryRows<[string, number, string, string, string]>(
+    client,
+    `SELECT id, chunk_index, COALESCE(content_hash, ''), content, COALESCE(header_breadcrumb, '')
+     FROM document_chunks
+     WHERE document_id = $1
+     ORDER BY chunk_index ASC`,
+    [docID],
+  );
+
+  interface ExistingChunkRef {
+    id: string;
+    chunkIndex: number;
+    hash: string;
+  }
+  const poolByHash = new Map<string, ExistingChunkRef[]>();
+  const allExistingIds = new Set<string>();
+  const existingIndexById = new Map<string, number>();
+
+  for (const row of existingRows) {
+    const id = asString(row[0]);
+    const idx = asNumber(row[1]);
+    let hash = asString(row[2]);
+    if (!hash) {
+      const existingContent = asString(row[3]);
+      const existingBreadcrumb = asString(row[4]);
+      hash = computeChunkContentHash(
+        formatContextualChunkText(resolvedTitle, existingBreadcrumb, existingContent),
+      );
+    }
+    allExistingIds.add(id);
+    existingIndexById.set(id, idx);
+    const bucket = poolByHash.get(hash) ?? [];
+    bucket.push({ id, chunkIndex: idx, hash });
+    poolByHash.set(hash, bucket);
+  }
+
+  interface PlannedChunk {
+    id: string;
+    reused: boolean;
+    oldIndex: number;
+    chunk: Chunk;
+    contentHash: string;
+    tsvText: string;
+  }
+
+  const planned: PlannedChunk[] = [];
+  const reusedIds = new Set<string>();
+
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i]!;
+    const contextual = formatContextualChunkText(
+      resolvedTitle,
+      chunk.header_breadcrumb ?? "",
+      chunk.content,
+    );
+    const contentHash = chunk.content_hash?.trim() || computeChunkContentHash(contextual);
+    const tsvText = buildSearchTsvectorText(contextual);
+
+    const bucket = poolByHash.get(contentHash);
+    const matched = bucket && bucket.length > 0 ? bucket.shift()! : null;
+    if (matched) {
+      reusedIds.add(matched.id);
+      planned.push({
+        id: matched.id,
+        reused: true,
+        oldIndex: matched.chunkIndex,
+        chunk: { ...chunk, chunk_index: i },
+        contentHash,
+        tsvText,
+      });
+    } else {
+      planned.push({
+        id: randomUUID(),
+        reused: false,
+        oldIndex: -1,
+        chunk: { ...chunk, chunk_index: i },
+        contentHash,
+        tsvText,
+      });
+    }
+  }
+
+  const obsoleteIds = [...allExistingIds].filter((id) => !reusedIds.has(id));
+  if (obsoleteIds.length > 0) {
+    await client.query(
+      `DELETE FROM document_chunks WHERE document_id = $1 AND id = ANY($2::text[])`,
+      [docID, obsoleteIds],
+    );
+  }
+
+  // Avoid UNIQUE(document_id, chunk_index) collisions when any reused chunk moves index
+  // or a new chunk takes an index currently held by a reused chunk.
+  const needsIndexShift = planned.some(
+    (p) => (p.reused && p.oldIndex !== p.chunk.chunk_index) || (!p.reused && [...reusedIds].some((rid) => existingIndexById.get(rid) === p.chunk.chunk_index)),
+  );
+  if (reusedIds.size > 0 && needsIndexShift) {
+    await client.query(
+      `UPDATE document_chunks SET chunk_index = -1 - chunk_index WHERE document_id = $1 AND chunk_index >= 0`,
+      [docID],
+    );
+  }
+
+  let reusedCount = 0;
+  let insertedCount = 0;
+  for (const item of planned) {
+    if (item.reused) {
+      await client.query(
+        `UPDATE document_chunks
+         SET chunk_index = $2,
+             page = $3,
+             start_char = $4,
+             token_count = $5,
+             header_breadcrumb = $6,
+             content_hash = $7,
+             content_tsv = to_tsvector('simple', $8),
+             embed_error = ''
+         WHERE id = $1`,
+        [
+          item.id,
+          item.chunk.chunk_index,
+          item.chunk.page,
+          item.chunk.start_char,
+          item.chunk.token_count,
+          item.chunk.header_breadcrumb,
+          item.contentHash,
+          item.tsvText,
+        ],
+      );
+      reusedCount += 1;
+    } else {
+      await client.query(
+        `INSERT INTO document_chunks (
+           id, document_id, chunk_index, content, page, start_char, token_count,
+           header_breadcrumb, content_hash, content_tsv, embed_error
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, to_tsvector('simple', $10), '')`,
+        [
+          item.id,
+          docID,
+          item.chunk.chunk_index,
+          item.chunk.content,
+          item.chunk.page,
+          item.chunk.start_char,
+          item.chunk.token_count,
+          item.chunk.header_breadcrumb,
+          item.contentHash,
+          item.tsvText,
+        ],
+      );
+      insertedCount += 1;
+    }
+  }
+
+  return { reused: reusedCount, inserted: insertedCount, deleted: obsoleteIds.length };
+}
+
 function normalizeSearchOptions(raw?: string[] | SearchOptions): SearchOptions {
   if (!raw) return {};
   if (Array.isArray(raw)) return { page_types: raw };
@@ -269,7 +483,8 @@ const SEARCH_DOC_META_COLS = `
   COALESCE(d.experience_kind, ''), COALESCE(d.last_verified, ''), COALESCE(d.review_after, ''),
   COALESCE(d.archived_at, ''), COALESCE(d.symptoms, '[]'),
   COALESCE(d.relative_path, ''), COALESCE(d.tags, '[]'), COALESCE(d.updated_at, ''),
-  COALESCE(d.space_id, 'default'), COALESCE(d.metadata, '{}'), COALESCE(d.version, 0)`;
+  COALESCE(d.space_id, 'default'), COALESCE(d.metadata, '{}'), COALESCE(d.version, 0),
+  COALESCE(d.aliases, '[]')`;
 
 export function extractMetadataDescription(raw: string): string {
   const trimmed = raw.trim();
@@ -291,6 +506,7 @@ export function scanSearchChunk(row: unknown[]): SearchChunk {
   const storedRelPath = asString(row[18]);
   const cleanDir = pathVal.trim().replace(/^\/+|\/+$/g, "");
   const fallbackRel = cleanDir ? (filename ? `${cleanDir}/${filename}` : cleanDir) : filename;
+  const aliases = row.length > 24 ? parseStringArrayJson(asString(row[24])) : undefined;
   return {
     document_id: asString(row[0]),
     content: asString(row[1]),
@@ -316,6 +532,7 @@ export function scanSearchChunk(row: unknown[]): SearchChunk {
     space_id: asString(row[21]) || DEFAULT_SPACE_ID,
     description: extractMetadataDescription(asString(row[22])),
     version: asNumber(row[23]),
+    ...(aliases && aliases.length > 0 ? { aliases } : {}),
   };
 }
 
@@ -390,6 +607,13 @@ function filterBySearchOptions(results: SearchChunk[], options: SearchOptions): 
   return out;
 }
 
+export function vectorDistanceSql(column: string, paramIndex: number, dim: number): string {
+  if (HNSW_VECTOR_DIMS.has(dim)) {
+    return `(${column}::vector(${dim}) <=> $${paramIndex}::vector(${dim}))`;
+  }
+  return `(${column} <=> $${paramIndex}::vector)`;
+}
+
 export function chunksRepo(
   pool: Pool,
   spaceScope: string | string[] = DEFAULT_SPACE_ID,
@@ -413,21 +637,62 @@ export function chunksRepo(
     const requireAll = options.match === "all_terms";
     const exactLike = `%${escapeLike(query)}%`;
     const args: unknown[] = [query, limit, exactLike];
+
+    const tsQueryStr = buildTsqueryFromGroups(tokens.groups, requireAll);
+    const groupTsqueries = buildGroupTsqueries(tokens.groups);
+    const coverageTerms = buildCoverageTermTsqueries(tokens.flatTerms, 12);
     const tokenMatch = buildTokenGroupMatchSql(tokens.groups, ["dc.content", "d.title"], args, requireAll);
-    const hitScore = tokenMatch.whereSql ? `(${tokenMatch.groupHitExpr}) * 0.25 + ` : "";
-    const exactBoost = `(CASE WHEN d.title ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END) + (CASE WHEN dc.content ILIKE $3 ESCAPE '\\' THEN 0.4 ELSE 0.0 END) + `;
-    const matchExpr =
-      requireAll && tokenMatch.whereSql
-        ? tokenMatch.whereSql
-        : `(to_tsvector('simple', dc.content) @@ websearch_to_tsquery('simple', $1)
-             OR dc.content ILIKE $3 ESCAPE '\\'
-             OR d.title ILIKE $3 ESCAPE '\\'
-             ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
+
+    const exactBoost = `(CASE WHEN d.title ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END) + (CASE WHEN dc.content ILIKE $3 ESCAPE '\\' THEN 0.4 ELSE 0.0 END)`;
+
+    let matchExpr: string;
+    let scoreExpr: string;
+
+    if (tsQueryStr) {
+      args.push(tsQueryStr);
+      const tsqParam = `$${args.length}`;
+      const legacyMatchExpr =
+        requireAll && tokenMatch.whereSql
+          ? tokenMatch.whereSql
+          : `(to_tsvector('simple', dc.content) @@ websearch_to_tsquery('simple', $1)
+               OR dc.content ILIKE $3 ESCAPE '\\'
+               OR d.title ILIKE $3 ESCAPE '\\'
+               ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
+
+      matchExpr = `(
+        (dc.content_tsv IS NOT NULL AND dc.content_tsv @@ to_tsquery('simple', ${tsqParam}))
+        OR (dc.content_tsv IS NULL AND ${legacyMatchExpr})
+      )`;
+
+      const tsvExpr = `COALESCE(dc.content_tsv, to_tsvector('simple', dc.content))`;
+
+      const groupCases: string[] = [];
+      for (const gq of groupTsqueries) {
+        args.push(gq);
+        groupCases.push(`(CASE WHEN ${tsvExpr} @@ to_tsquery('simple', $${args.length}) THEN 1.0 ELSE 0.0 END)`);
+      }
+      const groupHitSql = groupCases.length > 0 ? `(${groupCases.join(" + ")})` : "0.0";
+
+      let coverageMultiplier = "1.0";
+      if (coverageTerms.length > 1) {
+        const termCases: string[] = [];
+        for (const tq of coverageTerms) {
+          args.push(tq);
+          termCases.push(`(CASE WHEN ${tsvExpr} @@ to_tsquery('simple', $${args.length}) THEN 1.0 ELSE 0.0 END)`);
+        }
+        coverageMultiplier = `(0.2 + 0.8 * ((${termCases.join(" + ")}) / ${coverageTerms.length}.0))`;
+      }
+
+      scoreExpr = `(${exactBoost} + ((${groupHitSql} * 0.25 + ts_rank_cd(${tsvExpr}, to_tsquery('simple', ${tsqParam}))) * ${coverageMultiplier}))`;
+    } else {
+      matchExpr = `(dc.content ILIKE $3 ESCAPE '\\' OR d.title ILIKE $3 ESCAPE '\\')`;
+      scoreExpr = `(${exactBoost} + similarity(dc.content, $1))`;
+    }
+
     const spaceSql = spaceFilterClause(args);
     const filterSql = buildSearchFilterClause(pathFilter, options, args);
     const orderSql = searchSortOrderClause(options.sort, "chunk_index ASC");
 
-    const scoreExpr = `(${exactBoost}${hitScore}ts_rank_cd(to_tsvector('simple', dc.content), websearch_to_tsquery('simple', $1)) + similarity(dc.content, $1))`;
     const selectCols = `
         d.id AS document_id, dc.content AS content, dc.page AS page,
         dc.header_breadcrumb AS header_breadcrumb, dc.chunk_index AS chunk_index,
@@ -439,7 +704,8 @@ export function chunksRepo(
         COALESCE(d.archived_at, '') AS archived_at, COALESCE(d.symptoms, '[]') AS symptoms,
         COALESCE(d.relative_path, '') AS relative_path, COALESCE(d.tags, '[]') AS tags,
         COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id,
-        COALESCE(d.metadata, '{}') AS metadata, COALESCE(d.version, 0) AS version`;
+        COALESCE(d.metadata, '{}') AS metadata, COALESCE(d.version, 0) AS version,
+        COALESCE(d.aliases, '[]') AS aliases`;
 
     const whereBody = `
       FROM document_chunks dc
@@ -463,7 +729,7 @@ export function chunksRepo(
              filename, title, path, file_type, score,
              page_type, confidence, page_status, experience_kind,
              last_verified, review_after, archived_at, symptoms,
-             relative_path, tags, updated_at, space_id, metadata, version
+             relative_path, tags, updated_at, space_id, metadata, version, aliases
            FROM ranked
            WHERE rn = 1
            ORDER BY ${orderSql}
@@ -504,13 +770,14 @@ export function chunksRepo(
     const requireAll = options.match === "all_terms";
     const exactLike = `%${escapeLike(query)}%`;
     const args: unknown[] = [query, limit, exactLike];
+    // Keep bare d.aliases and d.symptoms (NOT NULL DEFAULT '[]') so PG can use gin_trgm_ops indexes.
     const metaCols = [
       "d.filename",
       "d.title",
       "d.path",
       "COALESCE(d.relative_path, '')",
-      "COALESCE(d.aliases, '[]')",
-      "COALESCE(d.symptoms, '[]')",
+      "d.aliases",
+      "d.symptoms",
       "COALESCE(d.tags, '[]')",
       "COALESCE(d.metadata, '{}')",
     ];
@@ -523,15 +790,15 @@ export function chunksRepo(
              OR d.title ILIKE $3 ESCAPE '\\'
              OR d.path ILIKE $3 ESCAPE '\\'
              OR COALESCE(d.relative_path, '') ILIKE $3 ESCAPE '\\'
-             OR COALESCE(d.aliases, '[]') ILIKE $3 ESCAPE '\\'
-             OR COALESCE(d.symptoms, '[]') ILIKE $3 ESCAPE '\\'
+             OR d.aliases ILIKE $3 ESCAPE '\\'
+             OR d.symptoms ILIKE $3 ESCAPE '\\'
              OR COALESCE(d.tags, '[]') ILIKE $3 ESCAPE '\\'
              OR COALESCE(d.metadata, '{}') ILIKE $3 ESCAPE '\\'
              ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""})`;
     const metaBoost = `(
       (CASE WHEN lower(d.title) = lower($1) THEN 1.5 WHEN d.title ILIKE $3 ESCAPE '\\' THEN 0.9 ELSE 0.0 END)
-      + (CASE WHEN COALESCE(d.aliases, '[]') ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END)
-      + (CASE WHEN COALESCE(d.symptoms, '[]') ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END)
+      + (CASE WHEN d.aliases ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END)
+      + (CASE WHEN d.symptoms ILIKE $3 ESCAPE '\\' THEN 0.8 ELSE 0.0 END)
       + (CASE WHEN d.filename ILIKE $3 ESCAPE '\\' OR COALESCE(d.relative_path, '') ILIKE $3 ESCAPE '\\' THEN 0.6 ELSE 0.0 END)
       + (CASE WHEN COALESCE(d.tags, '[]') ILIKE $3 ESCAPE '\\' THEN 0.5 ELSE 0.0 END)
       + ${groupScore}
@@ -599,23 +866,12 @@ export function chunksRepo(
 
   return {
     async storeChunks(docID: string, chunks: Chunk[]): Promise<void> {
-      await exec(pool, "DELETE FROM document_chunks WHERE document_id = $1", [docID]);
-      for (const chunk of chunks) {
-        await exec(
-          pool,
-          `INSERT INTO document_chunks (id, document_id, chunk_index, content, page, start_char, token_count, header_breadcrumb)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            randomUUID(),
-            docID,
-            chunk.chunk_index,
-            chunk.content,
-            chunk.page,
-            chunk.start_char,
-            chunk.token_count,
-            chunk.header_breadcrumb,
-          ],
-        );
+      if (typeof pool.connect === "function") {
+        await withTransaction(pool, async (client) => {
+          await replaceChunksInTx(client, docID, chunks);
+        });
+      } else {
+        await replaceChunksInTx(pool, docID, chunks);
       }
     },
 
@@ -639,29 +895,24 @@ export function chunksRepo(
 
       const candidateLimit = Math.min(Math.max(limit * 2, 20), 200);
       let ftsError: unknown = null;
-      let results: SearchChunk[] = [];
-      try {
-        results = await searchFTS(trimmed, candidateLimit, pathFilter, options);
-      } catch (error) {
-        ftsError = error;
-      }
+      const [ftsResults, metadata] = await Promise.all([
+        searchFTS(trimmed, candidateLimit, pathFilter, options).catch((error) => {
+          ftsError = error;
+          return [] as SearchChunk[];
+        }),
+        searchMetadata(trimmed, candidateLimit, pathFilter, options),
+      ]);
 
-      const metadata = await searchMetadata(trimmed, candidateLimit, pathFilter, options);
-      // Combine FTS chunk scores with metadata exact/alias/symptom/tag boosts instead of hard-slicing metadata out.
-      results = mergeSearchResults(results, metadata, limit, options.sort);
-
-      if (results.length === 0) {
+      let primaryResults = ftsResults;
+      if (ftsError) {
         try {
-          const like = await searchLIKE(trimmed, candidateLimit, pathFilter, options);
-          const likeMeta = await searchMetadata(trimmed, candidateLimit, pathFilter, options);
-          results = mergeSearchResults(like, likeMeta, limit, options.sort);
-        } catch (error) {
-          if (ftsError) throw ftsError;
-          throw error;
+          primaryResults = await searchLIKE(trimmed, candidateLimit, pathFilter, options);
+        } catch {
+          throw ftsError;
         }
       }
 
-      if (results.length === 0 && ftsError) throw ftsError;
+      const results = mergeSearchResults(primaryResults, metadata, limit, options.sort);
       return filterBySearchOptions(results, options);
     },
 
@@ -806,16 +1057,37 @@ export function chunksRepo(
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        const cleanedModelDims = new Set<string>();
         for (const item of embeddings) {
           const dim = item.dim > 0 ? item.dim : item.embedding.length;
+          const targetSpace = item.space_id || primarySpaceId;
+          const pairKey = `${targetSpace}\0${item.model}\0${dim}`;
+          if (!cleanedModelDims.has(pairKey) && dim > 0) {
+            cleanedModelDims.add(pairKey);
+            await client.query(
+              `DELETE FROM chunk_embeddings WHERE space_id = $1 AND model = $2 AND dim != $3`,
+              [targetSpace, item.model, dim],
+            );
+          }
           await client.query(
-            `INSERT INTO chunk_embeddings (chunk_id, model, dim, embedding)
-             VALUES ($1, $2, $3, $4::vector)
+            `INSERT INTO chunk_embeddings (chunk_id, space_id, model, dim, embedding)
+             VALUES (
+               $1,
+               COALESCE((SELECT d.space_id FROM document_chunks dc JOIN documents d ON d.id = dc.document_id WHERE dc.id = $1), $5),
+               $2,
+               $3,
+               $4::vector
+             )
              ON CONFLICT (chunk_id, model) DO UPDATE
-             SET dim = EXCLUDED.dim,
+             SET space_id = EXCLUDED.space_id,
+               dim = EXCLUDED.dim,
                embedding = EXCLUDED.embedding,
                created_at = to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')`,
-            [item.chunk_id, item.model, dim, formatVector(item.embedding)],
+            [item.chunk_id, item.model, dim, formatVector(item.embedding), targetSpace],
+          );
+          await client.query(
+            `UPDATE document_chunks SET embed_error = '' WHERE id = $1 AND embed_error != ''`,
+            [item.chunk_id],
           );
         }
         await client.query("COMMIT");
@@ -828,15 +1100,19 @@ export function chunksRepo(
     },
 
     async searchVector(vector, model, limit, pathFilter, rawOptions) {
-      if (vector.length === 0 || limit <= 0) return [];
+      if (vector.length === 0 || limit <= 0 || spaceIds.length === 0) return [];
       const options = normalizeSearchOptions(rawOptions);
-      const args: unknown[] = [formatVector(vector), model, limit];
-      const spaceSql = spaceFilterClause(args);
+      const dim = Math.floor(vector.length);
+      const distExpr = vectorDistanceSql("ce.embedding", 1, dim);
+      const args: unknown[] = [formatVector(vector), model, limit, spaceIds];
+      const ceSpaceSql = `AND ce.space_id = ANY($4::text[]) AND ce.dim = ${dim} `;
+      const docSpaceSql = `AND d.space_id = ANY($4::text[]) `;
       const filterSql = buildSearchFilterClause(pathFilter, options, args);
       let minCosineSql = "";
       if (typeof options.min_cosine === "number" && Number.isFinite(options.min_cosine) && options.min_cosine > 0) {
-        args.push(Math.min(1, options.min_cosine));
-        minCosineSql = `AND (1 - (ce.embedding <=> $1::vector)) >= $${args.length} `;
+        const maxDistance = Math.max(0, Number((1 - Math.min(1, options.min_cosine)).toFixed(6)));
+        args.push(maxDistance);
+        minCosineSql = `AND ${distExpr} <= $${args.length} `;
       }
       const orderSql = searchSortOrderClause(options.sort, "chunk_index ASC");
 
@@ -844,59 +1120,83 @@ export function chunksRepo(
           d.id AS document_id, dc.content AS content, dc.page AS page,
           dc.header_breadcrumb AS header_breadcrumb, dc.chunk_index AS chunk_index,
           d.filename AS filename, d.title AS title, d.path AS path, d.file_type AS file_type,
-          (1 - (ce.embedding <=> $1::vector)) AS score,
+          (1 - ${distExpr}) AS score,
           COALESCE(d.page_type, '') AS page_type, COALESCE(d.confidence, '') AS confidence,
           COALESCE(d.page_status, '') AS page_status, COALESCE(d.experience_kind, '') AS experience_kind,
           COALESCE(d.last_verified, '') AS last_verified, COALESCE(d.review_after, '') AS review_after,
           COALESCE(d.archived_at, '') AS archived_at, COALESCE(d.symptoms, '[]') AS symptoms,
           COALESCE(d.relative_path, '') AS relative_path, COALESCE(d.tags, '[]') AS tags,
           COALESCE(d.updated_at, '') AS updated_at, COALESCE(d.space_id, 'default') AS space_id,
-          COALESCE(d.metadata, '{}') AS metadata, COALESCE(d.version, 0) AS version`;
+          COALESCE(d.metadata, '{}') AS metadata, COALESCE(d.version, 0) AS version,
+          COALESCE(d.aliases, '[]') AS aliases`;
 
       const whereBody = `
         FROM chunk_embeddings ce
         JOIN document_chunks dc ON dc.id = ce.chunk_id
         JOIN documents d ON dc.document_id = d.id
-        WHERE ce.model = $2 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' ${spaceSql}${filterSql}${minCosineSql}`;
+        WHERE ce.model = $2 ${ceSpaceSql}${docSpaceSql}
+          AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' ${filterSql}${minCosineSql}`;
 
-      const sql =
-        options.group_by === "chunk"
-          ? `SELECT ${selectCols} ${whereBody} ORDER BY ce.embedding <=> $1::vector ASC LIMIT $3`
-          : `WITH ranked AS (
-               SELECT ${selectCols},
-                 ROW_NUMBER() OVER (
-                   PARTITION BY d.id
-                   ORDER BY ce.embedding <=> $1::vector ASC, dc.chunk_index ASC
-                 ) AS rn
-               ${whereBody}
-             )
-             SELECT document_id, content, page, header_breadcrumb, chunk_index,
-               filename, title, path, file_type, score,
-               page_type, confidence, page_status, experience_kind,
-               last_verified, review_after, archived_at, symptoms,
-               relative_path, tags, updated_at, space_id, metadata, version
-             FROM ranked
-             WHERE rn = 1
-             ORDER BY ${orderSql}
-             LIMIT $3`;
+      let sql: string;
+      if (options.group_by === "chunk") {
+        sql = `SELECT ${selectCols} ${whereBody} ORDER BY ${distExpr} ASC LIMIT $3`;
+      } else {
+        const topK = Math.min(500, Math.max(limit * 6, 60));
+        args.push(topK);
+        const topKParam = `$${args.length}`;
+        sql = `WITH candidates AS (
+                 SELECT ${selectCols}, ${distExpr} AS dist
+                 ${whereBody}
+                 ORDER BY ${distExpr} ASC
+                 LIMIT ${topKParam}
+               ),
+               ranked AS (
+                 SELECT *,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY document_id
+                     ORDER BY dist ASC, chunk_index ASC
+                   ) AS rn
+                 FROM candidates
+               )
+               SELECT document_id, content, page, header_breadcrumb, chunk_index,
+                 filename, title, path, file_type, score,
+                 page_type, confidence, page_status, experience_kind,
+                 last_verified, review_after, archived_at, symptoms,
+                 relative_path, tags, updated_at, space_id, metadata, version, aliases
+               FROM ranked
+               WHERE rn = 1
+               ORDER BY ${orderSql}
+               LIMIT $3`;
+      }
 
       const rows = await queryRows(pool, sql, args);
       return filterBySearchOptions(rows.map(scanSearchChunk), options);
     },
 
-    async chunksMissingEmbedding(model, limit) {
+    async chunksMissingEmbedding(model, limit, expectedDim = 0) {
       if (limit <= 0) return [];
+      const args: unknown[] = [model, limit, primarySpaceId];
+      let missingCond = `ce.chunk_id IS NULL`;
+      if (typeof expectedDim === "number" && Number.isFinite(expectedDim) && expectedDim > 0) {
+        args.push(Math.floor(expectedDim));
+        missingCond = `(ce.chunk_id IS NULL OR ce.dim != $${args.length})`;
+      }
       const rows = await queryRows(
         pool,
         `SELECT dc.id, dc.document_id, dc.chunk_index, dc.content, dc.page, dc.start_char,
-          dc.token_count, dc.header_breadcrumb
+          dc.token_count, dc.header_breadcrumb, COALESCE(dc.content_hash, ''),
+          COALESCE(NULLIF(d.title, ''), d.filename)
          FROM document_chunks dc
          JOIN documents d ON dc.document_id = d.id
          LEFT JOIN chunk_embeddings ce ON ce.chunk_id = dc.id AND ce.model = $1
-         WHERE d.space_id = $3 AND ce.chunk_id IS NULL AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''
+         WHERE d.space_id = $3
+           AND COALESCE(dc.embed_error, '') = ''
+           AND ${missingCond}
+           AND d.status != 'failed'
+           AND COALESCE(d.deleted_at, '') = ''
          ORDER BY dc.document_id, dc.chunk_index
          LIMIT $2`,
-        [model, limit, primarySpaceId],
+        args,
       );
       return rows.map((row) => ({
         id: asString(row[0]),
@@ -907,7 +1207,17 @@ export function chunksRepo(
         start_char: asNumber(row[5]),
         token_count: asNumber(row[6]),
         header_breadcrumb: asString(row[7]),
+        content_hash: asString(row[8]),
+        document_title: asString(row[9]),
       }));
+    },
+
+    async markChunkEmbedError(chunkID: string, error: string): Promise<void> {
+      await exec(
+        pool,
+        `UPDATE document_chunks SET embed_error = $2 WHERE id = $1`,
+        [chunkID, error.slice(0, 500)],
+      );
     },
 
     async findSimilarDocumentsByVector(
@@ -932,13 +1242,15 @@ export function chunksRepo(
 
       const countArgs: unknown[] = [cleanModel];
       const countSpaceSql = spaceFilterClause(countArgs);
+      const countCeSpaceSql =
+        spaceIds.length === 1 ? `ce.space_id = $2` : `ce.space_id = ANY($2::text[])`;
       const countRows = await queryRows(
         pool,
         `SELECT COUNT(DISTINCT d.id)
          FROM chunk_embeddings ce
          JOIN document_chunks dc ON dc.id = ce.chunk_id
          JOIN documents d ON dc.document_id = d.id
-         WHERE ce.model = $1 AND ${wikiActiveClause} ${countSpaceSql}`,
+         WHERE ce.model = $1 AND ${countCeSpaceSql} AND ${wikiActiveClause} ${countSpaceSql}`,
         countArgs,
       );
       const embeddedDocs = countRows[0] ? asNumber(countRows[0][0]) : 0;
@@ -948,6 +1260,8 @@ export function chunksRepo(
 
       const args: unknown[] = [cleanModel, minCosine, limit];
       const spaceSql = spaceFilterClause(args);
+      const ceSpaceSql =
+        spaceIds.length === 1 ? `ce.space_id = $4` : `ce.space_id = ANY($4::text[])`;
       const targetIds = (options.documentIds ?? []).map((id) => id.trim()).filter(Boolean);
       let targetSql = "";
       if (targetIds.length > 0) {
@@ -965,7 +1279,7 @@ export function chunksRepo(
            FROM chunk_embeddings ce
            JOIN document_chunks dc ON dc.id = ce.chunk_id
            JOIN documents d ON dc.document_id = d.id
-           WHERE ce.model = $1 AND ${wikiActiveClause} ${spaceSql}
+           WHERE ce.model = $1 AND ${ceSpaceSql} AND ${wikiActiveClause} ${spaceSql}
            GROUP BY d.id, d.relative_path, d.title, d.filename
          )
          SELECT

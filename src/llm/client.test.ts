@@ -372,3 +372,39 @@ describe("MiniMax thinking effort & stopReason propagation", () => {
     expect(openAIStream.events.at(-1)?.stopReason).toBe("length");
   });
 });
+
+describe("LLM client embeddings timeout and retries", () => {
+  it("enforces per-call timeoutMs and skips retries when maxRetries=0", async () => {
+    const slowServer = await startServer((res) => {
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }));
+        }
+      }, 400);
+    });
+    const client = clientFor(slowServer.baseUrl, { timeoutMs: 30_000 });
+    const started = Date.now();
+    await expect(
+      client.embeddings("embed-model", ["hello"], undefined, { timeoutMs: 60, maxRetries: 0 }),
+    ).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(350);
+    expect(slowServer.requests).toBe(1);
+  });
+
+  it("retries transient 500 errors by default for background embeddings", async () => {
+    const flakyServer = await startServer((res, _req, index) => {
+      if (index === 1) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end("temporary failure");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.4, 0.6] }] }));
+    });
+    const client = clientFor(flakyServer.baseUrl);
+    const vecs = await client.embeddings("embed-model", ["hello"]);
+    expect(vecs).toEqual([[0.4, 0.6]]);
+    expect(flakyServer.requests).toBe(2);
+  });
+});

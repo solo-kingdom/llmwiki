@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Pool, PoolClient } from "pg";
+import { chunkText, type ChunkConfig } from "../../engine/chunker.js";
 import { rewriteWikiPathLinks, type PathRewrite } from "../../engine/link_rewriter.js";
 import {
   ancestorFolderPaths,
@@ -24,6 +25,7 @@ import {
   type WikiFolderWithCounts,
 } from "../types.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, toDbUtcTimestamp, withTransaction } from "./sql.js";
+import { loadChunkConfigTx, replaceChunksInTx } from "./chunks.js";
 import { parseStringArrayJson } from "./doc_meta.js";
 
 export class FolderValidationError extends Error {
@@ -206,6 +208,7 @@ async function rewriteLinksForMovedDocs(
     [spaceId],
   );
   const updatedPaths: string[] = [];
+  let chunkConfig: ChunkConfig | null = null;
   for (const row of rows) {
     const id = asString(row[0]);
     const relPath = asString(row[1]);
@@ -238,6 +241,20 @@ async function rewriteLinksForMovedDocs(
       fileType,
       actor,
     );
+    if (!chunkConfig) chunkConfig = await loadChunkConfigTx(client);
+    const builtChunks = nextContent.trim()
+      ? chunkText(nextContent, 1, chunkConfig).map((chunk) => ({
+          id: "",
+          document_id: id,
+          chunk_index: chunk.index,
+          content: chunk.content,
+          page: chunk.page,
+          start_char: chunk.startChar,
+          token_count: chunk.tokenCount,
+          header_breadcrumb: chunk.headerBreadcrumb,
+        }))
+      : [];
+    await replaceChunksInTx(client, id, builtChunks, title || path.posix.basename(relPath));
     updatedPaths.push(relPath);
   }
   return updatedPaths;

@@ -279,6 +279,9 @@ export function foldersApi(ctx: ApiContext) {
         if (toRebuild.length > 0) {
           await rebuildReferences(ctx.db, toRebuild).catch(() => undefined);
         }
+        if (result.updated_link_paths.length > 0) {
+          ctx.wakeEmbeddingWorker?.();
+        }
         record(ctx.db, {
           level: "info",
           category: "folder",
@@ -323,6 +326,9 @@ export function foldersApi(ctx: ApiContext) {
           canonicalTarget,
           "api",
         );
+        if (rawMode === "move_to_parent" && result.moved_documents > 0) {
+          ctx.wakeEmbeddingWorker?.();
+        }
         logDocument(ctx.db, "folder_deleted", folderPath, `wiki/${result.path}`, "api");
         return writeJson(c, 200, result);
       } catch (error) {

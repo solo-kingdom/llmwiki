@@ -244,6 +244,7 @@ export function createApp(deps: AppDeps): Hono {
     });
     try {
       const indexed = await rebuildDerived(spaceDb);
+      deps.wakeEmbeddingWorker?.();
       const after = await spaceDb.countActivityLogs("", "");
       record(spaceDb, {
         level: "info",

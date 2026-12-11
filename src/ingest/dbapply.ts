@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { chunkText, defaultChunkConfig } from "../engine/chunker.js";
+import { chunkText, defaultChunkConfig, loadChunkConfig, type ChunkConfig } from "../engine/chunker.js";
 import { getMetadataJSON, parseFrontmatter, titleFromFilename } from "../engine/frontmatter.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { ReferenceParser } from "../engine/references.js";
@@ -103,6 +103,7 @@ export async function applyBlocksToStore(
     created_at: "",
   };
 
+  const chunkConfig = await loadChunkConfig(state.db);
   const writes: PageWrite[] = [];
   const extracted = new Map<string, ExtractedReferenceEntry[]>();
   for (const rel of result.written) {
@@ -118,7 +119,7 @@ export async function applyBlocksToStore(
       relative_path: rel,
       document: doc,
       operation: existing ? "update" : "create",
-      chunks: pageChunks(doc.id, text),
+      chunks: pageChunks(doc.id, text, chunkConfig),
       refs: [],
     });
   }
@@ -216,9 +217,13 @@ export async function pageDocument(db: Store, rel: string, data: Uint8Array): Pr
   return doc;
 }
 
-export function pageChunks(docId: string, content: string): Chunk[] {
+export function pageChunks(
+  docId: string,
+  content: string,
+  config: ChunkConfig = defaultChunkConfig(),
+): Chunk[] {
   if (!content.trim()) return [];
-  const chunks = chunkText(content, 1, defaultChunkConfig());
+  const chunks = chunkText(content, 1, config);
   return chunks.map((chunk) => ({
     id: "",
     document_id: docId,
@@ -229,6 +234,12 @@ export function pageChunks(docId: string, content: string): Chunk[] {
     token_count: chunk.tokenCount,
     header_breadcrumb: chunk.headerBreadcrumb,
   }));
+}
+
+export async function pageChunksForStore(db: Store, docId: string, content: string): Promise<Chunk[]> {
+  if (!content.trim()) return [];
+  const config = await loadChunkConfig(db);
+  return pageChunks(docId, content, config);
 }
 
 export async function rebuildReferences(db: Store, relPaths: string[]): Promise<void> {

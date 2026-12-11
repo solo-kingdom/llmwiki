@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Store } from "../store/interfaces.js";
 import type { Chunk, ChunkEmbedding, Space } from "../store/types.js";
+import { LLMRequestError } from "./client.js";
 import { backfillMissingEmbeddings, parseSpaceFilter } from "./embed_backfill.js";
 import { CONFIG_EMBEDDING_AUTO_ENABLED, CONFIG_EMBEDDING_DIM, CONFIG_EMBEDDING_INSTANCE_ID, CONFIG_EMBEDDING_MODEL } from "./embeddings.js";
 import { EmbeddingWorker } from "./embed_worker.js";
@@ -25,6 +26,7 @@ function makeFakeStore(initial: {
 }) {
   const config = new Map<string, string>(Object.entries(initial.config ?? {}));
   const stored = new Map<string, ChunkEmbedding>();
+  const embedErrors = new Map<string, string>();
   const spaceMap = new Map<string, Chunk[]>(
     initial.spaces.map((id) => [id, [...(initial.chunksBySpace[id] ?? [])]]),
   );
@@ -55,9 +57,19 @@ function makeFakeStore(initial: {
           updated_at: "",
         })),
       ),
-      chunksMissingEmbedding: vi.fn(async (model: string, limit: number): Promise<Chunk[]> => {
+      chunksMissingEmbedding: vi.fn(async (model: string, limit: number, expectedDim = 0): Promise<Chunk[]> => {
         const list = spaceMap.get(spaceId) ?? [];
-        return list.filter((chunk) => !stored.has(`${chunk.id}:${model}`)).slice(0, limit);
+        return list
+          .filter((chunk) => {
+            if (embedErrors.has(chunk.id)) return false;
+            const existing = stored.get(`${chunk.id}:${model}`);
+            if (!existing) return true;
+            return expectedDim > 0 && existing.dim !== expectedDim;
+          })
+          .slice(0, limit);
+      }),
+      markChunkEmbedError: vi.fn(async (chunkId: string, err: string) => {
+        embedErrors.set(chunkId, err);
       }),
       storeChunkEmbeddings: vi.fn(async (items: ChunkEmbedding[]) => {
         for (const item of items) {
@@ -71,6 +83,7 @@ function makeFakeStore(initial: {
     store: buildScoped(initial.spaces[0] ?? "default"),
     config,
     stored,
+    embedErrors,
     addChunk(spaceId: string, chunk: Chunk) {
       const list = spaceMap.get(spaceId) ?? [];
       list.push(chunk);
@@ -157,6 +170,56 @@ describe("backfillMissingEmbeddings", () => {
         }),
       }),
     ).rejects.toThrow("unknown space(s): missing-space");
+  });
+
+  it("injects contextual title/breadcrumb into embedding input and isolates poison-pill chunks via bisect", async () => {
+    const good1: Chunk = {
+      ...makeChunk("c1", "healthy alpha body"),
+      document_title: "Cache Guide",
+      header_breadcrumb: "Setup",
+    };
+    const poison: Chunk = {
+      ...makeChunk("c2", "POISON_PAYLOAD_400"),
+      document_title: "Bad Page",
+      header_breadcrumb: "Broken",
+    };
+    const good2: Chunk = {
+      ...makeChunk("c3", "healthy gamma body"),
+      document_title: "Queue Guide",
+      header_breadcrumb: "Retry",
+    };
+
+    const fake = makeFakeStore({
+      spaces: ["default"],
+      chunksBySpace: { default: [good1, poison, good2] },
+    });
+
+    const seenInputs: string[][] = [];
+    const embeddings = vi.fn(async (_model: string, inputs: string[]) => {
+      seenInputs.push(inputs);
+      if (inputs.some((text) => text.includes("POISON_PAYLOAD_400"))) {
+        throw new LLMRequestError("bad request (HTTP 400): invalid input token", "fatal", 400);
+      }
+      return inputs.map(() => [0.5, 0.5]);
+    });
+
+    const result = await backfillMissingEmbeddings(fake.store, {
+      batchSize: 8,
+      resolveClient: async () => ({
+        client: { embeddings },
+        settings: { instanceId: "inst-1", model: "bge-m3", dim: 2 },
+      }),
+    });
+
+    expect(result.total).toBe(2);
+    expect(result.isolated).toBe(1);
+    expect(fake.stored.has("c1:bge-m3")).toBe(true);
+    expect(fake.stored.has("c3:bge-m3")).toBe(true);
+    expect(fake.stored.has("c2:bge-m3")).toBe(false);
+    expect(fake.embedErrors.get("c2")).toContain("HTTP 400");
+    // Verify contextual prefix was injected
+    expect(seenInputs[0]?.[0]).toContain("[Cache Guide] Setup");
+    expect(seenInputs[0]?.[0]).toContain("healthy alpha body");
   });
 });
 

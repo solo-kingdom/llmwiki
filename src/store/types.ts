@@ -189,6 +189,8 @@ export interface ArchiveSearchOptions {
   origin?: string;
   media_type?: string;
   unlinked_only?: boolean;
+  tags?: string[];
+  tag_mode?: "any" | "all";
   updated_after?: string;
   updated_before?: string;
 }
@@ -202,6 +204,9 @@ export interface Chunk {
   start_char: number;
   token_count: number;
   header_breadcrumb: string;
+  content_hash?: string;
+  document_title?: string;
+  embed_error?: string;
 }
 
 export interface SearchChunk {
@@ -229,6 +234,7 @@ export interface SearchChunk {
   archived_at?: string;
   tags?: string[];
   updated_at?: string;
+  aliases?: string[];
   symptoms?: string[];
   description?: string;
   version?: number;
@@ -617,6 +623,7 @@ export interface PageRevision {
 
 export interface ChunkEmbedding {
   chunk_id: string;
+  space_id?: string;
   model: string;
   dim: number;
   embedding: number[];
@@ -1236,11 +1243,12 @@ export interface MirrorSearchHit {
   title: string;
   subtitle: string;
   plain: string;
+  aliases?: string[];
   status: MirrorItemStatusType;
   tags: string[];
   snippet: string;
   score: number;
-  match_type?: "keyword" | "semantic";
+  match_type?: "keyword" | "semantic" | "hybrid";
   updated_at: string;
 }
 

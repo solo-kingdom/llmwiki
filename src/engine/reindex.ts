@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { chunkText, defaultChunkConfig } from "./chunker.js";
+import { chunkText, defaultChunkConfig, loadChunkConfig, type ChunkConfig } from "./chunker.js";
 import { getMetadataJSON, parseFrontmatter, titleFromFilename } from "./frontmatter.js";
 import { ReferenceParser } from "./references.js";
 import type { ChunkData, DocData, EngineStore } from "./store_iface.js";
@@ -23,13 +23,14 @@ export class Reindexer {
     await walkFiles(this.workspace, files);
 
     const folderSet = new Set<string>();
+    const chunkConfig = await loadChunkConfig(this.store);
     let indexed = 0;
     for (const relPath of files) {
       if (SKIP_LEGACY_REL_PATHS.has(relPath) || relPath.startsWith("wiki/templates/")) {
         continue;
       }
       try {
-        await this.indexFile(userID, relPath, path.join(this.workspace, relPath));
+        await this.indexFile(userID, relPath, path.join(this.workspace, relPath), chunkConfig);
         indexed += 1;
         if (relPath.startsWith("wiki/")) {
           const folder = folderPathFromWikiRelPath(relPath);
@@ -56,7 +57,12 @@ export class Reindexer {
     return indexed;
   }
 
-  private async indexFile(userID: string, relPath: string, fullPath: string): Promise<string> {
+  private async indexFile(
+    userID: string,
+    relPath: string,
+    fullPath: string,
+    chunkConfig: ChunkConfig,
+  ): Promise<string> {
     void userID;
     const info = await stat(fullPath);
 
@@ -119,7 +125,7 @@ export class Reindexer {
       await this.store.createDocument(doc);
     }
 
-    await storeSearchChunks(this.store, doc.id, content);
+    await storeSearchChunks(this.store, doc.id, content, chunkConfig);
     return doc.id;
   }
 
@@ -159,15 +165,21 @@ export async function indexDocumentContent(
   docID: string,
   content: string,
 ): Promise<void> {
-  await storeSearchChunks(store, docID, content);
+  const chunkConfig = await loadChunkConfig(store);
+  await storeSearchChunks(store, docID, content, chunkConfig);
 }
 
-async function storeSearchChunks(store: EngineStore, docID: string, content: string): Promise<void> {
+async function storeSearchChunks(
+  store: EngineStore,
+  docID: string,
+  content: string,
+  config: ChunkConfig = defaultChunkConfig(),
+): Promise<void> {
   if (!content.trim()) {
     await store.storeChunks(docID, []);
     return;
   }
-  const chunks = chunkText(content, 1, defaultChunkConfig());
+  const chunks = chunkText(content, 1, config);
   const data: ChunkData[] = chunks.map((chunk) => ({
     documentId: docID,
     chunkIndex: chunk.index,

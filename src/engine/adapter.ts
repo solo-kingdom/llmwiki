@@ -146,5 +146,6 @@ export function engineStoreFromStore(store: Store): EngineStore {
     },
 
     ensureFolders: (folderPaths) => store.ensureFolders(folderPaths),
+    getConfig: (key) => store.getConfig(key),
   };
 }

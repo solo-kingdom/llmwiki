@@ -10,12 +10,19 @@ import type {
 
 export const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+export const DEFAULT_EMBEDDING_TIMEOUT_MS = 60 * 1000;
+export const DEFAULT_QUERY_EMBEDDING_TIMEOUT_MS = 2_500;
 const DEFAULT_PROBE_TIMEOUT_MS = 15 * 1000;
 export const DEFAULT_MAX_RETRIES = 3;
 export const DEFAULT_MAX_RATE_LIMIT_RETRIES = 6;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 2_000;
 export const DEFAULT_RETRY_CAP_DELAY_MS = 30_000;
 export const DEFAULT_RETRY_AFTER_CAP_MS = 120_000;
+
+export interface EmbeddingsOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+}
 
 export type LLMFailureKind = "rate_limit" | "transient" | "fatal";
 
@@ -234,20 +241,40 @@ export class Client {
     return extractModelIds(payload, this.provider);
   }
 
-  async embeddings(model: string, input: string[], signal?: AbortSignal): Promise<number[][]> {
+  async embeddings(
+    model: string,
+    input: string[],
+    signal?: AbortSignal,
+    options?: EmbeddingsOptions,
+  ): Promise<number[][]> {
     if (input.length === 0) return [];
     const effectiveModel = model || this.model;
     const url = `${this.baseUrl.replace(/\/+$/, "")}/embeddings`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({ model: effectiveModel, input }),
-      signal: this.requestSignal(signal),
-    });
-    const data = await response.text();
-    if (!response.ok) {
-      throw new Error(`embeddings API returned ${response.status}: ${data.trim()}`);
+    const body = JSON.stringify({ model: effectiveModel, input });
+    const effectiveTimeoutMs =
+      typeof options?.timeoutMs === "number" && options.timeoutMs > 0
+        ? options.timeoutMs
+        : Math.min(this.timeoutMs, DEFAULT_EMBEDDING_TIMEOUT_MS);
+    const send = () =>
+      fetch(url, {
+        method: "POST",
+        headers: this.headers(),
+        body,
+        signal: this.requestSignal(signal, effectiveTimeoutMs),
+      });
+
+    let response: Response;
+    if (options?.maxRetries === 0) {
+      response = await send();
+      if (!response.ok) {
+        const errBody = await response.text();
+        throw classifyError(response.status, errBody, retryAfterMs(response));
+      }
+    } else {
+      response = await this.fetchWithRetry(signal, send);
     }
+
+    const data = await response.text();
     let parsed: EmbeddingResponse;
     try {
       parsed = JSON.parse(data) as EmbeddingResponse;

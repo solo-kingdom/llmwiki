@@ -1,12 +1,12 @@
 import * as React from "react"
 import { useMutation } from "@tanstack/react-query"
-import { CheckCircle2Icon, SaveIcon, WandSparklesIcon } from "lucide-react"
+import { CheckCircle2Icon, LayoutGridIcon, SaveIcon, WandSparklesIcon } from "lucide-react"
 import { notify } from "@/components/blocks/notify"
 import { Inline, Stack } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
-import { validateMirrorFlowSpec } from "@/lib/api"
+import { layoutMirrorFlowSpec, validateMirrorFlowSpec } from "@/lib/api"
 import type { FlowAtlasSpec, FlowValidationResponse } from "@/types"
 
 export interface FlowAtlasSpecEditorProps {
@@ -27,6 +27,22 @@ export function FlowAtlasSpecEditor({
   const [rawJson, setRawJson] = React.useState(() => JSON.stringify(spec, null, 2))
   const [parseError, setParseError] = React.useState<string | null>(null)
   const [validation, setValidation] = React.useState<FlowValidationResponse | null>(null)
+
+  const layoutMut = useMutation({
+    mutationFn: (parsed: unknown) =>
+      layoutMirrorFlowSpec(parsed, {
+        ...(category ? { category } : {}),
+        force: true,
+      }),
+    onSuccess: (res) => {
+      setRawJson(JSON.stringify(res.spec, null, 2))
+      setValidation(res.validation)
+      notify.success(
+        `已重新自动布局（${res.spec.meta.diagramType === "architecture" ? "2D 架构" : "1D 流程"} · ${res.spec.meta.width}×${res.spec.meta.height}）`,
+      )
+    },
+    onError: (err: Error) => notify.error(err, "自动布局失败"),
+  })
 
   const validateMut = useMutation({
     mutationFn: (parsed: unknown) =>
@@ -62,6 +78,12 @@ export function FlowAtlasSpecEditor({
     setRawJson(JSON.stringify(obj, null, 2))
   }
 
+  const handleAutoLayout = () => {
+    const obj = parseCurrent()
+    if (!obj) return
+    layoutMut.mutate(obj)
+  }
+
   const handleValidate = () => {
     const obj = parseCurrent()
     if (!obj) return
@@ -82,6 +104,16 @@ export function FlowAtlasSpecEditor({
         <Button type="button" size="sm" variant="outline" onClick={handleFormat}>
           <WandSparklesIcon />
           <span>格式化 JSON</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={layoutMut.isPending}
+          onClick={handleAutoLayout}
+        >
+          <LayoutGridIcon />
+          <span>{layoutMut.isPending ? "布局中…" : "自动布局"}</span>
         </Button>
         <Button
           type="button"

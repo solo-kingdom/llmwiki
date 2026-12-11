@@ -52,6 +52,7 @@ import {
   resolveEdgeMarkerId,
   resolveEdgePoints,
   roundedPolylinePath,
+  sortLanesByNestingDepth,
   tokenizeWithSymbols,
   type Rect,
   type SymbolMatcher,
@@ -482,9 +483,12 @@ export function FlowAtlasViewer({
   const dragMovedRef = React.useRef(false)
 
   const [showServices, setShowServices] = React.useState(true)
+  const [showFeedbackEdges, setShowFeedbackEdges] = React.useState(true)
   const [showQuickIcons, setShowQuickIcons] = React.useState(false)
   const [mainlineOnly, setMainlineOnly] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
+
+  const isArchDiagram = spec.meta?.diagramType === "architecture"
 
   const [activeCat, setActiveCat] = React.useState<string>("all")
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -531,6 +535,23 @@ export function FlowAtlasViewer({
   )
   const nodeQuickMap = React.useMemo(() => deriveNodeQuickMap(spec), [spec])
   const mainlineNodeIds = React.useMemo(() => deriveMainlineNodeIds(spec), [spec])
+  const orderedLanes = React.useMemo(
+    () => sortLanesByNestingDepth(spec.lanes ?? []),
+    [spec.lanes],
+  )
+  const focusableLanes = React.useMemo(() => {
+    const all = spec.lanes ?? []
+    if (!isArchDiagram) return all
+    const topLevel = all.filter((l) => !l.parent?.trim())
+    return topLevel.length > 0 ? topLevel : all
+  }, [spec.lanes, isArchDiagram])
+  const hasFeedbackEdges = React.useMemo(
+    () =>
+      (spec.edges ?? []).some(
+        (e) => e.edgeKind === "feedback" || (isArchDiagram && e.edgeKind === "control" && Boolean(e.dashed)),
+      ),
+    [spec.edges, isArchDiagram],
+  )
   const hasNonMainlineNodes = React.useMemo(
     () => (spec.nodes ?? []).some((n) => !mainlineNodeIds.has(n.id)),
     [spec.nodes, mainlineNodeIds],
@@ -1952,6 +1973,18 @@ export function FlowAtlasViewer({
             </button>
           ) : null}
 
+          {isArchDiagram && hasFeedbackEdges ? (
+            <button
+              type="button"
+              className={`fa-tool-btn ${showFeedbackEdges ? "fa-tool-btn-active" : ""}`}
+              onClick={() => setShowFeedbackEdges((v) => !v)}
+              title="显示或隐藏跨层回流/控制反馈虚线"
+            >
+              {showFeedbackEdges ? <EyeIcon /> : <EyeOffIcon />}
+              <span>回流线</span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             className={`fa-tool-btn ${showServices ? "fa-tool-btn-active" : ""}`}
@@ -2011,6 +2044,15 @@ export function FlowAtlasViewer({
             </marker>
             <marker id="fa-arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
               <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fa-arrow-indigo" />
+            </marker>
+            <marker id="fa-arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fa-arrow-green" />
+            </marker>
+            <marker id="fa-arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fa-arrow-purple" />
+            </marker>
+            <marker id="fa-arrow-pink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fa-arrow-pink" />
             </marker>
           </defs>
 
@@ -2092,29 +2134,72 @@ export function FlowAtlasViewer({
               )
             })}
 
-            {/* 1. Swimlanes */}
-            {(spec.lanes ?? []).map((lane) => {
+            {/* 1. Swimlanes (flow) or Nested Layers & Domain Zones (architecture) */}
+            {orderedLanes.map(({ lane, depth }) => {
+              const isNestedZone = depth > 0
+              const isInfraBar = lane.role === "infra"
+              const isLayerBand = lane.role === "layer"
               const laneVars = cssVars({
                 "--fa-spec-bg": lane.bg,
                 "--fa-spec-bd": lane.border,
                 "--fa-spec-badge-bg": lane.badgeBg,
                 "--fa-spec-badge-fg": lane.badgeFg,
               })
-              const labelFit = fitTextToWidth(lane.label, Math.max(80, lane.w - 44), 12, 10)
-              const bw = Math.min(lane.w - 28, Math.max(92, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 28)))
+              const labelMaxW = Math.max(80, lane.w - (lane.subtitle ? 180 : 44))
+              const labelFit = fitTextToWidth(lane.label, labelMaxW, isNestedZone ? 11.5 : 12, 9.5)
+              const bw = Math.min(
+                lane.w - 28,
+                Math.max(84, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 26)),
+              )
+              const subMaxW = lane.w - bw - 48
+              const subFit =
+                lane.subtitle && subMaxW > 64
+                  ? fitTextToWidth(lane.subtitle, subMaxW, 10.5, 9)
+                  : null
+              const rectClass = isInfraBar
+                ? "fa-lane-rect fa-infra-rect"
+                : isNestedZone
+                  ? "fa-lane-rect fa-zone-nested-rect"
+                  : isLayerBand
+                    ? "fa-lane-rect fa-layer-band-rect"
+                    : "fa-lane-rect"
+              const rx = isNestedZone || isInfraBar ? 14 : 18
+              const badgeX = lane.x + (isNestedZone ? 14 : 18)
+              const badgeY = lane.y + (isNestedZone ? 10 : 12)
+              const badgeH = isNestedZone ? 24 : 26
               return (
-                <g key={lane.id} style={laneVars}>
-                  <rect x={lane.x} y={lane.y} width={lane.w} height={lane.h} rx={20} className="fa-lane-rect" />
-                  <rect x={lane.x + 18} y={lane.y + 14} width={bw} height={26} rx={13} className="fa-lane-badge" />
+                <g key={lane.id} style={laneVars} data-lane-role={lane.role ?? "stage"} data-lane-depth={depth}>
+                  <rect x={lane.x} y={lane.y} width={lane.w} height={lane.h} rx={rx} className={rectClass} />
+                  {isLayerBand ? (
+                    <rect
+                      x={lane.x}
+                      y={lane.y + 12}
+                      width={4}
+                      height={Math.max(16, lane.h - 24)}
+                      rx={2}
+                      className="fa-layer-accent"
+                    />
+                  ) : null}
+                  <rect x={badgeX} y={badgeY} width={bw} height={badgeH} rx={badgeH / 2} className="fa-lane-badge" />
                   <text
-                    x={lane.x + 18 + bw / 2}
-                    y={lane.y + 31}
+                    x={badgeX + bw / 2}
+                    y={badgeY + (isNestedZone ? 15.5 : 17)}
                     fontSize={labelFit.fontSize}
                     textAnchor="middle"
                     className="fa-lane-label"
                   >
                     {labelFit.text}
                   </text>
+                  {subFit ? (
+                    <text
+                      x={badgeX + bw + 12}
+                      y={badgeY + (isNestedZone ? 15.5 : 17)}
+                      fontSize={subFit.fontSize}
+                      className="fa-lane-sub"
+                    >
+                      {subFit.text}
+                    </text>
+                  ) : null}
                 </g>
               )
             })}
@@ -2174,6 +2259,10 @@ export function FlowAtlasViewer({
 
             {/* 3. Edge paths (rendered beneath nodes; edge labels rendered on top of nodes) */}
             {renderedEdges.map(({ edge, d }) => {
+              const isFeedbackEdge =
+                edge.edgeKind === "feedback" ||
+                (isArchDiagram && edge.edgeKind === "control" && Boolean(edge.dashed))
+              if (isArchDiagram && !showFeedbackEdges && isFeedbackEdge) return null
               const isDimmed =
                 highlightedNodeIds !== null &&
                 !highlightedNodeIds.has(edge.from) &&
@@ -2181,6 +2270,7 @@ export function FlowAtlasViewer({
               const isActive = miniTarget?.type === "edge" && miniTarget.id === edge.id
               const isEdgeMainline = mainlineNodeIds.has(edge.from) && mainlineNodeIds.has(edge.to)
               const markerId = resolveEdgeMarkerId(edge.color)
+              const isDashed = Boolean(edge.dashed) || edge.edgeKind === "feedback" || edge.edgeKind === "async"
               return (
                 <g
                   key={edge.id}
@@ -2197,7 +2287,8 @@ export function FlowAtlasViewer({
                   <path
                     d={d}
                     className="fa-edge-path"
-                    strokeDasharray={edge.dashed ? "5 4" : undefined}
+                    strokeDasharray={isDashed ? "5 4" : undefined}
+                    markerStart={edge.bidirectional ? `url(#${markerId})` : undefined}
                     markerEnd={`url(#${markerId})`}
                   />
                 </g>
@@ -2403,6 +2494,10 @@ export function FlowAtlasViewer({
             {/* 5. Edge Labels (always rendered ABOVE nodes so labels are never occluded) */}
             {renderedEdges.map(({ edge, labelPos }) => {
               if (!edge.label) return null
+              const isFeedbackEdge =
+                edge.edgeKind === "feedback" ||
+                (isArchDiagram && edge.edgeKind === "control" && Boolean(edge.dashed))
+              if (isArchDiagram && !showFeedbackEdges && isFeedbackEdge) return null
               const isDimmed =
                 highlightedNodeIds !== null &&
                 !highlightedNodeIds.has(edge.from) &&
@@ -2446,12 +2541,12 @@ export function FlowAtlasViewer({
         {renderMiniCard()}
       </div>
 
-      {/* Floating Bottom Stage Focus & Legend Bar */}
+      {/* Floating Bottom Stage/Layer Focus & Legend Bar */}
       <div ref={bottomHudRef} className="fa-hud-bottom" data-fa-hud="1">
-        {(spec.lanes ?? []).length > 0 ? (
+        {focusableLanes.length > 0 ? (
           <div className="fa-hud-lanes">
-            <span className="fa-lanes-prefix">聚焦阶段</span>
-            {(spec.lanes ?? []).map((lane) => (
+            <span className="fa-lanes-prefix">{isArchDiagram ? "聚焦分层" : "聚焦阶段"}</span>
+            {focusableLanes.map((lane) => (
               <button
                 key={lane.id}
                 type="button"
@@ -2467,15 +2562,15 @@ export function FlowAtlasViewer({
         <div className="fa-hud-legend">
           <span className="fa-leg-item">
             <span className="fa-leg-dot fa-leg-dot-ms" />
-            核心里程碑
+            {isArchDiagram ? "核心枢纽" : "核心里程碑"}
           </span>
           <span className="fa-leg-item">
             <span className="fa-leg-dot fa-leg-dot-entity" />
-            实体
+            {isArchDiagram ? "外部/存储" : "实体"}
           </span>
           <span className="fa-leg-item">
             <span className="fa-leg-dot fa-leg-dot-process" />
-            处理
+            {isArchDiagram ? "服务/引擎" : "处理"}
           </span>
           <span className="fa-leg-item">
             <span className="fa-leg-dot fa-leg-dot-config" />

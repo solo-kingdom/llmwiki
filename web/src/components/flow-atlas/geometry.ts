@@ -105,9 +105,31 @@ export function resolveEdgeMarkerId(color?: string): string {
   const c = (color || "").trim().toLowerCase()
   if (c === "#ea580c" || c === "#f97316" || c === "#c2410c" || c === "#d97706") return "fa-arrow-orange"
   if (c === "#0891b2" || c === "#0f766e" || c === "#0d9488" || c === "#14b8a6") return "fa-arrow-teal"
-  if (c === "#2563eb" || c === "#3b82f6" || c === "#1d4ed8") return "fa-arrow-blue"
+  if (c === "#2563eb" || c === "#3b82f6" || c === "#1d4ed8" || c === "#0284c7" || c === "#0369a1") return "fa-arrow-blue"
   if (c === "#4f46e5" || c === "#6366f1" || c === "#4338ca") return "fa-arrow-indigo"
+  if (c === "#16a34a" || c === "#059669" || c === "#15803d") return "fa-arrow-green"
+  if (c === "#7c3aed" || c === "#6d28d9" || c === "#5b21b6") return "fa-arrow-purple"
+  if (c === "#db2777" || c === "#be185d" || c === "#e11d48") return "fa-arrow-pink"
   return "fa-arrow"
+}
+
+export function sortLanesByNestingDepth(lanes: FlowAtlasLane[]): Array<{ lane: FlowAtlasLane; depth: number }> {
+  const byId = new Map(lanes.map((l) => [l.id, l]))
+  const depthOf = (lane: FlowAtlasLane): number => {
+    let depth = 0
+    const seen = new Set<string>([lane.id])
+    let cur = lane.parent?.trim()
+    while (cur && byId.has(cur) && !seen.has(cur)) {
+      seen.add(cur)
+      depth += 1
+      cur = byId.get(cur)!.parent?.trim()
+    }
+    return depth
+  }
+  return lanes
+    .map((lane, idx) => ({ lane, depth: depthOf(lane), idx }))
+    .sort((a, b) => a.depth - b.depth || a.idx - b.idx)
+    .map(({ lane, depth }) => ({ lane, depth }))
 }
 
 export function roundedPolylinePath(pts: Array<[number, number]>, radius = 14): string {

@@ -3,6 +3,7 @@ import type {
   AutoClusterApplyResponse,
   AutoClusterPlanResponse,
   FlowImportResponse,
+  FlowLayoutResponse,
   FlowValidationResponse,
   MirrorCategory,
   MirrorFolder,
@@ -1888,9 +1889,23 @@ export function deleteMirrorLink(sourceItemId: string, linkId: string): Promise<
   )
 }
 
+export function layoutMirrorFlowSpec(
+  spec: unknown,
+  options?: { category?: "architecture" | "flows"; force?: boolean },
+): Promise<FlowLayoutResponse> {
+  return request("/api/v1/mirror/flows/layout", {
+    method: "POST",
+    body: JSON.stringify({
+      spec,
+      ...(options?.category ? { category: options.category } : {}),
+      ...(options?.force !== undefined ? { force: options.force } : {}),
+    }),
+  })
+}
+
 export function validateMirrorFlowSpec(
   spec: unknown,
-  options?: { category?: "architecture" | "flows"; markdownBody?: string },
+  options?: { category?: "architecture" | "flows"; markdownBody?: string; autoLayout?: boolean },
 ): Promise<FlowValidationResponse> {
   return request("/api/v1/mirror/flows/validate", {
     method: "POST",
@@ -1898,6 +1913,7 @@ export function validateMirrorFlowSpec(
       spec,
       ...(options?.category ? { category: options.category } : {}),
       ...(options?.markdownBody !== undefined ? { markdown_body: options.markdownBody } : {}),
+      ...(options?.autoLayout !== undefined ? { auto_layout: options.autoLayout } : {}),
     }),
   })
 }

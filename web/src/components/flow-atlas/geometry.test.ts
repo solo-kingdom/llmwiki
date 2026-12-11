@@ -14,6 +14,7 @@ import {
   parseInlineTokens,
   resolveEdgeMarkerId,
   roundedPolylinePath,
+  sortLanesByNestingDepth,
   tokenizeWithSymbols,
 } from "./geometry"
 import type { FlowAtlasNode, FlowAtlasSpec } from "@/types"
@@ -182,5 +183,21 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
     expect(classifyStepUseOp("加权排序")).toBe("map")
     expect(classifyStepUseOp("读取")).toBe("read")
     expect(classifyStepUseOp(undefined)).toBe("read")
+  })
+
+  it("sorts nested architecture lanes outer-to-inner and resolves extended arrow colors", () => {
+    const ordered = sortLanesByNestingDepth([
+      { id: "sub", label: "SubZone", parent: "zone", x: 40, y: 80, w: 100, h: 100 },
+      { id: "layer", label: "Layer", role: "layer", x: 0, y: 0, w: 600, h: 300 },
+      { id: "zone", label: "Zone", role: "zone", parent: "layer", x: 20, y: 40, w: 300, h: 200 },
+    ])
+    expect(ordered.map((o) => [o.lane.id, o.depth])).toEqual([
+      ["layer", 0],
+      ["zone", 1],
+      ["sub", 2],
+    ])
+    expect(resolveEdgeMarkerId("#16a34a")).toBe("fa-arrow-green")
+    expect(resolveEdgeMarkerId("#7c3aed")).toBe("fa-arrow-purple")
+    expect(resolveEdgeMarkerId("#db2777")).toBe("fa-arrow-pink")
   })
 })

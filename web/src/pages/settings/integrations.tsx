@@ -171,7 +171,7 @@ function HelaNotifySection({ settings }: { settings: Settings }) {
             control={
               <Input
                 aria-label="Hela API Base URL"
-                className="w-64 max-sm:w-full"
+                className="w-full sm:max-w-sm"
                 placeholder={settings.hela_notify_base_url_effective || "http://hela.example.com"}
                 value={baseUrl}
                 onChange={(e) => setBaseUrlDraft({ base: savedBaseUrl, value: e.target.value })}
@@ -195,7 +195,7 @@ function HelaNotifySection({ settings }: { settings: Settings }) {
               <Input
                 aria-label="Hela API Key"
                 type="password"
-                className="w-64 max-sm:w-full"
+                className="w-full sm:max-w-sm"
                 placeholder={settings.hela_notify_api_key_set ? "留空保持不变" : "输入 Hela API Key"}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}

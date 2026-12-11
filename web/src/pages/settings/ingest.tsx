@@ -61,7 +61,7 @@ export function IngestSection() {
                   value={settings.doc_language}
                   onValueChange={(value) => save.mutate({ doc_language: value })}
                 >
-                  <SelectTrigger aria-label="全局内容生成语言" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="全局内容生成语言" className="w-full sm:max-w-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="zh">简体中文</SelectItem>
                     <SelectItem value="en">English</SelectItem>
@@ -77,7 +77,7 @@ export function IngestSection() {
                   value={settings.structure_policy_mode ?? "report"}
                   onValueChange={(value: "legacy" | "report" | "enforce") => save.mutate({ structure_policy_mode: value })}
                 >
-                  <SelectTrigger aria-label="全局主题目录写入策略" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="全局主题目录写入策略" className="w-full sm:max-w-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="report">规范校验 + 告警（report，推荐）</SelectItem>
                     <SelectItem value="enforce">强制已登记目录（enforce）</SelectItem>
@@ -94,7 +94,7 @@ export function IngestSection() {
                   value={settings.ingest_review_mode ?? "auto"}
                   onValueChange={(value: "skip" | "manual" | "auto") => save.mutate({ ingest_review_mode: value })}
                 >
-                  <SelectTrigger aria-label="全局自动摄入审阅模式" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="全局自动摄入审阅模式" className="w-full sm:max-w-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto">自动评审（auto，推荐）</SelectItem>
                     <SelectItem value="manual">人工评审（manual）</SelectItem>
@@ -111,7 +111,7 @@ export function IngestSection() {
                   value={settings.archive_default_sync_policy ?? "auto"}
                   onValueChange={(value: "auto" | "manual" | "ignore") => save.mutate({ archive_default_sync_policy: value })}
                 >
-                  <SelectTrigger aria-label="全局档案默认同步策略" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="全局档案默认同步策略" className="w-full sm:max-w-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto">自动同步（auto，推荐）</SelectItem>
                     <SelectItem value="manual">手动触发（manual）</SelectItem>
@@ -135,7 +135,7 @@ export function IngestSection() {
                   value={settings.auto_cluster_mode ?? "auto"}
                   onValueChange={(value: "auto" | "suggest" | "off") => save.mutate({ auto_cluster_mode: value })}
                 >
-                  <SelectTrigger aria-label="同主题自动聚类" className="w-52 max-sm:w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="同主题自动聚类" className="w-full sm:max-w-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto">自动聚类（可于时间线回滚）</SelectItem>
                     <SelectItem value="suggest">生成待审建议（suggest）</SelectItem>

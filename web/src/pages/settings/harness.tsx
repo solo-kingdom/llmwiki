@@ -45,7 +45,7 @@ function PermissionModeSelect({
 }) {
   return (
     <Select value={value} onValueChange={(next) => onChange(next as HarnessPermissionMode)}>
-      <SelectTrigger aria-label={ariaLabel} className="w-44 max-sm:w-full">
+      <SelectTrigger aria-label={ariaLabel} className="w-full sm:max-w-sm">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -157,7 +157,7 @@ function ProviderModelBindingRows({
               }
             }}
           >
-            <SelectTrigger aria-label={`${kindLabel} Provider 实例`} className="w-56 max-sm:w-full">
+            <SelectTrigger aria-label={`${kindLabel} Provider 实例`} className="w-full sm:max-w-sm">
               <SelectValue placeholder={instances.length === 0 ? "请先添加实例" : "选择实例"} />
             </SelectTrigger>
             <SelectContent>
@@ -189,7 +189,7 @@ function ProviderModelBindingRows({
               }
             }}
           >
-            <SelectTrigger aria-label={`${kindLabel} 对话模型`} className="w-56 max-sm:w-full">
+            <SelectTrigger aria-label={`${kindLabel} 对话模型`} className="w-full sm:max-w-sm">
               <SelectValue
                 placeholder={
                   binding.instance && binding.availableModels.length === 0
@@ -656,7 +656,7 @@ export function HarnessRuntimeSection() {
                       commitHarness({ ...current, acp: { ...current.acp, defaultAgentId } })
                     }
                   >
-                    <SelectTrigger aria-label="默认 ACP Agent" className="w-44 max-sm:w-full">
+                    <SelectTrigger aria-label="默认 ACP Agent" className="w-full sm:max-w-sm">
                       <SelectValue placeholder="未选择" />
                     </SelectTrigger>
                     <SelectContent>

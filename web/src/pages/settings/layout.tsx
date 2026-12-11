@@ -62,7 +62,7 @@ export function SettingsLayout() {
       titleIcon={<SettingsIcon className="llmwiki-tone-slate" aria-hidden="true" />}
       items={visibleSections}
       label="设置分区"
-      width="narrow"
+      width="form"
       align="center"
     >
       <Outlet />

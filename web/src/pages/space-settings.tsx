@@ -108,7 +108,7 @@ export function SpaceSettingsPage() {
     <Page
       title="空间设置"
       icon={<SlidersHorizontalIcon className="llmwiki-tone-emerald" aria-hidden="true" />}
-      width="full"
+      width="form"
       toolbar={
         <div
           className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 @4xl/header:flex-nowrap"

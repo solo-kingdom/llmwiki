@@ -110,7 +110,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                     save.mutate({ archive_storage_backend: next })
                   }}
                 >
-                  <SelectTrigger aria-label="大文件存储方式" className="w-52">
+                  <SelectTrigger aria-label="大文件存储方式" className="w-full sm:max-w-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -127,7 +127,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                 control={
                   <Input
                     aria-label="本地存储路径"
-                    className="w-64 max-sm:w-full"
+                    className="w-full sm:max-w-sm"
                     placeholder={settings.archive_local_dir_effective || "<workspace>/.archive-blobs"}
                     value={localDir}
                     onChange={(e) => setLocalDir(e.target.value)}
@@ -143,7 +143,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                   control={
                     <Input
                       aria-label="S3 Endpoint"
-                      className="w-64 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder="https://oss-cn-hangzhou.aliyuncs.com"
                       value={s3Endpoint}
                       onChange={(e) => setS3Endpoint(e.target.value)}
@@ -156,7 +156,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                   control={
                     <Input
                       aria-label="S3 Region"
-                      className="w-52 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder="us-east-1"
                       value={s3Region}
                       onChange={(e) => setS3Region(e.target.value)}
@@ -169,7 +169,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                   control={
                     <Input
                       aria-label="S3 Bucket"
-                      className="w-52 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder="my-llmwiki-archives"
                       value={s3Bucket}
                       onChange={(e) => setS3Bucket(e.target.value)}
@@ -183,7 +183,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                   control={
                     <Input
                       aria-label="S3 Prefix"
-                      className="w-52 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder="archives"
                       value={s3Prefix}
                       onChange={(e) => setS3Prefix(e.target.value)}
@@ -197,7 +197,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                   control={
                     <Input
                       aria-label="Access Key ID"
-                      className="w-64 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder={settings.archive_s3_access_key_id_set ? "留空保持不变" : "输入 Access Key ID"}
                       value={s3AccessKeyId}
                       onChange={(e) => setS3AccessKeyId(e.target.value)}
@@ -217,7 +217,7 @@ function StorageForm({ settings }: { settings: Settings }) {
                     <Input
                       aria-label="Secret Access Key"
                       type="password"
-                      className="w-64 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder={settings.archive_s3_secret_access_key_set ? "留空保持不变" : "输入 Secret Access Key"}
                       value={s3SecretAccessKey}
                       onChange={(e) => setS3SecretAccessKey(e.target.value)}

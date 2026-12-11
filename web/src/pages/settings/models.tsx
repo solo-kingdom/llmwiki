@@ -126,7 +126,7 @@ function OptionalModelBindingSection({
                   onSelectInstance(nextValue)
                 }}
               >
-                <SelectTrigger aria-label={instanceAriaLabel} className="w-56 max-sm:w-full">
+                <SelectTrigger aria-label={instanceAriaLabel} className="w-full sm:max-w-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -166,7 +166,7 @@ function OptionalModelBindingSection({
                   onSelectModel(binding.instance.id, value)
                 }}
               >
-                <SelectTrigger aria-label={modelAriaLabel} className="w-56 max-sm:w-full">
+                <SelectTrigger aria-label={modelAriaLabel} className="w-full sm:max-w-sm">
                   <SelectValue placeholder={modelPlaceholder} />
                 </SelectTrigger>
                 <SelectContent>

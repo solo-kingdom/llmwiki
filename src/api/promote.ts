@@ -3,6 +3,7 @@ import type { Context } from "hono";
 import { assertCanonicalWikiWritePath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { validateWikiWritePath } from "../engine/wiki_org.js";
 import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
+import { loadWorkspaceRules } from "../ingest/prompts.js";
 import {
   sanitizeForPromote,
   scanUnredactedForApply,
@@ -26,6 +27,22 @@ function normalizePromoteTargetPath(raw: unknown, fallbackPath: string): string 
   if (!clean) return "wiki/promoted-page.md";
   const withExt = clean.endsWith(".md") ? clean : `${clean}.md`;
   return withExt.startsWith("wiki/") ? withExt : `wiki/${withExt}`;
+}
+
+function splitFrontmatterAndBody(markdown: string): { frontmatter: string; body: string } {
+  const fmMatch = markdown.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
+  if (!fmMatch) return { frontmatter: "", body: markdown };
+  return {
+    frontmatter: fmMatch[0],
+    body: markdown.slice(fmMatch[0].length),
+  };
+}
+
+function truncatePromoteRule(raw: string | undefined, maxChars = 2000): string {
+  const clean = (raw ?? "").trim();
+  if (!clean) return "";
+  const runes = [...clean];
+  return runes.length <= maxChars ? clean : `${runes.slice(0, maxChars).join("")}\n...(truncated)`;
 }
 
 function splitDirAndFilename(relPath: string): { path: string; filename: string } {
@@ -108,24 +125,44 @@ export function promoteApi(ctx: ApiContext) {
               const model = (await rootDb.getConfig("last_model")).trim();
               if (instanceId && model) {
                 const targetDbForLang = scopedStore(rootDb, targetSpaceId);
-                const targetDocLang = await resolveEffectiveDocLanguage(targetDbForLang).catch(
-                  () => "zh" as const,
-                );
+                const [targetDocLang, targetRules] = await Promise.all([
+                  resolveEffectiveDocLanguage(targetDbForLang).catch(() => "zh" as const),
+                  loadWorkspaceRules(targetDbForLang).catch(() => ({
+                    globalRules: "",
+                    purpose: "",
+                    rules: "",
+                    stepAppends: {},
+                    supplement: "",
+                  })),
+                ]);
                 const langRule =
                   targetDocLang === "en"
                     ? "Write the output in English."
                     : "使用简体中文输出正文。";
+                const { frontmatter, body: bodyOnly } = splitFrontmatterAndBody(sanitizedContent);
+                const promptSections: string[] = [
+                  `Generalize the following already-redacted Markdown body for the target knowledge space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown heading structure; remove any remaining private business context without adding new facts. ${langRule} Output ONLY the Markdown body (do NOT add or emit YAML frontmatter).`,
+                ];
+                const targetGlobal = truncatePromoteRule(targetRules.globalRules);
+                if (targetGlobal) promptSections.push(`## Global Rules\n\n${targetGlobal}`);
+                const targetPurpose = truncatePromoteRule(targetRules.purpose);
+                if (targetPurpose) promptSections.push(`## Target Space Purpose\n\n${targetPurpose}`);
+                const targetSpaceRules = truncatePromoteRule(targetRules.rules);
+                if (targetSpaceRules) promptSections.push(`## Target Space Rules\n\n${targetSpaceRules}`);
                 const runner = await createIngestRunnerFromInstance(rootDb, instanceId, model);
                 const resp = await runner.runTextTurn({
                   step: "promote_sanitize",
                   purpose: "promote",
-                  systemPrompt:
-                    `Generalize the following already-redacted Markdown knowledge note for a shared engineering space. Preserve all <REDACTED> placeholders, technical accuracy, and Markdown structure; remove any remaining private business context without adding new facts. ${langRule} Output only the Markdown body.`,
-                  userPrompt: sanitizedContent,
+                  systemPrompt: promptSections.join("\n\n"),
+                  userPrompt: bodyOnly,
                   temperature: 0.2,
                 });
                 if (resp.text?.trim()) {
-                  sanitizedContent = stripPrivateSourceReferences(resp.text.trim());
+                  const cleanBody = splitFrontmatterAndBody(resp.text.trim()).body.trim();
+                  const reassembled = frontmatter
+                    ? `${frontmatter.replace(/\s*$/, "\n\n")}${cleanBody}\n`
+                    : `${cleanBody}\n`;
+                  sanitizedContent = stripPrivateSourceReferences(reassembled);
                 }
               }
             } catch {

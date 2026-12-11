@@ -82,6 +82,18 @@ function buildTermRegex(term: string): RegExp | null {
   return new RegExp(escaped, "gi");
 }
 
+export function findRedactionTermMatches(text: string, redactionTerms: string[]): SanitizeFinding[] {
+  if (!text || redactionTerms.length === 0) return [];
+  const specs: PatternSpec[] = [];
+  for (const term of redactionTerms) {
+    const regex = buildTermRegex(term);
+    if (!regex) continue;
+    specs.push({ type: "custom_redaction_term", severity: "warn", regex });
+  }
+  if (specs.length === 0) return [];
+  return collectFindings(text, specs, 0);
+}
+
 function buildAllPatterns(redactionTerms: string[]): PatternSpec[] {
   const specs: PatternSpec[] = [...BUILTIN_PATTERNS];
   for (const term of redactionTerms) {

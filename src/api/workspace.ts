@@ -6,6 +6,7 @@ import {
   CONFIG_WORKSPACE_RULES,
   validateRulesSupplement,
 } from "../ingest/prompts.js";
+import { getAuthContext, hasSpaceRole } from "../server/auth.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import { DEFAULT_SPACE_ID, type Document } from "../store/types.js";
 import {
@@ -189,6 +190,13 @@ export function workspaceApi(ctx: ApiContext) {
     },
 
     async updateWorkspaceRuleFiles(c: Context): Promise<Response> {
+      const spaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
+      const auth = getAuthContext(c);
+      if (!auth.isGlobalAdmin && !hasSpaceRole(auth, spaceId, "admin")) {
+        return writeError(c, 403, "forbidden: space admin required to update space rules");
+      }
+      c.header("Deprecation", "true");
+      c.header("Link", `</api/v1/spaces/${encodeURIComponent(spaceId)}/rules>; rel="successor-version"`);
       const req = await readJsonBody<{
         purpose?: unknown;
         rules?: unknown;
@@ -203,7 +211,6 @@ export function workspaceApi(ctx: ApiContext) {
         return writeError(c, 400, "purpose, rules, or rules_supplement is required");
       }
       const written: string[] = [];
-      const spaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
       const patch: { purpose?: string; rules?: string; rules_supplement?: string } = {};
       if (req.purpose !== undefined) {
         if (typeof req.purpose !== "string") return writeError(c, 400, "purpose must be a string");

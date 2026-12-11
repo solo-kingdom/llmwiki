@@ -9,7 +9,7 @@ import {
   type HarnessKind,
 } from "harnix";
 import { recordSync } from "../activity/index.js";
-import { getAuthContext, isApiKeyRequest } from "../server/auth.js";
+import { getAuthContext, hasSpaceRole, isApiKeyRequest } from "../server/auth.js";
 import {
   acpSettingsToLegacyAcpJson,
   CONFIG_HARNIX_SETTINGS,
@@ -289,6 +289,29 @@ const ALLOWED_KEYS = new Set([
   CONFIG_ARCHIVE_S3_FORCE_PATH_STYLE,
 ]);
 
+const NON_ADMIN_SETTINGS_KEYS = new Set([
+  "ui_language",
+  "last_instance_id",
+  "last_model",
+]);
+
+const SPACE_SCOPED_SETTINGS_KEYS = new Set([
+  "space_structure_policy_mode",
+  "open_auto_folder_domains",
+  "space_ingest_review_mode",
+  "space_archive_default_sync_policy",
+  "space_doc_language",
+]);
+
+const HARNESS_SETTINGS_KEYS = new Set([
+  "harnix_settings",
+  CONFIG_HARNIX_SETTINGS,
+  "acp_agents_json",
+  "default_agent_kind",
+  "default_acp_agent_id",
+  "acp_max_concurrent_agents",
+]);
+
 export function settingsApi(ctx: ApiContext) {
   async function getSettings(c: Context): Promise<Response> {
     let all: Record<string, string>;
@@ -436,51 +459,15 @@ export function settingsApi(ctx: ApiContext) {
         return writeError(c, 403, "api key cannot manage credentials");
       }
 
-      if (!getAuthContext(c).canAccessGlobalSettings) {
-        const globalInfraKeys = [
-          CONFIG_API_TOKEN,
-          CONFIG_PUBLIC_WIKI_ENABLED,
-          CONFIG_MCP_ENABLED,
-          CONFIG_MCP_ALLOW_WRITE,
-          CONFIG_ARCHIVE_S3_ACCESS_KEY_ID,
-          CONFIG_ARCHIVE_S3_SECRET_ACCESS_KEY,
-          CONFIG_HELA_NOTIFY_API_KEY,
-          CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
-          CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
-          CONFIG_ARCHIVE_STORAGE_BACKEND,
-          CONFIG_ARCHIVE_LOCAL_DIR,
-          CONFIG_ARCHIVE_S3_ENDPOINT,
-          CONFIG_ARCHIVE_S3_REGION,
-          CONFIG_ARCHIVE_S3_BUCKET,
-          CONFIG_ARCHIVE_S3_PREFIX,
-          CONFIG_ARCHIVE_INLINE_MAX_BYTES,
-          CONFIG_HELA_NOTIFY_ENABLED,
-          CONFIG_HELA_NOTIFY_BASE_URL,
-          CONFIG_HELA_NOTIFY_EVENTS,
-          CONFIG_HARNIX_SETTINGS,
-          "harnix_settings",
-          "acp_agents_json",
-          "default_agent_kind",
-          "default_acp_agent_id",
-          "acp_max_concurrent_agents",
-          "max_concurrent_jobs",
-          "mcp_servers_json",
-          CONFIG_EMBEDDING_INSTANCE_ID,
-          CONFIG_EMBEDDING_MODEL,
-          CONFIG_EMBEDDING_DIM,
-          CONFIG_EMBEDDING_AUTO_ENABLED,
-          CONFIG_EMBEDDING_MIN_COSINE,
-          CONFIG_STRUCTURE_POLICY_MODE,
-          CONFIG_INGEST_REVIEW_MODE,
-          CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY,
-          CONFIG_AUTO_REVIEW_INSTANCE_ID,
-          CONFIG_AUTO_REVIEW_MODEL,
-          "job_events_max_count",
-          "session_msg_events_max_count",
-          "doc_language",
-          CONFIG_GLOBAL_RULES,
-        ];
-        if (globalInfraKeys.some((key) => key in req)) {
+      const auth = getAuthContext(c);
+      if (!auth.canAccessGlobalSettings) {
+        const attemptedGlobalKey = Object.keys(req).find(
+          (key) =>
+            !NON_ADMIN_SETTINGS_KEYS.has(key) &&
+            !SPACE_SCOPED_SETTINGS_KEYS.has(key) &&
+            (ALLOWED_KEYS.has(key) || HARNESS_SETTINGS_KEYS.has(key)),
+        );
+        if (attemptedGlobalKey) {
           return writeError(c, 403, "forbidden: global admin required to modify global settings");
         }
       }
@@ -545,6 +532,11 @@ export function settingsApi(ctx: ApiContext) {
 
       const spaceCtx = withRequestSpace(ctx, c);
       const targetSpaceId = spaceCtx.spaceId || DEFAULT_SPACE_ID;
+      if (Object.keys(req).some((key) => SPACE_SCOPED_SETTINGS_KEYS.has(key))) {
+        if (!auth.isGlobalAdmin && !hasSpaceRole(auth, targetSpaceId, "admin")) {
+          return writeError(c, 403, "forbidden: space admin required to modify space settings");
+        }
+      }
       const spacePatch: {
         structure_policy_mode?: string;
         open_auto_folder_domains?: string[] | null;

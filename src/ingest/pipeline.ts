@@ -665,6 +665,10 @@ export class Pipeline {
           triggerCode,
           triggerReason,
           docLang: this.docLang,
+          globalRules: this.globalRules,
+          spacePurpose: this.workspacePurpose,
+          spaceRules: this.workspaceRules,
+          structurePolicyMode: policy.structurePolicyMode,
           recorder: this.recorder,
         });
         if (reviewResult.decision === "approve") {
@@ -820,11 +824,12 @@ ${content}
     analysis: string,
     planJson: string,
   ): Promise<ApplyWikiResult> {
+    const treeCtx = await this.folderTreeContext();
     const isEn = this.docLang === "en";
     const prompt = isEn
       ? `Source file: **${name}**
 
-Approved plan (follow strictly — regenerate FILE blocks only from this plan):
+${treeCtx ? `${treeCtx}\n\n` : ""}Approved plan (follow strictly — regenerate FILE blocks only from this plan):
 ${planJson}
 
 Analysis (reference):
@@ -836,7 +841,7 @@ ${content}
 Generate the wiki pages using FILE blocks.`
       : `源文件：**${name}**
 
-已批准计划（必须遵循 — 仅据此重新生成 FILE 块）：
+${treeCtx ? `${treeCtx}\n\n` : ""}已批准计划（必须遵循 — 仅据此重新生成 FILE 块）：
 ${planJson}
 
 分析（参考）：

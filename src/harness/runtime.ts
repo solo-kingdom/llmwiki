@@ -25,6 +25,7 @@ import { loadWorkspaceRules, promptStepForMode } from "../ingest/prompts.js";
 import { assembleIngestChatMessages } from "../ingest/session_chat.js";
 import { ChatWikiExecutor, recordToolReadReference } from "../ingest/tools.js";
 import { logger } from "../logger.js";
+import { isSpaceMirrorEnabled } from "../mirror/guard.js";
 import {
   resolveContextWindow,
   resolveEffectiveSettingsMaxTokens,
@@ -267,50 +268,17 @@ export class HarnixChatRuntime implements Runtime {
       sink.debug(ev.step, ev.phase, ev.message, ev.payload ?? {});
     };
 
-    if (this.harnessKind === "acp") {
-      if (!this.acpEntry || !this.harnessMgr) {
-        throw new AgentRuntimeError(ERR_NO_ACP_AGENT, "ACP agent or manager is unavailable");
-      }
-      const cwd = await resolveCwd(this.workspace, request.sessionId, this.acpEntry.cwdPolicy);
-      const acpHarness = this.harnessMgr.acquireAcpHarness(this.acpEntry.id, this.settings, cwd);
-      const acpPermHandler = createPolicyPermissionHandler({
-        allowRead: this.acpEntry.permission.allowRead,
-        allowSearch: this.acpEntry.permission.allowSearch,
-        allowFetch: this.acpEntry.permission.allowFetch,
-        allowWrite: this.acpEntry.permission.allowWrite,
-        allowExecute: this.acpEntry.permission.allowExecute,
-        readonlyOnly: this.settings.acp.defaults.readonlyOnly,
-      });
-
-      const result = await acpHarness.run(
-        {
-          sessionId: request.sessionId,
-          cwd,
-          input: request.userContent,
-          history: toAcpHistoryMessages(request.history),
-          limits: { timeoutMs: this.acpEntry.promptTimeoutMs },
-        },
-        {
-          signal,
-          onEvent,
-          onPermission: acpPermHandler,
-          onDebug,
-        },
-      );
-      return { text: result.text, stopReason: mapStopReason(result.stopReason) };
-    }
-
-    // Native / Pi path
     const displayContent = request.displayUserContent || request.userContent;
     const resolver = new ContextResolver(this.db, this.workspace);
     let subsetSection = "";
     try {
+      const mirrorEnabled = await isSpaceMirrorEnabled(this.db).catch(() => false);
       const [subset, mirrorHits] = await Promise.all([
         resolver.resolveRelatedSubset(displayContent, request.wikiRefs),
-        resolver.resolveRelatedMirrorSubset(displayContent),
+        mirrorEnabled ? resolver.resolveRelatedMirrorSubset(displayContent) : Promise.resolve([]),
       ]);
       const wikiPart = formatRelatedSubsetSection(request.docLang, subset);
-      const mirrorPart = formatRelatedMirrorSection(request.docLang, mirrorHits);
+      const mirrorPart = mirrorEnabled ? formatRelatedMirrorSection(request.docLang, mirrorHits) : "";
       subsetSection = [wikiPart, mirrorPart].filter(Boolean).join("\n");
     } catch (error) {
       logger.warn({ error, sessionId: request.sessionId }, "harness subset resolve failed");
@@ -339,6 +307,42 @@ export class HarnixChatRuntime implements Runtime {
         harness_kind: this.harnessKind,
       });
     }
+
+    if (this.harnessKind === "acp") {
+      if (!this.acpEntry || !this.harnessMgr) {
+        throw new AgentRuntimeError(ERR_NO_ACP_AGENT, "ACP agent or manager is unavailable");
+      }
+      const cwd = await resolveCwd(this.workspace, request.sessionId, this.acpEntry.cwdPolicy);
+      const acpHarness = this.harnessMgr.acquireAcpHarness(this.acpEntry.id, this.settings, cwd);
+      const acpPermHandler = createPolicyPermissionHandler({
+        allowRead: this.acpEntry.permission.allowRead,
+        allowSearch: this.acpEntry.permission.allowSearch,
+        allowFetch: this.acpEntry.permission.allowFetch,
+        allowWrite: this.acpEntry.permission.allowWrite,
+        allowExecute: this.acpEntry.permission.allowExecute,
+        readonlyOnly: this.settings.acp.defaults.readonlyOnly,
+      });
+
+      const result = await acpHarness.run(
+        {
+          sessionId: request.sessionId,
+          cwd,
+          systemPrompt,
+          input: request.userContent,
+          history: toAcpHistoryMessages(request.history),
+          limits: { timeoutMs: this.acpEntry.promptTimeoutMs },
+        },
+        {
+          signal,
+          onEvent,
+          onPermission: acpPermHandler,
+          onDebug,
+        },
+      );
+      return { text: result.text, stopReason: mapStopReason(result.stopReason) };
+    }
+
+    // Native / Pi path
 
     const historyMessages: HarnessMessage[] = messages
       .slice(systemPrompt ? 1 : 0, Math.max(0, messages.length - 1))

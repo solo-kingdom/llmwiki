@@ -7,9 +7,10 @@ import {
   isDefaultSemanticArchiveFolder,
   isSystemAutoArchiveFolder,
 } from "../archive/path_policy.js";
+import { findRedactionTermMatches } from "../promote/sanitize.js";
 import type { Store } from "../store/interfaces.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
-import type { ReferenceEntryView, WikiFolderWithCounts } from "../store/types.js";
+import { DEFAULT_SPACE_ID, type ReferenceEntryView, type WikiFolderWithCounts } from "../store/types.js";
 import { normalizeCanonicalPageName } from "./canonical.js";
 import { lintEntityConceptCoupling } from "./entity_concept_coupling.js";
 import {
@@ -43,6 +44,7 @@ import {
   LINT_CODE_MISSING_FRONTMATTER,
   LINT_CODE_ORPHAN_PAGE,
   LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT,
+  LINT_CODE_REDACTION_TERM_HIT,
   LINT_CODE_REVIEW_OVERDUE,
   LINT_CODE_SOURCE_INVALID,
   LINT_CODE_SOURCE_METADATA_MISSING,
@@ -103,6 +105,7 @@ export interface LintOptions {
   structurePolicyMode?: StructurePolicyMode;
   approvedDeepFolders?: Set<string>;
   minTotalDocsForSmallFanout?: number;
+  redactionTerms?: string[];
 }
 
 interface ParsedLintPage {
@@ -503,6 +506,26 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
     }
   }
 
+  if (options.redactionTerms && options.redactionTerms.length > 0) {
+    for (const item of parsedPages) {
+      if (item.archived || item.page.isSystem) continue;
+      const hits = findRedactionTermMatches(item.page.content, options.redactionTerms);
+      if (hits.length === 0) continue;
+      const first = hits[0]!;
+      const sample = hits
+        .slice(0, 3)
+        .map((h) => `${h.match_masked}(L${h.line})`)
+        .join(", ");
+      issues.push({
+        severity: LINT_SEVERITY_WARNING,
+        code: LINT_CODE_REDACTION_TERM_HIT,
+        path: item.page.relPath,
+        line: first.line,
+        message: `命中空间脱敏词表 ${hits.length} 处（${sample}），跨空间提炼或对外分享前请脱敏`,
+      });
+    }
+  }
+
   const stats = computeStatsFromParsed(parsedPages, issues, options.sourceCount ?? rawSources.size);
   return {
     issues,
@@ -708,12 +731,15 @@ export async function lintDocuments(
   store: Store,
   options: { workspace?: string; today?: string } = {},
 ): Promise<LintReport> {
-  const [docs, folders, spacePolicy, archiveFolders, archiveFiles] = await Promise.all([
+  const [docs, folders, spacePolicy, archiveFolders, archiveFiles, currentSpace] = await Promise.all([
     store.listDocumentsWithContent(),
     typeof store.listFolders === "function" ? store.listFolders(true, true).catch(() => []) : Promise.resolve([]),
     resolveSpaceIngestPolicy(store),
     typeof store.listArchiveFolders === "function" ? store.listArchiveFolders().catch(() => []) : Promise.resolve([]),
     typeof store.listArchiveFiles === "function" ? store.listArchiveFiles({}).catch(() => null) : Promise.resolve(null),
+    typeof store.getSpace === "function"
+      ? store.getSpace(store.spaceId ?? DEFAULT_SPACE_ID).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const storedPolicyMode = spacePolicy.structurePolicyMode;
   const rawSources = new Set<string>();
@@ -788,6 +814,7 @@ export async function lintDocuments(
     structurePolicyMode: parseStructurePolicyMode(storedPolicyMode),
     approvedDeepFolders,
     minTotalDocsForSmallFanout: 20,
+    redactionTerms: currentSpace?.redaction_terms ?? [],
   });
   if (storedPolicyMode !== "legacy" && archiveFolders.length > 0) {
     for (const af of archiveFolders) {

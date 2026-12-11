@@ -10,7 +10,6 @@ import {
   extractRequestOrigin,
   generatePkcePair,
   hashNonce,
-  loadCasdoorTrustedClientIds,
   OAUTH_STATE_COOKIE_NAME,
   OAUTH_STATE_TTL_SECONDS,
   OAuthError,
@@ -61,6 +60,7 @@ function redactProvider(p: OAuthProviderRecord, source: "db" | "env") {
     jwks_url: p.jwks_url,
     scopes: p.scopes,
     allowed_origins: p.allowed_origins,
+    trusted_client_ids: p.trusted_client_ids ?? [],
     auto_create_user: p.auto_create_user,
     admin_subjects: p.admin_subjects,
     admin_usernames: p.admin_usernames,
@@ -271,16 +271,19 @@ export function oauthApi(ctx: ApiContext, deps: OAuthApiDeps) {
         return writeError(c, 403, "api key or authorization header is not allowed for sso exchange");
       }
 
-      const trustedClientIds = loadCasdoorTrustedClientIds();
-      if (trustedClientIds.length === 0) {
-        return writeError(c, 503, "casdoor sso exchange is disabled (LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS)");
-      }
-
       try {
         const providers = await resolveAllOAuthProviders(ctx.db, true);
         const provider = providers.find((p) => p.preset === "casdoor");
         if (!provider) {
           return writeError(c, 503, "no enabled casdoor oauth provider");
+        }
+        const trustedClientIds = (provider.trusted_client_ids ?? []).map((v) => v.trim()).filter(Boolean);
+        if (trustedClientIds.length === 0) {
+          return writeError(
+            c,
+            503,
+            "casdoor sso exchange is disabled (configure trusted_client_ids on the Casdoor OAuth provider)",
+          );
         }
 
         const body = await readJsonBody<{ token?: unknown; origin?: unknown }>(c);
@@ -410,6 +413,9 @@ export function oauthApi(ctx: ApiContext, deps: OAuthApiDeps) {
           ...defaults,
           allowed_origins: Array.isArray(body.allowed_origins)
             ? body.allowed_origins.map((v) => String(v).trim()).filter(Boolean)
+            : [],
+          trusted_client_ids: Array.isArray(body.trusted_client_ids)
+            ? body.trusted_client_ids.map((v) => String(v).trim()).filter(Boolean)
             : [],
           auto_create_user: body.auto_create_user !== false,
           admin_subjects: Array.isArray(body.admin_subjects)

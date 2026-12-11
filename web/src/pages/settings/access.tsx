@@ -709,13 +709,19 @@ function AgentApiKeysSection() {
 
 export function AccessSection() {
   const { settings } = useApp()
+  const { isGlobalAdmin } = useAuth()
+  const confirm = useConfirm()
   const save = useSettingsSave()
   const [token, setToken] = React.useState("")
   if (settings === undefined) return <RowsSkeleton rows={6} />
 
+  const publicWikiEnabled = Boolean(settings.public_wiki_enabled)
+  const mcpEnabled = Boolean(settings.mcp_enabled)
+  const mcpAllowWrite = Boolean(settings.mcp_allow_write)
+
   return (
     <>
-      <Section size="lg" gap="lg" title="访问控制" description="界面语言、API 访问与默认 Agent。">
+      <Section size="lg" gap="lg" title="访问控制" description="界面语言、公开只读与远程 MCP 开关、API 访问与身份认证。">
         <Panel padding="none">
           <Rows label="访问设置">
             <SettingRow
@@ -730,6 +736,72 @@ export function AccessSection() {
                 </Select>
               }
             />
+            {isGlobalAdmin ? (
+              <>
+                <SettingRow
+                  label="公开只读访问（Public Wiki）"
+                  description="全局总开关；开启后，已在「空间管理」设为公开只读的空间才允许外部免登录只读浏览 /wiki 与 /api/public/wiki/*。"
+                  control={
+                    <Switch
+                      checked={publicWikiEnabled}
+                      disabled={save.isPending}
+                      aria-label="公开只读访问（Public Wiki）"
+                      onCheckedChange={async (checked) => {
+                        if (!checked) {
+                          save.mutate({ public_wiki_enabled: false })
+                          return
+                        }
+                        const ok = await confirm({
+                          title: "开启全局公开只读访问",
+                          description: "开启后，所有已在「空间管理」启用公开只读的空间将立即对外免登录只读开放。请确认这些空间不含敏感信息。",
+                          confirmLabel: "确认开启",
+                        })
+                        if (ok) save.mutate({ public_wiki_enabled: true })
+                      }}
+                    />
+                  }
+                />
+                <SettingRow
+                  label="远程 MCP 服务（POST /mcp）"
+                  description="开启后允许外部 MCP 客户端携带有效 API Key 通过 HTTP JSON-RPC 接入；默认关闭。"
+                  control={
+                    <Switch
+                      checked={mcpEnabled}
+                      disabled={save.isPending}
+                      aria-label="远程 MCP 服务"
+                      onCheckedChange={(checked) => save.mutate({ mcp_enabled: checked })}
+                    />
+                  }
+                />
+                <SettingRow
+                  label="允许远程 MCP 写操作"
+                  description={
+                    mcpEnabled
+                      ? "允许拥有对应空间写权限（rw/admin）的远程 MCP 客户端调用写入、整理与删除工具；默认仅只读。"
+                      : "需先开启「远程 MCP 服务」后生效；开启后远程 MCP 客户端可按 Key 权限调用写入与删除工具。"
+                  }
+                  control={
+                    <Switch
+                      checked={mcpAllowWrite}
+                      disabled={save.isPending || !mcpEnabled}
+                      aria-label="允许远程 MCP 写操作"
+                      onCheckedChange={async (checked) => {
+                        if (!checked) {
+                          save.mutate({ mcp_allow_write: false })
+                          return
+                        }
+                        const ok = await confirm({
+                          title: "允许远程 MCP 写操作",
+                          description: "开启后，通过 POST /mcp 接入且持有可写（rw/admin）API Key 的 Agent 将可创建、修改、移动和删除文档与档案。",
+                          confirmLabel: "确认开启",
+                        })
+                        if (ok) save.mutate({ mcp_allow_write: true })
+                      }}
+                    />
+                  }
+                />
+              </>
+            ) : null}
             <SettingRow
               label="API Token（兼容全局令牌）"
               description={settings.api_token_set ? `当前：${settings.api_token_masked}（${settings.api_token_source}）` : "当前未设置"}
@@ -775,6 +847,7 @@ function OAuthProvidersSection() {
   const [jwksUrl, setJwksUrl] = React.useState("")
   const [scopes, setScopes] = React.useState("openid profile email")
   const [allowedOrigins, setAllowedOrigins] = React.useState("")
+  const [trustedClientIds, setTrustedClientIds] = React.useState("")
   const [autoCreateUser, setAutoCreateUser] = React.useState(true)
   const [adminSubjects, setAdminSubjects] = React.useState("")
   const [adminUsernames, setAdminUsernames] = React.useState("")
@@ -794,6 +867,7 @@ function OAuthProvidersSection() {
     setJwksUrl("")
     setScopes("openid profile email")
     setAllowedOrigins("")
+    setTrustedClientIds("")
     setAutoCreateUser(true)
     setAdminSubjects("")
     setAdminUsernames("")
@@ -819,6 +893,7 @@ function OAuthProvidersSection() {
     setJwksUrl(item.jwks_url)
     setScopes(item.scopes)
     setAllowedOrigins(item.allowed_origins.join(", "))
+    setTrustedClientIds((item.trusted_client_ids ?? []).join(", "))
     setAutoCreateUser(item.auto_create_user)
     setAdminSubjects(item.admin_subjects.join(", "))
     setAdminUsernames(item.admin_usernames.join(", "))
@@ -842,6 +917,7 @@ function OAuthProvidersSection() {
           jwks_url: jwksUrl.trim(),
           scopes: scopes.trim(),
           allowed_origins: allowedOrigins.split(",").map((v) => v.trim()).filter(Boolean),
+          trusted_client_ids: trustedClientIds.split(",").map((v) => v.trim()).filter(Boolean),
           auto_create_user: autoCreateUser,
           admin_subjects: adminSubjects.split(",").map((v) => v.trim()).filter(Boolean),
           admin_usernames: adminUsernames.split(",").map((v) => v.trim().toLowerCase()).filter(Boolean),
@@ -908,6 +984,9 @@ function OAuthProvidersSection() {
                           </Badge>
                           {item.client_secret_set ? (
                             <Badge variant="outline">Secret: {item.client_secret_masked}</Badge>
+                          ) : null}
+                          {item.preset === "casdoor" && (item.trusted_client_ids?.length ?? 0) > 0 ? (
+                            <Badge variant="outline">联合 SSO: {item.trusted_client_ids!.length} Client</Badge>
                           ) : null}
                         </Inline>
                         <span className="font-mono text-xs text-muted-foreground">
@@ -1052,6 +1131,17 @@ function OAuthProvidersSection() {
               <span className="llmwiki-auth-label">允许的 Origin 白名单（逗号分隔，留空仅允许同源）</span>
               <Input aria-label="Allowed Origins" placeholder="https://wiki.example.com" value={allowedOrigins} onChange={(e) => setAllowedOrigins(e.target.value)} />
             </label>
+            {preset === "casdoor" ? (
+              <label className="llmwiki-auth-field">
+                <span className="llmwiki-auth-label">联合 SSO 信任的 Client ID 白名单（逗号分隔，留空禁用 /api/v1/auth/sso/exchange）</span>
+                <Input
+                  aria-label="Trusted Client IDs"
+                  placeholder="例如：portal-client-id, app-client-id"
+                  value={trustedClientIds}
+                  onChange={(e) => setTrustedClientIds(e.target.value)}
+                />
+              </label>
+            ) : null}
             <label className="llmwiki-auth-field">
               <span className="llmwiki-auth-label">管理员 Subject 白名单（逗号分隔，可选）</span>
               <Input aria-label="Admin Subjects" value={adminSubjects} onChange={(e) => setAdminSubjects(e.target.value)} />

@@ -46,18 +46,12 @@ program
   .option("--bind <addr>", "Bind address", "127.0.0.1")
   .option("--port <port>", "HTTP port", "8868")
   .option("--token <token>", "API token for authentication (optional)")
-  .option("--public-wiki", "Enable public read-only Wiki at /wiki and /api/public/wiki/*", false)
-  .option("--no-mcp", "Disable MCP server")
-  .option("--mcp-allow-write", "Allow MCP write/delete tools for remote agents", false)
   .action(async (dir: string | undefined, opts: Record<string, unknown>) => {
     const port = Number.parseInt(String(opts.port ?? "8868"), 10);
     await runServe({
       bindAddr: String(opts.bind ?? "127.0.0.1"),
       port: Number.isFinite(port) ? port : 8868,
       token: String(opts.token ?? ""),
-      publicWiki: Boolean(opts.publicWiki),
-      noMcp: opts.mcp === false,
-      mcpAllowWrite: Boolean(opts.mcpAllowWrite),
       workspace: dir ?? "",
       databaseUrl: resolveDatabaseUrl(databaseUrl()),
       webRoot: process.env.LLMWIKI_WEB_ROOT ?? "web/dist",

@@ -148,9 +148,6 @@ describe("Ingest auto-archiving & Wiki bidirectional links", () => {
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: ws,
       webRoot: "/tmp/nonexistent-web",
       skillsRoot: "/tmp/nonexistent-skills",

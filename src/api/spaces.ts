@@ -34,7 +34,7 @@ import {
   type SpaceStorageConfig,
   type SpaceVisibility,
 } from "../store/types.js";
-import { getID, isSpaceLockedPrivate, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
+import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 
 const VALID_KINDS = new Set<SpaceKind>(["private", "shared"]);
 const VALID_VISIBILITIES = new Set<SpaceVisibility>(["private", "public_readonly"]);
@@ -81,7 +81,7 @@ export function spacesApi(ctx: ApiContext) {
           spaces.push({
             ...s,
             ...flags,
-            public_locked: isSpaceLockedPrivate(ctx, s.id),
+            allow_public: s.visibility === "public_readonly",
             role,
             mounted_space_ids: mountedSpaceIds,
           });
@@ -123,7 +123,7 @@ export function spacesApi(ctx: ApiContext) {
         return writeJson(c, 200, {
           ...space,
           ...flags,
-          public_locked: isSpaceLockedPrivate(ctx, space.id),
+          allow_public: space.visibility === "public_readonly",
           role,
           mounted_space_ids: mountedSpaceIds,
         });
@@ -165,10 +165,11 @@ export function spacesApi(ctx: ApiContext) {
           return writeError(c, 400, "invalid visibility: must be private or public_readonly");
         }
         visibility = body.visibility as SpaceVisibility;
+      } else if (body.allow_public !== undefined) {
+        visibility = Boolean(body.allow_public) ? "public_readonly" : "private";
       }
 
-      const lockedPrivate = isSpaceLockedPrivate(ctx, id);
-      let notifyPolicy: SpaceNotifyPolicy = lockedPrivate ? "redacted" : "full";
+      let notifyPolicy: SpaceNotifyPolicy = "full";
       if (body.notify_policy !== undefined) {
         if (
           typeof body.notify_policy !== "string" ||
@@ -179,25 +180,6 @@ export function spacesApi(ctx: ApiContext) {
         notifyPolicy = body.notify_policy as SpaceNotifyPolicy;
       }
 
-      if (lockedPrivate && (body.allow_public === true || visibility === "public_readonly")) {
-        return writeError(c, 400, "this space is locked private by server configuration");
-      }
-      const effectiveAllowPublic = lockedPrivate
-        ? false
-        : body.allow_public !== undefined
-          ? Boolean(body.allow_public)
-          : body.visibility !== undefined
-            ? visibility === "public_readonly"
-            : false;
-      const effectiveVisibility: SpaceVisibility = lockedPrivate
-        ? "private"
-        : body.visibility !== undefined
-          ? visibility
-          : body.allow_public !== undefined
-            ? effectiveAllowPublic
-              ? "public_readonly"
-              : "private"
-            : "private";
       if (body.storage_config !== undefined && !isPlainObject(body.storage_config)) {
         return writeError(c, 400, "storage_config must be an object");
       }
@@ -298,8 +280,8 @@ export function spacesApi(ctx: ApiContext) {
           name,
           description: typeof body.description === "string" ? body.description : "",
           kind,
-          visibility: effectiveVisibility,
-          allow_public: effectiveAllowPublic,
+          visibility,
+          allow_public: visibility === "public_readonly",
           purpose: createPurpose,
           rules: createRules,
           prompts_step_appends:
@@ -329,7 +311,7 @@ export function spacesApi(ctx: ApiContext) {
         });
         return writeJson(c, 201, {
           ...created,
-          public_locked: isSpaceLockedPrivate(ctx, created.id),
+          allow_public: created.visibility === "public_readonly",
         });
       } catch (error) {
         if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
@@ -353,16 +335,12 @@ export function spacesApi(ctx: ApiContext) {
 
       if (
         !auth.isGlobalAdmin &&
-        ("allow_public" in body ||
+        ("visibility" in body ||
+          "allow_public" in body ||
           "storage_config" in body ||
-          "archived_at" in body ||
-          body.visibility === "public_readonly")
+          "archived_at" in body)
       ) {
         return writeError(c, 403, "forbidden: global admin required for protected space fields");
-      }
-      const lockedPrivate = isSpaceLockedPrivate(ctx, id);
-      if (lockedPrivate && (body.allow_public === true || body.visibility === "public_readonly")) {
-        return writeError(c, 400, "this space is locked private by server configuration");
       }
 
       const patch: SpaceUpdatePatch = {};
@@ -384,15 +362,11 @@ export function spacesApi(ctx: ApiContext) {
           return writeError(c, 400, "invalid visibility: must be private or public_readonly");
         }
         patch.visibility = body.visibility as SpaceVisibility;
-        if (body.allow_public === undefined) {
-          patch.allow_public = lockedPrivate ? false : patch.visibility === "public_readonly";
-        }
-      }
-      if (body.allow_public !== undefined) {
-        patch.allow_public = lockedPrivate ? false : Boolean(body.allow_public);
-        if (body.visibility === undefined) {
-          patch.visibility = patch.allow_public ? "public_readonly" : "private";
-        }
+        patch.allow_public = patch.visibility === "public_readonly";
+      } else if (body.allow_public !== undefined) {
+        const allowPublic = Boolean(body.allow_public);
+        patch.visibility = allowPublic ? "public_readonly" : "private";
+        patch.allow_public = allowPublic;
       }
       if (body.purpose !== undefined) {
         const val = String(body.purpose);
@@ -525,6 +499,10 @@ export function spacesApi(ctx: ApiContext) {
       }
 
       try {
+        const existing =
+          patch.visibility !== undefined && typeof ctx.db.getSpace === "function"
+            ? await ctx.db.getSpace(id)
+            : null;
         const updated = await ctx.db.updateSpace(id, patch);
         if (!updated) return writeError(c, 404, "space not found");
         if (id === DEFAULT_SPACE_ID) {
@@ -534,10 +512,25 @@ export function spacesApi(ctx: ApiContext) {
             await ctx.db.setConfig("rules_supplement", patch.rules_supplement);
           }
         }
+        if (patch.visibility !== undefined && existing && existing.visibility !== updated.visibility) {
+          record(ctx.db, {
+            level: "info",
+            category: "system",
+            action: "space_visibility_updated",
+            message:
+              updated.visibility === "public_readonly"
+                ? `已开启空间「${updated.name}」（${updated.id}）的公开只读访问`
+                : `已关闭空间「${updated.name}」（${updated.id}）的公开只读访问`,
+            resourceType: "space",
+            resourceId: updated.id,
+            source: "api",
+            details: { from: existing.visibility, to: updated.visibility },
+          });
+        }
         return writeJson(c, 200, {
           ...updated,
           ...computeSpaceRuleFlags(updated),
-          public_locked: isSpaceLockedPrivate(ctx, updated.id),
+          allow_public: updated.visibility === "public_readonly",
         });
       } catch (error) {
         if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);

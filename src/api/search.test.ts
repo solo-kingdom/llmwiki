@@ -53,9 +53,6 @@ describe("GET /api/v1/search snippet", () => {
     const app = createApp({
       db: { searchChunks } as unknown as Store,
       token: "",
-      publicWiki: true,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: "/tmp/nonexistent-web",
       skillsRoot: path.resolve(process.cwd(), "skills"),
@@ -76,9 +73,6 @@ describe("GET /api/v1/search snippet", () => {
     const app = createApp({
       db: { searchChunks: vi.fn(async () => []) } as unknown as Store,
       token: "",
-      publicWiki: true,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: "/tmp/nonexistent-web",
       skillsRoot: path.resolve(process.cwd(), "skills"),
@@ -254,12 +248,9 @@ describe("GET /api/public/wiki/search", () => {
       db: {
         searchChunks,
         searchVector,
-        getConfig: vi.fn(async () => ""),
+        getConfig: vi.fn(async (key: string) => (key === "public_wiki_enabled" ? "true" : "")),
       } as unknown as Store,
       token: "",
-      publicWiki: true,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: "/tmp/nonexistent-web",
       skillsRoot: path.resolve(process.cwd(), "skills"),

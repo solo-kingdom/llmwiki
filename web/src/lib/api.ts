@@ -1548,6 +1548,7 @@ export function saveOAuthProvider(
     jwks_url?: string
     scopes?: string
     allowed_origins?: string[]
+    trusted_client_ids?: string[]
     auto_create_user?: boolean
     admin_subjects?: string[]
     admin_usernames?: string[]
@@ -1612,7 +1613,6 @@ export function createSpace(payload: {
   description?: string
   kind?: "private" | "shared"
   visibility?: "private" | "public_readonly"
-  allow_public?: boolean
   notify_policy?: "full" | "redacted" | "mute"
   purpose?: string
   rules?: string
@@ -1636,7 +1636,6 @@ export function updateSpace(
     name: string
     description: string
     visibility: "private" | "public_readonly"
-    allow_public: boolean
     notify_policy: "full" | "redacted" | "mute"
     purpose: string
     rules: string

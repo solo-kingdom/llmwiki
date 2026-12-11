@@ -107,6 +107,10 @@ function createFakeMirrorStore(): Store {
   const folders = new Map<string, MirrorFolder>();
   const items = new Map<string, MirrorItem>();
   const links = new Map<string, MirrorLink>();
+  const config = new Map<string, string>([
+    ["mcp_enabled", "true"],
+    ["mcp_allow_write", "true"],
+  ]);
 
   const buildScoped = (spaceId: string): Store => {
     const store = {
@@ -140,8 +144,11 @@ function createFakeMirrorStore(): Store {
       async listMountedSpaces() {
         return [];
       },
-      async getConfig() {
-        return "";
+      async getConfig(key: string) {
+        return config.get(key) ?? "";
+      },
+      async setConfig(key: string, value: string) {
+        config.set(key, value);
       },
       async findApiKeyByHash() {
         return null;
@@ -445,9 +452,6 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     const app = createApp({
       db,
       token: "",
-      publicWiki: false,
-      noMcp: false,
-      mcpAllowWrite: true,
       workspace: "",
       webRoot: "",
       skillsRoot: path.resolve(process.cwd(), "skills"),

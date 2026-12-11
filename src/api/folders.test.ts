@@ -95,9 +95,6 @@ function makeApp(store: Store) {
   return createApp({
     db: store,
     token: "",
-    publicWiki: true,
-    noMcp: true,
-    mcpAllowWrite: false,
     workspace: "/tmp/nonexistent-llmwiki-ws",
     webRoot: "/tmp/nonexistent-web",
     skillsRoot: "/tmp/nonexistent-skills",
@@ -115,7 +112,11 @@ describe("folders and tree API", () => {
   });
 
   it("GET /api/public/wiki/tree returns public tree", async () => {
-    const app = makeApp(makeMockStore());
+    const app = makeApp(
+      makeMockStore({
+        getConfig: vi.fn(async (key: string) => (key === "public_wiki_enabled" ? "true" : "")),
+      }),
+    );
     const res = await app.request("/api/public/wiki/tree");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { folders: unknown[]; documents: unknown[] };

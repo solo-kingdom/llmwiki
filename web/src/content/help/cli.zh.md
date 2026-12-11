@@ -15,4 +15,4 @@
 | `llmwiki mcp-config` | 输出 Claude Desktop / Claude Code 用的 MCP JSON |
 | `llmwiki version` | 版本信息 |
 
-`serve` 常用标志：`--port`、`--token`（API 认证）、`--public-wiki`（公开只读 Wiki）、`--no-mcp`、`--mcp-allow-write`（远程 MCP 允许写入工具）。
+`serve` 常用标志：`--bind`、`--port`、`--token`（API 认证）。公开只读 Wiki 与远程 MCP 开关均位于 Web「设置 › 访问控制」与「设置 › 空间管理」。

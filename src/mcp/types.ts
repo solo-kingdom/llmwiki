@@ -1,4 +1,5 @@
 import type { AuthContext } from "../server/auth.js";
+import type { ToolPolicy } from "./policy.js";
 
 export interface JSONRPCRequest {
   jsonrpc: string;
@@ -33,6 +34,7 @@ export interface ToolCallParams {
 export interface McpCallContext {
   auth?: AuthContext;
   headerSpaceId?: string;
+  policyOverride?: ToolPolicy;
 }
 
 export type ToolHandler = (

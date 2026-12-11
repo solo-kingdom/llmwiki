@@ -44,7 +44,6 @@ describe("ingestJobsApi archive sovereignty", () => {
         db,
         workspace: "/tmp/unused",
         lockMgr: null,
-        publicWikiEnabled: false,
         harnessMgr: null,
         flagToken: "",
       }),

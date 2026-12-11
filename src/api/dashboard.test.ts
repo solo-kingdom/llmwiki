@@ -45,9 +45,6 @@ function makeApp(db: Partial<Store>) {
   return createApp({
     db: db as Store,
     token: "",
-    publicWiki: true,
-    noMcp: true,
-    mcpAllowWrite: false,
     workspace: "",
     webRoot: "/tmp/nonexistent-web",
     skillsRoot: path.resolve(process.cwd(), "skills"),
@@ -446,9 +443,6 @@ describe("GET /api/v1/dashboard", () => {
     const scopedApp = createApp({
       db: rootStore,
       token: "admin-secret-token-for-test",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: "/tmp/nonexistent-web",
       skillsRoot: path.resolve(process.cwd(), "skills"),

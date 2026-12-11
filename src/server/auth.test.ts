@@ -265,16 +265,10 @@ function makeInMemoryMultiSpaceStore() {
 function makeApp(
   store: Store,
   token = "admin-secret-token-123",
-  publicWiki = true,
-  lockedPrivateSpaces?: Iterable<string>,
 ) {
   return createApp({
     db: store,
     token,
-    publicWiki,
-    ...(lockedPrivateSpaces !== undefined ? { lockedPrivateSpaces } : {}),
-    noMcp: true,
-    mcpAllowWrite: false,
     workspace: "",
     webRoot: "/tmp/nonexistent-web",
     skillsRoot: path.resolve(process.cwd(), "skills"),
@@ -572,48 +566,28 @@ describe("S2 Auth Matrix, Scoped API Keys, Web Cookie & Space-level Public Wiki"
     expect(logoutRes.headers.get("set-cookie")).toContain("Max-Age=0");
   });
 
-  it("enforces space-level public wiki access, configurable locked private spaces, and prevents cross-space leakage", async () => {
+  it("enforces settings-driven global public wiki toggle, single-source space visibility, and cross-space isolation", async () => {
     const { store, docs } = makeInMemoryMultiSpaceStore();
-    const app = makeApp(store, "admin-secret-token-123", true, ["internal"]);
+    const app = makeApp(store, "admin-secret-token-123");
     const adminHeader = { Authorization: "Bearer admin-secret-token-123" };
 
-    // A space listed in LLMWIKI_LOCKED_PRIVATE_SPACES cannot be created or patched with allow_public=true
-    const badLockedCreate = await app.request("/api/v1/spaces", {
-      method: "POST",
-      headers: { ...adminHeader, "Content-Type": "application/json" },
-      body: JSON.stringify({ id: "internal", name: "Internal", kind: "private", allow_public: true }),
-    });
-    expect(badLockedCreate.status).toBe(400);
+    // Default global setting is disabled
+    const initialSettings = (await (await app.request("/api/v1/settings", { headers: adminHeader })).json()) as {
+      public_wiki_enabled?: boolean;
+    };
+    expect(initialSettings.public_wiki_enabled).toBe(false);
 
-    const createdInternal = await app.request("/api/v1/spaces", {
-      method: "POST",
-      headers: { ...adminHeader, "Content-Type": "application/json" },
-      body: JSON.stringify({ id: "internal", name: "Internal", kind: "private" }),
-    });
-    expect(createdInternal.status).toBe(201);
-    expect(((await createdInternal.json()) as { public_locked?: boolean }).public_locked).toBe(true);
-
-    expect(
-      (
-        await app.request("/api/v1/spaces/internal", {
-          method: "PATCH",
-          headers: { ...adminHeader, "Content-Type": "application/json" },
-          body: JSON.stringify({ allow_public: true }),
-        })
-      ).status,
-    ).toBe(400);
-
-    // Non-locked spaces (including "work") are not hardcoded-locked when not in LLMWIKI_LOCKED_PRIVATE_SPACES
+    // Create private "work" and public_readonly "common" spaces (no hardcoded or env lock, no public_locked field)
     const createdWork = await app.request("/api/v1/spaces", {
       method: "POST",
       headers: { ...adminHeader, "Content-Type": "application/json" },
-      body: JSON.stringify({ id: "work", name: "Work", kind: "private", visibility: "public_readonly", allow_public: false }),
+      body: JSON.stringify({ id: "work", name: "Work", kind: "private" }),
     });
     expect(createdWork.status).toBe(201);
-    expect(((await createdWork.json()) as { public_locked?: boolean }).public_locked).toBe(false);
+    const createdWorkBody = (await createdWork.json()) as Record<string, unknown>;
+    expect("public_locked" in createdWorkBody).toBe(false);
 
-    // Create common with visibility=public_readonly but allow_public=false -> STILL 403!
-    await app.request("/api/v1/spaces", {
+    const createdCommon = await app.request("/api/v1/spaces", {
       method: "POST",
       headers: { ...adminHeader, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -621,17 +595,16 @@ describe("S2 Auth Matrix, Scoped API Keys, Web Cookie & Space-level Public Wiki"
         name: "Common",
         kind: "shared",
         visibility: "public_readonly",
-        allow_public: false,
       }),
     });
+    expect(createdCommon.status).toBe(201);
 
-    docs.set("doc-internal", makeDoc({ id: "doc-internal", space_id: "internal", title: "Internal Note" }));
+    docs.set("doc-work", makeDoc({ id: "doc-work", space_id: "work", title: "Internal Note" }));
     docs.set("doc-common", makeDoc({ id: "doc-common", space_id: "common", title: "Docker Guide" }));
 
-    expect((await app.request("/api/public/wiki/tree?space=internal")).status).toBe(403);
+    // When global public_wiki_enabled is false, even public_readonly space is 403
+    expect((await app.request("/api/public/wiki/tree?space=work")).status).toBe(403);
     expect((await app.request("/api/public/wiki/tree?space=common")).status).toBe(403);
-    expect((await app.request("/api/public/wiki/documents/doc-internal?space=internal")).status).toBe(403);
-
     const statusBefore = (await (await app.request("/api/public/wiki/status")).json()) as {
       enabled: boolean;
       spaces: Array<{ id: string }>;
@@ -639,12 +612,44 @@ describe("S2 Auth Matrix, Scoped API Keys, Web Cookie & Space-level Public Wiki"
     expect(statusBefore.enabled).toBe(false);
     expect(statusBefore.spaces).toEqual([]);
 
-    // Flip allow_public=true on common -> now ONLY common is public
-    await app.request("/api/v1/spaces/common", {
-      method: "PATCH",
+    // Non-global-admin (space admin API key) cannot toggle global public_wiki_enabled or space visibility
+    const spaceAdminKeyRes = await app.request("/api/v1/api-keys", {
+      method: "POST",
       headers: { ...adminHeader, "Content-Type": "application/json" },
-      body: JSON.stringify({ allow_public: true }),
+      body: JSON.stringify({
+        name: "work-admin-key",
+        default_space_id: "work",
+        scopes: { spaces: { work: "admin", common: "admin" } },
+      }),
     });
+    const spaceAdminKey = ((await spaceAdminKeyRes.json()) as { key: string }).key;
+    expect(
+      (
+        await app.request("/api/v1/settings", {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${spaceAdminKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ public_wiki_enabled: true }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request("/api/v1/spaces/work", {
+          method: "PATCH",
+          headers: { Authorization: `Bearer ${spaceAdminKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ visibility: "public_readonly" }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Global admin enables public_wiki_enabled in settings -> now ONLY common is public
+    const enableRes = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ public_wiki_enabled: true }),
+    });
+    expect(enableRes.status).toBe(200);
+    expect(((await enableRes.json()) as { public_wiki_enabled?: boolean }).public_wiki_enabled).toBe(true);
 
     const statusAfter = (await (await app.request("/api/public/wiki/status")).json()) as {
       enabled: boolean;
@@ -658,20 +663,43 @@ describe("S2 Auth Matrix, Scoped API Keys, Web Cookie & Space-level Public Wiki"
     const commonDocs = (await commonDocsRes.json()) as Array<{ id: string }>;
     expect(commonDocs.map((d) => d.id)).toEqual(["doc-common"]);
 
-    // Cross-space UUID guessing on public endpoint returns 404
-    expect((await app.request("/api/public/wiki/documents/doc-internal?space=common")).status).toBe(404);
+    // Cross-space UUID guessing on public endpoint returns 404, private work remains 403
+    expect((await app.request("/api/public/wiki/documents/doc-work?space=common")).status).toBe(404);
     expect((await app.request("/api/public/wiki/documents/doc-common?space=common")).status).toBe(200);
+    expect((await app.request("/api/public/wiki/tree?space=work")).status).toBe(403);
 
-    // Locked space remains 403 even if previously marked public in store
-    const lockedCommonApp = makeApp(store, "admin-secret-token-123", true, ["common"]);
-    expect((await lockedCommonApp.request("/api/public/wiki/tree?space=common")).status).toBe(403);
+    // Space visibility update records an audit log and toggles access immediately
+    const hideCommon = await app.request("/api/v1/spaces/common", {
+      method: "PATCH",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ visibility: "private" }),
+    });
+    expect(hideCommon.status).toBe(200);
+    expect((await app.request("/api/public/wiki/tree?space=common")).status).toBe(403);
 
-    // internal remains 403
-    expect((await app.request("/api/public/wiki/tree?space=internal")).status).toBe(403);
+    // Legacy allow_public=true payload still maps to visibility=public_readonly
+    const reenableCommon = await app.request("/api/v1/spaces/common", {
+      method: "PATCH",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ allow_public: true }),
+    });
+    expect(reenableCommon.status).toBe(200);
+    expect(((await reenableCommon.json()) as { visibility: string }).visibility).toBe("public_readonly");
+    expect((await app.request("/api/public/wiki/tree?space=common")).status).toBe(200);
 
-    // When --public-wiki is false, even common is 403
-    const disabledApp = makeApp(store, "admin-secret-token-123", false);
-    expect((await disabledApp.request("/api/public/wiki/tree?space=common")).status).toBe(403);
+    // Disabling global public_wiki_enabled immediately blocks public access again
+    await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ public_wiki_enabled: false }),
+    });
+    expect((await app.request("/api/public/wiki/tree?space=common")).status).toBe(403);
+
+    // Verify audit logs recorded both global toggle and space visibility change
+    const logMock = store.createActivityLog as ReturnType<typeof vi.fn>;
+    const actions = logMock.mock.calls.map((call) => (call[0] as { action?: string }).action);
+    expect(actions).toContain("public_wiki_toggled");
+    expect(actions).toContain("space_visibility_updated");
   });
 
   it("enforces shared-only mount rules via /api/v1/spaces/:id/mounts", async () => {

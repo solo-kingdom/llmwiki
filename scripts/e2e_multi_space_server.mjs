@@ -457,9 +457,6 @@ const rootDb = makeScoped(["personal"]);
 const app = createApp({
   db: rootDb,
   token: ADMIN_TOKEN,
-  publicWiki: false,
-  noMcp: true,
-  mcpAllowWrite: false,
   workspace,
   webRoot,
   skillsRoot: path.join(repoRoot, "skills"),

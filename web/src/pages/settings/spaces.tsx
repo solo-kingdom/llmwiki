@@ -55,11 +55,12 @@ function hasStorageOverride(space: SpaceRecord): boolean {
 }
 
 export function SpacesSection() {
+  const { settings } = useApp()
+  const { isGlobalAdmin, switchSpace } = useAuth()
   const confirm = useConfirm()
   const navigate = useNavigate()
-  const { switchSpace } = useAuth()
   const queryClient = useQueryClient()
-  const { settings } = useApp()
+  const publicWikiEnabled = Boolean(settings?.public_wiki_enabled)
 
   const spacesQuery = useQuery({
     queryKey: ["spaces"],
@@ -174,12 +175,12 @@ export function SpacesSection() {
       const openDomains = rawDomains
         ? rawDomains.split(/[,\s]+/).map((item) => item.trim()).filter(Boolean)
         : null
-      const allowPublic = editing.public_locked ? false : editPublicReadonly
       return updateSpace(editing.id, {
         name: editName.trim(),
         description: editDesc.trim(),
-        visibility: allowPublic ? "public_readonly" : "private",
-        allow_public: allowPublic,
+        ...(isGlobalAdmin
+          ? { visibility: editPublicReadonly ? "public_readonly" : "private" }
+          : {}),
         notify_policy: editNotify,
         structure_policy_mode: editStructureMode,
         open_auto_folder_domains: openDomains,
@@ -233,9 +234,7 @@ export function SpacesSection() {
     setEditing(space)
     setEditName(space.name)
     setEditDesc(space.description)
-    setEditPublicReadonly(
-      !space.public_locked && space.visibility === "public_readonly" && space.allow_public,
-    )
+    setEditPublicReadonly(space.visibility === "public_readonly")
     setEditMirrorEnabled(Boolean(space.mirror_enabled))
     setEditNotify(space.notify_policy)
     setEditStructureMode(space.structure_policy_mode ?? "")
@@ -285,10 +284,7 @@ export function SpacesSection() {
                 {spaces.map((space) => {
                   const totalOverrides =
                     countPolicyOverrides(space) + (hasStorageOverride(space) ? 1 : 0)
-                  const isPublic =
-                    !space.public_locked &&
-                    space.visibility === "public_readonly" &&
-                    space.allow_public
+                  const isPublic = space.visibility === "public_readonly"
                   return (
                     <Row key={space.id}>
                       <div className="min-w-0 flex-1">
@@ -302,7 +298,9 @@ export function SpacesSection() {
                             <Badge variant="secondary">蓝图</Badge>
                           ) : null}
                           {isPublic ? (
-                            <Badge variant="secondary">已公开只读</Badge>
+                            <Badge variant={publicWikiEnabled ? "secondary" : "outline"}>
+                              {publicWikiEnabled ? "已公开只读" : "公开只读（全局未开启）"}
+                            </Badge>
                           ) : null}
                           {space.is_custom_rules ? (
                             <Badge variant="outline">自定义规则</Badge>
@@ -516,34 +514,38 @@ export function SpacesSection() {
                 onChange={(e) => setEditDesc(e.target.value)}
               />
             </Stack>
-            <Actions align="between">
-              <Stack gap="xs">
-                <Label htmlFor="edit-space-public-readonly">公开只读访问</Label>
-                <p className="text-xs text-muted-foreground">
-                  {editing?.public_locked
-                    ? "已由服务端配置（LLMWIKI_LOCKED_PRIVATE_SPACES）锁定为私有，无法开启公开访问。"
-                    : "允许外部免登录只读浏览本空间的 Wiki 文档（需服务端启用 --public-wiki）。"}
-                </p>
-              </Stack>
-              <Switch
-                id="edit-space-public-readonly"
-                checked={editing?.public_locked ? false : editPublicReadonly}
-                disabled={Boolean(editing?.public_locked)}
-                onCheckedChange={async (checked) => {
-                  if (!checked) {
-                    setEditPublicReadonly(false)
-                    return
-                  }
-                  const ok = await confirm({
-                    title: "开启公开只读访问",
-                    description: `开启后，外部访客无需登录即可只读浏览空间「${editing?.name ?? ""}」下的 Wiki 文档（服务端需启用 --public-wiki）。请确认该空间不包含敏感内容。`,
-                    confirmLabel: "确认开启",
-                  })
-                  if (ok) setEditPublicReadonly(true)
-                }}
-                aria-label="公开只读访问"
-              />
-            </Actions>
+            {isGlobalAdmin ? (
+              <Actions align="between">
+                <Stack gap="xs">
+                  <Label htmlFor="edit-space-public-readonly">公开只读访问</Label>
+                  <p className="text-xs text-muted-foreground">
+                    {publicWikiEnabled
+                      ? "允许外部免登录只读浏览本空间的 Wiki 文档（全局公开访问已开启）。"
+                      : "允许外部免登录只读浏览本空间的 Wiki 文档；当前全局公开访问未开启，需先在「设置 › 访问控制」启用后生效。"}
+                  </p>
+                </Stack>
+                <Switch
+                  id="edit-space-public-readonly"
+                  checked={editPublicReadonly}
+                  onCheckedChange={async (checked) => {
+                    if (!checked) {
+                      setEditPublicReadonly(false)
+                      return
+                    }
+                    const isPrivateKind = editing?.kind === "private"
+                    const ok = await confirm({
+                      title: isPrivateKind ? "确认公开私有空间" : "开启公开只读访问",
+                      description: `开启后，当「设置 › 访问控制」启用全局公开只读访问时，外部访客无需登录即可只读浏览空间「${editing?.name ?? ""}」（${editing?.id ?? ""}）下的 Wiki 文档。请确认该空间不包含敏感内容。`,
+                      confirmLabel: "确认开启",
+                      destructive: isPrivateKind,
+                      typeToConfirm: isPrivateKind ? editing?.id : undefined,
+                    })
+                    if (ok) setEditPublicReadonly(true)
+                  }}
+                  aria-label="公开只读访问"
+                />
+              </Actions>
+            ) : null}
             <Actions align="between">
               <Stack gap="xs">
                 <Label htmlFor="edit-space-mirror">启用蓝图（系统架构与字典）</Label>

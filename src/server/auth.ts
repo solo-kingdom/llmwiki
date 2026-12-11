@@ -38,7 +38,6 @@ export interface AuthContext {
 }
 
 export interface AuthOptions {
-  publicWiki: boolean;
   findApiKeyByHash?: (keyHash: string) => Promise<ApiKeyRecord | null>;
   getApiKeyById?: (id: string) => Promise<ApiKeyRecord | null>;
   touchApiKey?: (id: string) => Promise<void>;

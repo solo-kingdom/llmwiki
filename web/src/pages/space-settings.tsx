@@ -55,6 +55,7 @@ function roleLabel(role: SpaceRole | null | undefined, isGlobalAdmin: boolean): 
 }
 
 export function SpaceSettingsPage() {
+  const { settings } = useApp()
   const {
     visibleSpaces,
     activeSpaceId,
@@ -63,6 +64,7 @@ export function SpaceSettingsPage() {
     isGlobalAdmin,
     switchSpace,
   } = useAuth()
+  const publicWikiEnabled = Boolean(settings?.public_wiki_enabled)
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = parseTab(searchParams.get("tab"))
 
@@ -137,8 +139,10 @@ export function SpaceSettingsPage() {
             </Badge>
             {roleText ? <Badge variant="outline">{roleText}</Badge> : null}
             {currentSpaceRecord?.mirror_enabled ? <Badge variant="secondary">已启用蓝图</Badge> : null}
-            {currentSpaceRecord?.visibility === "public_readonly" && currentSpaceRecord?.allow_public ? (
-              <Badge variant="secondary">已公开只读</Badge>
+            {currentSpaceRecord?.visibility === "public_readonly" ? (
+              <Badge variant={publicWikiEnabled ? "secondary" : "outline"}>
+                {publicWikiEnabled ? "已公开只读" : "公开只读（全局未开启）"}
+              </Badge>
             ) : null}
           </Inline>
         </Panel>
@@ -398,6 +402,7 @@ function SpacePoliciesTab({
   const confirm = useConfirm()
   const queryClient = useQueryClient()
   const { settings } = useApp()
+  const publicWikiEnabled = Boolean(settings?.public_wiki_enabled)
 
   const globalDocLangLabel = settings?.doc_language === "en" ? "English" : "简体中文"
   const globalStructureLabel = settings?.structure_policy_mode ?? "report"
@@ -417,7 +422,7 @@ function SpacePoliciesTab({
   )
   const [redactionTerms, setRedactionTerms] = React.useState((space.redaction_terms ?? []).join("\n"))
   const [publicReadonly, setPublicReadonly] = React.useState(
-    space.visibility === "public_readonly" && space.allow_public,
+    space.visibility === "public_readonly",
   )
   const [localDir, setLocalDir] = React.useState(space.storage_config?.local_dir ?? "")
   const [s3Prefix, setS3Prefix] = React.useState(space.storage_config?.s3_prefix ?? "")
@@ -445,9 +450,7 @@ function SpacePoliciesTab({
         redaction_terms: terms,
       }
       if (isGlobalAdmin) {
-        const allowPub = space.public_locked ? false : publicReadonly
-        patch.visibility = allowPub ? "public_readonly" : "private"
-        patch.allow_public = allowPub
+        patch.visibility = publicReadonly ? "public_readonly" : "private"
         const storage_config: { local_dir?: string; s3_prefix?: string } = {}
         if (localDir.trim()) storage_config.local_dir = localDir.trim()
         if (s3Prefix.trim()) storage_config.s3_prefix = s3Prefix.trim()
@@ -671,23 +674,25 @@ function SpacePoliciesTab({
                 <SettingRow
                   label="公开只读访问"
                   description={
-                    space.public_locked
-                      ? "已由服务端配置（LLMWIKI_LOCKED_PRIVATE_SPACES）锁定为私有，无法开启公开访问。"
-                      : "允许外部免登录只读浏览本空间的 Wiki 文档（需服务端启用 --public-wiki）。"
+                    publicWikiEnabled
+                      ? "允许外部免登录只读浏览本空间的 Wiki 文档（全局公开访问已开启）。"
+                      : "允许外部免登录只读浏览本空间的 Wiki 文档；当前全局公开访问未开启，需先在「设置 › 访问控制」启用后生效。"
                   }
                   control={
                     <Switch
-                      checked={space.public_locked ? false : publicReadonly}
-                      disabled={Boolean(space.public_locked)}
+                      checked={publicReadonly}
                       onCheckedChange={async (checked) => {
                         if (!checked) {
                           setPublicReadonly(false)
                           return
                         }
+                        const isPrivateKind = space.kind === "private"
                         const ok = await confirm({
-                          title: "开启公开只读访问",
-                          description: `开启后，外部访客无需登录即可只读浏览空间「${space.name}」下的 Wiki 文档（服务端需启用 --public-wiki）。请确认该空间不包含敏感内容。`,
+                          title: isPrivateKind ? "确认公开私有空间" : "开启公开只读访问",
+                          description: `开启后，当「设置 › 访问控制」启用全局公开只读访问时，外部访客无需登录即可只读浏览空间「${space.name}」（${space.id}）下的 Wiki 文档。请确认该空间不包含敏感内容。`,
                           confirmLabel: "确认开启",
+                          destructive: isPrivateKind,
+                          typeToConfirm: isPrivateKind ? space.id : undefined,
                         })
                         if (ok) setPublicReadonly(true)
                       }}

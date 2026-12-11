@@ -352,9 +352,6 @@ describe("user management, space members, and user-scoped API keys (s2)", () => 
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),
@@ -489,9 +486,6 @@ describe("user management, space members, and user-scoped API keys (s2)", () => 
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),
@@ -728,9 +722,6 @@ describe("user management, space members, and user-scoped API keys (s2)", () => 
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: "/tmp/nonexistent-web",
       skillsRoot: process.cwd(),

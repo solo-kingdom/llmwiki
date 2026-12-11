@@ -352,9 +352,6 @@ describe("Archives HTTP API & storage settings", () => {
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: ws,
       webRoot: "/tmp/nonexistent-web",
       skillsRoot: path.resolve("skills"),

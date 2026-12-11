@@ -160,9 +160,6 @@ function makeApp(store: Store, token = "") {
   return createApp({
     db: store,
     token,
-    publicWiki: true,
-    noMcp: true,
-    mcpAllowWrite: false,
     workspace: "",
     webRoot: "/tmp/nonexistent-web",
     skillsRoot: path.resolve(process.cwd(), "skills"),

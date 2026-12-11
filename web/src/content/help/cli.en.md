@@ -15,4 +15,4 @@ Common commands (works in pure PostgreSQL mode without a local workspace directo
 | `llmwiki mcp-config` | Print MCP JSON for Claude Desktop / Claude Code |
 | `llmwiki version` | Version information |
 
-Useful `serve` flags: `--port`, `--token`, `--public-wiki`, `--no-mcp`, `--mcp-allow-write` (enable remote MCP write tools).
+Useful `serve` flags: `--bind`, `--port`, `--token`. Public read-only Wiki and remote MCP toggles are configured in **Settings › Access Control** and **Settings › Spaces**.

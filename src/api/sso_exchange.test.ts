@@ -238,11 +238,10 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   });
 
   afterEach(() => {
-    delete process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS;
     clearOAuthCachesForTest();
   });
 
-  function createTestApp(withCasdoorProvider = true) {
+  function createTestApp(withCasdoorProvider = true, trustedClientIds: string[] = ["trusted-client"]) {
     const { store, providers } = makeTestStore();
     if (withCasdoorProvider) {
       providers.set("casdoor", {
@@ -259,6 +258,7 @@ describe("POST /api/v1/auth/sso/exchange", () => {
         jwks_url: `${idpOrigin}/.well-known/jwks`,
         scopes: "openid profile email",
         allowed_origins: ["https://wiki.example.com"],
+        trusted_client_ids: trustedClientIds,
         auto_create_user: true,
         admin_subjects: [],
         admin_usernames: ["alice"],
@@ -270,9 +270,6 @@ describe("POST /api/v1/auth/sso/exchange", () => {
     return createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: path.resolve("."),
       webRoot: path.resolve("nonexistent-web"),
       skillsRoot: path.resolve("skills"),
@@ -297,8 +294,7 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   }
 
   it("exchanges trusted Casdoor token for HttpOnly llmwiki_session cookie and allows /api/v1/auth/me", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = '["trusted-client"]';
-    const app = createTestApp(true);
+    const app = createTestApp(true, ["trusted-client"]);
     const jwt = signJwt(validClaims());
 
     const res = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
@@ -328,8 +324,8 @@ describe("POST /api/v1/auth/sso/exchange", () => {
     expect(meBody.user.username).toBe("alice");
   });
 
-  it("returns 503 when LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS is empty or no enabled casdoor provider", async () => {
-    const app = createTestApp(true);
+  it("returns 503 when trusted_client_ids is empty on provider or no enabled casdoor provider", async () => {
+    const app = createTestApp(true, []);
     const res1 = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -337,7 +333,6 @@ describe("POST /api/v1/auth/sso/exchange", () => {
     });
     expect(res1.status).toBe(503);
 
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
     const appNoProv = createTestApp(false);
     const res2 = await appNoProv.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
@@ -348,8 +343,7 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   });
 
   it("returns 400 for disallowed origin or missing token", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
-    const app = createTestApp(true);
+    const app = createTestApp(true, ["trusted-client"]);
 
     const noToken = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
@@ -367,8 +361,7 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   });
 
   it("returns 401 for expired, bad signature, untrusted aud, missing iss, or non-access token", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
-    const app = createTestApp(true);
+    const app = createTestApp(true, ["trusted-client"]);
     const otherKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
     const cases = [
@@ -390,8 +383,7 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   });
 
   it("returns 403 for Authorization header or forbidden Casdoor user", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
-    const app = createTestApp(true);
+    const app = createTestApp(true, ["trusted-client"]);
 
     const withAuth = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",

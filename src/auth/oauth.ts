@@ -112,10 +112,6 @@ async function fetchOidcDiscovery(issuerUrl: string): Promise<OidcDiscoveryDoc> 
   }
 }
 
-export function loadCasdoorTrustedClientIds(env: NodeJS.ProcessEnv = process.env): string[] {
-  return parseCsvOrJsonList(env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS);
-}
-
 export async function applyOAuthPresetDefaults(input: {
   preset: OAuthProviderPreset;
   issuer_url?: string;
@@ -216,6 +212,9 @@ export async function loadEnvOAuthProviders(
             allowed_origins: Array.isArray(item.allowed_origins)
               ? item.allowed_origins.map((v) => String(v).trim()).filter(Boolean)
               : [],
+            trusted_client_ids: Array.isArray(item.trusted_client_ids)
+              ? item.trusted_client_ids.map((v) => String(v).trim()).filter(Boolean)
+              : [],
             auto_create_user: item.auto_create_user !== false,
             admin_subjects: Array.isArray(item.admin_subjects)
               ? item.admin_subjects.map((v) => String(v).trim()).filter(Boolean)
@@ -262,6 +261,7 @@ export async function loadEnvOAuthProviders(
         client_secret: env.LLMWIKI_OAUTH_CLIENT_SECRET ?? "",
         ...defaults,
         allowed_origins: parseCsvOrJsonList(env.LLMWIKI_OAUTH_ALLOWED_ORIGINS),
+        trusted_client_ids: [],
         auto_create_user: env.LLMWIKI_OAUTH_AUTO_CREATE_USER?.trim().toLowerCase() !== "false",
         admin_subjects: parseCsvOrJsonList(env.LLMWIKI_OAUTH_ADMIN_SUBJECTS),
         admin_usernames: parseCsvOrJsonList(env.LLMWIKI_OAUTH_ADMIN_USERNAMES).map((u) => u.toLowerCase()),

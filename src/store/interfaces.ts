@@ -809,6 +809,7 @@ export interface OAuthStore {
     jwks_url?: string;
     scopes?: string;
     allowed_origins?: string[];
+    trusted_client_ids?: string[];
     auto_create_user?: boolean;
     admin_subjects?: string[];
     admin_usernames?: string[];

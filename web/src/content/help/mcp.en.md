@@ -10,29 +10,28 @@
 
 ### Remote Agent Access
 
-Remote MCP access requires **Bearer token authentication** and defaults to **readonly tools** only (guide, search, read, references, lint, ping).
+Remote MCP access is disabled by default. A global admin can enable **Remote MCP Server (`POST /mcp`)** in **Settings › Access Control**. Requests require **Bearer API Key / Token authentication** and default to **readonly tools** only (guide, search, read, references, lint, ping).
 
-1. Start with remote binding (token is required for non-loopback):
+1. Start the server:
    ```bash
-   llmwiki serve ~/research --bind 0.0.0.0 --token your-secret-token
+   llmwiki serve ~/research --bind 0.0.0.0
    ```
 
-2. Generate remote agent config:
+2. Enable **Remote MCP Server** in **Settings › Access Control** and issue a scoped API Key.
+
+3. Generate remote agent config:
    ```bash
-   llmwiki mcp-config ~/research --bind 0.0.0.0 --token your-secret-token
+   llmwiki mcp-config ~/research --bind 0.0.0.0 --token <api-key>
    ```
    Output includes endpoint URL, transport type, and Authorization header.
 
-3. If write/delete tools are needed, enable explicitly:
-   ```bash
-   llmwiki serve ~/research --bind 0.0.0.0 --token your-secret-token --mcp-allow-write
-   ```
+4. If write/delete tools are needed, enable **Allow Remote MCP Writes** in **Settings › Access Control** (still bounded by each API Key's per-space `r`/`rw`/`admin` scope).
 
 ### Security Recommendations
 
-- **Token is mandatory**: Remote binds (non-127.0.0.1) without `--token` will be rejected at startup.
+- **Use Scoped API Keys**: Grant only the minimum required spaces and roles per client.
 - **Use HTTPS**: Place behind Nginx/Caddy or another reverse proxy for encrypted transport.
-- **Readonly by default**: Remote agents can only read and search by default; write access requires `--mcp-allow-write`.
+- **Disabled and readonly by default**: Both remote MCP access and write tools are explicitly toggled in Settings and take effect immediately.
 - **Never expose unauthenticated `/mcp` on public networks**.
 
 Tools expose wiki read, search, diagnostics, and more (see `tools/list`). Stdio `llmwiki mcp` remains available; HTTP RPC is the recommended path.

@@ -9,7 +9,6 @@ import { PageLockManager } from "../ingest/lock.js";
 import { JobProcessor } from "../ingest/processor.js";
 import { logger } from "../logger.js";
 import { McpServer } from "../mcp/server.js";
-import { defaultToolPolicy } from "../mcp/policy.js";
 import { createAuditAdapter, registerTools } from "../mcp/tools.js";
 import { openDatabase } from "../db/pool.js";
 import { EmbeddingWorker } from "../llm/embed_worker.js";
@@ -19,7 +18,7 @@ import { openStore } from "../store/postgres/db.js";
 import { ApiStatsCollector } from "../stats/collector.js";
 import { createApp } from "../server/app.js";
 import type { ServeOptions } from "../config.js";
-import { isLoopback, resolveWorkspaceDir } from "./workspace.js";
+import { resolveWorkspaceDir } from "./workspace.js";
 
 export async function runServe(options: ServeOptions): Promise<void> {
   const workspace = options.workspace.trim() ? resolveWorkspaceDir(options.workspace) : "";
@@ -42,28 +41,16 @@ export async function runServe(options: ServeOptions): Promise<void> {
 
     const harnessManager = new HarnessManager();
 
-    const userCount = typeof store.countUsers === "function" ? await store.countUsers() : 0;
-    if (!options.noMcp && !isLoopback(options.bindAddr) && !options.token && userCount === 0) {
-      throw new Error(
-        `remote MCP security: --token (or at least one user) is required when binding to non-loopback address "${options.bindAddr}".\n` +
-          "Use --no-mcp to disable MCP or set --token <secret>",
-      );
-    }
-
     const lockMgr = new PageLockManager();
     const apiCtx = createApiContext({ db: store, workspace, lockMgr });
 
-    let mcpServer: McpServer | null = null;
-    if (!options.noMcp) {
-      mcpServer = new McpServer(
-        "LLM Wiki",
-        "You are connected to an LLM Wiki workspace. Call `guide` first to see available spaces, and ALWAYS call `space_rules` for the target space before writing, organizing, moving, ingesting, or archiving any content.",
-      );
-      const activity = mcpActivity(apiCtx);
-      registerTools(mcpServer, workspace, store, activity);
-      mcpServer.setToolPolicy(defaultToolPolicy(options.mcpAllowWrite));
-      mcpServer.setAuditDb(createAuditAdapter(store, activity));
-    }
+    const mcpServer = new McpServer(
+      "LLM Wiki",
+      "You are connected to an LLM Wiki workspace. Call `guide` first to see available spaces, and ALWAYS call `space_rules` for the target space before writing, organizing, moving, ingesting, or archiving any content.",
+    );
+    const activity = mcpActivity(apiCtx);
+    registerTools(mcpServer, workspace, store, activity);
+    mcpServer.setAuditDb(createAuditAdapter(store, activity));
 
     const statsCollector = new ApiStatsCollector(store);
     statsCollector.start(true);
@@ -73,9 +60,6 @@ export async function runServe(options: ServeOptions): Promise<void> {
     const app = createApp({
       db: store,
       token: options.token,
-      publicWiki: options.publicWiki,
-      noMcp: options.noMcp,
-      mcpAllowWrite: options.mcpAllowWrite,
       workspace,
       webRoot: options.webRoot,
       skillsRoot: process.env.LLMWIKI_SKILLS_ROOT ?? path.resolve("skills"),

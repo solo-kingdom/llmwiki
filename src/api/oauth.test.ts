@@ -208,6 +208,7 @@ function makeOAuthTestStore() {
       jwks_url?: string;
       scopes?: string;
       allowed_origins?: string[];
+      trusted_client_ids?: string[];
       auto_create_user?: boolean;
       admin_subjects?: string[];
       admin_usernames?: string[];
@@ -228,6 +229,7 @@ function makeOAuthTestStore() {
         jwks_url: input.jwks_url ?? "",
         scopes: input.scopes ?? "openid profile email",
         allowed_origins: input.allowed_origins ?? [],
+        trusted_client_ids: input.trusted_client_ids ?? [],
         auto_create_user: input.auto_create_user ?? true,
         admin_subjects: input.admin_subjects ?? [],
         admin_usernames: input.admin_usernames ?? [],
@@ -412,9 +414,6 @@ describe("OAuth2 / OIDC engine and provider management (s3)", () => {
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),
@@ -496,9 +495,6 @@ describe("OAuth2 / OIDC engine and provider management (s3)", () => {
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),
@@ -607,15 +603,22 @@ describe("OAuth2 / OIDC engine and provider management (s3)", () => {
         issuer_url: "https://auth.example.com",
         client_id: "cid-1",
         client_secret: "very-secret-token",
+        trusted_client_ids: ["portal-client"],
       }),
     });
     expect(createProv.status).toBe(201);
     const createdProv = (await createProv.json()) as {
-      provider: { authorize_url: string; client_secret_set: boolean; client_secret?: string };
+      provider: {
+        authorize_url: string;
+        client_secret_set: boolean;
+        client_secret?: string;
+        trusted_client_ids?: string[];
+      };
     };
     expect(createdProv.provider.authorize_url).toBe("https://auth.example.com/login/oauth/authorize");
     expect(createdProv.provider.client_secret_set).toBe(true);
     expect(createdProv.provider.client_secret).toBeUndefined();
+    expect(createdProv.provider.trusted_client_ids).toEqual(["portal-client"]);
 
     // Non-admin cannot manage providers
     expect(

@@ -233,9 +233,6 @@ describe("llmwiki batch, direct ingest, spaces?writable=1, and MCP tools", () =>
     const app = createApp({
       db,
       token: "admin-secret-token-123",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace,
       webRoot: "/tmp/no-web",
       skillsRoot: path.resolve(process.cwd(), "skills"),
@@ -271,9 +268,6 @@ describe("llmwiki batch, direct ingest, spaces?writable=1, and MCP tools", () =>
     const app = createApp({
       db,
       token: "admin-secret-token-123",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace,
       webRoot: "/tmp/no-web",
       skillsRoot: path.resolve(process.cwd(), "skills"),

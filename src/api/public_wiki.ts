@@ -6,11 +6,10 @@ import {
 } from "../engine/folder_overview.js";
 import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
-import { DEFAULT_SPACE_ID, type Document, type SearchChunk, type Space } from "../store/types.js";
+import { CONFIG_PUBLIC_WIKI_ENABLED, DEFAULT_SPACE_ID, type Document, type SearchChunk, type Space } from "../store/types.js";
 import {
   buildReferencesPayload,
   getID,
-  isSpaceLockedPrivate,
   parseQueryInt,
   writeError,
   writeJson,
@@ -18,21 +17,26 @@ import {
 } from "./context.js";
 import { hybridSearchDetailed, normalizeSearchMode } from "./search.js";
 
-function isSpacePublic(ctx: ApiContext, space: Space | null | undefined): space is Space {
-  return Boolean(
-    space &&
-      !space.archived_at &&
-      !isSpaceLockedPrivate(ctx, space.id) &&
-      space.visibility === "public_readonly" &&
-      space.allow_public === true,
-  );
+async function isPublicWikiEnabled(ctx: ApiContext): Promise<boolean> {
+  const db = ctx.globalDb ?? ctx.db;
+  if (typeof db.getConfig !== "function") return false;
+  try {
+    const raw = (await db.getConfig(CONFIG_PUBLIC_WIKI_ENABLED)).trim().toLowerCase();
+    return raw === "true" || raw === "1";
+  } catch {
+    return false;
+  }
+}
+
+function isSpacePublic(space: Space | null | undefined): space is Space {
+  return Boolean(space && !space.archived_at && space.visibility === "public_readonly");
 }
 
 async function resolvePublicSpace(
   ctx: ApiContext,
   c: Context,
 ): Promise<{ denied: Response; space?: never; db?: never } | { denied: null; space: Space | null; db: Store }> {
-  if (!ctx.publicWikiEnabled) {
+  if (!(await isPublicWikiEnabled(ctx))) {
     return { denied: writeError(c, 403, "public wiki access is disabled") };
   }
   if (typeof ctx.db.getSpace !== "function") {
@@ -44,17 +48,17 @@ async function resolvePublicSpace(
   let space: Space | null = null;
   if (requestedSpace) {
     const candidate = await ctx.db.getSpace(requestedSpace);
-    if (!isSpacePublic(ctx, candidate)) {
+    if (!isSpacePublic(candidate)) {
       return { denied: writeError(c, 403, "public wiki access is disabled for this space") };
     }
     space = candidate;
   } else {
     const defaultSpace = await ctx.db.getSpace(DEFAULT_SPACE_ID);
-    if (isSpacePublic(ctx, defaultSpace)) {
+    if (isSpacePublic(defaultSpace)) {
       space = defaultSpace;
     } else if (typeof ctx.db.listSpaces === "function") {
       const all = await ctx.db.listSpaces(false);
-      space = all.find((s) => isSpacePublic(ctx, s)) ?? null;
+      space = all.find((s) => isSpacePublic(s)) ?? null;
     }
     if (!space) {
       return { denied: writeError(c, 403, "public wiki access is disabled for this space") };
@@ -114,14 +118,14 @@ function toPublicSearchResult(chunk: SearchChunk) {
 export function publicWikiApi(ctx: ApiContext) {
   return {
     async publicWikiStatus(c: Context): Promise<Response> {
-      if (!ctx.publicWikiEnabled) {
+      if (!(await isPublicWikiEnabled(ctx))) {
         return writeJson(c, 200, { enabled: false, spaces: [] });
       }
       if (typeof ctx.db.listSpaces !== "function") {
         return writeJson(c, 200, { enabled: true });
       }
       try {
-        const publicSpaces = (await ctx.db.listSpaces(false)).filter((s) => isSpacePublic(ctx, s));
+        const publicSpaces = (await ctx.db.listSpaces(false)).filter((s) => isSpacePublic(s));
         const requestedSpace = c.req.query("space")?.trim() || "";
         const enabled = requestedSpace
           ? publicSpaces.some((s) => s.id === requestedSpace)

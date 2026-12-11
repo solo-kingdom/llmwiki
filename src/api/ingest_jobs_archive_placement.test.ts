@@ -150,7 +150,6 @@ function makePlacementStore() {
     spaceId: DEFAULT_SPACE_ID,
     workspace,
     lockMgr: null,
-    publicWikiEnabled: false,
     harnessMgr: null,
     flagToken: "",
   };

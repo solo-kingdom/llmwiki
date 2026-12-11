@@ -1030,6 +1030,17 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE spaces ALTER COLUMN archive_default_sync_policy SET DEFAULT ''`,
     ],
   },
+  {
+    version: 25,
+    statements: [
+      // Converge space public access to single-source visibility: any legacy row that had
+      // visibility='public_readonly' while allow_public=false must stay private after migration.
+      `UPDATE spaces SET visibility = 'private' WHERE visibility = 'public_readonly' AND allow_public = FALSE`,
+      `UPDATE spaces SET allow_public = (visibility = 'public_readonly')`,
+      // Move Casdoor federated SSO trusted client IDs from env into oauth_providers config.
+      `ALTER TABLE oauth_providers ADD COLUMN IF NOT EXISTS trusted_client_ids_json TEXT NOT NULL DEFAULT '[]'`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

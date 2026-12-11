@@ -638,6 +638,9 @@ export const CONFIG_AUTO_REVIEW_INSTANCE_ID = "auto_review_instance_id";
 export const CONFIG_AUTO_REVIEW_MODEL = "auto_review_model";
 
 export const CONFIG_API_TOKEN = "api_token";
+export const CONFIG_PUBLIC_WIKI_ENABLED = "public_wiki_enabled";
+export const CONFIG_MCP_ENABLED = "mcp_enabled";
+export const CONFIG_MCP_ALLOW_WRITE = "mcp_allow_write";
 export const CONFIG_AUTH_SELF_REGISTRATION_ENABLED = "auth_self_registration_enabled";
 export const CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE = "auth_auto_create_personal_space";
 export const CONFIG_AUTH_COOKIE_SECRET = "auth_cookie_secret";
@@ -889,6 +892,7 @@ export interface OAuthProviderRecord {
   jwks_url: string;
   scopes: string;
   allowed_origins: string[];
+  trusted_client_ids?: string[];
   auto_create_user: boolean;
   admin_subjects: string[];
   admin_usernames: string[];

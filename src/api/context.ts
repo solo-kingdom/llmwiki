@@ -19,7 +19,6 @@ import type { PageLockManager } from "../ingest/lock.js";
 import { engineStoreFromStore } from "../engine/adapter.js";
 import { logDocument, logMcpRemoteToolCall, logMcpTool } from "../activity/index.js";
 import { logger } from "../logger.js";
-import { resolveLockedPrivateSpaces } from "../config.js";
 import type { McpActivity } from "../mcp/tools.js";
 import { getAuthContext, resolveTargetSpace } from "../server/auth.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
@@ -38,8 +37,6 @@ export interface ApiContext {
   spaceId?: string;
   workspace: string;
   lockMgr: PageLockManager | null;
-  publicWikiEnabled: boolean;
-  lockedPrivateSpaces?: ReadonlySet<string>;
   harnessMgr: HarnessManager | null;
   flagToken: string;
   wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null;
@@ -49,8 +46,6 @@ export interface ApiDeps {
   db: Store;
   workspace?: string;
   lockMgr?: PageLockManager | null;
-  publicWikiEnabled?: boolean;
-  lockedPrivateSpaces?: Iterable<string>;
   harnessMgr?: HarnessManager | null;
   flagToken?: string;
   wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null;
@@ -63,14 +58,6 @@ export function createApiContext(deps: ApiDeps): ApiContext {
     spaceId: DEFAULT_SPACE_ID,
     workspace: deps.workspace ?? "",
     lockMgr: deps.lockMgr ?? null,
-    publicWikiEnabled: deps.publicWikiEnabled ?? false,
-    ...(deps.lockedPrivateSpaces !== undefined
-      ? {
-          lockedPrivateSpaces: new Set(
-            [...deps.lockedPrivateSpaces].map((id) => id.trim().toLowerCase()).filter(Boolean),
-          ),
-        }
-      : {}),
     harnessMgr: deps.harnessMgr ?? null,
     flagToken: deps.flagToken ?? "",
     wakeEmbeddingWorker: deps.wakeEmbeddingWorker ?? null,
@@ -244,18 +231,6 @@ export function runtimeErrorMessage(error: unknown): string {
     }
   }
   return error instanceof Error ? error.message : String(error);
-}
-
-export function isSpaceLockedPrivate(ctx: ApiContext, spaceId: string): boolean {
-  const normalized = spaceId.trim().toLowerCase();
-  if (!normalized) return false;
-  const locked = ctx.lockedPrivateSpaces ?? resolveLockedPrivateSpaces();
-  return locked.has(normalized);
-}
-
-export function requirePublicWiki(ctx: ApiContext, c: Context): Response | null {
-  if (!ctx.publicWikiEnabled) return writeError(c, 403, "public wiki access is disabled");
-  return null;
 }
 
 export function docRelativePath(doc: Document): string {

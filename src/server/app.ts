@@ -14,8 +14,9 @@ import { writeError } from "../api/context.js";
 import { rebuildDerived } from "../ingest/rebuild.js";
 import type { PageLockManager } from "../ingest/lock.js";
 import type { McpServer } from "../mcp/server.js";
+import { defaultToolPolicy } from "../mcp/policy.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
-import { CONFIG_API_TOKEN } from "../store/types.js";
+import { CONFIG_API_TOKEN, CONFIG_MCP_ALLOW_WRITE, CONFIG_MCP_ENABLED } from "../store/types.js";
 import { ApiStatsCollector, apiStatsMiddleware } from "../stats/collector.js";
 import { bearerAuth, getAuthContext, resolveTargetSpace } from "./auth.js";
 import { healthHandler } from "./health.js";
@@ -23,10 +24,6 @@ import { healthHandler } from "./health.js";
 export interface AppDeps {
   db: Store;
   token: string;
-  publicWiki: boolean;
-  lockedPrivateSpaces?: Iterable<string>;
-  noMcp: boolean;
-  mcpAllowWrite: boolean;
   workspace: string;
   webRoot: string;
   skillsRoot: string;
@@ -44,8 +41,6 @@ export function createApp(deps: AppDeps): Hono {
     db: deps.db,
     workspace: deps.workspace,
     lockMgr: deps.lockMgr ?? null,
-    publicWikiEnabled: deps.publicWiki,
-    ...(deps.lockedPrivateSpaces !== undefined ? { lockedPrivateSpaces: deps.lockedPrivateSpaces } : {}),
     harnessMgr,
     flagToken: deps.token,
     wakeEmbeddingWorker: deps.wakeEmbeddingWorker ?? null,
@@ -104,6 +99,24 @@ export function createApp(deps: AppDeps): Hono {
     }
   }
 
+  async function resolveMcpSettings(): Promise<{ mcpEnabled: boolean; mcpAllowWrite: boolean }> {
+    if (!deps.mcpServer) return { mcpEnabled: false, mcpAllowWrite: false };
+    try {
+      const [enabledRaw, writeRaw] = await Promise.all([
+        deps.db.getConfig(CONFIG_MCP_ENABLED),
+        deps.db.getConfig(CONFIG_MCP_ALLOW_WRITE),
+      ]);
+      const enabled = enabledRaw.trim().toLowerCase();
+      const allowWrite = writeRaw.trim().toLowerCase();
+      return {
+        mcpEnabled: enabled === "true" || enabled === "1",
+        mcpAllowWrite: allowWrite === "true" || allowWrite === "1",
+      };
+    } catch {
+      return { mcpEnabled: false, mcpAllowWrite: false };
+    }
+  }
+
   app.use(
     "*",
     cors({
@@ -124,7 +137,6 @@ export function createApp(deps: AppDeps): Hono {
   app.use(
     "*",
     bearerAuth(effectiveToken, {
-      publicWiki: deps.publicWiki,
       findApiKeyByHash: (keyHash) => deps.db.findApiKeyByHash(keyHash),
       getApiKeyById: deps.db.getApiKeyById ? (id) => deps.db.getApiKeyById!(id) : undefined,
       touchApiKey: (id) => deps.db.touchApiKey(id),
@@ -157,12 +169,15 @@ export function createApp(deps: AppDeps): Hono {
 
   app.get(
     "/api/v1/health",
-    healthHandler(async () => ({
-      mcpEnabled: !deps.noMcp,
-      authRequired: (await effectiveToken()) !== "" || (await hasUsers()) || (await hasEnabledOAuthProviders()),
-      mcpAllowWrite: deps.mcpAllowWrite,
-      acpEnabled: await acpEnabled(),
-    })),
+    healthHandler(async () => {
+      const mcp = await resolveMcpSettings();
+      return {
+        mcpEnabled: mcp.mcpEnabled,
+        authRequired: (await effectiveToken()) !== "" || (await hasUsers()) || (await hasEnabledOAuthProviders()),
+        mcpAllowWrite: mcp.mcpAllowWrite,
+        acpEnabled: await acpEnabled(),
+      };
+    }),
   );
 
   // Public wiki (read-only)
@@ -437,9 +452,13 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/ingest/reviews/:id/reject", api.rejectIngestReview);
 
   // MCP RPC
-  if (!deps.noMcp && deps.mcpServer) {
-    app.post("/mcp", (c) => deps.mcpServer!.handleHttp(c.req.raw, getAuthContext(c)));
-  }
+  app.post("/mcp", async (c) => {
+    const { mcpEnabled, mcpAllowWrite } = await resolveMcpSettings();
+    if (!deps.mcpServer || !mcpEnabled) {
+      return writeError(c, 403, "remote MCP is disabled");
+    }
+    return deps.mcpServer.handleHttp(c.req.raw, getAuthContext(c), defaultToolPolicy(mcpAllowWrite));
+  });
 
   // Agent skills
   app.get("/skill.md", (c) => skillDoc(c, deps.skillsRoot, "llmwiki", "SKILL.md"));

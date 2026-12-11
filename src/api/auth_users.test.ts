@@ -247,9 +247,6 @@ describe("multi-user local auth (s1)", () => {
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),
@@ -305,9 +302,6 @@ describe("multi-user local auth (s1)", () => {
     const app = createApp({
       db: store,
       token: "legacy-super-secret",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),
@@ -339,9 +333,6 @@ describe("multi-user local auth (s1)", () => {
     const app = createApp({
       db: store,
       token: "",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),
@@ -402,9 +393,6 @@ describe("multi-user local auth (s1)", () => {
     const app = createApp({
       db: store,
       token: "legacy-token-1234",
-      publicWiki: false,
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: path.resolve("web/dist"),
       skillsRoot: path.resolve("skills"),

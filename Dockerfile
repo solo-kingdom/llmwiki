@@ -25,6 +25,5 @@ COPY --from=build /app/dist ./dist
 COPY --from=web-build /app/web/dist ./web/dist
 COPY skills ./skills
 EXPOSE 8868
-# MCP over RPC requires a bearer token when binding to a non-loopback address.
-# Enable it explicitly: docker run ... <image> serve --bind 0.0.0.0 --token <secret>
-CMD ["node", "dist/cli/index.js", "serve", "--bind", "0.0.0.0", "--port", "8868", "--no-mcp"]
+# Remote MCP and public wiki access are disabled by default and configured in Web Settings > Access Control.
+CMD ["node", "dist/cli/index.js", "serve", "--bind", "0.0.0.0", "--port", "8868"]

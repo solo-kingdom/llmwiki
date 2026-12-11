@@ -524,6 +524,9 @@ export interface Settings {
   hela_notify_events?: string
   auth_self_registration_enabled?: boolean
   auth_auto_create_personal_space?: boolean
+  public_wiki_enabled?: boolean
+  mcp_enabled?: boolean
+  mcp_allow_write?: boolean
 }
 
 export interface HelaNotifyTestResult {
@@ -694,7 +697,6 @@ export interface SpaceSummary {
   kind: SpaceKind
   visibility: SpaceVisibility
   allow_public: boolean
-  public_locked?: boolean
   mirror_enabled?: boolean
   has_rules?: boolean
   is_custom_rules?: boolean
@@ -759,6 +761,7 @@ export interface OAuthProviderAdminItem {
   jwks_url: string
   scopes: string
   allowed_origins: string[]
+  trusted_client_ids?: string[]
   auto_create_user: boolean
   admin_subjects: string[]
   admin_usernames: string[]

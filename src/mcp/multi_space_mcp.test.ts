@@ -13,7 +13,6 @@ import {
   type Space,
   type SpaceMount,
 } from "../store/types.js";
-import { defaultToolPolicy } from "./policy.js";
 import { McpServer } from "./server.js";
 import { registerTools } from "./tools.js";
 
@@ -269,16 +268,18 @@ function makeMcpMultiSpaceStore() {
   return { store: rootStore, docs, changeSets, refEntries };
 }
 
-function makeAppWithMcp(store: Store) {
+function makeAppWithMcp(store: Store, options: { enableMcp?: boolean; allowWrite?: boolean } = {}) {
+  if (options.enableMcp !== false) {
+    void store.setConfig("mcp_enabled", "true");
+  }
+  if (options.allowWrite !== false) {
+    void store.setConfig("mcp_allow_write", "true");
+  }
   const mcpServer = new McpServer("LLM Wiki", "Test");
-  mcpServer.setToolPolicy(defaultToolPolicy(true));
   registerTools(mcpServer, "", store);
   return createApp({
     db: store,
     token: "admin-secret-token-123",
-    publicWiki: false,
-    noMcp: false,
-    mcpAllowWrite: true,
     workspace: "",
     webRoot: "/tmp/nonexistent-web",
     skillsRoot: path.resolve(process.cwd(), "skills"),
@@ -515,5 +516,91 @@ describe("S4 MCP AuthContext Pass-Through, Dynamic Policy, Space Routing & Promo
     expect(refEntries.get(targetDoc!.id) ?? []).toEqual([]);
     const cs = changeSets.find((c) => c.kind === "promote" && c.space_id === "common");
     expect(cs?.summary).not.toContain("doc-work");
+  });
+
+  it("toggles remote MCP and write policy dynamically via /api/v1/settings without restart", async () => {
+    const { store } = makeMcpMultiSpaceStore();
+    const app = makeAppWithMcp(store, { enableMcp: false, allowWrite: false });
+    const adminToken = "admin-secret-token-123";
+    const adminHeader = { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" };
+
+    // Disabled by default
+    const health0 = (await (await app.request("/api/v1/health")).json()) as {
+      mode: { mcp_enabled: boolean };
+      mcp_default_policy: string;
+    };
+    expect(health0.mode.mcp_enabled).toBe(false);
+    expect(health0.mcp_default_policy).toBe("readonly");
+
+    const disabledRes = await app.request("/mcp", {
+      method: "POST",
+      headers: adminHeader,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(disabledRes.status).toBe(403);
+
+    // Non-admin API key cannot toggle mcp_enabled or mcp_allow_write
+    const rwKey = (await (
+      await app.request("/api/v1/api-keys", {
+        method: "POST",
+        headers: adminHeader,
+        body: JSON.stringify({ name: "rw-key", default_space_id: "default", scopes: { spaces: { default: "rw" } } }),
+      })
+    ).json()) as { key: string };
+    expect(
+      (
+        await app.request("/api/v1/settings", {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${rwKey.key}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ mcp_enabled: true }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Enable MCP in readonly mode -> immediately takes effect
+    const enableRes = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: adminHeader,
+      body: JSON.stringify({ mcp_enabled: true }),
+    });
+    expect(enableRes.status).toBe(200);
+    const settings1 = (await enableRes.json()) as { mcp_enabled: boolean; mcp_allow_write: boolean };
+    expect(settings1.mcp_enabled).toBe(true);
+    expect(settings1.mcp_allow_write).toBe(false);
+
+    const listRo = await mcpRpc(app, adminToken, "tools/list");
+    const roNames = ((listRo.result?.tools as Array<{ name: string }>) ?? []).map((t) => t.name);
+    expect(roNames).toContain("search");
+    expect(roNames).not.toContain("write");
+
+    // Enable MCP writes -> write tools immediately appear without restarting server
+    await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: adminHeader,
+      body: JSON.stringify({ mcp_allow_write: true }),
+    });
+    const health2 = (await (await app.request("/api/v1/health")).json()) as {
+      mode: { mcp_enabled: boolean };
+      mcp_default_policy: string;
+    };
+    expect(health2.mode.mcp_enabled).toBe(true);
+    expect(health2.mcp_default_policy).toBe("readwrite");
+
+    const listRw = await mcpRpc(app, adminToken, "tools/list");
+    const rwNames = ((listRw.result?.tools as Array<{ name: string }>) ?? []).map((t) => t.name);
+    expect(rwNames).toContain("write");
+
+    // Disable MCP again -> immediately returns 403
+    await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: adminHeader,
+      body: JSON.stringify({ mcp_enabled: false }),
+    });
+    const disabledAgain = await app.request("/mcp", {
+      method: "POST",
+      headers: adminHeader,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    expect(disabledAgain.status).toBe(403);
   });
 });

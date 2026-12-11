@@ -479,9 +479,6 @@ function makeScopedView(spaceId) {
 const app = createApp({
   db: makeScopedView("default"),
   token: "",
-  publicWiki: false,
-  noMcp: true,
-  mcpAllowWrite: false,
   workspace,
   webRoot,
   skillsRoot: path.join(repoRoot, "skills"),

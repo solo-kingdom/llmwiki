@@ -33,6 +33,7 @@ function scanProvider(row: unknown[]): OAuthProviderRecord {
     jwks_url: asString(row[10]),
     scopes: asString(row[11]),
     allowed_origins: parseJsonStringArray(asString(row[12])),
+    trusted_client_ids: parseJsonStringArray(asString(row[19])),
     auto_create_user: Boolean(row[13]),
     admin_subjects: parseJsonStringArray(asString(row[14])),
     admin_usernames: parseJsonStringArray(asString(row[15])),
@@ -63,7 +64,7 @@ const PROVIDER_SELECT = `
   issuer_url, authorize_url, token_url, userinfo_url, jwks_url,
   scopes, allowed_origins_json, auto_create_user,
   admin_subjects_json, admin_usernames_json, sort_order,
-  created_at, updated_at`;
+  created_at, updated_at, trusted_client_ids_json`;
 
 const STATE_SELECT = `
   state, provider_id, code_verifier, nonce_hash, redirect_uri,
@@ -99,12 +100,14 @@ export function oauthRepo(pool: Pool): Required<OAuthStore> {
           issuer_url, authorize_url, token_url, userinfo_url, jwks_url,
           scopes, allowed_origins_json, auto_create_user,
           admin_subjects_json, admin_usernames_json, sort_order,
+          trusted_client_ids_json,
           created_at, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6,
           $7, $8, $9, $10, $11,
           $12, $13, $14,
           $15, $16, $17,
+          $18,
           ${NOW_TEXT}, ${NOW_TEXT}
         )
         ON CONFLICT (id) DO UPDATE SET
@@ -124,6 +127,7 @@ export function oauthRepo(pool: Pool): Required<OAuthStore> {
           admin_subjects_json = EXCLUDED.admin_subjects_json,
           admin_usernames_json = EXCLUDED.admin_usernames_json,
           sort_order = EXCLUDED.sort_order,
+          trusted_client_ids_json = EXCLUDED.trusted_client_ids_json,
           updated_at = ${NOW_TEXT}
         RETURNING ${PROVIDER_SELECT}`,
         [
@@ -144,6 +148,7 @@ export function oauthRepo(pool: Pool): Required<OAuthStore> {
           JSON.stringify(input.admin_subjects ?? []),
           JSON.stringify(input.admin_usernames ?? []),
           input.sort_order ?? 0,
+          JSON.stringify(input.trusted_client_ids ?? []),
         ],
       );
       if (!row) throw new Error("failed to upsert oauth provider");

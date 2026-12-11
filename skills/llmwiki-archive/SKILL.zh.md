@@ -37,4 +37,4 @@ metadata:
 ## MCP 工具
 
 - 只读：`archive_list`、`archive_read`、`archive_search`
-- 写入（需 `--mcp-allow-write`）：`archive_mkdir`、`archive_upload`、`archive_update`、`archive_patch`、`archive_move`、`archive_delete`、`archive_link`、`archive_ingest`、`archive_batch`
+- 写入（需在设置中开启「允许远程 MCP 写操作」）：`archive_mkdir`、`archive_upload`、`archive_update`、`archive_patch`、`archive_move`、`archive_delete`、`archive_link`、`archive_ingest`、`archive_batch`

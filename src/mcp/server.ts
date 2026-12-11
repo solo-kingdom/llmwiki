@@ -76,7 +76,11 @@ export class McpServer {
     }
   }
 
-  async handleHttp(request: Request, auth?: AuthContext): Promise<Response> {
+  async handleHttp(
+    request: Request,
+    auth?: AuthContext,
+    policyOverride?: ToolPolicy,
+  ): Promise<Response> {
     if (request.method !== "POST") {
       return jsonResponse(
         { jsonrpc: "2.0", error: { code: -32600, message: "Method not allowed" } },
@@ -99,7 +103,7 @@ export class McpServer {
       userAgent,
     };
     const headerSpaceId = request.headers.get("x-llmwiki-space")?.trim() || undefined;
-    const response = await this.handleRequest(body, audit, { auth, headerSpaceId });
+    const response = await this.handleRequest(body, audit, { auth, headerSpaceId, policyOverride });
     if (!response) return new Response(null, { status: 204 });
     return jsonResponse(response, 200);
   }
@@ -128,7 +132,7 @@ export class McpServer {
   }
 
   private handleInitialize(request: JSONRPCRequest, callCtx?: McpCallContext): JSONRPCResponse {
-    const effective = effectivePolicyForAuth(this.policy, callCtx?.auth);
+    const effective = effectivePolicyForAuth(callCtx?.policyOverride ?? this.policy, callCtx?.auth);
     const defaultPolicy = effective.allowWriteTools ? "readwrite" : "readonly";
     return {
       jsonrpc: "2.0",
@@ -151,7 +155,7 @@ export class McpServer {
   }
 
   private handleToolsList(request: JSONRPCRequest, callCtx?: McpCallContext): JSONRPCResponse {
-    const effective = effectivePolicyForAuth(this.policy, callCtx?.auth);
+    const effective = effectivePolicyForAuth(callCtx?.policyOverride ?? this.policy, callCtx?.auth);
     return {
       jsonrpc: "2.0",
       id: request.id,
@@ -171,7 +175,7 @@ export class McpServer {
         ? (params.arguments as Record<string, unknown>)
         : {};
     const handler = this.handlers.get(name);
-    const effective = effectivePolicyForAuth(this.policy, callCtx?.auth);
+    const effective = effectivePolicyForAuth(callCtx?.policyOverride ?? this.policy, callCtx?.auth);
     const allowed = handler !== undefined && toolPolicyAllows(effective, name);
     if (!allowed) {
       if (audit) {

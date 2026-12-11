@@ -69,6 +69,9 @@ import {
 } from "../notify/hela.js";
 import {
   CONFIG_API_TOKEN,
+  CONFIG_PUBLIC_WIKI_ENABLED,
+  CONFIG_MCP_ENABLED,
+  CONFIG_MCP_ALLOW_WRITE,
   type ArchiveDefaultSyncPolicy,
   type DocLanguage,
   CONFIG_AUTO_REVIEW_INSTANCE_ID,
@@ -265,6 +268,9 @@ const ALLOWED_KEYS = new Set([
   CONFIG_EMBEDDING_AUTO_ENABLED,
   CONFIG_EMBEDDING_MIN_COSINE,
   CONFIG_API_TOKEN,
+  CONFIG_PUBLIC_WIKI_ENABLED,
+  CONFIG_MCP_ENABLED,
+  CONFIG_MCP_ALLOW_WRITE,
   CONFIG_AUTH_SELF_REGISTRATION_ENABLED,
   CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE,
   CONFIG_HELA_NOTIFY_ENABLED,
@@ -405,6 +411,12 @@ export function settingsApi(ctx: ApiContext) {
         value(CONFIG_AUTH_SELF_REGISTRATION_ENABLED).trim().toLowerCase() === "true",
       auth_auto_create_personal_space:
         value(CONFIG_AUTH_AUTO_CREATE_PERSONAL_SPACE).trim().toLowerCase() !== "false",
+      public_wiki_enabled:
+        value(CONFIG_PUBLIC_WIKI_ENABLED).trim().toLowerCase() === "true",
+      mcp_enabled:
+        value(CONFIG_MCP_ENABLED).trim().toLowerCase() === "true",
+      mcp_allow_write:
+        value(CONFIG_MCP_ALLOW_WRITE).trim().toLowerCase() === "true",
     });
   }
 
@@ -427,6 +439,9 @@ export function settingsApi(ctx: ApiContext) {
       if (!getAuthContext(c).canAccessGlobalSettings) {
         const globalInfraKeys = [
           CONFIG_API_TOKEN,
+          CONFIG_PUBLIC_WIKI_ENABLED,
+          CONFIG_MCP_ENABLED,
+          CONFIG_MCP_ALLOW_WRITE,
           CONFIG_ARCHIVE_S3_ACCESS_KEY_ID,
           CONFIG_ARCHIVE_S3_SECRET_ACCESS_KEY,
           CONFIG_HELA_NOTIFY_API_KEY,
@@ -718,6 +733,20 @@ export function settingsApi(ctx: ApiContext) {
             }
             value = flag === "true" || flag === "1" ? "true" : "false";
           }
+          if (key === CONFIG_PUBLIC_WIKI_ENABLED) {
+            const flag = value.trim().toLowerCase();
+            if (flag !== "true" && flag !== "false" && flag !== "1" && flag !== "0") {
+              throw new Error("public_wiki_enabled must be true or false");
+            }
+            value = flag === "true" || flag === "1" ? "true" : "false";
+          }
+          if (key === CONFIG_MCP_ENABLED || key === CONFIG_MCP_ALLOW_WRITE) {
+            const flag = value.trim().toLowerCase();
+            if (flag !== "true" && flag !== "false" && flag !== "1" && flag !== "0") {
+              throw new Error(`${key} must be true or false`);
+            }
+            value = flag === "true" || flag === "1" ? "true" : "false";
+          }
           if (key === CONFIG_HELA_NOTIFY_BASE_URL) {
             value = normalizeHelaBaseUrl(value);
           }
@@ -799,6 +828,34 @@ export function settingsApi(ctx: ApiContext) {
         } catch (error) {
           return writeError(c, 500, errorMessage(error));
         }
+      }
+
+      if (CONFIG_PUBLIC_WIKI_ENABLED in req) {
+        const nextFlag = parseSettingsValue(req[CONFIG_PUBLIC_WIKI_ENABLED]).trim().toLowerCase();
+        const enabled = nextFlag === "true" || nextFlag === "1";
+        await recordSync(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "public_wiki_toggled",
+          message: enabled ? "已开启全局公开只读访问（Public Wiki）" : "已关闭全局公开只读访问（Public Wiki）",
+          source: "api",
+          details: { enabled },
+        });
+      }
+
+      if (CONFIG_MCP_ENABLED in req || CONFIG_MCP_ALLOW_WRITE in req) {
+        const enabledRaw = (await ctx.db.getConfig(CONFIG_MCP_ENABLED).catch(() => "")).trim().toLowerCase();
+        const writeRaw = (await ctx.db.getConfig(CONFIG_MCP_ALLOW_WRITE).catch(() => "")).trim().toLowerCase();
+        const mcpEnabled = enabledRaw === "true" || enabledRaw === "1";
+        const mcpAllowWrite = writeRaw === "true" || writeRaw === "1";
+        await recordSync(ctx.db, {
+          level: "info",
+          category: "system",
+          action: "mcp_settings_updated",
+          message: `已更新远程 MCP 设置（启用：${mcpEnabled ? "是" : "否"}，允许写入：${mcpAllowWrite ? "是" : "否"}）`,
+          source: "api",
+          details: { mcp_enabled: mcpEnabled, mcp_allow_write: mcpAllowWrite },
+        });
       }
 
       if (

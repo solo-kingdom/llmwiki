@@ -238,10 +238,6 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     const app = createApp({
       db: store,
       token: adminToken,
-      publicWiki: false,
-      lockedPrivateSpaces: ["work"],
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: "",
       skillsRoot: path.resolve("skills"),
@@ -390,6 +386,8 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
 
   it("exposes space_rules in MCP readonly policy, guide, and list_spaces", async () => {
     const { store } = makeStore();
+    await store.setConfig("mcp_enabled", "true");
+    await store.setConfig("mcp_allow_write", "true");
     expect(toolPolicyAllows(defaultToolPolicy(false), "space_rules")).toBe(true);
 
     const mcpServer = new McpServer("LLM Wiki", "Test");
@@ -399,9 +397,6 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     const app = createApp({
       db: store,
       token: adminToken,
-      publicWiki: false,
-      noMcp: false,
-      mcpAllowWrite: true,
       workspace: "",
       webRoot: "",
       skillsRoot: path.resolve("skills"),
@@ -596,10 +591,6 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     const app = createApp({
       db: store,
       token: adminToken,
-      publicWiki: false,
-      lockedPrivateSpaces: ["work"],
-      noMcp: true,
-      mcpAllowWrite: false,
       workspace: "",
       webRoot: "",
       skillsRoot: path.resolve("skills"),
@@ -645,14 +636,7 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     expect(privSpace.visibility).toBe("private");
     expect(privSpace.allow_public).toBe(false);
 
-    // Newly created work space defaults notify_policy to redacted and blocks visibility=public_readonly
-    const badWork = await app.request("/api/v1/spaces", {
-      method: "POST",
-      headers: { ...adminHeader, "Content-Type": "application/json" },
-      body: JSON.stringify({ id: "work", name: "Work", visibility: "public_readonly" }),
-    });
-    expect(badWork.status).toBe(400);
-
+    // Newly created private space starts private with clean defaults (no server-side lock)
     const createWork = await app.request("/api/v1/spaces", {
       method: "POST",
       headers: { ...adminHeader, "Content-Type": "application/json" },
@@ -660,22 +644,22 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     });
     expect(createWork.status).toBe(201);
     const work = (await createWork.json()) as Space;
-    expect(work.notify_policy).toBe("redacted");
+    expect(work.visibility).toBe("private");
+    expect(work.allow_public).toBe(false);
+    expect(work.notify_policy).toBe("full");
     expect(work.rules).toBe("");
   });
 
   it("layers global_rules from /api/v1/settings into space rules API, MCP, new spaces, and prompts", async () => {
     const { store } = makeStore();
+    await store.setConfig("mcp_enabled", "true");
+    await store.setConfig("mcp_allow_write", "true");
     const mcpServer = new McpServer("LLM Wiki", "Test");
     registerTools(mcpServer, "", store);
-    mcpServer.setToolPolicy(defaultToolPolicy(true));
 
     const app = createApp({
       db: store,
       token: adminToken,
-      publicWiki: false,
-      noMcp: false,
-      mcpAllowWrite: true,
       workspace: "",
       webRoot: "",
       skillsRoot: path.resolve("skills"),

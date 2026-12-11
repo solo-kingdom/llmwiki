@@ -77,7 +77,7 @@ Archives store raw files and media independently from the Wiki abstraction layer
 ## MCP Tools
 
 - Readonly: `archive_list`, `archive_read`, `archive_search`
-- Write (requires `--mcp-allow-write`): `archive_mkdir`, `archive_upload`, `archive_update`, `archive_patch`, `archive_move`, `archive_delete`, `archive_link`, `archive_ingest`, `archive_batch`
+- Write (requires **Allow Remote MCP Writes** in Settings): `archive_mkdir`, `archive_upload`, `archive_update`, `archive_patch`, `archive_move`, `archive_delete`, `archive_link`, `archive_ingest`, `archive_batch`
 
 ## Examples
 

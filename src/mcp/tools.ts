@@ -629,7 +629,6 @@ export function registerTools(
           spaceId: resolved.spaceId,
           workspace,
           lockMgr: null,
-          publicWikiEnabled: false,
           harnessMgr: null,
           flagToken: "",
         },

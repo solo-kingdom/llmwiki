@@ -29,7 +29,7 @@ import {
   type SpaceRole,
 } from "../store/types.js";
 import { hashApiKey, isApiKey } from "./api_keys.js";
-import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
+import { getID, isSpaceLockedPrivate, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 
 export interface AuthApiDeps {
   resolveToken: () => Promise<string>;
@@ -46,6 +46,7 @@ interface VisibleSpaceSummary {
   kind: "private" | "shared";
   visibility: "private" | "public_readonly";
   allow_public: boolean;
+  public_locked: boolean;
   mirror_enabled: boolean;
   sort_order: number;
   role: SpaceRole;
@@ -170,6 +171,7 @@ async function buildAuthMePayload(
       kind: space.kind,
       visibility: space.visibility,
       allow_public: space.allow_public,
+      public_locked: isSpaceLockedPrivate(ctx, space.id),
       mirror_enabled: Boolean(space.mirror_enabled),
       sort_order: space.sort_order,
       role,

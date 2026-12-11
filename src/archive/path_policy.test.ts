@@ -48,13 +48,13 @@ describe("archive path_policy", () => {
         structure_policy_mode: "enforce",
       }),
       listArchiveFolders: vi.fn().mockResolvedValue([
-        { path: "ad-business/creative", display_name: "广告创意" },
+        { path: "commerce/orders", display_name: "订单模块" },
       ]),
     } as unknown as Partial<Store>;
 
     await expect(
-      evaluateArchiveFolderPlacement(db, "ad-business/creative", { origin: "upload" }),
-    ).resolves.toBe("ad-business/creative");
+      evaluateArchiveFolderPlacement(db, "commerce/orders", { origin: "upload" }),
+    ).resolves.toBe("commerce/orders");
     await expect(
       evaluateArchiveFolderPlacement(db, "inbox", { origin: "ingest" }),
     ).resolves.toBe("inbox");
@@ -76,11 +76,11 @@ describe("archive path_policy", () => {
     expect(isDefaultSemanticArchiveFolder("ingest/texts/2026-12")).toBe(false);
 
     expect(
-      resolveDefaultTextIngestArchiveFolder({ page_type: "experience", target_folder: "ad-business/creative/offline-pipeline" }),
-    ).toBe("ad-business/creative/offline-pipeline");
+      resolveDefaultTextIngestArchiveFolder({ page_type: "experience", target_folder: "commerce/orders/offline-pipeline" }),
+    ).toBe("commerce/orders/offline-pipeline");
     expect(
-      resolveDefaultTextIngestArchiveFolder(null, "entity", "wiki/ad-business/creative/pad-creative.md"),
-    ).toBe("ad-business/creative");
+      resolveDefaultTextIngestArchiveFolder(null, "entity", "wiki/commerce/orders/order-item.md"),
+    ).toBe("commerce/orders");
     expect(resolveDefaultTextIngestArchiveFolder({ page_type: "experience" })).toBe("inbox");
     expect(resolveDefaultTextIngestArchiveFolder(null, "concept")).toBe("inbox");
     expect(resolveDefaultTextIngestArchiveFolder(null, "")).toBe("inbox");

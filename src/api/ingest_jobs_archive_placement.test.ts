@@ -200,10 +200,10 @@ describe("text ingest archive placement and duplicate prevention", () => {
 
   it("overwrites untracked/unlinked file in place on retry instead of creating -2.md", async () => {
     const { ctx, files, folders } = makePlacementStore();
-    folders.set("ad-business/creative", {
-      path: "ad-business/creative",
-      display_name: "广告创意",
-      description: "创意资料",
+    folders.set("commerce/orders", {
+      path: "commerce/orders",
+      display_name: "订单模块",
+      description: "订单资料",
       sort_order: 0,
       created_at: "",
       updated_at: "",
@@ -213,22 +213,22 @@ describe("text ingest archive placement and duplicate prevention", () => {
       content: "# 初版\nv1",
       title: "初版标题",
       filename: "retry-case.md",
-      archive_folder: "ad-business/creative",
+      archive_folder: "commerce/orders",
     });
     expect(first.status).toBe(201);
     const firstFile = first.body.archive_file as ArchiveFile;
-    expect(firstFile.relative_path).toBe("ad-business/creative/retry-case.md");
+    expect(firstFile.relative_path).toBe("commerce/orders/retry-case.md");
 
     const second = await submitTextIngestItem(ctx, {
       content: "# 修订版\nv2 内容",
       title: "修订标题",
       filename: "retry-case.md",
-      archive_folder: "ad-business/creative",
+      archive_folder: "commerce/orders",
     });
     expect(second.status).toBe(201);
     const secondFile = second.body.archive_file as ArchiveFile;
     expect(secondFile.id).toBe(firstFile.id);
-    expect(secondFile.relative_path).toBe("ad-business/creative/retry-case.md");
+    expect(secondFile.relative_path).toBe("commerce/orders/retry-case.md");
     expect(secondFile.title).toBe("修订标题");
     expect(secondFile.sha256).toBe(createHash("sha256").update("# 修订版\nv2 内容").digest("hex"));
     expect(files.size).toBe(1);
@@ -236,10 +236,10 @@ describe("text ingest archive placement and duplicate prevention", () => {
 
   it("keeps autoRename for synced linked files unless on_conflict=update is set", async () => {
     const { ctx, files, folders, linkedDocs } = makePlacementStore();
-    folders.set("ad-business/creative", {
-      path: "ad-business/creative",
-      display_name: "广告创意",
-      description: "创意资料",
+    folders.set("commerce/orders", {
+      path: "commerce/orders",
+      display_name: "订单模块",
+      description: "订单资料",
       sort_order: 0,
       created_at: "",
       updated_at: "",
@@ -249,7 +249,7 @@ describe("text ingest archive placement and duplicate prevention", () => {
       content: "# 已同步\nv1",
       title: "已同步文档",
       filename: "synced-case.md",
-      archive_folder: "ad-business/creative",
+      archive_folder: "commerce/orders",
     });
     const firstFile = first.body.archive_file as ArchiveFile;
     firstFile.sync_status = "synced";
@@ -259,28 +259,28 @@ describe("text ingest archive placement and duplicate prevention", () => {
       content: "# 新副本\nv2",
       title: "新副本",
       filename: "synced-case.md",
-      archive_folder: "ad-business/creative",
+      archive_folder: "commerce/orders",
     });
-    expect((autoRenamed.body.archive_file as ArchiveFile).relative_path).toBe("ad-business/creative/synced-case-2.md");
+    expect((autoRenamed.body.archive_file as ArchiveFile).relative_path).toBe("commerce/orders/synced-case-2.md");
     expect(files.size).toBe(2);
 
     const updated = await submitTextIngestItem(ctx, {
       content: "# 显式覆盖\nv3",
       title: "显式覆盖",
       filename: "synced-case.md",
-      archive_folder: "ad-business/creative",
+      archive_folder: "commerce/orders",
       on_conflict: "update",
     });
     expect((updated.body.archive_file as ArchiveFile).id).toBe(firstFile.id);
-    expect((updated.body.archive_file as ArchiveFile).relative_path).toBe("ad-business/creative/synced-case.md");
+    expect((updated.body.archive_file as ArchiveFile).relative_path).toBe("commerce/orders/synced-case.md");
   });
 
   it("forwards archive_folder and hints from MCP ingest_text tool", async () => {
     const { db, folders, workspace } = makePlacementStore();
-    folders.set("ad-business/creative", {
-      path: "ad-business/creative",
-      display_name: "广告创意",
-      description: "创意资料",
+    folders.set("commerce/orders", {
+      path: "commerce/orders",
+      display_name: "订单模块",
+      description: "订单资料",
       sort_order: 0,
       created_at: "",
       updated_at: "",
@@ -298,7 +298,7 @@ describe("text ingest archive placement and duplicate prevention", () => {
           content: "# MCP 笔记\n内容",
           title: "MCP 笔记",
           filename: "mcp-note.md",
-          archive_folder: "ad-business/creative",
+          archive_folder: "commerce/orders",
           hints: { page_type: "experience", experience_kind: "pitfall" },
         },
       },
@@ -307,7 +307,7 @@ describe("text ingest archive placement and duplicate prevention", () => {
     const parsed = JSON.parse(raw) as { ok: boolean; archive_file_id: string };
     expect(parsed.ok).toBe(true);
     const saved = await db.getArchiveFile(parsed.archive_file_id);
-    expect(saved?.relative_path).toBe("ad-business/creative/mcp-note.md");
+    expect(saved?.relative_path).toBe("commerce/orders/mcp-note.md");
     expect(saved?.tags).toEqual(expect.arrayContaining(["experience", "pitfall"]));
   });
 });

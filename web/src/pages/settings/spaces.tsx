@@ -25,7 +25,7 @@ import {
   upsertSpaceMember,
 } from "@/lib/api"
 import { SPACE_RULES_TEMPLATE, SpaceRulesEditorDialog } from "@/pages/settings/rules"
-import type { SpaceNotifyPolicy, SpaceRecord, SpaceRole, SpaceVisibility } from "@/types"
+import type { SpaceNotifyPolicy, SpaceRecord, SpaceRole } from "@/types"
 
 export function SpacesSection() {
   const confirm = useConfirm()
@@ -51,8 +51,7 @@ export function SpacesSection() {
   const [editing, setEditing] = React.useState<SpaceRecord | null>(null)
   const [editName, setEditName] = React.useState("")
   const [editDesc, setEditDesc] = React.useState("")
-  const [editVisibility, setEditVisibility] = React.useState<SpaceVisibility>("private")
-  const [editAllowPublic, setEditAllowPublic] = React.useState(false)
+  const [editPublicReadonly, setEditPublicReadonly] = React.useState(false)
   const [editMirrorEnabled, setEditMirrorEnabled] = React.useState(false)
   const [editNotify, setEditNotify] = React.useState<SpaceNotifyPolicy>("full")
   const [editStructureMode, setEditStructureMode] = React.useState("")
@@ -154,11 +153,12 @@ export function SpacesSection() {
       const openDomains = rawDomains
         ? rawDomains.split(/[,\s]+/).map((item) => item.trim()).filter(Boolean)
         : null
+      const allowPublic = editing.public_locked ? false : editPublicReadonly
       return updateSpace(editing.id, {
         name: editName.trim(),
         description: editDesc.trim(),
-        visibility: editVisibility,
-        allow_public: editing.id === "work" ? false : editAllowPublic,
+        visibility: allowPublic ? "public_readonly" : "private",
+        allow_public: allowPublic,
         notify_policy: editNotify,
         structure_policy_mode: editStructureMode,
         open_auto_folder_domains: openDomains,
@@ -207,8 +207,9 @@ export function SpacesSection() {
     setEditing(space)
     setEditName(space.name)
     setEditDesc(space.description)
-    setEditVisibility(space.visibility)
-    setEditAllowPublic(space.allow_public)
+    setEditPublicReadonly(
+      !space.public_locked && space.visibility === "public_readonly" && space.allow_public,
+    )
     setEditMirrorEnabled(Boolean(space.mirror_enabled))
     setEditNotify(space.notify_policy)
     setEditStructureMode(space.structure_policy_mode ?? "")
@@ -231,8 +232,8 @@ export function SpacesSection() {
       <Section
         size="lg"
         gap="lg"
-        title="空间管理（Spaces & Mounts）"
-        description="管理私有与共享知识空间、只读挂载关系、脱敏词表与空间级 Public Wiki 锁。"
+        title="空间管理"
+        description="管理私有与共享知识空间、只读挂载关系、脱敏词表与公开只读访问。"
       >
         <Stack gap="md">
           <Panel padding="none">
@@ -257,7 +258,7 @@ export function SpacesSection() {
                         {space.mirror_enabled ? (
                           <Badge variant="secondary">蓝图</Badge>
                         ) : null}
-                        {space.visibility === "public_readonly" && space.allow_public ? (
+                        {!space.public_locked && space.visibility === "public_readonly" && space.allow_public ? (
                           <Badge variant="secondary">已公开只读</Badge>
                         ) : null}
                         {space.notify_policy !== "full" ? (
@@ -421,7 +422,7 @@ export function SpacesSection() {
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                控制该空间推送到 Hela 告警通知时的内容级别（完整 / 脱敏摘要 / 静默）。
+                控制该空间推送外部告警通知时的内容级别（完整 / 脱敏摘要 / 静默）。
               </p>
             </Stack>
             <Stack gap="xs">
@@ -521,34 +522,32 @@ export function SpacesSection() {
                 onChange={(e) => setEditDesc(e.target.value)}
               />
             </Stack>
-            <Stack gap="xs">
-              <Label htmlFor="edit-space-visibility">可见性</Label>
-              <Select value={editVisibility} onValueChange={(v) => setEditVisibility(v as SpaceVisibility)}>
-                <SelectTrigger id="edit-space-visibility" aria-label="可见性" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="private">私有（private）</SelectItem>
-                  <SelectItem value="public_readonly">公开只读意图（public_readonly）</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                设为「公开只读意图」并开启下方 Public Wiki 开关后，外部才可免登录只读访问。
-              </p>
-            </Stack>
             <Actions align="between">
               <Stack gap="xs">
-                <Label htmlFor="edit-space-allow-public">允许 Public Wiki</Label>
+                <Label htmlFor="edit-space-public-readonly">公开只读访问</Label>
                 <p className="text-xs text-muted-foreground">
-                  空间级双门禁开关；work 空间由服务端硬锁禁用。
+                  {editing?.public_locked
+                    ? "已由服务端配置（LLMWIKI_LOCKED_PRIVATE_SPACES）锁定为私有，无法开启公开访问。"
+                    : "允许外部免登录只读浏览本空间的 Wiki 文档（需服务端启用 --public-wiki）。"}
                 </p>
               </Stack>
               <Switch
-                id="edit-space-allow-public"
-                checked={editing?.id === "work" ? false : editAllowPublic}
-                disabled={editing?.id === "work"}
-                onCheckedChange={setEditAllowPublic}
-                aria-label="允许 Public Wiki"
+                id="edit-space-public-readonly"
+                checked={editing?.public_locked ? false : editPublicReadonly}
+                disabled={Boolean(editing?.public_locked)}
+                onCheckedChange={async (checked) => {
+                  if (!checked) {
+                    setEditPublicReadonly(false)
+                    return
+                  }
+                  const ok = await confirm({
+                    title: "开启公开只读访问",
+                    description: `开启后，外部访客无需登录即可只读浏览空间「${editing?.name ?? ""}」下的 Wiki 文档（服务端需启用 --public-wiki）。请确认该空间不包含敏感内容。`,
+                    confirmLabel: "确认开启",
+                  })
+                  if (ok) setEditPublicReadonly(true)
+                }}
+                aria-label="公开只读访问"
               />
             </Actions>
             <Actions align="between">
@@ -578,7 +577,7 @@ export function SpacesSection() {
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                控制该空间推送到 Hela 通知时的内容脱敏级别。
+                控制该空间推送外部告警通知时的内容脱敏级别。
               </p>
             </Stack>
             <Stack gap="xs">

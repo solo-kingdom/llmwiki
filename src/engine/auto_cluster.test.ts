@@ -77,45 +77,45 @@ describe("auto_cluster", () => {
     const docs = [
       doc(
         "d1",
-        "wiki/data-ads/ad-creative/pipeline/feg-creative-offline-boundaries.md",
-        ["feg", "创意"],
-        "FEG 创意在离线数据流：服务边界与端到端链路",
+        "wiki/commerce/order-sync/pipeline/oms-order-offline-boundaries.md",
+        ["oms", "订单"],
+        "OMS 订单在离线数据流：服务边界与端到端链路",
       ),
       doc(
         "d2",
-        "wiki/data-ads/ad-creative/pipeline/feg-creative-offline-ids.md",
-        ["feg", "创意"],
-        "FEG 创意在离线数据流：核心 ID 与枚举字典",
+        "wiki/commerce/order-sync/pipeline/oms-order-offline-ids.md",
+        ["oms", "订单"],
+        "OMS 订单在离线数据流：核心 ID 与枚举字典",
       ),
       doc(
         "d3",
-        "wiki/data-ads/ad-creative/pipeline/feg-creative-offline-config.md",
-        ["feg", "创意"],
-        "FEG 创意在离线数据流：配置存放与数据样例总览",
+        "wiki/commerce/order-sync/pipeline/oms-order-offline-config.md",
+        ["oms", "订单"],
+        "OMS 订单在离线数据流：配置存放与数据样例总览",
       ),
       doc(
         "d4",
-        "wiki/data-ads/ad-creative/pipeline/feg-creative-offline-transforms.md",
-        ["feg", "创意"],
-        "FEG 创意在离线数据流：协议与架构转换清单",
+        "wiki/commerce/order-sync/pipeline/oms-order-offline-transforms.md",
+        ["oms", "订单"],
+        "OMS 订单在离线数据流：协议与架构转换清单",
       ),
       doc(
         "d5",
-        "wiki/data-ads/ad-creative/pipeline/feg-creative-online-flow.md",
-        ["feg", "创意"],
-        "FEG 创意在线链路：数据视角实体、配置与六阶段填槽流程",
+        "wiki/commerce/order-sync/pipeline/oms-order-online-flow.md",
+        ["oms", "订单"],
+        "OMS 订单在线链路：实体状态、配置与校验流程",
       ),
     ];
 
-    const plan = buildDeterministicClusterPlan(docs, "data-ads/ad-creative/pipeline", { minClusterSize: 3 });
+    const plan = buildDeterministicClusterPlan(docs, "commerce/order-sync/pipeline", { minClusterSize: 3 });
     expect(plan.clusters).toHaveLength(1);
-    expect(plan.clusters[0]?.path).toBe("data-ads/ad-creative/pipeline/feg-creative-offline");
-    expect(plan.clusters[0]?.display_name).toBe("FEG 创意在离线数据流");
+    expect(plan.clusters[0]?.path).toBe("commerce/order-sync/pipeline/oms-order-offline");
+    expect(plan.clusters[0]?.display_name).toBe("OMS 订单在离线数据流");
     expect(plan.entries).toHaveLength(4);
-    expect(plan.unassigned).toEqual(["wiki/data-ads/ad-creative/pipeline/feg-creative-online-flow.md"]);
+    expect(plan.unassigned).toEqual(["wiki/commerce/order-sync/pipeline/oms-order-online-flow.md"]);
 
     const candidates = detectClusterCandidates(docs, [], {
-      targetFolders: ["data-ads/ad-creative/pipeline"],
+      targetFolders: ["commerce/order-sync/pipeline"],
       minClusterSize: 3,
       overcrowdedThreshold: 12,
     });
@@ -126,38 +126,38 @@ describe("auto_cluster", () => {
 
   it("gives distinct pure Chinese title prefixes unique slugs instead of collapsing into misc-group", () => {
     const docs = [
-      doc("a1", "wiki/data-ads/ad-creative/p1.md", [], "创意素材同步：流程一"),
-      doc("a2", "wiki/data-ads/ad-creative/p2.md", [], "创意素材同步：流程二"),
-      doc("a3", "wiki/data-ads/ad-creative/p3.md", [], "创意素材同步：流程三"),
-      doc("b1", "wiki/data-ads/ad-creative/q1.md", [], "投放预算校验：规则一"),
-      doc("b2", "wiki/data-ads/ad-creative/q2.md", [], "投放预算校验：规则二"),
-      doc("b3", "wiki/data-ads/ad-creative/q3.md", [], "投放预算校验：规则三"),
+      doc("a1", "wiki/commerce/order-sync/p1.md", [], "库存快照同步：流程一"),
+      doc("a2", "wiki/commerce/order-sync/p2.md", [], "库存快照同步：流程二"),
+      doc("a3", "wiki/commerce/order-sync/p3.md", [], "库存快照同步：流程三"),
+      doc("b1", "wiki/commerce/order-sync/q1.md", [], "结算额度校验：规则一"),
+      doc("b2", "wiki/commerce/order-sync/q2.md", [], "结算额度校验：规则二"),
+      doc("b3", "wiki/commerce/order-sync/q3.md", [], "结算额度校验：规则三"),
     ];
-    const plan = buildDeterministicClusterPlan(docs, "data-ads/ad-creative", { minClusterSize: 3 });
+    const plan = buildDeterministicClusterPlan(docs, "commerce/order-sync", { minClusterSize: 3 });
     expect(plan.clusters).toHaveLength(2);
     expect(plan.clusters[0]?.path).not.toBe(plan.clusters[1]?.path);
     expect(plan.clusters.every((c) => !c.path.endsWith("/misc-group"))).toBe(true);
-    expect(plan.clusters.map((c) => c.display_name).sort()).toEqual(["创意素材同步", "投放预算校验"]);
+    expect(plan.clusters.map((c) => c.display_name).sort()).toEqual(["库存快照同步", "结算额度校验"]);
   });
 
   it("supports dry_run and atomic applyAutoClusterPlan with folder creation and link rewrite", async () => {
     const docsMap = new Map<string, Document>([
-      ["1", doc("1", "wiki/data-ads/ad-creative/a.md", [], "FEG 创意在离线数据流：A")],
-      ["2", doc("2", "wiki/data-ads/ad-creative/b.md", [], "FEG 创意在离线数据流：B")],
-      ["3", doc("3", "wiki/data-ads/ad-creative/c.md", [], "FEG 创意在离线数据流：C")],
+      ["1", doc("1", "wiki/commerce/order-sync/a.md", [], "OMS 订单在离线数据流：A")],
+      ["2", doc("2", "wiki/commerce/order-sync/b.md", [], "OMS 订单在离线数据流：B")],
+      ["3", doc("3", "wiki/commerce/order-sync/c.md", [], "OMS 订单在离线数据流：C")],
       [
         "ref",
         doc(
           "ref",
-          "wiki/data-ads/ad-creative/index.md",
+          "wiki/commerce/order-sync/index.md",
           [],
           "索引",
-          "见 [[wiki/data-ads/ad-creative/a.md|A]]。",
+          "见 [[wiki/commerce/order-sync/a.md|A]]。",
         ),
       ],
     ]);
-    const folders = [{ path: "data-ads", display_name: "广告数据", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 4 },
-      { path: "data-ads/ad-creative", display_name: "广告创意", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 4, total_count: 4 }];
+    const folders = [{ path: "commerce", display_name: "交易域", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 4 },
+      { path: "commerce/order-sync", display_name: "订单同步", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 4, total_count: 4 }];
     const createdFolders: string[] = [];
     let appliedKind = "";
 
@@ -184,36 +184,36 @@ describe("auto_cluster", () => {
     } as unknown as Store;
 
     const moves = [
-      { id: "1", target_folder: "data-ads/ad-creative/offline-flow" },
-      { id: "2", target_folder: "data-ads/ad-creative/offline-flow" },
-      { id: "3", target_folder: "data-ads/ad-creative/offline-flow" },
+      { id: "1", target_folder: "commerce/order-sync/offline-flow" },
+      { id: "2", target_folder: "commerce/order-sync/offline-flow" },
+      { id: "3", target_folder: "commerce/order-sync/offline-flow" },
     ];
     const clusters = [
       {
-        path: "data-ads/ad-creative/offline-flow",
-        display_name: "FEG 创意在离线数据流",
-        description: "收录创意在离线数据流文档",
+        path: "commerce/order-sync/offline-flow",
+        display_name: "OMS 订单在离线数据流",
+        description: "收录订单在离线数据流文档",
         sort_order: 10,
       },
     ];
 
-    const dry = await applyAutoClusterPlan(db, { folder: "data-ads/ad-creative", clusters, moves, dry_run: true });
+    const dry = await applyAutoClusterPlan(db, { folder: "commerce/order-sync", clusters, moves, dry_run: true });
     expect(dry.dry_run).toBe(true);
     expect(dry.moved_count).toBe(3);
-    expect(dry.rewritten_link_pages).toEqual(["wiki/data-ads/ad-creative/index.md"]);
+    expect(dry.rewritten_link_pages).toEqual(["wiki/commerce/order-sync/index.md"]);
     expect(createdFolders).toHaveLength(0);
 
     const applied = await applyAutoClusterPlan(db, {
-      folder: "data-ads/ad-creative",
+      folder: "commerce/order-sync",
       clusters,
       moves,
       change_set_kind: "ingest",
     });
     expect(applied.dry_run).toBe(false);
-    expect(applied.created_folders).toEqual(["data-ads/ad-creative/offline-flow"]);
+    expect(applied.created_folders).toEqual(["commerce/order-sync/offline-flow"]);
     expect(applied.moved_count).toBe(3);
     expect(appliedKind).toBe("ingest");
-    expect(docsMap.get("ref")?.content).toContain("wiki/data-ads/ad-creative/offline-flow/a.md");
+    expect(docsMap.get("ref")?.content).toContain("wiki/commerce/order-sync/offline-flow/a.md");
   });
 
   it("supports dry_run and applyAutoClusterPlan in enforce mode when creating new cluster subfolders", async () => {

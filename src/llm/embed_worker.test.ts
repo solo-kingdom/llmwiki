@@ -88,10 +88,10 @@ describe("parseSpaceFilter", () => {
   });
 
   it("splits comma-separated and repeated values while deduplicating", () => {
-    expect(parseSpaceFilter(["default, work", "work", "advertisement"])).toEqual([
+    expect(parseSpaceFilter(["default, work", "work", "docs"])).toEqual([
       "default",
       "work",
-      "advertisement",
+      "docs",
     ]);
   });
 });
@@ -221,7 +221,7 @@ describe("EmbeddingWorker", () => {
     });
     let shouldFail = true;
     const embeddings = vi.fn(async (_model: string, inputs: string[]) => {
-      if (shouldFail) throw new Error("connect ECONNREFUSED 192.168.6.3:11434");
+      if (shouldFail) throw new Error("connect ECONNREFUSED 127.0.0.1:11434");
       return inputs.map(() => [0.25, 0.75]);
     });
     const worker = new EmbeddingWorker(fake.store, {

@@ -9,7 +9,7 @@ Recommended pattern: **one server instance + one Scoped API Key per device for d
 Create three spaces in **Settings › Spaces** or via the Spaces API:
 
 - `personal` (`private`): personal knowledge base
-- `work` (`private`): work knowledge base (`allow_public` is strictly disabled by the server); configure `redaction_terms` (company names, internal domains, project codenames) and `notify_policy` (`redacted` or `mute`)
+- `work` (`private`): work knowledge base (to lock sensitive spaces private at the server level, set `LLMWIKI_LOCKED_PRIVATE_SPACES=work`); configure `redaction_terms` (company names, internal domains, project codenames) and `notify_policy` (`redacted` or `mute`)
 - `common` (`shared`): general engineering and reusable knowledge shared across devices
 
 Mount `common` onto both `personal` and `work` in **Settings › Spaces** or via `PUT /api/v1/spaces/:id/mounts`.

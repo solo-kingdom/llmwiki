@@ -161,45 +161,45 @@ describe("analysis page plan", () => {
 
     const plan = parseAnalysisPagePlan(
       JSON.stringify({
-        summary: "创意离线链路",
+        summary: "订单离线链路",
         proposed_folders: [
           {
-            path: "ad-business/creative/offline-pipeline",
-            display_name: "离线生产链路",
-            description: "收离线创意生成与裂变；不收在线召回",
+            path: "commerce/orders/offline-pipeline",
+            display_name: "离线同步链路",
+            description: "收离线订单同步与聚合；不收在线下单",
           },
         ],
         pages: [
           {
-            path: "wiki/ad-business/creative/offline-pipeline/pad-creative.md",
+            path: "wiki/commerce/orders/offline-pipeline/order-item.md",
             action: "create",
             type: "entity",
-            title: "PadCreative",
-            reuse_reason: "链路 B 投放索引核心实体",
+            title: "OrderItem",
+            reuse_reason: "订单核心实体",
           },
         ],
       }),
     );
     await ensureProposedFolders(fakeDb, plan.proposed_folders);
     expect(created.map((c) => c.path)).toEqual([
-      "ad-business",
-      "ad-business/creative",
-      "ad-business/creative/offline-pipeline",
+      "commerce",
+      "commerce/orders",
+      "commerce/orders/offline-pipeline",
     ]);
-    expect(created[2]?.display_name).toBe("离线生产链路");
+    expect(created[2]?.display_name).toBe("离线同步链路");
 
     // Rejects 1-level, 5-level, and legacy type roots
-    for (const badPath of ["ad-business", "a/b/c/d/e", "entities/creative"]) {
+    for (const badPath of ["commerce", "a/b/c/d/e", "entities/orders"]) {
       expect(() =>
         parseAnalysisPagePlan(
           JSON.stringify({
             proposed_folders: [{ path: badPath, display_name: "Bad", description: "desc" }],
             pages: [
               {
-                path: "wiki/ad-business/creative/pad-creative.md",
+                path: "wiki/commerce/orders/order-item.md",
                 action: "create",
                 type: "entity",
-                title: "PadCreative",
+                title: "OrderItem",
                 reuse_reason: "实体",
               },
             ],
@@ -211,7 +211,7 @@ describe("analysis page plan", () => {
 
   it("allows up to 8 atomic entities per source and rejects compound/report-style entity titles", () => {
     const eightEntities = Array.from({ length: 8 }, (_, i) => ({
-      path: `wiki/ad-business/creative/entity-${i + 1}.md`,
+      path: `wiki/commerce/orders/entity-${i + 1}.md`,
       action: "create",
       type: "entity",
       title: `EntityNode${i + 1}`,
@@ -222,7 +222,7 @@ describe("analysis page plan", () => {
     const nineEntities = [
       ...eightEntities,
       {
-        path: "wiki/ad-business/creative/entity-9.md",
+        path: "wiki/commerce/orders/entity-9.md",
         action: "create",
         type: "entity",
         title: "EntityNode9",
@@ -232,16 +232,16 @@ describe("analysis page plan", () => {
     expect(() => parseAnalysisPagePlan(JSON.stringify({ pages: nineEntities }))).toThrow(PagePlanReviewRequiredError);
 
     for (const badTitle of [
-      "PadCreative 与 PadMaterial 实体拆分口径",
-      "BigTemplateAttr / TemplateAttr",
-      "在线创意配置存放位置与渲染宿主归属",
+      "OrderItem 与 OrderLedger 实体拆分口径",
+      "BillingRule / TaxRule",
+      "在线订单配置存放位置与结算归属",
     ]) {
       expect(() =>
         parseAnalysisPagePlan(
           JSON.stringify({
             pages: [
               {
-                path: "wiki/ad-business/creative/bad-entity.md",
+                path: "wiki/commerce/orders/bad-entity.md",
                 action: "create",
                 type: "entity",
                 title: badTitle,
@@ -267,11 +267,11 @@ describe("analysis page plan", () => {
       JSON.stringify({
         pages: [
           {
-            path: "wiki/advertising/creative-pipeline/pad-creative.md",
+            path: "wiki/commerce/order-pipeline/order-item.md",
             action: "create",
             type: "entity",
-            title: "PadCreative",
-            reuse_reason: "投放索引实体",
+            title: "OrderItem",
+            reuse_reason: "订单实体",
           },
         ],
       }),
@@ -281,17 +281,17 @@ describe("analysis page plan", () => {
       listDocumentsFiltered: async () => [
         {
           id: "10dec832-4533-4707-a140-28fc0a9956c6",
-          filename: "pad-creative.md",
-          title: "PadCreative",
-          path: "wiki/advertising/creative/pad-creative.md",
-          relative_path: "wiki/advertising/creative/pad-creative.md",
+          filename: "order-item.md",
+          title: "OrderItem",
+          path: "wiki/commerce/orders/order-item.md",
+          relative_path: "wiki/commerce/orders/order-item.md",
           source_kind: "wiki",
         },
       ],
     } as unknown as Store;
 
     await expect(validateAnalysisPagePlanAgainstStore(parsed, db)).rejects.toThrow(
-      /page plan .*wiki\/advertising\/creative\/pad-creative\.md.*document_id=10dec832-4533-4707-a140-28fc0a9956c6/,
+      /page plan .*wiki\/commerce\/orders\/order-item\.md.*document_id=10dec832-4533-4707-a140-28fc0a9956c6/,
     );
   });
 
@@ -300,17 +300,17 @@ describe("analysis page plan", () => {
       JSON.stringify({
         pages: [
           {
-            path: "wiki/advertising/creative-pipeline/pad-creative.md",
+            path: "wiki/commerce/order-pipeline/order-item.md",
             action: "create",
             type: "entity",
-            title: "PadCreative",
+            title: "OrderItem",
             reuse_reason: "实体1",
           },
           {
-            path: "wiki/advertising/creative-pipeline/pad-material.md",
+            path: "wiki/commerce/order-pipeline/order-ledger.md",
             action: "create",
             type: "entity",
-            title: "PadMaterial",
+            title: "OrderLedger",
             reuse_reason: "实体2",
           },
         ],
@@ -320,19 +320,19 @@ describe("analysis page plan", () => {
       getDocumentByRelativePath: async () => null,
       listDocumentsFiltered: async () => [
         {
-          id: "doc-pad-1",
-          filename: "pad-creative.md",
-          title: "PadCreative",
-          path: "wiki/advertising/creative/pad-creative.md",
-          relative_path: "wiki/advertising/creative/pad-creative.md",
+          id: "doc-order-1",
+          filename: "order-item.md",
+          title: "OrderItem",
+          path: "wiki/commerce/orders/order-item.md",
+          relative_path: "wiki/commerce/orders/order-item.md",
           source_kind: "wiki",
         },
         {
-          id: "doc-mat-2",
-          filename: "pad-material.md",
-          title: "PadMaterial",
-          path: "wiki/advertising/creative/pad-material.md",
-          relative_path: "wiki/advertising/creative/pad-material.md",
+          id: "doc-ledger-2",
+          filename: "order-ledger.md",
+          title: "OrderLedger",
+          path: "wiki/commerce/orders/order-ledger.md",
+          relative_path: "wiki/commerce/orders/order-ledger.md",
           source_kind: "wiki",
         },
       ],
@@ -347,10 +347,10 @@ describe("analysis page plan", () => {
     expect(caught).toBeInstanceOf(Error);
     const message = (caught as Error).message;
     expect(message).toMatch(/^page plan /);
-    expect(message).toContain("wiki/advertising/creative/pad-creative.md");
-    expect(message).toContain("document_id=doc-pad-1");
-    expect(message).toContain("wiki/advertising/creative/pad-material.md");
-    expect(message).toContain("document_id=doc-mat-2");
+    expect(message).toContain("wiki/commerce/orders/order-item.md");
+    expect(message).toContain("document_id=doc-order-1");
+    expect(message).toContain("wiki/commerce/orders/order-ledger.md");
+    expect(message).toContain("document_id=doc-ledger-2");
   });
 
   it("detects cross-path canonical conflicts between two pages within the same plan", async () => {
@@ -358,17 +358,17 @@ describe("analysis page plan", () => {
       JSON.stringify({
         pages: [
           {
-            path: "wiki/advertising/creative/pad-creative.md",
+            path: "wiki/commerce/orders/order-item.md",
             action: "create",
             type: "entity",
-            title: "PadCreative",
+            title: "OrderItem",
             reuse_reason: "实体1",
           },
           {
-            path: "wiki/advertising/creative-pipeline/pad-creative.md",
+            path: "wiki/commerce/order-pipeline/order-item.md",
             action: "create",
             type: "entity",
-            title: "PadCreative",
+            title: "OrderItem",
             reuse_reason: "实体2",
           },
         ],
@@ -380,25 +380,25 @@ describe("analysis page plan", () => {
     } as unknown as Store;
 
     await expect(validateAnalysisPagePlanAgainstStore(parsed, db)).rejects.toThrow(
-      /page plan .*wiki\/advertising\/creative-pipeline\/pad-creative\.md.*wiki\/advertising\/creative\/pad-creative\.md/,
+      /page plan .*wiki\/commerce\/order-pipeline\/order-item\.md.*wiki\/commerce\/orders\/order-item\.md/,
     );
   });
 
   it("allows updating an existing canonical page without self-conflict and blocks title collisions", async () => {
     const existingSelf = {
-      id: "doc-pad-1",
-      filename: "pad-creative.md",
-      title: "PadCreative",
-      path: "wiki/advertising/creative/pad-creative.md",
-      relative_path: "wiki/advertising/creative/pad-creative.md",
+      id: "doc-order-1",
+      filename: "order-item.md",
+      title: "OrderItem",
+      path: "wiki/commerce/orders/order-item.md",
+      relative_path: "wiki/commerce/orders/order-item.md",
       source_kind: "wiki",
     };
     const otherExisting = {
       id: "doc-other-2",
-      filename: "ad-slot.md",
-      title: "AdSlot",
-      path: "wiki/advertising/inventory/ad-slot.md",
-      relative_path: "wiki/advertising/inventory/ad-slot.md",
+      filename: "sku-slot.md",
+      title: "SkuSlot",
+      path: "wiki/commerce/inventory/sku-slot.md",
+      relative_path: "wiki/commerce/inventory/sku-slot.md",
       source_kind: "wiki",
     };
     const db = {
@@ -410,11 +410,11 @@ describe("analysis page plan", () => {
       JSON.stringify({
         pages: [
           {
-            path: "wiki/advertising/creative/pad-creative.md",
+            path: "wiki/commerce/orders/order-item.md",
             action: "update",
             type: "entity",
-            title: "PadCreative",
-            document_id: "doc-pad-1",
+            title: "OrderItem",
+            document_id: "doc-order-1",
           },
         ],
       }),
@@ -425,17 +425,17 @@ describe("analysis page plan", () => {
       JSON.stringify({
         pages: [
           {
-            path: "wiki/advertising/creative/pad-creative.md",
+            path: "wiki/commerce/orders/order-item.md",
             action: "update",
             type: "entity",
-            title: "AdSlot",
-            document_id: "doc-pad-1",
+            title: "SkuSlot",
+            document_id: "doc-order-1",
           },
         ],
       }),
     );
     await expect(validateAnalysisPagePlanAgainstStore(collidingUpdate, db)).rejects.toThrow(
-      /page plan .*wiki\/advertising\/inventory\/ad-slot\.md.*document_id=doc-other-2/,
+      /page plan .*wiki\/commerce\/inventory\/sku-slot\.md.*document_id=doc-other-2/,
     );
   });
 
@@ -490,14 +490,14 @@ describe("analysis page plan", () => {
   it("ignores string entries in proposed_folders that already exist, but still rejects unknown string entries", () => {
     const existingFolders = new Set([
       "system-network/object-storage-oss",
-      "engineering-delivery/senv-sync",
+      "engineering-delivery/config-sync",
     ]);
     const plan = parseAnalysisPagePlan(
       JSON.stringify({
         summary: "已有目录误写成字符串数组",
         proposed_folders: [
           "system-network/object-storage-oss",
-          "wiki/engineering-delivery/senv-sync",
+          "wiki/engineering-delivery/config-sync",
         ],
         pages: [
           {
@@ -540,14 +540,14 @@ describe("analysis page plan", () => {
       "```json",
       "page plan",
       JSON.stringify({
-        summary: "追加公司机 DNS 解析失败案例",
+        summary: "追加内网 DNS 解析失败案例",
         proposed_folders: [],
         pages: [
           {
-            path: "wiki/system-network/tls-dns-edge/internal-lan-dns-failure.md",
+            path: "wiki/system-network/tls-dns-edge/internal-dns-failure.md",
             action: "create",
             type: "experience",
-            title: "公司机 *.lan 域名解析失败",
+            title: "内网 *.internal 域名解析失败",
             reuse_reason: "独立故障域",
           },
         ],
@@ -556,6 +556,6 @@ describe("analysis page plan", () => {
     ].join("\n");
     const plan = parseAnalysisPagePlan(raw);
     expect(plan.pages).toHaveLength(1);
-    expect(plan.pages[0]?.path).toBe("wiki/system-network/tls-dns-edge/internal-lan-dns-failure.md");
+    expect(plan.pages[0]?.path).toBe("wiki/system-network/tls-dns-edge/internal-dns-failure.md");
   });
 });

@@ -688,6 +688,7 @@ export interface SpaceSummary {
   kind: SpaceKind
   visibility: SpaceVisibility
   allow_public: boolean
+  public_locked?: boolean
   mirror_enabled?: boolean
   has_rules?: boolean
   is_custom_rules?: boolean

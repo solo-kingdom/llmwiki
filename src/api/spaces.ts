@@ -35,7 +35,7 @@ import {
   type SpaceStorageConfig,
   type SpaceVisibility,
 } from "../store/types.js";
-import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
+import { getID, isSpaceLockedPrivate, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 
 const VALID_KINDS = new Set<SpaceKind>(["private", "shared"]);
 const VALID_VISIBILITIES = new Set<SpaceVisibility>(["private", "public_readonly"]);
@@ -82,6 +82,7 @@ export function spacesApi(ctx: ApiContext) {
           spaces.push({
             ...s,
             ...flags,
+            public_locked: isSpaceLockedPrivate(ctx, s.id),
             role,
             mounted_space_ids: mountedSpaceIds,
           });
@@ -123,6 +124,7 @@ export function spacesApi(ctx: ApiContext) {
         return writeJson(c, 200, {
           ...space,
           ...flags,
+          public_locked: isSpaceLockedPrivate(ctx, space.id),
           role,
           mounted_space_ids: mountedSpaceIds,
         });
@@ -177,8 +179,8 @@ export function spacesApi(ctx: ApiContext) {
         notifyPolicy = body.notify_policy as SpaceNotifyPolicy;
       }
 
-      if (id === "work" && body.allow_public === true) {
-        return writeError(c, 400, "work space cannot enable allow_public");
+      if (isSpaceLockedPrivate(ctx, id) && body.allow_public === true) {
+        return writeError(c, 400, "this space is locked private by server configuration");
       }
       if (body.storage_config !== undefined && !isPlainObject(body.storage_config)) {
         return writeError(c, 400, "storage_config must be an object");
@@ -283,7 +285,7 @@ export function spacesApi(ctx: ApiContext) {
           description: typeof body.description === "string" ? body.description : "",
           kind,
           visibility,
-          allow_public: id === "work" ? false : Boolean(body.allow_public),
+          allow_public: isSpaceLockedPrivate(ctx, id) ? false : Boolean(body.allow_public),
           purpose: createPurpose,
           rules: createRules,
           prompts_step_appends:
@@ -311,7 +313,10 @@ export function spacesApi(ctx: ApiContext) {
           resourceId: created.id,
           source: "api",
         });
-        return writeJson(c, 201, created);
+        return writeJson(c, 201, {
+          ...created,
+          public_locked: isSpaceLockedPrivate(ctx, created.id),
+        });
       } catch (error) {
         if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);
         if (error instanceof SpaceConflictError) return writeError(c, 409, error.message);
@@ -338,8 +343,8 @@ export function spacesApi(ctx: ApiContext) {
       ) {
         return writeError(c, 403, "forbidden: global admin required for protected space fields");
       }
-      if (id === "work" && body.allow_public === true) {
-        return writeError(c, 400, "work space cannot enable allow_public");
+      if (isSpaceLockedPrivate(ctx, id) && body.allow_public === true) {
+        return writeError(c, 400, "this space is locked private by server configuration");
       }
 
       const patch: SpaceUpdatePatch = {};
@@ -509,6 +514,7 @@ export function spacesApi(ctx: ApiContext) {
         return writeJson(c, 200, {
           ...updated,
           ...computeSpaceRuleFlags(updated),
+          public_locked: isSpaceLockedPrivate(ctx, updated.id),
         });
       } catch (error) {
         if (error instanceof SpaceValidationError) return writeError(c, 400, error.message);

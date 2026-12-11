@@ -1012,7 +1012,7 @@ function OAuthProvidersSection() {
             </Actions>
             <label className="llmwiki-auth-field">
               <span className="llmwiki-auth-label">Issuer URL（Casdoor / OIDC 自动补全端点）</span>
-              <Input aria-label="Issuer URL" placeholder="https://auth.wii.pub" value={issuerUrl} onChange={(e) => setIssuerUrl(e.target.value)} />
+              <Input aria-label="Issuer URL" placeholder="https://auth.example.com" value={issuerUrl} onChange={(e) => setIssuerUrl(e.target.value)} />
             </label>
             <Inline gap="sm">
               <label className="llmwiki-auth-field">

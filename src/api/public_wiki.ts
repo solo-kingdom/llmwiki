@@ -10,6 +10,7 @@ import { DEFAULT_SPACE_ID, type Document, type SearchChunk, type Space } from ".
 import {
   buildReferencesPayload,
   getID,
+  isSpaceLockedPrivate,
   parseQueryInt,
   writeError,
   writeJson,
@@ -17,10 +18,11 @@ import {
 } from "./context.js";
 import { hybridSearchDetailed, normalizeSearchMode } from "./search.js";
 
-function isSpacePublic(space: Space | null | undefined): space is Space {
+function isSpacePublic(ctx: ApiContext, space: Space | null | undefined): space is Space {
   return Boolean(
     space &&
       !space.archived_at &&
+      !isSpaceLockedPrivate(ctx, space.id) &&
       space.visibility === "public_readonly" &&
       space.allow_public === true,
   );
@@ -42,17 +44,17 @@ async function resolvePublicSpace(
   let space: Space | null = null;
   if (requestedSpace) {
     const candidate = await ctx.db.getSpace(requestedSpace);
-    if (!isSpacePublic(candidate)) {
+    if (!isSpacePublic(ctx, candidate)) {
       return { denied: writeError(c, 403, "public wiki access is disabled for this space") };
     }
     space = candidate;
   } else {
     const defaultSpace = await ctx.db.getSpace(DEFAULT_SPACE_ID);
-    if (isSpacePublic(defaultSpace)) {
+    if (isSpacePublic(ctx, defaultSpace)) {
       space = defaultSpace;
     } else if (typeof ctx.db.listSpaces === "function") {
       const all = await ctx.db.listSpaces(false);
-      space = all.find((s) => isSpacePublic(s)) ?? null;
+      space = all.find((s) => isSpacePublic(ctx, s)) ?? null;
     }
     if (!space) {
       return { denied: writeError(c, 403, "public wiki access is disabled for this space") };
@@ -119,7 +121,7 @@ export function publicWikiApi(ctx: ApiContext) {
         return writeJson(c, 200, { enabled: true });
       }
       try {
-        const publicSpaces = (await ctx.db.listSpaces(false)).filter(isSpacePublic);
+        const publicSpaces = (await ctx.db.listSpaces(false)).filter((s) => isSpacePublic(ctx, s));
         const requestedSpace = c.req.query("space")?.trim() || "";
         const enabled = requestedSpace
           ? publicSpaces.some((s) => s.id === requestedSpace)

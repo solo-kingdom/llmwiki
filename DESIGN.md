@@ -2,7 +2,7 @@
 
 ## 风格包
 
-- 包与版本：`quiet-inset 0.6.18`（模板仓 `sunzhenkai/ui-templates-skill`；同批 workbench-shell 5.0.30）
+- 包与版本：`quiet-inset 0.6.18`（同批 workbench-shell 5.0.30）
 - 一句话气质：安静的近中性三层面工作台——整页单页头、内容优先、密度紧凑、单一靛蓝强调色。
 
 ## 自定义（白名单内）

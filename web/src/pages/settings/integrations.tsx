@@ -83,7 +83,7 @@ export function IntegrationsSection() {
         </Panel>
       </Section>
 
-      <Section size="lg" gap="lg" title="ACP Agent" description="外部 coding agent 已统一收口到「模型与 Harness」设置。">
+      <Section size="lg" gap="lg" title="ACP Agent" description="外部 coding agent 已移至「模型与 Harness」设置。">
         <Panel padding="none">
           <Rows label="ACP Agent">
             <SettingRow
@@ -138,7 +138,7 @@ function HelaNotifySection({ settings }: { settings: Settings }) {
     settings.hela_notify_source === "settings"
       ? "当前生效：系统设置"
       : settings.hela_notify_source === "env"
-        ? "当前生效：环境变量兜底"
+        ? "当前生效：使用环境变量配置"
         : "当前未配置（可使用系统设置或 LLMWIKI_HELA_API_* 环境变量）"
 
   return (

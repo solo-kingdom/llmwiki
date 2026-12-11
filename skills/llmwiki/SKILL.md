@@ -13,19 +13,17 @@ An LLM Wiki is a markdown vault (`wiki/` + `raw/`) backed by a PostgreSQL store 
 
 ## Access & Authentication
 
-- **API Base**: Use the server URL from the handoff prompt (e.g. `http://127.0.0.1:8080` or `https://wiki.lan`).
+- **API Base**: Use the server URL from the handoff prompt (e.g. `http://127.0.0.1:8080` or `https://wiki.example.com`).
 - **Authentication**: Send `Authorization: Bearer <API Key>` on every `/api/v1/*` business request. Keys use the `llmwiki_sk_…` prefix and are created in **Settings › Access Control** (with `default_space_id` and per-space `r` / `rw` / `admin` scopes; the legacy `--token` / `api_token` is also accepted).
-- **Multi-Space Addressing & Smart Routing**: Pass `?space=<id>` or header `X-LLMWiki-Space: <id>` to target a specific space. If omitted, requests default to the credential's `default_space_id` (`default` for admin). **Before writing, call `GET /api/v1/spaces` to inspect each visible space's `description`, pick the matching space, pass `X-LLMWiki-Space` explicitly, and MUST read that space's rules via `GET /api/v1/spaces/<id>/rules` (or MCP `space_rules`) before any write.** Configure per-device scoped keys (via environment variables / `senv env` groups) to reuse the exact same skills across isolated spaces.
-- **Public endpoints** (no auth required): `GET /api/v1/health`, `GET /api/public/wiki/status` (and `/api/public/wiki/*?space=<id>` when `--public-wiki` is enabled and the target space has `visibility=public_readonly` + `allow_public=true`), `GET /skill.md`, `GET /skills/*`, `GET /api/v1/skills`.
+- **Multi-Space Addressing & Smart Routing**: Pass `?space=<id>` or header `X-LLMWiki-Space: <id>` to target a specific space. If omitted, requests default to the credential's `default_space_id` (`default` for admin). **Before writing, call `GET /api/v1/spaces` to inspect each visible space's `description`, pick the matching space, pass `X-LLMWiki-Space` explicitly, and MUST read that space's rules via `GET /api/v1/spaces/<id>/rules` (or MCP `space_rules`) before any write.** Configure per-device scoped keys via environment variables to reuse the exact same skills across isolated spaces.
+- **Public endpoints** (no auth required): `GET /api/v1/health`, `GET /api/public/wiki/status` (and `/api/public/wiki/*?space=<id>` when `--public-wiki` is enabled and the target space has `visibility=public_readonly` + `allow_public=true` and is not locked by `LLMWIKI_LOCKED_PRIVATE_SPACES`), `GET /skill.md`, `GET /skills/*`, `GET /api/v1/skills`.
 - **Boundary**: Scoped API Keys cannot access unauthorized spaces (`403`), write with read-only (`r`) scopes (`403`), manage credentials (`GET/POST/PATCH/DELETE /api/v1/api-keys*`), or mutate global infrastructure settings/providers (`403`). Inspect visible spaces and roles via `GET /api/v1/auth/me` or `GET /api/v1/spaces`.
-- **401 handling**: `401` means the key is invalid or revoked — stop retrying and ask the user to recreate a key in **Settings › Access Control** and update `~/.agent-state/app-keys/llmwiki.env`. Never print full keys in output or logs; only show the prefix (`llmwiki_sk_xxxx…`).
+- **401 handling**: `401` means the key is invalid or revoked — stop retrying and ask the user to recreate a key in **Settings › Access Control** and update local credentials. Never print full keys in output or logs; only show the prefix (`llmwiki_sk_xxxx…`).
 
 ```bash
-# Prefer env vars (e.g. LLMWIKI_API_BASE / LLMWIKI_API_KEY from `senv env export`),
-# falling back to ~/.agent-state/app-keys/llmwiki.env (APP_API_BASE / APP_API_KEY)
-[ -z "${LLMWIKI_API_KEY:-}" ] && [ -r ~/.agent-state/app-keys/llmwiki.env ] && source ~/.agent-state/app-keys/llmwiki.env
-B="${LLMWIKI_API_BASE:-${APP_API_BASE:-https://wiki.lan}}"
-K="${LLMWIKI_API_KEY:-$APP_API_KEY}"
+# Configure LLMWIKI_API_BASE / LLMWIKI_API_KEY via environment variables
+B="${LLMWIKI_API_BASE:-http://127.0.0.1:8868}"
+K="${LLMWIKI_API_KEY:?set LLMWIKI_API_KEY}"
 AUTH=(-H "Authorization: Bearer $K")
 
 curl -fsS "$B/api/v1/health"                   # {"status":"ok"}

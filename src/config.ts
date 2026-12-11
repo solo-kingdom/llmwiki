@@ -1,4 +1,5 @@
 export const DATABASE_URL_ENV = "LLMWIKI_DATABASE_URL";
+export const LOCKED_PRIVATE_SPACES_ENV = "LLMWIKI_LOCKED_PRIVATE_SPACES";
 
 export interface ServeOptions {
   bindAddr: string;
@@ -18,4 +19,15 @@ export function resolveDatabaseUrl(flag?: string, env: NodeJS.ProcessEnv = proce
     throw new Error(`database URL is required: pass --database-url or set ${DATABASE_URL_ENV}`);
   }
   return value;
+}
+
+export function resolveLockedPrivateSpaces(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const raw = env[LOCKED_PRIVATE_SPACES_ENV]?.trim() ?? "";
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(/[,\s]+/)
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean),
+  );
 }

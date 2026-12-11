@@ -9,7 +9,7 @@
 在「设置 › 空间管理」或通过空间 API 创建 3 个空间：
 
 - `personal`（`private`）：个人知识空间
-- `work`（`private`）：工作知识空间（服务端硬性禁止开启 `allow_public`）；建议配置 `redaction_terms`（公司名称、内部域名、项目代号等）与 `notify_policy`（`redacted` 或 `mute`）
+- `work`（`private`）：工作知识空间（如需从服务端禁止公开，可在启动环境配置 `LLMWIKI_LOCKED_PRIVATE_SPACES=work`）；建议配置 `redaction_terms`（公司名称、内部域名、项目代号等）与 `notify_policy`（`redacted` 或 `mute`）
 - `common`（`shared`）：跨设备复用的通用技术与经验空间
 
 通过「设置 › 空间管理」或 `PUT /api/v1/spaces/:id/mounts`，将 `common` 分别挂载到 `personal` 与 `work`。

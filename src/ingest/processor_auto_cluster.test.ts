@@ -45,13 +45,13 @@ function makeMockStore(
   structurePolicyMode: "legacy" | "report" | "enforce" = "legacy",
 ) {
   const docs = new Map<string, Document>([
-    ["1", wikiDoc("1", "wiki/data-ads/ad-creative/a.md", "FEG 创意在离线数据流：服务边界与端到端链路")],
-    ["2", wikiDoc("2", "wiki/data-ads/ad-creative/b.md", "FEG 创意在离线数据流：核心 ID 与枚举字典")],
-    ["3", wikiDoc("3", "wiki/data-ads/ad-creative/c.md", "FEG 创意在离线数据流：配置存放与数据样例总览")],
+    ["1", wikiDoc("1", "wiki/commerce/order-sync/a.md", "OMS 订单在离线数据流：服务边界与端到端链路")],
+    ["2", wikiDoc("2", "wiki/commerce/order-sync/b.md", "OMS 订单在离线数据流：核心 ID 与枚举字典")],
+    ["3", wikiDoc("3", "wiki/commerce/order-sync/c.md", "OMS 订单在离线数据流：配置存放与数据样例总览")],
   ]);
   const folders: WikiFolderWithCounts[] = [
-    { path: "data-ads", display_name: "广告数据", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
-    { path: "data-ads/ad-creative", display_name: "广告创意", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 3, total_count: 3 },
+    { path: "commerce", display_name: "交易域", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
+    { path: "commerce/order-sync", display_name: "订单同步", description: "", sort_order: 0, created_at: "", updated_at: "", direct_count: 3, total_count: 3 },
   ];
   const jobs: IngestJob[] = [];
   const reviews: IngestReview[] = [];
@@ -171,26 +171,26 @@ describe("JobProcessor auto_cluster", () => {
       "orig-1",
       "",
       "",
-      { written: ["wiki/data-ads/ad-creative/a.md"], deleted: [] },
+      { written: ["wiki/commerce/order-sync/a.md"], deleted: [] },
     );
     await (processor as unknown as { finalizeWikiApply: Function }).finalizeWikiApply(
       "orig-2",
       "",
       "",
-      { written: ["wiki/data-ads/ad-creative/b.md"], deleted: [] },
+      { written: ["wiki/commerce/order-sync/b.md"], deleted: [] },
     );
 
     expect(jobs).toHaveLength(1);
     expect(jobs[0]?.input_type).toBe("auto_cluster");
-    expect(jobs[0]?.source_path).toBe("data-ads/ad-creative");
+    expect(jobs[0]?.source_path).toBe("commerce/order-sync");
     expect(jobs[0]?.run_after).toBeTruthy();
 
     await processor.processNext();
     expect(jobs[0]?.status).toBe("succeeded");
     expect(changeSets).toHaveLength(1);
     expect(changeSets[0]?.kind).toBe("ingest");
-    expect(folders.some((f) => f.path.startsWith("data-ads/ad-creative/"))).toBe(true);
-    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/data-ads/ad-creative/feg-"))).toBe(true);
+    expect(folders.some((f) => f.path.startsWith("commerce/order-sync/"))).toBe(true);
+    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/commerce/order-sync/oms-"))).toBe(true);
   });
 
   it("creates an ingest_review in suggest mode without moving files", async () => {
@@ -201,7 +201,7 @@ describe("JobProcessor auto_cluster", () => {
       "orig-1",
       "",
       "",
-      { written: ["wiki/data-ads/ad-creative/a.md"], deleted: [] },
+      { written: ["wiki/commerce/order-sync/a.md"], deleted: [] },
     );
     expect(jobs).toHaveLength(1);
 
@@ -211,7 +211,7 @@ describe("JobProcessor auto_cluster", () => {
     expect(reviews).toHaveLength(1);
     expect(reviews[0]?.trigger_code).toBe("auto_cluster");
     expect(reviewPlans).toHaveLength(1);
-    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/data-ads/ad-creative/") && d.relative_path.split("/").length === 4)).toBe(true);
+    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/commerce/order-sync/") && d.relative_path.split("/").length === 4)).toBe(true);
   });
 
   it("skips scheduling when auto_cluster_mode is off", async () => {
@@ -222,7 +222,7 @@ describe("JobProcessor auto_cluster", () => {
       "orig-1",
       "",
       "",
-      { written: ["wiki/data-ads/ad-creative/a.md"], deleted: [] },
+      { written: ["wiki/commerce/order-sync/a.md"], deleted: [] },
     );
     expect(jobs).toHaveLength(0);
   });
@@ -245,7 +245,7 @@ describe("JobProcessor auto_cluster", () => {
       "orig-1",
       "",
       "",
-      { written: ["wiki/data-ads/ad-creative/a.md"], deleted: [] },
+      { written: ["wiki/commerce/order-sync/a.md"], deleted: [] },
     );
     expect(jobs).toHaveLength(1);
 
@@ -263,7 +263,7 @@ describe("JobProcessor auto_cluster", () => {
       "orig-1",
       "",
       "",
-      { written: ["wiki/data-ads/ad-creative/a.md"], deleted: [] },
+      { written: ["wiki/commerce/order-sync/a.md"], deleted: [] },
     );
 
     expect(jobs).toHaveLength(1);
@@ -271,7 +271,7 @@ describe("JobProcessor auto_cluster", () => {
     expect(jobs[0]?.error_message ?? "").toBe("");
     expect(jobs[0]?.status).toBe("succeeded");
     expect(changeSets).toHaveLength(1);
-    expect(folders.some((f) => f.path.startsWith("data-ads/ad-creative/"))).toBe(true);
-    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/data-ads/ad-creative/feg-"))).toBe(true);
+    expect(folders.some((f) => f.path.startsWith("commerce/order-sync/"))).toBe(true);
+    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/commerce/order-sync/oms-"))).toBe(true);
   });
 });

@@ -303,16 +303,16 @@ describe("lintPages pyramid structure", () => {
 
   it("allows three-level topic folders without topic_depth_exceeded", () => {
     const pages = [
-      page("wiki/data-ads/ad-creative/dataflow/a.md", "---\ntitle: A\ntype: synthesis\n---\n# A\n"),
-      page("wiki/data-ads/ad-creative/dataflow/b.md", "---\ntitle: B\ntype: synthesis\n---\n# B\n"),
-      page("wiki/data-ads/ad-creative/dataflow/c.md", "---\ntitle: C\ntype: synthesis\n---\n# C\n"),
+      page("wiki/commerce/order-sync/dataflow/a.md", "---\ntitle: A\ntype: synthesis\n---\n# A\n"),
+      page("wiki/commerce/order-sync/dataflow/b.md", "---\ntitle: B\ntype: synthesis\n---\n# B\n"),
+      page("wiki/commerce/order-sync/dataflow/c.md", "---\ntitle: C\ntype: synthesis\n---\n# C\n"),
     ];
     const report = lintPages(pages, {
       structurePolicyMode: "enforce",
       folders: [
-        { path: "data-ads", display_name: "广告数据", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
-        { path: "data-ads/ad-creative", display_name: "广告创意", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
-        { path: "data-ads/ad-creative/dataflow", display_name: "创意数据流", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 3, total_count: 3 },
+        { path: "commerce", display_name: "交易域", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
+        { path: "commerce/order-sync", display_name: "订单同步", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 3 },
+        { path: "commerce/order-sync/dataflow", display_name: "同步数据流", description: "边界", sort_order: 0, created_at: "", updated_at: "", direct_count: 3, total_count: 3 },
       ],
     });
     expect(report.issues.some((issue) => issue.code === "topic_depth_exceeded")).toBe(false);

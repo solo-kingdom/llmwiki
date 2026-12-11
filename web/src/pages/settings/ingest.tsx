@@ -84,7 +84,7 @@ export function IngestSection() {
           />
           <SettingRow
             label="空间审阅模式覆盖（当前空间）"
-            description="覆写当前空间的自动摄入审阅门禁模式；选择继承时使用下方全局默认"
+            description="覆盖当前空间的自动摄入审阅模式；选择继承时使用下方全局默认"
             control={
               <Select
                 value={settings.space_ingest_review_mode || "__inherit__"}
@@ -235,7 +235,7 @@ export function IngestSection() {
       size="lg"
       gap="lg"
       title="任务与向量模型"
-      description="后台摄入、自动评审与 Embedding 模型已统一收口到「模型与 Harness」设置。"
+      description="后台摄入、自动评审与 Embedding 模型已移至「模型与 Harness」设置。"
     >
       <Panel padding="none">
         <Rows label="任务与向量模型">

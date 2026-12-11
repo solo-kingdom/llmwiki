@@ -86,7 +86,7 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     await page.locator('button[aria-label^="编辑空间 "]').first().click()
     const editSpaceDialog = page.getByRole("dialog")
     await expect(editSpaceDialog.getByText("空间名称（必填）")).toBeVisible()
-    await expect(editSpaceDialog.getByText("可见性")).toBeVisible()
+    await expect(editSpaceDialog.getByText("公开只读访问")).toBeVisible()
     await expect(editSpaceDialog.getByText("独立本地存储目录（可选）")).toBeVisible()
     await editSpaceDialog.getByRole("button", { name: "取消" }).click()
 

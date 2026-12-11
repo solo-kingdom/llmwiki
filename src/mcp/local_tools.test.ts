@@ -10,17 +10,17 @@ import {
 
 function makeDoc(overrides: Partial<Document> = {}): Document {
   return {
-    id: "doc-senv-001",
-    filename: "senv-environment-sync.md",
-    title: "senv",
-    path: "/wiki/engineering-delivery/senv-sync/",
-    relative_path: "wiki/engineering-delivery/senv-sync/senv-environment-sync.md",
+    id: "doc-cfg-001",
+    filename: "config-sync-cli.md",
+    title: "config-sync",
+    path: "/wiki/engineering-delivery/config-sync/",
+    relative_path: "wiki/engineering-delivery/config-sync/config-sync-cli.md",
     source_kind: "wiki",
     file_type: "md",
     status: "indexed",
     version: 3,
-    content: "# senv\n\nCLI facts.",
-    tags: ["senv"],
+    content: "# config-sync\n\nCLI facts.",
+    tags: ["config-sync"],
     page_type: "entity",
     confidence: "high",
     page_status: "",
@@ -32,11 +32,11 @@ function makeDoc(overrides: Partial<Document> = {}): Document {
 
 describe("local_tools search & read contract", () => {
   it("formats search result path by joining dirPath and filename without duplicates", () => {
-    expect(formatSearchResultPath("/wiki/ai-agent/agent-runtime/", "hela-agent-runtime.md")).toBe(
-      "wiki/ai-agent/agent-runtime/hela-agent-runtime.md",
+    expect(formatSearchResultPath("/wiki/ai-agent/agent-runtime/", "runner-agent-runtime.md")).toBe(
+      "wiki/ai-agent/agent-runtime/runner-agent-runtime.md",
     );
-    expect(formatSearchResultPath("wiki/ai-agent/agent-runtime/hela-agent-runtime.md", "hela-agent-runtime.md")).toBe(
-      "wiki/ai-agent/agent-runtime/hela-agent-runtime.md",
+    expect(formatSearchResultPath("wiki/ai-agent/agent-runtime/runner-agent-runtime.md", "runner-agent-runtime.md")).toBe(
+      "wiki/ai-agent/agent-runtime/runner-agent-runtime.md",
     );
   });
 
@@ -50,22 +50,22 @@ describe("local_tools search & read contract", () => {
 
     expect((await resolveDocumentByIdOrPath(db, doc.relative_path))?.id).toBe(doc.id);
     expect((await resolveDocumentByIdOrPath(db, `/${doc.relative_path}`))?.id).toBe(doc.id);
-    expect((await resolveDocumentByIdOrPath(db, "engineering-delivery/senv-sync/senv-environment-sync.md"))?.id).toBe(
+    expect((await resolveDocumentByIdOrPath(db, "engineering-delivery/config-sync/config-sync-cli.md"))?.id).toBe(
       doc.id,
     );
 
     const out = await executeLocalRead(db, { path: doc.relative_path });
     expect(out).toContain(`Document ID: ${doc.id}`);
     expect(out).toContain(`Path: ${doc.relative_path}`);
-    expect(out).toContain("# senv");
+    expect(out).toContain("# config-sync");
   });
 
   it("includes full relative_path and document_id in search output and truncates huge chunks", async () => {
     const longBody = "A".repeat(2000);
     const chunk: SearchChunk = {
       document_id: "26438bfa-e483-4e63-96a2-8f04956b918d",
-      filename: "hela-agent-runtime.md",
-      title: "hela",
+      filename: "runner-agent-runtime.md",
+      title: "runner",
       path: "/wiki/ai-agent/agent-runtime/",
       file_type: "md",
       page: 1,
@@ -86,8 +86,8 @@ describe("local_tools search & read contract", () => {
       searchChunks: vi.fn(async () => [chunk]),
     } as unknown as Store;
 
-    const out = await executeLocalSearch("", db, { mode: "search", query: "hela" });
-    expect(out).toContain("`wiki/ai-agent/agent-runtime/hela-agent-runtime.md`");
+    const out = await executeLocalSearch("", db, { mode: "search", query: "runner" });
+    expect(out).toContain("`wiki/ai-agent/agent-runtime/runner-agent-runtime.md`");
     expect(out).toContain("id: `26438bfa-e483-4e63-96a2-8f04956b918d`");
     expect(out).toContain("truncated, use read for full content");
     expect(out.length).toBeLessThan(1800);
@@ -95,9 +95,9 @@ describe("local_tools search & read contract", () => {
 
   it("filters list mode by path prefix, applies limit, and prints document_id", async () => {
     const docs = [
-      makeDoc({ id: "id-1", relative_path: "wiki/engineering-delivery/senv-sync/a.md", title: "A" }),
-      makeDoc({ id: "id-2", relative_path: "wiki/engineering-delivery/senv-sync/b.md", title: "B" }),
-      makeDoc({ id: "id-3", relative_path: "wiki/system-network/hosts-devices/lnv.md", title: "lnv" }),
+      makeDoc({ id: "id-1", relative_path: "wiki/engineering-delivery/config-sync/a.md", title: "A" }),
+      makeDoc({ id: "id-2", relative_path: "wiki/engineering-delivery/config-sync/b.md", title: "B" }),
+      makeDoc({ id: "id-3", relative_path: "wiki/system-network/hosts-devices/node-a.md", title: "node-a" }),
     ];
     const db = {
       listDocumentsFiltered: vi.fn(async () => docs),
@@ -105,7 +105,7 @@ describe("local_tools search & read contract", () => {
 
     const out = await executeLocalSearch("", db, {
       mode: "list",
-      path: "wiki/engineering-delivery/senv-sync/",
+      path: "wiki/engineering-delivery/config-sync/",
       limit: 1,
     });
     expect(out).toContain("Found 2 documents (showing first 1");

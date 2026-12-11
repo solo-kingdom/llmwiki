@@ -258,10 +258,10 @@ describe("POST /api/v1/auth/sso/exchange", () => {
         userinfo_url: `${idpOrigin}/api/userinfo`,
         jwks_url: `${idpOrigin}/.well-known/jwks`,
         scopes: "openid profile email",
-        allowed_origins: ["https://wiki.lan"],
+        allowed_origins: ["https://wiki.example.com"],
         auto_create_user: true,
         admin_subjects: [],
-        admin_usernames: ["wii"],
+        admin_usernames: ["alice"],
         sort_order: 0,
         created_at: "2026-12-02T00:00:00.000Z",
         updated_at: "2026-12-02T00:00:00.000Z",
@@ -285,11 +285,11 @@ describe("POST /api/v1/auth/sso/exchange", () => {
     const now = Math.floor(Date.now() / 1000);
     return {
       iss: idpOrigin,
-      aud: ["hela-client"],
+      aud: ["trusted-client"],
       sub: "casdoor-sub-1",
-      name: "wii",
-      displayName: "Wii",
-      email: "wii@example.com",
+      name: "alice",
+      displayName: "Alice",
+      email: "alice@example.com",
       tokenType: "access-token",
       exp: now + 3600,
       ...overrides,
@@ -297,19 +297,19 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   }
 
   it("exchanges trusted Casdoor token for HttpOnly llmwiki_session cookie and allows /api/v1/auth/me", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = '["hela-client"]';
+    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = '["trusted-client"]';
     const app = createTestApp(true);
     const jwt = signJwt(validClaims());
 
-    const res = await app.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+    const res = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "https://wiki.lan" },
-      body: JSON.stringify({ token: jwt, origin: "https://wiki.lan" }),
+      headers: { "Content-Type": "application/json", Origin: "https://wiki.example.com" },
+      body: JSON.stringify({ token: jwt, origin: "https://wiki.example.com" }),
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ok: boolean; user: { username: string; role: string } };
     expect(body.ok).toBe(true);
-    expect(body.user.username).toBe("wii");
+    expect(body.user.username).toBe("alice");
     expect(body.user.role).toBe("admin");
 
     const cookies = getSetCookies(res.headers);
@@ -319,27 +319,27 @@ describe("POST /api/v1/auth/sso/exchange", () => {
     expect(sessionCookie).toContain("SameSite=Lax");
 
     const cookiePair = sessionCookie!.split(";")[0]!;
-    const meRes = await app.request("https://wiki.lan/api/v1/auth/me", {
+    const meRes = await app.request("https://wiki.example.com/api/v1/auth/me", {
       headers: { Cookie: cookiePair },
     });
     expect(meRes.status).toBe(200);
     const meBody = (await meRes.json()) as { authenticated: boolean; user: { username: string } };
     expect(meBody.authenticated).toBe(true);
-    expect(meBody.user.username).toBe("wii");
+    expect(meBody.user.username).toBe("alice");
   });
 
   it("returns 503 when LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS is empty or no enabled casdoor provider", async () => {
     const app = createTestApp(true);
-    const res1 = await app.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+    const res1 = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: signJwt(validClaims()) }),
     });
     expect(res1.status).toBe(503);
 
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "hela-client";
+    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
     const appNoProv = createTestApp(false);
-    const res2 = await appNoProv.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+    const res2 = await appNoProv.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: signJwt(validClaims()) }),
@@ -348,17 +348,17 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   });
 
   it("returns 400 for disallowed origin or missing token", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "hela-client";
+    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
     const app = createTestApp(true);
 
-    const noToken = await app.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+    const noToken = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ origin: "https://wiki.lan" }),
+      body: JSON.stringify({ origin: "https://wiki.example.com" }),
     });
     expect(noToken.status).toBe(400);
 
-    const badOrigin = await app.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+    const badOrigin = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: signJwt(validClaims()), origin: "https://evil.example.com" }),
@@ -367,7 +367,7 @@ describe("POST /api/v1/auth/sso/exchange", () => {
   });
 
   it("returns 401 for expired, bad signature, untrusted aud, missing iss, or non-access token", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "hela-client";
+    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
     const app = createTestApp(true);
     const otherKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
@@ -380,33 +380,33 @@ describe("POST /api/v1/auth/sso/exchange", () => {
     ];
 
     for (const token of cases) {
-      const res = await app.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+      const res = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, origin: "https://wiki.lan" }),
+        body: JSON.stringify({ token, origin: "https://wiki.example.com" }),
       });
       expect(res.status).toBe(401);
     }
   });
 
   it("returns 403 for Authorization header or forbidden Casdoor user", async () => {
-    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "hela-client";
+    process.env.LLMWIKI_CASDOOR_TRUSTED_CLIENT_IDS = "trusted-client";
     const app = createTestApp(true);
 
-    const withAuth = await app.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+    const withAuth = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer lw_fake_api_key",
       },
-      body: JSON.stringify({ token: signJwt(validClaims()), origin: "https://wiki.lan" }),
+      body: JSON.stringify({ token: signJwt(validClaims()), origin: "https://wiki.example.com" }),
     });
     expect(withAuth.status).toBe(403);
 
-    const forbiddenUser = await app.request("https://wiki.lan/api/v1/auth/sso/exchange", {
+    const forbiddenUser = await app.request("https://wiki.example.com/api/v1/auth/sso/exchange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: signJwt(validClaims({ isForbidden: true })), origin: "https://wiki.lan" }),
+      body: JSON.stringify({ token: signJwt(validClaims({ isForbidden: true })), origin: "https://wiki.example.com" }),
     });
     expect(forbiddenUser.status).toBe(403);
   });

@@ -24,6 +24,7 @@ export interface AppDeps {
   db: Store;
   token: string;
   publicWiki: boolean;
+  lockedPrivateSpaces?: Iterable<string>;
   noMcp: boolean;
   mcpAllowWrite: boolean;
   workspace: string;
@@ -44,6 +45,7 @@ export function createApp(deps: AppDeps): Hono {
     workspace: deps.workspace,
     lockMgr: deps.lockMgr ?? null,
     publicWikiEnabled: deps.publicWiki,
+    ...(deps.lockedPrivateSpaces !== undefined ? { lockedPrivateSpaces: deps.lockedPrivateSpaces } : {}),
     harnessMgr,
     flagToken: deps.token,
     wakeEmbeddingWorker: deps.wakeEmbeddingWorker ?? null,

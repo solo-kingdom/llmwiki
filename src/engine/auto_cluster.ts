@@ -254,7 +254,7 @@ export function buildDeterministicClusterPlan(
 
   const parentSegs = new Set(cleanFolder.split("/").map((s) => s.toLowerCase()));
 
-  // Signal 1: Full title theme prefix before colon / dash (e.g. "FEG 创意在离线数据流：...")
+  // Signal 1: Full title theme prefix before colon / dash (e.g. "OMS 订单同步数据流：...")
   const titleBuckets = new Map<string, Document[]>();
   for (const doc of directDocs) {
     const prefix = extractTitleThemePrefix(doc);

@@ -342,15 +342,15 @@ describe("Pipeline page plan gate", () => {
   });
 
   it("repairs cross-path canonical conflicts into updates before creating folders or generating", async () => {
-    const existingPath = "wiki/advertising/creative/pad-creative.md";
-    const conflictingPath = "wiki/advertising/creative-pipeline/pad-creative.md";
+    const existingPath = "wiki/commerce/orders/order-item.md";
+    const conflictingPath = "wiki/commerce/order-pipeline/order-item.md";
     const initialPlan = JSON.stringify({
-      summary: "creative protocol",
+      summary: "order protocol",
       proposed_folders: [
         {
-          path: "advertising/creative-pipeline",
-          display_name: "创意链路",
-          description: "创意处理链路",
+          path: "commerce/order-pipeline",
+          display_name: "订单链路",
+          description: "订单处理链路",
         },
       ],
       pages: [
@@ -358,34 +358,34 @@ describe("Pipeline page plan gate", () => {
           path: conflictingPath,
           action: "create",
           type: "entity",
-          title: "PadCreative",
-          reuse_reason: "投放创意实体",
+          title: "OrderItem",
+          reuse_reason: "订单核心实体",
         },
       ],
     });
     const repairedPlan = JSON.stringify({
-      summary: "creative protocol",
+      summary: "order protocol",
       pages: [
         {
           path: existingPath,
           action: "update",
           type: "entity",
-          title: "PadCreative",
-          document_id: "doc-pad-1",
+          title: "OrderItem",
+          document_id: "doc-order-1",
         },
       ],
     });
     const generatedFile =
-      `---FILE: ${existingPath}\n---\ntitle: PadCreative\ntype: entity\n---\n# PadCreative\n\n更新正文。\n---END FILE---\n`;
+      `---FILE: ${existingPath}\n---\ntitle: OrderItem\ntype: entity\n---\n# OrderItem\n\n更新正文。\n---END FILE---\n`;
 
     const existingDoc = {
-      id: "doc-pad-1",
-      filename: "pad-creative.md",
-      title: "PadCreative",
+      id: "doc-order-1",
+      filename: "order-item.md",
+      title: "OrderItem",
       path: existingPath,
       relative_path: existingPath,
       source_kind: "wiki",
-      content: "# PadCreative\n",
+      content: "# OrderItem\n",
     };
     const createFolder = vi.fn().mockResolvedValue(undefined);
     const db = {
@@ -412,7 +412,7 @@ describe("Pipeline page plan gate", () => {
     expect(written).toEqual([existingPath]);
     expect(repairPrompts).toHaveLength(1);
     expect(repairPrompts[0]).toContain(existingPath);
-    expect(repairPrompts[0]).toContain("document_id=doc-pad-1");
+    expect(repairPrompts[0]).toContain("document_id=doc-order-1");
     expect(createFolder).not.toHaveBeenCalled();
   });
 

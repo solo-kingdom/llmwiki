@@ -117,13 +117,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [queryClient],
   )
 
+  const prevSpaceIdRef = React.useRef(effectiveSpaceId)
+  React.useEffect(() => {
+    const prevSpaceId = prevSpaceIdRef.current
+    prevSpaceIdRef.current = effectiveSpaceId
+    if (!prevSpaceId || !effectiveSpaceId || prevSpaceId === effectiveSpaceId) return
+    void queryClient.invalidateQueries({
+      predicate: (q) => q.queryKey[0] !== "auth-me",
+    })
+  }, [effectiveSpaceId, queryClient])
+
   const switchSpace = React.useCallback(
     (nextSpaceId: string) => {
       if (!nextSpaceId || nextSpaceId === effectiveSpaceId) return
       setActiveSpaceId(nextSpaceId)
       setSelectedSpaceId(nextSpaceId)
       writeStoredSpaceId(nextSpaceId)
-      void queryClient.invalidateQueries({
+      // Cancel in-flight old-space queries immediately; active new-space queries are invalidated
+      // post-commit so unmounting detail routes never refetch old IDs against the new space.
+      void queryClient.cancelQueries({
         predicate: (q) => q.queryKey[0] !== "auth-me",
       })
     },

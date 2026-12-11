@@ -31,6 +31,7 @@ import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-
 import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, ScrollRegion, Section, Split, SplitSideTrigger, Stack } from "@/components/blocks/surfaces"
 import { ArchiveSearchDialog, useSearchShortcut } from "@/components/search-modal"
 import { useApp } from "@/context/app-context"
+import { useAuth } from "@/context/auth-context"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -1316,6 +1317,7 @@ export function ArchivesPage() {
   const folderPath = (folderSplat ?? "").replace(/^\/+|\/+$/g, "")
   const currentFolderPath = id ? undefined : folderPath || undefined
   const { settings } = useApp()
+  const { activeSpaceId } = useAuth()
   const lang = resolveUiLang(settings?.ui_language)
   const navigate = useAppNavigate()
   const queryClient = useQueryClient()
@@ -1327,7 +1329,7 @@ export function ArchivesPage() {
   useSearchShortcut(() => setSearchOpen(true))
 
   const treeQuery = useQuery({
-    queryKey: ["archive-tree"],
+    queryKey: ["archive-tree", activeSpaceId],
     queryFn: () => getArchiveTree(),
   })
 

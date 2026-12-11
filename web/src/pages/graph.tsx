@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
+import { useAuth } from "@/context/auth-context"
 import { statusEntry } from "@/lib/vocab"
 import { getKnowledgeGraph } from "@/lib/api"
 import type { GraphNode } from "@/types"
@@ -59,6 +60,7 @@ function NodeBrowserList({ nodes, filtered, totalNodes, selectedId, onSelect }: 
 }
 
 export function GraphPage() {
+  const { activeSpaceId } = useAuth()
   const [limit, setLimit] = React.useState("100")
   const [query, setQuery] = React.useState("")
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
@@ -66,7 +68,7 @@ export function GraphPage() {
   const [detailOpen, setDetailOpen] = React.useState(false)
   const canvasRef = React.useRef<KnowledgeGraphCanvasHandle>(null)
   const graph = useQuery({
-    queryKey: ["knowledge-graph", limit],
+    queryKey: ["knowledge-graph", activeSpaceId, limit],
     queryFn: () => getKnowledgeGraph({ limit: Number.parseInt(limit, 10) }),
   })
   const nodes = React.useMemo(() => graph.data?.nodes ?? [], [graph.data?.nodes])

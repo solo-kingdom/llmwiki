@@ -7,6 +7,7 @@ import { notify } from "@/components/blocks/notify"
 import { Toolbar, Page } from "@/components/blocks/surfaces"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { useAuth } from "@/context/auth-context"
 import { clearActivityLogs, listActivityLogs } from "@/lib/api"
 import type { ActivityLog } from "@/types"
 
@@ -35,12 +36,13 @@ function safeParse(raw: string): unknown {
 export function LogsPage() {
   const confirm = useConfirm()
   const queryClient = useQueryClient()
+  const { activeSpaceId } = useAuth()
   const [level, setLevel] = React.useState("all")
   const [category, setCategory] = React.useState("all")
   const [limit, setLimit] = React.useState(200)
 
   const logs = useQuery({
-    queryKey: ["activity-logs", category, level, limit],
+    queryKey: ["activity-logs", activeSpaceId, category, level, limit],
     queryFn: () => listActivityLogs({
       limit,
       offset: 0,

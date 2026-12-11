@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { useAuth } from "@/context/auth-context"
 import { cancelIngestJob, dismissIngestJob, getIngestJob, getIngestJobEvents, listIngestJobs, retryIngestJob } from "@/lib/api"
 import type { IngestJob, IngestJobStatusCounts } from "@/types"
 import { cn } from "cn"
@@ -270,6 +271,7 @@ function StatusFilterButton({
 }
 
 export function JobsPage() {
+  const { activeSpaceId } = useAuth()
   const [selectedId, setSelectedId] = useState("")
   const [search, setSearch] = useState("")
   const [status, setStatus] = useState<StatusFilter>("")
@@ -285,7 +287,7 @@ export function JobsPage() {
   const effectivePage = pageFilter === filterKey ? page : 1
 
   const jobsQuery = useQuery({
-    queryKey: ["ingest-jobs", status, inputType, debounced, effectivePage],
+    queryKey: ["ingest-jobs", activeSpaceId, status, inputType, debounced, effectivePage],
     queryFn: () => listIngestJobs({
       limit: PAGE_SIZE,
       offset: (effectivePage - 1) * PAGE_SIZE,

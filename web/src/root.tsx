@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Outlet, useNavigate } from "react-router"
+import { Outlet, useLocation, useNavigate } from "react-router"
 import { useQuery } from "@tanstack/react-query"
 import {
   BookOpenIcon,
@@ -42,6 +42,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/c
 import { useAuth } from "@/context/auth-context"
 import { listIngestReviews } from "@/lib/api"
 import { isPendingReview } from "@/lib/reviews"
+import { isSpaceIsolatedRoute, resolveSpaceSwitchTarget } from "@/lib/space-route"
 
 function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   const TintedIcon = React.forwardRef<SVGSVGElement, LucideProps>(({ className, ...props }, ref) => (
@@ -114,11 +115,22 @@ function Brand() {
 function SpaceMenu() {
   const { visibleSpaces, activeSpaceId, activeSpace, switchSpace } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   if (visibleSpaces.length === 0) return null
 
   const mountedIds = activeSpace?.mounted_space_ids ?? []
   const activeLabel = activeSpace?.name ?? "选择空间"
   const tooltipLabel = mountedIds.length > 0 ? `${activeLabel}（挂载: ${mountedIds.join(", ")}）` : activeLabel
+
+  const handleSwitchSpace = (nextSpaceId: string) => {
+    if (!nextSpaceId || nextSpaceId === activeSpaceId) return
+    const targetSpace = visibleSpaces.find((space) => space.id === nextSpaceId)
+    const nextTarget = resolveSpaceSwitchTarget(location.pathname, location.search, targetSpace)
+    switchSpace(nextSpaceId)
+    if (nextTarget !== null) {
+      void navigate(nextTarget, { replace: true })
+    }
+  }
 
   return (
     <SidebarMenu>
@@ -131,7 +143,7 @@ function SpaceMenu() {
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start">
-            <DropdownMenuRadioGroup value={activeSpaceId} onValueChange={switchSpace}>
+            <DropdownMenuRadioGroup value={activeSpaceId} onValueChange={handleSwitchSpace}>
               {visibleSpaces.map((space) => (
                 <DropdownMenuRadioItem key={space.id} value={space.id}>
                   <span className="llmwiki-space-option">
@@ -249,6 +261,7 @@ function SidebarSessionFooter() {
 
 export function Root() {
   const { isLoading, authRequired, authenticated, activeSpaceId, activeSpace } = useAuth()
+  const location = useLocation()
   const reviewsQuery = useQuery({
     queryKey: ["ingest-reviews", activeSpaceId],
     queryFn: listIngestReviews,
@@ -264,11 +277,12 @@ export function Root() {
     () => buildNav(pendingReviews, mirrorEnabled),
     [pendingReviews, mirrorEnabled],
   )
+  const outletKey = isSpaceIsolatedRoute(location.pathname) ? `space:${activeSpaceId}` : "global"
   if (isLoading) return <RowsSkeleton rows={6} />
   if (authRequired && !authenticated) return <AuthGate />
   return (
     <AppShell brand={<Brand />} nav={nav} footer={<SidebarSessionFooter />}>
-      <Outlet />
+      <Outlet key={outletKey} />
     </AppShell>
   )
 }

@@ -892,6 +892,7 @@ function Reader({
   const navigate = useAppNavigate()
   const confirm = useConfirm()
   const { settings } = useApp()
+  const { allowPromote, visibleSpaces, activeSpaceId } = useAuth()
   const lang: UiLang = resolveUiLang(settings?.ui_language)
   // Keep the previous page on screen while the next one loads: the tree and header must not unmount (no flash).
   const documentQuery = useQuery({ queryKey: ["document", docId], queryFn: () => getDocument(docId), enabled: docId !== "", placeholderData: keepPreviousData })
@@ -954,7 +955,7 @@ function Reader({
   // Auto-generated pages still link to `sources/...`, so resolve inline wiki links against the
   // complete wiki document list; otherwise the content index renders dead links.
   const linkDocs = useQuery({
-    queryKey: ["wiki-link-documents"],
+    queryKey: ["wiki-link-documents", activeSpaceId],
     queryFn: () => listDocuments({ source_kind: "wiki", archived: "include" }),
     staleTime: 60_000,
   })
@@ -1074,7 +1075,6 @@ function Reader({
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })
   }
 
-  const { allowPromote, visibleSpaces, activeSpaceId } = useAuth()
   const [promoteDoc, setPromoteDoc] = React.useState<PromoteTargetDoc | null>(null)
 
   if (documentQuery.isLoading) {

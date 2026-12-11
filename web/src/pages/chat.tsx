@@ -53,6 +53,7 @@ import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useApp } from "@/context/app-context"
+import { useAuth } from "@/context/auth-context"
 import {
   archiveIngestSession,
   createIngestSession,
@@ -111,8 +112,9 @@ function recencyBucket(time: string | undefined, now: Date): RecencyKey {
 }
 
 function ChatPane({ sessionId, onCreate, creating }: { sessionId: string | undefined; onCreate: () => void; creating: boolean }) {
+  const { activeSpaceId } = useAuth()
   const [filter, setFilter] = useState("")
-  const sessionsQuery = useQuery({ queryKey: ["ingest-sessions"], queryFn: listIngestSessions })
+  const sessionsQuery = useQuery({ queryKey: ["ingest-sessions", activeSpaceId], queryFn: listIngestSessions })
   const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data])
 
   const filtered = useMemo(() => {
@@ -763,10 +765,11 @@ function Conversation({ session }: { session: IngestSession }) {
 
 export function ChatPage() {
   const { id } = useParams()
+  const { activeSpaceId } = useAuth()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const sessionQuery = useQuery({
-    queryKey: ["ingest-session", id],
+    queryKey: ["ingest-session", id, activeSpaceId],
     queryFn: () => getIngestSession(id ?? ""),
     enabled: id !== undefined,
   })

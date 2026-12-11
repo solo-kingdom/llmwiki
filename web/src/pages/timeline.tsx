@@ -29,6 +29,7 @@ import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { useAuth } from "@/context/auth-context"
 import {
   getHistory,
   getHistoryDiff,
@@ -226,6 +227,7 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
 
 export function TimelinePage() {
   const navigate = useAppNavigate()
+  const { activeSpaceId } = useAuth()
   const [searchParams] = useSearchParams()
   const legacyReviewId = searchParams.get("review")
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
@@ -252,7 +254,7 @@ export function TimelinePage() {
   const effectivePage = pageFilter === filterKey ? page : 1
 
   const history = useQuery({
-    queryKey: ["history", kind, debounced, timeRange.from ?? "", timeRange.to ?? "", effectivePage, pageSize],
+    queryKey: ["history", activeSpaceId, kind, debounced, timeRange.from ?? "", timeRange.to ?? "", effectivePage, pageSize],
     queryFn: () => listHistory({
       limit: pageSize,
       offset: (effectivePage - 1) * pageSize,

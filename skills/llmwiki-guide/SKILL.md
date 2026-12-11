@@ -77,16 +77,16 @@ Returns `file_types[]` with `tier`, `can_extract`, `can_chunk`, `missing_deps`, 
 
 Writes now land in PostgreSQL as the single source of truth; every write creates a change set and per-page revisions.
 
-## 5. Per-space rules (writing & document organization)
+## 5. Global & per-space rules (writing & document organization)
 
-Every space can maintain its own `purpose`, `rules` (writing rules, document organization rules, naming and redaction conventions), and optional `rules_supplement`. **Agents MUST read the target space's rules before writing**:
+Rules are layered: global admins can maintain cross-space baseline rules in **Settings › Global Rules** (`global_rules` via `PUT /api/v1/settings`), and every space can maintain its own `purpose`, `rules`, and optional `rules_supplement` in **Knowledge Base › Space Settings**. **Agents MUST read the target space's rules before writing** (the response automatically combines `global_rules` and space rules):
 
 ```bash
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # recommended: rules, effective write_policies & rendered_markdown
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # recommended: global_rules, space rules, effective write_policies & rendered_markdown
 curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"       # compatible space-scoped endpoint (via X-LLMWiki-Space)
 ```
 
-Space admins can update rules via API or Web **Settings › Space Rules / Spaces**:
+Space admins can update space rules via API or Web **Knowledge Base › Space Settings**:
 
 ```bash
 curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules" \

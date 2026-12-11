@@ -76,16 +76,16 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/capabilities"
 
 知识库写入现在是 PostgreSQL 单一真源；每次写入都会生成 change set 与页面修订。
 
-## 5. 空间规则（写作与文档组织规则）
+## 5. 全局通用规则与空间规则（写作与文档组织规则）
 
-每个空间都可以独立配置研究目标（`purpose`）、空间规则（`rules`：写入规则、文档组织规则、命名与脱敏约束）与补充规则（`rules_supplement`）。**Agent 在向任意空间写入前必须先读取该空间规则**：
+系统采用**全局通用规则 + 空间专属规则**双层叠加机制：全局管理员可在 **设置 › 全局通用规则**（`PUT /api/v1/settings` 的 `global_rules`）维护所有空间共同遵守的基线；每个空间还可在 **知识库 › 空间设置** 独立配置研究目标（`purpose`）、空间规则（`rules`）与补充规则（`rules_supplement`）。**Agent 在向任意空间写入前必须先读取该空间规则**（返回中已自动合并 `global_rules` 与空间规则）：
 
 ```bash
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # 推荐：含规则正文、生效写入策略与 rendered_markdown
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # 推荐：含全局规则、空间规则、生效写入策略与 rendered_markdown
 curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"       # 兼容端点（按 X-LLMWiki-Space 路由）
 ```
 
-空间管理员可通过 API 或 Web **设置 › 空间规则 / 空间管理** 修改：
+空间管理员可通过 API 或 Web **知识库 › 空间设置** 修改：
 
 ```bash
 curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules" \

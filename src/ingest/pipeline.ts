@@ -172,6 +172,7 @@ export class Pipeline {
   private toolLoopConfig: ToolLoopConfig | null = null;
   private docLang = "zh";
   private rulesSupplement = "";
+  private globalRules = "";
   private workspacePurpose = "";
   private workspaceRules = "";
   private stepAppends: Record<string, string> = {};
@@ -262,7 +263,14 @@ export class Pipeline {
     this.rulesSupplement = value;
   }
 
-  setWorkspaceRules(rules: { purpose?: string; rules?: string; stepAppends?: Record<string, string>; supplement?: string }): void {
+  setWorkspaceRules(rules: {
+    globalRules?: string;
+    purpose?: string;
+    rules?: string;
+    stepAppends?: Record<string, string>;
+    supplement?: string;
+  }): void {
+    if (rules.globalRules !== undefined) this.globalRules = rules.globalRules;
     if (rules.purpose !== undefined) this.workspacePurpose = rules.purpose;
     if (rules.rules !== undefined) this.workspaceRules = rules.rules;
     if (rules.stepAppends !== undefined) this.stepAppends = rules.stepAppends;
@@ -300,6 +308,7 @@ export class Pipeline {
         runner: this.runner,
         docLang: this.docLang,
         recorder: this.recorder,
+        globalRules: this.globalRules,
         workspacePurpose: this.workspacePurpose,
         workspaceRules: this.workspaceRules,
         rulesSupplement: this.rulesSupplement,
@@ -312,6 +321,7 @@ export class Pipeline {
       workspace: this.workspace,
       docLang: this.docLang,
       rulesSupplement: this.rulesSupplement,
+      globalRules: this.globalRules,
       workspacePurpose: this.workspacePurpose,
       workspaceRules: this.workspaceRules,
       stepAppends: this.stepAppends,
@@ -338,6 +348,7 @@ export class Pipeline {
 
     const rulesHash = computeRulesHash(
       {
+        globalRules: this.globalRules,
         purpose: this.workspacePurpose,
         rules: this.workspaceRules,
         stepAppends: this.stepAppends,

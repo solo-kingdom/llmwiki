@@ -460,6 +460,7 @@ export interface Settings {
   doc_language: string
   space_doc_language?: "" | "zh" | "en"
   effective_doc_language?: "zh" | "en"
+  global_rules?: string
   rules_supplement?: string
   structure_policy_mode?: "legacy" | "report" | "enforce"
   space_structure_policy_mode?: "" | "legacy" | "report" | "enforce"
@@ -889,6 +890,8 @@ export interface SpaceRulesView {
   space_id: string
   space_name: string
   description: string
+  global_rules?: string
+  has_global_rules?: boolean
   purpose: string
   rules: string
   rules_supplement: string
@@ -903,6 +906,8 @@ export interface SpaceRulesView {
 export interface WorkspaceRuleFilesPreview {
   space_id?: string
   space_name?: string
+  global_rules?: string
+  has_global_rules?: boolean
   purpose?: string
   rules?: string
   rules_supplement?: string

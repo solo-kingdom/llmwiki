@@ -221,6 +221,7 @@ async function mergeModifiedSection(
     workspace: "",
     docLang: context.docLang,
     rulesSupplement: context.rulesSupplement ?? "",
+    globalRules: context.globalRules,
     workspacePurpose: context.workspacePurpose,
     workspaceRules: context.workspaceRules,
   });

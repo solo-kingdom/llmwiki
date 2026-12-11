@@ -6,10 +6,11 @@ import {
   Link2Icon,
   PencilIcon,
   PlusIcon,
-  ScrollTextIcon,
+  SlidersHorizontalIcon,
   Trash2Icon,
   UsersIcon,
 } from "lucide-react"
+import { useNavigate } from "react-router"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -24,6 +25,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useApp } from "@/context/app-context"
+import { useAuth } from "@/context/auth-context"
 import {
   createSpace,
   deleteSpace,
@@ -35,7 +37,6 @@ import {
   updateSpace,
   upsertSpaceMember,
 } from "@/lib/api"
-import { SpaceRulesEditorDialog } from "@/pages/settings/rules"
 import type { ArchiveDefaultSyncPolicy, SpaceNotifyPolicy, SpaceRecord, SpaceRole } from "@/types"
 
 function countPolicyOverrides(space: SpaceRecord): number {
@@ -55,6 +56,8 @@ function hasStorageOverride(space: SpaceRecord): boolean {
 
 export function SpacesSection() {
   const confirm = useConfirm()
+  const navigate = useNavigate()
+  const { switchSpace } = useAuth()
   const queryClient = useQueryClient()
   const { settings } = useApp()
 
@@ -69,8 +72,6 @@ export function SpacesSection() {
   const [newKind, setNewKind] = React.useState<"private" | "shared">("private")
   const [newDesc, setNewDesc] = React.useState("")
   const [newMirrorEnabled, setNewMirrorEnabled] = React.useState(false)
-
-  const [rulesSpace, setRulesSpace] = React.useState<SpaceRecord | null>(null)
 
   const [editing, setEditing] = React.useState<SpaceRecord | null>(null)
   const [editName, setEditName] = React.useState("")
@@ -327,11 +328,14 @@ export function SpacesSection() {
                         <Button
                           size="icon-sm"
                           variant="ghost"
-                          aria-label={`空间规则 ${space.name}`}
-                          title="编辑空间规则（写入与文档组织规则）"
-                          onClick={() => setRulesSpace(space)}
+                          aria-label={`空间设置 ${space.name}`}
+                          title="前往该空间的规则与策略设置"
+                          onClick={() => {
+                            switchSpace(space.id)
+                            navigate("/space/settings")
+                          }}
                         >
-                          <ScrollTextIcon />
+                          <SlidersHorizontalIcon />
                         </Button>
                         <Button
                           size="icon-sm"
@@ -855,13 +859,6 @@ export function SpacesSection() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <SpaceRulesEditorDialog
-        spaceId={rulesSpace?.id ?? null}
-        spaceName={rulesSpace?.name}
-        open={rulesSpace !== null}
-        onOpenChange={(open) => { if (!open) setRulesSpace(null) }}
-        onSaved={invalidateSpaces}
-      />
     </Stack>
   )
 }

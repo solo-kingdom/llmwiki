@@ -136,7 +136,7 @@ export function organizeApi(ctx: ApiContext) {
           typeof ctx.db.listFolders === "function" ? ctx.db.listFolders(true).catch(() => []) : Promise.resolve([]),
           typeof ctx.db.getFolder === "function" ? ctx.db.getFolder(folder).catch(() => null) : Promise.resolve(null),
           resolveEffectiveDocLanguage(ctx.db),
-          loadWorkspaceRules(ctx.db).catch(() => ({ purpose: "", rules: "", stepAppends: {}, supplement: "" })),
+          loadWorkspaceRules(ctx.db).catch(() => ({ globalRules: "", purpose: "", rules: "", stepAppends: {}, supplement: "" })),
           mode === "deterministic" ? Promise.resolve(null) : resolveOptionalClusterRunner(ctx.db),
         ]);
         const plan = await buildSemanticClusterPlan(docs, folder, {
@@ -146,6 +146,7 @@ export function organizeApi(ctx: ApiContext) {
           minClusterSize,
           docLang,
           mode,
+          globalRules: rulesBundle.globalRules,
           spacePurpose: rulesBundle.purpose,
           spaceRules: [rulesBundle.rules, rulesBundle.supplement].filter(Boolean).join("\n\n"),
         });

@@ -33,6 +33,7 @@ export interface SemanticClusterOptions {
   mode?: ClusterPlanMode;
   batch?: string;
   recorder?: JobRecorder | null;
+  globalRules?: string;
   spacePurpose?: string;
   spaceRules?: string;
 }
@@ -131,8 +132,14 @@ Rules:
 4. 若已有同义子目录可直接复用其 slug；目录总深度不得超过 ${WIKI_TOPIC_MAX_DEPTH} 层。`;
 
   const spaceGuidanceParts: string[] = [];
+  const trimmedGlobalRules = (options.globalRules ?? "").trim();
   const trimmedPurpose = (options.spacePurpose ?? "").trim();
   const trimmedRules = (options.spaceRules ?? "").trim();
+  if (trimmedGlobalRules) {
+    spaceGuidanceParts.push(
+      `${isEn ? "## Global Rules (Mandatory — Applies to All Spaces)" : "## 全局通用规则（所有空间共同遵守）"}\n\n${trimmedGlobalRules.slice(0, 6000)}`,
+    );
+  }
   if (trimmedPurpose) {
     spaceGuidanceParts.push(
       `${isEn ? "## Space Research Purpose" : "## 空间研究目标与收录边界"}\n\n${trimmedPurpose.slice(0, 3000)}`,

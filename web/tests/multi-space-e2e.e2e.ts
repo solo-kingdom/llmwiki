@@ -131,9 +131,9 @@ test.describe("Multi-space isolation & controlled sharing E2E", () => {
     await expect(page.getByRole("menuitemradio", { name: /个人空间/ })).toHaveCount(0)
     await page.keyboard.press("Escape")
 
-    // /settings redirects to /settings/rules and hides admin tabs
+    // /settings redirects to /space/settings and hides admin tabs
     await page.goto("/settings")
-    await expect(page).toHaveURL(/\/settings\/rules/)
+    await expect(page).toHaveURL(/\/space\/settings/)
     await expect(page.getByRole("link", { name: "空间管理" })).toHaveCount(0)
     await expect(page.getByRole("link", { name: "访问控制" })).toHaveCount(0)
     await expect(page.getByRole("link", { name: "模型与 Harness" })).toHaveCount(0)

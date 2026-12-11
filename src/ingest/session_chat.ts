@@ -11,12 +11,13 @@ export function assembleIngestChatMessages(
   rulesSupplement: string,
   relatedSubsetSection: string,
   step: PromptStep,
-  workspaceRules?: { purpose?: string; rules?: string; stepAppends?: Record<string, string> },
+  workspaceRules?: { globalRules?: string; purpose?: string; rules?: string; stepAppends?: Record<string, string> },
 ): Message[] {
   let systemPrompt = composeSystemPrompt(step, {
     workspace,
     docLang,
     rulesSupplement,
+    globalRules: workspaceRules?.globalRules,
     workspacePurpose: workspaceRules?.purpose,
     workspaceRules: workspaceRules?.rules,
     stepAppends: workspaceRules?.stepAppends,

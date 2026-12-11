@@ -14,6 +14,8 @@ export type SectionNavItem = {
   label: string
   to: string
   description?: string | undefined
+  /** Optional group header label rendered above contiguous items sharing the same group. */
+  group?: string | undefined
   /** Leading 16px icon, same as sidebar NavItem. Optional: text-only entries stay valid. */
   icon?: React.ReactNode | undefined
 }
@@ -103,7 +105,25 @@ export function SectionLayout({
           )}
           side={
             <nav aria-label={label} className="flex flex-col gap-0.5">
-              {items.map((item) => <Entry key={item.to} item={item} vertical keepSearch={keepSearch} />)}
+              {items.map((item, index) => {
+                const prevGroup = index > 0 ? items[index - 1]?.group : undefined
+                const showGroupLabel = Boolean(item.group) && item.group !== prevGroup
+                return (
+                  <React.Fragment key={item.to}>
+                    {showGroupLabel ? (
+                      <div
+                        className={cn(
+                          "px-2.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground/80 select-none",
+                          index === 0 ? "pt-1" : "pt-3.5",
+                        )}
+                      >
+                        {item.group}
+                      </div>
+                    ) : null}
+                    <Entry item={item} vertical keepSearch={keepSearch} />
+                  </React.Fragment>
+                )
+              })}
             </nav>
           }
         >

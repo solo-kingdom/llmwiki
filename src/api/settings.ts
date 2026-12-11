@@ -18,7 +18,8 @@ import {
   resolveProviderCredentials,
   saveHarnixSettings,
 } from "../harness/settings.js";
-import { validateRulesSupplement } from "../ingest/prompts.js";
+import { CONFIG_GLOBAL_RULES, validateRulesSupplement } from "../ingest/prompts.js";
+import { validateSpaceRuleText } from "../engine/space_rules.js";
 import {
   CONFIG_STRUCTURE_POLICY_MODE,
   normalizeOpenAutoFolderDomains,
@@ -241,6 +242,7 @@ const ALLOWED_KEYS = new Set([
   "mcp_servers_json",
   "ui_language",
   "doc_language",
+  CONFIG_GLOBAL_RULES,
   "rules_supplement",
   CONFIG_STRUCTURE_POLICY_MODE,
   CONFIG_INGEST_REVIEW_MODE,
@@ -320,6 +322,7 @@ export function settingsApi(ctx: ApiContext) {
       doc_language: docLangInfo.global,
       space_doc_language: docLangInfo.own,
       effective_doc_language: docLangInfo.effective,
+      global_rules: value(CONFIG_GLOBAL_RULES),
       rules_supplement: value("rules_supplement"),
       structure_policy_mode: spacePolicy.globalStructurePolicyMode,
       space_structure_policy_mode: spacePolicy.structurePolicyModeOwn,
@@ -460,6 +463,7 @@ export function settingsApi(ctx: ApiContext) {
           "job_events_max_count",
           "session_msg_events_max_count",
           "doc_language",
+          CONFIG_GLOBAL_RULES,
         ];
         if (globalInfraKeys.some((key) => key in req)) {
           return writeError(c, 403, "forbidden: global admin required to modify global settings");
@@ -601,6 +605,7 @@ export function settingsApi(ctx: ApiContext) {
           if ((key === "ui_language" || key === "doc_language") && value !== "zh" && value !== "en") {
             throw new Error(`${key} must be 'zh' or 'en'`);
           }
+          if (key === CONFIG_GLOBAL_RULES) validateSpaceRuleText("global_rules", value);
           if (key === "rules_supplement") validateRulesSupplement(value);
           if (key === CONFIG_STRUCTURE_POLICY_MODE) {
             value = parseStructurePolicyMode(value);

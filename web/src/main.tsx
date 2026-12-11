@@ -19,6 +19,7 @@ import { LogsPage } from "./pages/logs"
 import { MirrorPage } from "./pages/mirror"
 import { ReviewsPage } from "./pages/reviews"
 import { SettingsLayout, AccountSection, ModelsSection, IngestSection, StorageSection, AccessSection, ApiStatsSection, IntegrationsSection, RulesSection, SpacesSection, UsersSection } from "./pages/settings"
+import { SpaceSettingsPage } from "./pages/space-settings"
 import { TimelinePage } from "./pages/timeline"
 import { WikiReaderPage } from "./pages/wiki"
 import { Root } from "./root"
@@ -58,6 +59,7 @@ const router = createBrowserRouter([{
     { path: "wiki/graph", element: <GraphPage /> },
     { path: "wiki/folder/*", element: <WikiReaderPage /> },
     { path: "wiki/:id", element: <WikiReaderPage /> },
+    { path: "space/settings", element: <SpaceSettingsPage /> },
     { path: "mirror", element: <MirrorPage /> },
     { path: "mirror/item/:id", element: <MirrorPage /> },
     { path: "mirror/:category", element: <MirrorPage /> },

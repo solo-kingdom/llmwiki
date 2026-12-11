@@ -1,10 +1,11 @@
 import { AppLink } from "@/components/blocks/router"
 import { RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Panel, Rows, Section } from "@/components/blocks/surfaces"
+import { Panel, Rows, Section, Stack } from "@/components/blocks/surfaces"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useApp } from "@/context/app-context"
+import { useAuth } from "@/context/auth-context"
 import {
   formatInstanceModelSummary,
   isOpenAICompatibleInstance,
@@ -14,6 +15,7 @@ import { NumberSetting, SettingRow, useSettingsSave } from "./shared"
 
 export function IngestSection() {
   const { settings, instances } = useApp()
+  const { activeSpace, activeSpaceId } = useAuth()
   const save = useSettingsSave()
   if (settings === undefined) return <RowsSkeleton rows={6} />
 
@@ -42,12 +44,12 @@ export function IngestSection() {
       : settings.job_parallel_enabled === true || settings.job_parallel_enabled === "true"
 
   return (
-    <>
+    <Stack gap="lg">
       <Section
         size="lg"
         gap="lg"
         title="摄入与检索（全局默认）"
-        description="所有空间共享的默认切分、目录、审阅、档案同步与并发策略；单个空间的个性化覆写请在「空间管理」中配置。"
+        description="所有空间共享的默认切分、目录、审阅、档案同步与并发策略；单个空间的个性化覆写请在「空间设置」中配置。"
       >
         <Panel padding="none">
           <Rows label="全局默认策略">
@@ -191,11 +193,11 @@ export function IngestSection() {
         <Panel padding="none">
           <Rows label="关联入口">
             <SettingRow
-              label="单空间策略覆写"
-              description="为特定空间单独覆写语言、目录策略、审阅模式、档案同步或脱敏词表"
+              label={`单空间策略覆写（当前：${activeSpace?.name ?? activeSpaceId}）`}
+              description="为当前空间单独覆写语言、目录策略、审阅模式、档案同步或脱敏词表"
               control={
                 <Button size="sm" variant="outline" asChild>
-                  <AppLink to="/settings/spaces">前往空间管理</AppLink>
+                  <AppLink to="/space/settings?tab=policies">前往空间设置</AppLink>
                 </Button>
               }
             />
@@ -211,6 +213,6 @@ export function IngestSection() {
           </Rows>
         </Panel>
       </Section>
-    </>
+    </Stack>
   )
 }

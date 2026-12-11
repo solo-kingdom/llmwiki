@@ -116,6 +116,9 @@ function makeStore() {
       async setConfig(key: string, value: string) {
         config.set(key, value);
       },
+      async getAllConfig() {
+        return Object.fromEntries(config.entries());
+      },
       async listSpaces() {
         return [...spaces.values()];
       },
@@ -578,9 +581,11 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
       minClusterSize: 2,
       docLang: "zh",
       mode: "llm",
+      globalRules: "全局脱敏：禁止暴露内网域名",
       spacePurpose: "核心工程域",
       spaceRules: "子目录必须以服务名命名",
     });
+    expect(capturedPrompts[2]).toContain("全局脱敏：禁止暴露内网域名");
     expect(capturedPrompts[2]).toContain("核心工程域");
     expect(capturedPrompts[2]).toContain("子目录必须以服务名命名");
   });
@@ -657,5 +662,124 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     const work = (await createWork.json()) as Space;
     expect(work.notify_policy).toBe("redacted");
     expect(work.rules).toBe("");
+  });
+
+  it("layers global_rules from /api/v1/settings into space rules API, MCP, new spaces, and prompts", async () => {
+    const { store } = makeStore();
+    const mcpServer = new McpServer("LLM Wiki", "Test");
+    registerTools(mcpServer, "", store);
+    mcpServer.setToolPolicy(defaultToolPolicy(true));
+
+    const app = createApp({
+      db: store,
+      token: adminToken,
+      publicWiki: false,
+      noMcp: false,
+      mcpAllowWrite: true,
+      workspace: "",
+      webRoot: "",
+      skillsRoot: path.resolve("skills"),
+      mcpServer,
+      statsCollector: null,
+    });
+
+    const beforeRes = await app.request("/api/v1/spaces/work/rules", { headers: adminHeader });
+    expect(beforeRes.status).toBe(200);
+    const beforeView = (await beforeRes.json()) as {
+      global_rules: string;
+      has_global_rules: boolean;
+      rules_hash: string;
+    };
+    expect(beforeView.global_rules).toBe("");
+    expect(beforeView.has_global_rules).toBe(false);
+
+    // Scoped non-global key cannot modify global_rules
+    const workAdminKey = await createScopedKey(app, adminHeader, {
+      name: "work-admin-global-check",
+      default_space_id: "work",
+      scopes: { spaces: { work: "admin" } },
+    });
+    const deniedPut = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${workAdminKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ global_rules: "unauthorized" }),
+    });
+    expect(deniedPut.status).toBe(403);
+
+    // Over-length global_rules rejected with 400
+    const tooLongGlobal = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ global_rules: "g".repeat(MAX_SPACE_RULE_TEXT_LEN + 1) }),
+    });
+    expect(tooLongGlobal.status).toBe(400);
+
+    // Global admin sets global_rules
+    const putRes = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ global_rules: "## 全局基线\n- 所有空间正文必须采用金字塔结构" }),
+    });
+    expect(putRes.status).toBe(200);
+    const putSettings = (await putRes.json()) as { global_rules: string };
+    expect(putSettings.global_rules).toContain("所有空间正文必须采用金字塔结构");
+
+    // Space rules API merges global_rules ahead of space rules and updates rules_hash
+    const afterRes = await app.request("/api/v1/spaces/work/rules", { headers: adminHeader });
+    expect(afterRes.status).toBe(200);
+    const afterView = (await afterRes.json()) as {
+      global_rules: string;
+      has_global_rules: boolean;
+      rules_hash: string;
+      rendered_markdown: string;
+    };
+    expect(afterView.has_global_rules).toBe(true);
+    expect(afterView.global_rules).toContain("所有空间正文必须采用金字塔结构");
+    expect(afterView.rules_hash).not.toBe(beforeView.rules_hash);
+    const globalIdx = afterView.rendered_markdown.indexOf("全局通用规则");
+    const spaceIdx = afterView.rendered_markdown.indexOf("空间规则（写入规则与文档组织规则）");
+    expect(globalIdx).toBeGreaterThan(-1);
+    expect(spaceIdx).toBeGreaterThan(globalIdx);
+
+    // Personal space with empty own rules still inherits global_rules cleanly
+    const personalRes = await app.request("/api/v1/spaces/personal/rules", { headers: adminHeader });
+    expect(personalRes.status).toBe(200);
+    const personalView = (await personalRes.json()) as {
+      has_global_rules: boolean;
+      has_rules: boolean;
+      rendered_markdown: string;
+    };
+    expect(personalView.has_global_rules).toBe(true);
+    expect(personalView.has_rules).toBe(false);
+    expect(personalView.rendered_markdown).toContain("所有空间正文必须采用金字塔结构");
+    expect(personalView.rendered_markdown).toContain("暂未配置专属空间规则");
+
+    // Creating a new space while global_rules is configured leaves space rules empty
+    const createdRes = await app.request("/api/v1/spaces", {
+      method: "POST",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "team-new", name: "New Team Space" }),
+    });
+    expect(createdRes.status).toBe(201);
+    const createdSpace = (await createdRes.json()) as { id: string; rules: string };
+    expect(createdSpace.rules).toBe("");
+
+    // MCP guide embeds global rules alongside space rules
+    const guideRes = await app.request("/mcp", {
+      method: "POST",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "guide", arguments: { space: "work" } },
+      }),
+    });
+    expect(guideRes.status).toBe(200);
+    const guideJson = (await guideRes.json()) as { result: { content: Array<{ text: string }> } };
+    const guideText = guideJson.result.content[0]?.text ?? "";
+    expect(guideText).toContain("Global Rules (Applies to All Spaces)");
+    expect(guideText).toContain("所有空间正文必须采用金字塔结构");
+    expect(guideText).toContain("所有排障页必须包含最短判别步骤");
   });
 });

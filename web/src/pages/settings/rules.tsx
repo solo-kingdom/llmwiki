@@ -1,40 +1,50 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { PencilIcon, SparklesIcon } from "lucide-react"
-import { useSearchParams } from "react-router"
+import { ArrowRightIcon, PencilIcon, SparklesIcon } from "lucide-react"
+import { Navigate, useSearchParams } from "react-router"
 import { notify } from "@/components/blocks/notify"
+import { AppLink } from "@/components/blocks/router"
 import { ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Actions, Inline, Panel, Section, Stack } from "@/components/blocks/surfaces"
+import { Actions, Inline, Panel, Rows, Section, Stack } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { getSpaceRules, listSpaces, updateSpaceRules } from "@/lib/api"
+import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
+import { getSpaceRules, updateSettings, updateSpaceRules } from "@/lib/api"
+import { SettingRow } from "./shared"
 
-export const SPACE_RULES_TEMPLATE = `## 写入规则
+export const GLOBAL_RULES_TEMPLATE = `## 通用写入原则
 
 - 写入前先查重，已有同主题页面优先局部更新（PATCH）而非新建重复页
 - 正文采用金字塔结构：先写结论与适用范围，再写核心要点，最后写证据与细节
 - 关键论断需标注来源（档案路径或 [[wikilink]]），不确定内容写入 Open Questions
 
-## 文档组织规则
+## 通用目录与命名规范
 
-- 按「知识域 → 子域 → 专题」2–4 级英文 kebab-case 路径组织，简体中文名词填在 display_name
+- 目录按「知识域 → 子域 → 专题」2–4 级英文 kebab-case 路径组织，简体中文名词填在 display_name
 - 优先复用已有目录；新建目录须写清「收什么 / 不收什么」边界说明
 - 页面类型写入 frontmatter \`type\`，知识/经验/踩坑归入 \`tags\`，不以类型词建顶层目录
-
-## 命名、术语与标签规范
-
 - 标题使用规范中文（专有名词保留 canonical 原文），旧称/缩写写入 \`aliases\`
-- （在此补充本空间的专属术语表、固定目录映射与标签约定）
 
-## 禁写边界与脱敏要求
+## 通用隐私与脱敏红线
 
 - 严禁明文写入密码、Token、API Key、私钥或内部凭据（统一写 \`<REDACTED>\`）
-- （在此补充本空间禁止收录的话题或跨空间隔离约束）
+`
+
+export const SPACE_RULES_TEMPLATE = `## 本空间写入约定
+
+- （补充本空间特有的页面模板、必填章节或复审要求）
+
+## 本空间目录与术语约定
+
+- （补充本空间的固定知识域目录映射、专属术语表与标签约定）
+
+## 本空间禁写边界与隔离约束
+
+- （补充本空间禁止收录的话题、额外脱敏词或跨空间隔离约束）
 `
 
 interface SpaceRulesEditorDialogProps {
@@ -203,160 +213,183 @@ export function SpaceRulesEditorDialog({
   )
 }
 
-export function RulesSection() {
-  const { activeSpaceId, isGlobalAdmin } = useAuth()
-  const [searchParams, setSearchParams] = useSearchParams()
-  const querySpace = searchParams.get("space")?.trim() || ""
+function GlobalRulesEditorDialog({
+  initialValue,
+  open,
+  onOpenChange,
+  onSaved,
+}: {
+  initialValue: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onSaved: () => Promise<void>
+}) {
+  const queryClient = useQueryClient()
+  const [draft, setDraft] = React.useState<string | null>(null)
+  const value = draft ?? initialValue
 
-  const spacesQuery = useQuery({
-    queryKey: ["spaces"],
-    queryFn: () => listSpaces(false),
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setDraft(null)
+    onOpenChange(nextOpen)
+  }
+
+  const save = useMutation({
+    mutationFn: () => updateSettings({ global_rules: value }),
+    onSuccess: async () => {
+      notify.success("全局通用规则已保存")
+      setDraft(null)
+      onOpenChange(false)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["space-rules"] }),
+        queryClient.invalidateQueries({ queryKey: ["rule-files"] }),
+      ])
+      await onSaved()
+    },
+    onError: (error) => notify.error(error, "保存全局通用规则失败"),
   })
-  const spaces = React.useMemo(() => spacesQuery.data ?? [], [spacesQuery.data])
-
-  const selectedSpaceId = React.useMemo(() => {
-    if (querySpace && spaces.some((s) => s.id === querySpace)) return querySpace
-    if (activeSpaceId && (spaces.length === 0 || spaces.some((s) => s.id === activeSpaceId))) {
-      return activeSpaceId
-    }
-    return spaces[0]?.id ?? activeSpaceId ?? "default"
-  }, [querySpace, activeSpaceId, spaces])
-
-  const selectedSpace = spaces.find((s) => s.id === selectedSpaceId)
-  const canEdit = isGlobalAdmin || selectedSpace?.role === "admin"
-
-  const spaceRulesQuery = useQuery({
-    queryKey: ["space-rules", selectedSpaceId],
-    queryFn: () => getSpaceRules(selectedSpaceId),
-    enabled: Boolean(selectedSpaceId),
-  })
-
-  const [open, setOpen] = React.useState(false)
-
-  const data = spaceRulesQuery.data
-  const savedPurpose = data?.purpose ?? ""
-  const savedRules = data?.rules ?? ""
-  const savedSupplement = data?.rules_supplement ?? ""
 
   return (
-    <Section
-      size="lg"
-      gap="lg"
-      title="空间规则"
-      description="按空间独立维护研究目标、写入规则与文档组织规则；Agent（MCP / API / 内置摄取与整理）在写入目标空间前必读并遵循。"
-      actions={
-        <Inline gap="sm">
-          {spaces.length > 0 ? (
-            <Select
-              value={selectedSpaceId}
-              onValueChange={(nextId) => {
-                setSearchParams(nextId === activeSpaceId ? {} : { space: nextId }, { replace: true })
-              }}
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>编辑全局通用规则</DialogTitle>
+          <DialogDescription>
+            所有知识空间共同遵守的全局基线规则；与各空间的专属规则叠加注入 Agent（MCP / API / 内置摄取、聚类与对话）。清空并保存即可停用全局规则层。
+          </DialogDescription>
+        </DialogHeader>
+        <Stack gap="xs">
+          <Actions align="between">
+            <Label htmlFor="global-rules-body">全局通用规则（Markdown）</Label>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => setDraft(GLOBAL_RULES_TEMPLATE)}
             >
-              <SelectTrigger aria-label="选择空间" className="h-8 w-44">
-                <SelectValue placeholder="选择空间" />
-              </SelectTrigger>
-              <SelectContent>
-                {spaces.map((space) => (
-                  <SelectItem key={space.id} value={space.id}>
-                    {space.name} ({space.id})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
-          {canEdit ? (
-            <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-              <PencilIcon />
-              编辑规则
+              <SparklesIcon />
+              填入推荐模板
             </Button>
-          ) : null}
-        </Inline>
-      }
-    >
-      {spaceRulesQuery.isError ? (
-        <ErrorState error={spaceRulesQuery.error} onRetry={() => void spaceRulesQuery.refetch()} />
-      ) : spaceRulesQuery.isLoading ? (
-        <RowsSkeleton rows={4} />
-      ) : (
+          </Actions>
+          <Textarea
+            id="global-rules-body"
+            aria-label="全局通用规则"
+            className="min-h-64 font-mono text-xs break-words field-sizing-fixed"
+            placeholder="填写跨空间通用的写作风格、目录组织原则、引用规范与脱敏红线（支持 Markdown）"
+            value={value}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">
+            上限 20,000 字符；保存后立即对所有空间的 Agent 读取（space_rules / guide）与内置摄取流水线生效。配置全局规则后，新建空间将默认留空专属规则并直接继承本规则。
+          </p>
+        </Stack>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => handleOpenChange(false)}>取消</Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+            保存
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function RulesSection() {
+  const { settings, refresh } = useApp()
+  const { activeSpace, activeSpaceId } = useAuth()
+  const [searchParams] = useSearchParams()
+  const [open, setOpen] = React.useState(false)
+
+  // Preserve compatibility for old bookmarks like /settings/rules?space=<id>.
+  const querySpace = searchParams.get("space")?.trim() || ""
+  if (querySpace) {
+    return <Navigate to={`/space/settings?space=${encodeURIComponent(querySpace)}&tab=rules`} replace />
+  }
+
+  if (settings === undefined) return <RowsSkeleton rows={4} />
+
+  const savedGlobalRules = settings.global_rules ?? ""
+  const hasGlobalRules = savedGlobalRules.trim().length > 0
+
+  return (
+    <Stack gap="lg">
+      <Section
+        size="lg"
+        gap="lg"
+        title="全局通用规则"
+        description="所有知识空间共同遵守的全局基线规则；与各空间专属规则叠加生效，适合放置跨空间一致的写作规范、命名原则与脱敏红线。"
+        actions={
+          <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+            <PencilIcon />
+            编辑全局规则
+          </Button>
+        }
+      >
         <Stack gap="md">
           <Panel
-            title={`当前空间：${data?.space_name || selectedSpaceId}`}
-            description={
-              canEdit
-                ? "Agent 写入前通过 GET /api/v1/spaces/{id}/rules 或 MCP 工具 space_rules 必读本页规则。"
-                : "你当前对该空间仅有只读/读写权限，需空间管理员（admin）修改规则。"
-            }
+            title="生效范围：全部知识空间"
+            description="Agent 通过 GET /api/v1/spaces/{id}/rules 或 MCP 工具 space_rules 读取任一空间时，都会先收到此处的全局通用规则，再叠加该空间的专属规则。"
           >
             <Stack gap="xs">
               <Inline gap="xs" wrap>
-                <Badge variant="outline" className="font-mono">{selectedSpaceId}</Badge>
-                <Badge variant={data?.is_custom_rules ? "secondary" : "outline"}>
-                  {data?.is_custom_rules ? "已自定义空间规则" : "遵循内置默认规则"}
+                <Badge variant={hasGlobalRules ? "secondary" : "outline"}>
+                  {hasGlobalRules ? "已启用全局通用规则" : "未配置（遵循系统内置默认规范）"}
                 </Badge>
-                {data?.write_policies ? (
-                  <>
-                    <Badge variant="outline">语言: {data.write_policies.effective_doc_language}</Badge>
-                    <Badge variant="outline">目录策略: {data.write_policies.structure_policy_mode}</Badge>
-                    <Badge variant="outline">档案同步: {data.write_policies.archive_default_sync_policy}</Badge>
-                    {data.write_policies.mirror_enabled ? <Badge variant="secondary">已启用蓝图</Badge> : null}
-                  </>
-                ) : null}
+                <Badge variant="outline">作用范围：所有空间</Badge>
               </Inline>
-              <p className="font-mono text-xs text-muted-foreground">
-                API: GET /api/v1/spaces/{selectedSpaceId}/rules · MCP: space_rules(space=&quot;{selectedSpaceId}&quot;)
+              <p className="text-xs text-muted-foreground">
+                各空间默认继承此全局基线；只需在对应空间的「空间设置」中补充研究目标与专属差异规则。
               </p>
             </Stack>
           </Panel>
 
           <Panel
-            title="研究目标与收录边界（Purpose）"
-            description="说明该空间的核心主题、收录与排除范围，帮助 Agent 判断内容归属。"
+            title="全局通用规则正文"
+            description="对所有空间共同生效的写入规则、目录组织原则与安全红线。"
           >
-            {savedPurpose.trim() ? (
+            {hasGlobalRules ? (
               <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/85">
-                {savedPurpose}
+                {savedGlobalRules}
               </pre>
             ) : (
-              <p className="text-xs text-muted-foreground">尚未填写研究目标，点击右上角「编辑规则」补充。</p>
+              <p className="text-xs text-muted-foreground">
+                尚未配置全局通用规则，点击右上角「编辑全局规则」添加或载入推荐模板。
+              </p>
             )}
           </Panel>
-
-          <Panel
-            title="空间规则（写入规则与文档组织规则）"
-            description="仅需填写本空间专属规则、术语表与禁写红线；留空自动遵循系统内置默认规范。"
-          >
-            {savedRules.trim() ? (
-              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/85">
-                {savedRules}
-              </pre>
-            ) : (
-              <p className="text-xs text-muted-foreground">当前遵循系统内置默认规范；如有空间专属约定，可点击右上角「编辑规则」补充。</p>
-            )}
-          </Panel>
-
-          {savedSupplement.trim() ? (
-            <Panel
-              title="历史补充规则（已弃用）"
-              description="该字段保留只读兼容，建议点击「编辑规则」一键合并到空间规则中。"
-            >
-              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/85">
-                {savedSupplement}
-              </pre>
-            </Panel>
-          ) : null}
         </Stack>
-      )}
+      </Section>
 
-      <SpaceRulesEditorDialog
-        spaceId={selectedSpaceId}
-        spaceName={data?.space_name ?? selectedSpace?.name}
+      <Section
+        size="lg"
+        gap="lg"
+        title="各空间专属规则"
+        description="研究目标（Purpose）、空间差异规则与补充规则按空间独立维护，已归位至「空间设置」。"
+      >
+        <Panel padding="none">
+          <Rows label="当前空间规则入口">
+            <SettingRow
+              label={`当前空间：${activeSpace?.name ?? activeSpaceId}`}
+              description="编辑该空间的研究目标、专属规则、补充规则与目录/语言/审阅策略覆盖。"
+              control={
+                <Button size="sm" variant="outline" asChild>
+                  <AppLink to="/space/settings?tab=rules">
+                    前往空间设置
+                    <ArrowRightIcon />
+                  </AppLink>
+                </Button>
+              }
+            />
+          </Rows>
+        </Panel>
+      </Section>
+
+      <GlobalRulesEditorDialog
+        initialValue={savedGlobalRules}
         open={open}
         onOpenChange={setOpen}
-        onSaved={async () => {
-          await spaceRulesQuery.refetch()
-        }}
+        onSaved={refresh}
       />
-    </Section>
+    </Stack>
   )
 }

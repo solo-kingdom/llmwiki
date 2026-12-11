@@ -38,6 +38,7 @@ export interface MergeContext {
   runner: IngestRunner | null;
   docLang: string;
   recorder: JobRecorder | null;
+  globalRules?: string;
   workspacePurpose?: string;
   workspaceRules?: string;
   rulesSupplement?: string;
@@ -127,6 +128,7 @@ export interface PromptContext {
   workspace?: string;
   docLang: string;
   rulesSupplement: string;
+  globalRules?: string;
   workspacePurpose?: string;
   workspaceRules?: string;
   stepAppends?: Record<string, string>;

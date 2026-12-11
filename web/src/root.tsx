@@ -17,6 +17,7 @@ import {
   PanelLeftOpenIcon,
   ScrollTextIcon,
   SettingsIcon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   UserCircleIcon,
   type LucideIcon,
@@ -66,6 +67,7 @@ function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
         { label: "知识", to: "/wiki", icon: tinted(BookOpenIcon, "llmwiki-tone-indigo") },
         { label: "档案", to: "/archives", icon: tinted(FolderArchiveIcon, "llmwiki-tone-teal") },
         { label: "图谱", to: "/wiki/graph", icon: tinted(NetworkIcon, "llmwiki-tone-violet") },
+        { label: "空间设置", to: "/space/settings", icon: tinted(SlidersHorizontalIcon, "llmwiki-tone-emerald") },
       ],
     },
     {
@@ -111,6 +113,7 @@ function Brand() {
 
 function SpaceMenu() {
   const { visibleSpaces, activeSpaceId, activeSpace, switchSpace } = useAuth()
+  const navigate = useNavigate()
   if (visibleSpaces.length === 0) return null
 
   const mountedIds = activeSpace?.mounted_space_ids ?? []
@@ -146,6 +149,11 @@ function SpaceMenu() {
                 </DropdownMenuLabel>
               </>
             ) : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => navigate("/space/settings")}>
+              <SlidersHorizontalIcon />
+              当前空间设置
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>

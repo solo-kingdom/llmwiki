@@ -798,6 +798,9 @@ async function guideText(
     output += `\n## Space Rules — Mandatory Before Writing (Space: \`${activeSpaceId}\`)\n\n`;
     output +=
       "Before creating, updating, moving, ingesting, or organizing content in ANY space, you MUST read and follow that space's rules (call `space_rules(space=\"<id>\")` whenever switching to another space).\n\n";
+    if (rulesView.global_rules.trim()) {
+      output += `### Global Rules (Applies to All Spaces)\n${rulesView.global_rules.trim()}\n\n`;
+    }
     if (rulesView.purpose.trim()) {
       output += `### Research Purpose\n${rulesView.purpose.trim()}\n\n`;
     }
@@ -807,7 +810,7 @@ async function guideText(
     if (rulesView.rules_supplement.trim()) {
       output += `### Supplement Rules\n${rulesView.rules_supplement.trim()}\n\n`;
     }
-    if (!rulesView.has_rules) {
+    if (!rulesView.has_rules && !rulesView.has_global_rules) {
       output += "(No custom space rules configured for this space yet; follow default LLM Wiki conventions.)\n\n";
     }
   } catch {

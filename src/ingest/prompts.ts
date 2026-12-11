@@ -8,11 +8,13 @@ const MAX_RULES_SUPPLEMENT_LEN = 2048;
 
 export const MAX_WORKSPACE_RULE_FILE_LEN_EXPORT = MAX_WORKSPACE_RULE_FILE_LEN;
 export const MAX_RULES_SUPPLEMENT_LEN_EXPORT = MAX_RULES_SUPPLEMENT_LEN;
+export const CONFIG_GLOBAL_RULES = "global_rules";
 export const CONFIG_WORKSPACE_PURPOSE = "workspace_purpose";
 export const CONFIG_WORKSPACE_RULES = "workspace_rules";
 export const CONFIG_PROMPTS_STEP_APPENDS = "prompts_step_appends";
 
 export interface WorkspaceRulesBundle {
+  globalRules?: string;
   purpose: string;
   rules: string;
   stepAppends: Record<string, string>;
@@ -78,6 +80,14 @@ export function composeSystemPrompt(step: PromptStep, context: PromptContext): s
   parts.push(defaultTaskInstruction(step, context.docLang));
 
   if (step === "generation") parts.push(templateGuidanceForGeneration(context.docLang));
+
+  const rawGlobalRules = (context.globalRules ?? "").trim();
+  const globalRules = rawGlobalRules ? truncateUtf8(rawGlobalRules, MAX_WORKSPACE_RULE_FILE_LEN) : "";
+  if (globalRules) {
+    parts.push(
+      `${isEn ? "## Global Rules (Mandatory — Applies to All Spaces)" : "## 全局通用规则（所有空间共同遵守）"}\n\n${globalRules}`,
+    );
+  }
 
   const rawPurpose = (context.workspacePurpose ?? "").trim();
   const purpose = rawPurpose ? truncateUtf8(rawPurpose, MAX_WORKSPACE_RULE_FILE_LEN) : "";
@@ -426,7 +436,8 @@ export async function loadWorkspaceRules(
     getSpace?: (id: string) => Promise<Space | null>;
   } | null,
 ): Promise<WorkspaceRulesBundle> {
-  if (!db) return { purpose: "", rules: "", stepAppends: {}, supplement: "" };
+  if (!db) return { globalRules: "", purpose: "", rules: "", stepAppends: {}, supplement: "" };
+  const globalRules = (await db.getConfig(CONFIG_GLOBAL_RULES).catch(() => "")).trim();
   const spaceId = db.spaceId?.trim();
   if (spaceId && typeof db.getSpace === "function") {
     const space = await db.getSpace(spaceId).catch(() => null);
@@ -442,6 +453,7 @@ export async function loadWorkspaceRules(
       const rawSupplement =
         space.rules_supplement || (isDefault ? await resolveRulesSupplement(db) : "");
       return {
+        globalRules,
         purpose: purpose.trim(),
         rules: rules.trim(),
         stepAppends: parseStepAppendsJson(rawStepAppends),
@@ -456,6 +468,7 @@ export async function loadWorkspaceRules(
     resolveRulesSupplement(db),
   ]);
   return {
+    globalRules,
     purpose: purpose.trim(),
     rules: rules.trim(),
     stepAppends: parseStepAppendsJson(rawStepAppends),
@@ -493,14 +506,19 @@ export function computeRulesHash(
 ): string {
   const bundle: WorkspaceRulesBundle =
     typeof input === "string"
-      ? { purpose: "", rules: "", stepAppends: {}, supplement: legacySupplement }
+      ? { globalRules: "", purpose: "", rules: "", stepAppends: {}, supplement: legacySupplement }
       : {
+          globalRules: input.globalRules ?? "",
           purpose: input.purpose ?? "",
           rules: input.rules ?? "",
           stepAppends: input.stepAppends ?? {},
           supplement: input.supplement ?? "",
         };
   const hash = createHash("sha256");
+  if (bundle.globalRules) {
+    hash.update("globalRules:");
+    hash.update(bundle.globalRules);
+  }
   hash.update("purpose:");
   hash.update(bundle.purpose);
   hash.update("rules:");

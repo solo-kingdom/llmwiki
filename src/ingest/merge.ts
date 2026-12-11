@@ -124,7 +124,7 @@ export async function mergeBodyLLM(
   recorder: MergeContext["recorder"],
   oldBody: string,
   newBody: string,
-  rules?: { workspacePurpose?: string; workspaceRules?: string; rulesSupplement?: string },
+  rules?: { globalRules?: string; workspacePurpose?: string; workspaceRules?: string; rulesSupplement?: string },
 ): Promise<string> {
   if (!runner) throw new Error("LLM runner not configured for body merge");
   if (oldBody === newBody) return oldBody;
@@ -134,6 +134,7 @@ export async function mergeBodyLLM(
     workspace: "",
     docLang,
     rulesSupplement: rules?.rulesSupplement ?? "",
+    globalRules: rules?.globalRules,
     workspacePurpose: rules?.workspacePurpose,
     workspaceRules: rules?.workspaceRules,
   });

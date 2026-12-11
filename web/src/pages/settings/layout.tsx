@@ -19,16 +19,16 @@ import { useAuth } from "@/context/auth-context"
 
 /** One route per section; `/settings` redirects to the first (see main.tsx). */
 export const SETTINGS_SECTIONS: SectionNavItem[] = [
-  { label: "模型与 Harness", to: "/settings/models", icon: <CpuIcon className="llmwiki-tone-indigo" /> },
-  { label: "摄入与检索", to: "/settings/ingest", icon: <DatabaseIcon className="llmwiki-tone-cyan" /> },
-  { label: "存储", to: "/settings/storage", icon: <HardDriveIcon className="llmwiki-tone-teal" /> },
-  { label: "空间管理", to: "/settings/spaces", icon: <LayersIcon className="llmwiki-tone-teal" /> },
-  { label: "用户管理", to: "/settings/users", icon: <UsersIcon className="llmwiki-tone-indigo" /> },
-  { label: "访问控制", to: "/settings/access", icon: <KeyRoundIcon className="llmwiki-tone-amber" /> },
-  { label: "接口统计", to: "/settings/api-stats", icon: <BarChart3Icon className="llmwiki-tone-indigo" /> },
-  { label: "外部集成", to: "/settings/integrations", icon: <PlugIcon className="llmwiki-tone-violet" /> },
-  { label: "空间规则", to: "/settings/rules", icon: <ScrollTextIcon className="llmwiki-tone-emerald" /> },
-  { label: "个人账号", to: "/settings/account", icon: <UserCircleIcon className="llmwiki-tone-sky" /> },
+  { group: "系统配置", label: "模型与 Harness", to: "/settings/models", icon: <CpuIcon className="llmwiki-tone-indigo" /> },
+  { group: "系统配置", label: "摄入与检索", to: "/settings/ingest", icon: <DatabaseIcon className="llmwiki-tone-cyan" /> },
+  { group: "系统配置", label: "全局通用规则", to: "/settings/rules", icon: <ScrollTextIcon className="llmwiki-tone-emerald" /> },
+  { group: "系统配置", label: "存储", to: "/settings/storage", icon: <HardDriveIcon className="llmwiki-tone-teal" /> },
+  { group: "系统配置", label: "外部集成", to: "/settings/integrations", icon: <PlugIcon className="llmwiki-tone-violet" /> },
+  { group: "全局管理", label: "空间管理", to: "/settings/spaces", icon: <LayersIcon className="llmwiki-tone-teal" /> },
+  { group: "全局管理", label: "用户管理", to: "/settings/users", icon: <UsersIcon className="llmwiki-tone-indigo" /> },
+  { group: "全局管理", label: "访问控制", to: "/settings/access", icon: <KeyRoundIcon className="llmwiki-tone-amber" /> },
+  { group: "全局管理", label: "接口统计", to: "/settings/api-stats", icon: <BarChart3Icon className="llmwiki-tone-indigo" /> },
+  { group: "个人", label: "个人账号", to: "/settings/account", icon: <UserCircleIcon className="llmwiki-tone-sky" /> },
 ]
 
 export function SettingsLayout() {
@@ -37,20 +37,21 @@ export function SettingsLayout() {
   const location = useLocation()
 
   if (!isGlobalAdmin) {
+    if (location.pathname === "/settings/rules") {
+      return <Navigate to={`/space/settings?tab=rules${location.search ? `&${location.search.slice(1)}` : ""}`} replace />
+    }
     if (user) {
-      if (location.pathname !== "/settings/account" && location.pathname !== "/settings/rules") {
+      if (location.pathname !== "/settings/account") {
         return <Navigate to="/settings/account" replace />
       }
-    } else if (location.pathname !== "/settings/rules") {
-      return <Navigate to="/settings/rules" replace />
+    } else {
+      return <Navigate to="/space/settings" replace />
     }
   }
 
   const visibleSections = isGlobalAdmin
     ? SETTINGS_SECTIONS.filter((item) => Boolean(user) || item.to !== "/settings/account")
-    : user
-      ? SETTINGS_SECTIONS.filter((item) => item.to === "/settings/account" || item.to === "/settings/rules")
-      : SETTINGS_SECTIONS.filter((item) => item.to === "/settings/rules")
+    : SETTINGS_SECTIONS.filter((item) => item.to === "/settings/account")
 
   if (isLoading) return <RowsSkeleton rows={10} />
   if (error) return <ErrorState error={error} onRetry={() => void refresh()} />

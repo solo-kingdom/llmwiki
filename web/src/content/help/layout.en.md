@@ -4,9 +4,11 @@ PostgreSQL is the single source of truth for wiki pages, topic folders, revision
 
 ```text
 PostgreSQL SSOT
-├── Knowledge Base Rules (app_config)
+├── Global Rules (app_config.global_rules, applies to all spaces)
+├── Space Settings & Rules (spaces)
 │   ├── Purpose
-│   └── Rules
+│   ├── Space-specific Rules (rules / rules_supplement)
+│   └── Write Policy Overrides (structure / language / review / archive sync)
 ├── wiki/                     # Structured knowledge pages (overviews computed dynamically from DB)
 │   ├── <domain>/             # Lowercase kebab-case topic domain
 │   │   └── <group>/          # Lowercase kebab-case topic group
@@ -16,4 +18,4 @@ PostgreSQL SSOT
 
 - **`archives/`**: original PDFs, notes, and session attachments stored via ArchiveStorageService.
 - **`wiki/`**: knowledge pages organized by topic domain and group; `page_type` describes page role.
-- **Knowledge Base Rules**: edited directly in **Settings → 知识库规则** and applied to ingest, chat, and organize prompts.
+- **Layered Rules**: global admins maintain cross-space baseline rules in **Settings → Global Rules**; each space maintains its own purpose, specific rules, and write policies in **Knowledge Base → Space Settings**. Both layers stack automatically into ingest, chat, and organize prompts.

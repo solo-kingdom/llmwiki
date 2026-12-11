@@ -38,6 +38,8 @@ export interface SpaceRulesView {
   space_id: string;
   space_name: string;
   description: string;
+  global_rules: string;
+  has_global_rules: boolean;
   purpose: string;
   rules: string;
   rules_supplement: string;
@@ -68,7 +70,10 @@ export function computeSpaceRuleFlags(input: {
   return { has_rules, is_custom_rules };
 }
 
-export function validateSpaceRuleText(field: "purpose" | "rules", value: string): void {
+export function validateSpaceRuleText(
+  field: "purpose" | "rules" | "global_rules",
+  value: string,
+): void {
   if ([...value].length > MAX_SPACE_RULE_TEXT_LEN) {
     throw new Error(`${field} exceeds maximum length of ${MAX_SPACE_RULE_TEXT_LEN} characters`);
   }
@@ -116,6 +121,13 @@ export function formatSpaceRulesMarkdown(view: Omit<SpaceRulesView, "rendered_ma
     );
   }
 
+  if (view.global_rules.trim()) {
+    lines.push("");
+    lines.push("## 全局通用规则（所有空间共同遵守）");
+    lines.push("");
+    lines.push(view.global_rules.trim());
+  }
+
   if (view.purpose.trim()) {
     lines.push("");
     lines.push("## 研究目标与收录边界（Purpose）");
@@ -141,7 +153,11 @@ export function formatSpaceRulesMarkdown(view: Omit<SpaceRulesView, "rendered_ma
     lines.push("");
     lines.push("## 空间规则（写入规则与文档组织规则）");
     lines.push("");
-    lines.push("该空间暂未配置自定义空间规则；请遵循 LLM Wiki 默认写入规范与上述生效写入策略。");
+    lines.push(
+      view.has_global_rules
+        ? "该空间暂未配置专属空间规则；请遵循上述全局通用规则、LLM Wiki 默认写入规范与生效写入策略。"
+        : "该空间暂未配置自定义空间规则；请遵循 LLM Wiki 默认写入规范与上述生效写入策略。",
+    );
   }
 
   return `${lines.join("\n")}\n`;
@@ -206,12 +222,13 @@ export function buildSpaceRulesView(
     effectiveArchiveSyncPolicy?: ArchiveDefaultSyncPolicy;
   },
 ): SpaceRulesView {
+  const globalRules = (bundle.globalRules ?? "").trim();
   const purpose = bundle.purpose.trim();
   const rules = bundle.rules.trim();
   const supplement = bundle.supplement.trim();
   const flags = computeSpaceRuleFlags({ purpose, rules, rules_supplement: supplement });
   const rulesHash = computeRulesHash(
-    { purpose, rules, stepAppends: bundle.stepAppends, supplement },
+    { globalRules, purpose, rules, stepAppends: bundle.stepAppends, supplement },
     "",
     resolved.effectiveDocLang,
   );
@@ -219,6 +236,8 @@ export function buildSpaceRulesView(
     space_id: space?.id ?? spaceId,
     space_name: space?.name ?? spaceId,
     description: space?.description ?? "",
+    global_rules: globalRules,
+    has_global_rules: Boolean(globalRules),
     purpose,
     rules,
     rules_supplement: supplement,

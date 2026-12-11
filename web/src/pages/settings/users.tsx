@@ -218,7 +218,7 @@ export function UsersSection() {
       </Section>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>新建用户</DialogTitle>
             <DialogDescription>创建本地或 OAuth2 预建用户账号。</DialogDescription>
@@ -269,7 +269,7 @@ export function UsersSection() {
       </Dialog>
 
       <Dialog open={Boolean(editing)} onOpenChange={(open) => { if (!open) setEditing(null) }}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>编辑用户：{editing?.username}</DialogTitle>
             <DialogDescription>修改角色、启停状态或重置密码（将使旧会话立即失效）。</DialogDescription>

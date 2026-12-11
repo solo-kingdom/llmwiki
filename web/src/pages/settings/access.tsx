@@ -356,7 +356,7 @@ function AgentApiKeysSection() {
       </Stack>
 
       <Dialog open={createOpen} onOpenChange={handleDialogChange}>
-        <DialogContent className={created === null ? "sm:max-w-lg max-h-[90vh] overflow-y-auto" : "sm:max-w-2xl max-h-[90vh] overflow-y-auto"}>
+        <DialogContent className={created === null ? "sm:max-w-xl max-h-[90vh] overflow-y-auto" : "sm:max-w-2xl max-h-[90vh] overflow-y-auto"}>
           {created === null ? (
             <>
               <DialogHeader>
@@ -576,7 +576,7 @@ function AgentApiKeysSection() {
           if (!open) setEditingKey(null)
         }}
       >
-        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
           {editingKey ? (
             <>
               <DialogHeader>
@@ -968,13 +968,13 @@ function OAuthProvidersSection() {
       </Stack>
 
       <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm() }}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingId ? `编辑 OAuth2 提供方：${editingId}` : "新增 OAuth2 提供方"}</DialogTitle>
             <DialogDescription>选择预设后仅需填写 Issuer URL（或端点）与 Client 凭证即可。</DialogDescription>
           </DialogHeader>
           <Stack gap="sm">
-            <Inline gap="sm">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="llmwiki-auth-field">
                 <span className="llmwiki-auth-label">ID（小写字母/数字/-）</span>
                 <Input
@@ -989,7 +989,7 @@ function OAuthProvidersSection() {
                 <span className="llmwiki-auth-label">显示名称</span>
                 <Input aria-label="OAuth 名称" placeholder="Casdoor SSO" value={name} onChange={(e) => setName(e.target.value)} />
               </label>
-            </Inline>
+            </div>
             <Actions align="between">
               <span>协议预设</span>
               <Select
@@ -1014,7 +1014,7 @@ function OAuthProvidersSection() {
               <span className="llmwiki-auth-label">Issuer URL（Casdoor / OIDC 自动补全端点）</span>
               <Input aria-label="Issuer URL" placeholder="https://auth.example.com" value={issuerUrl} onChange={(e) => setIssuerUrl(e.target.value)} />
             </label>
-            <Inline gap="sm">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="llmwiki-auth-field">
                 <span className="llmwiki-auth-label">Client ID</span>
                 <Input aria-label="Client ID" value={clientId} onChange={(e) => setClientId(e.target.value)} />
@@ -1023,7 +1023,7 @@ function OAuthProvidersSection() {
                 <span className="llmwiki-auth-label">Client Secret（编辑留空保留原值）</span>
                 <Input type="password" aria-label="Client Secret" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
               </label>
-            </Inline>
+            </div>
             {preset === "custom" ? (
               <>
                 <label className="llmwiki-auth-field">

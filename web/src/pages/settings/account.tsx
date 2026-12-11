@@ -539,7 +539,7 @@ export function AccountSection() {
           }
         }}
       >
-        <DialogContent className={createdKey === null ? "sm:max-w-lg max-h-[90vh] overflow-y-auto" : "sm:max-w-2xl max-h-[90vh] overflow-y-auto"}>
+        <DialogContent className={createdKey === null ? "sm:max-w-xl max-h-[90vh] overflow-y-auto" : "sm:max-w-2xl max-h-[90vh] overflow-y-auto"}>
           {!createdKey ? (
             <>
               <DialogHeader>
@@ -704,7 +704,7 @@ export function AccountSection() {
           if (!open) setEditingKey(null)
         }}
       >
-        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
           {editingKey ? (
             <>
               <DialogHeader>

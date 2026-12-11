@@ -181,7 +181,7 @@ function ArchiveTreeDialogInner({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         {state.kind === "new-folder" && (
           <>
             <DialogHeader>

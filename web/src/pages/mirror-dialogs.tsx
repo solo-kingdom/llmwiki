@@ -443,7 +443,7 @@ export function MirrorFolderDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>新建子目录</DialogTitle>
           <DialogDescription>在 7 个固定一级维度下建立多级子目录以清晰分组。</DialogDescription>
@@ -740,7 +740,7 @@ export function MirrorLinkDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>添加关联</DialogTitle>
           <DialogDescription>将当前蓝图条目关联到其他蓝图资产、Wiki 排障/经验页或原始档案。</DialogDescription>

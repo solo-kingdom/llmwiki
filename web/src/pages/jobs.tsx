@@ -163,7 +163,7 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
+      <SheetContent className="w-full overflow-y-auto data-[side=right]:sm:max-w-2xl">
         <SheetHeader>
           <SheetTitle>任务详情</SheetTitle>
           <SheetDescription>{job?.source_path ?? jobId}</SheetDescription>

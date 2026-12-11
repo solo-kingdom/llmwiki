@@ -298,7 +298,7 @@ function KeyDetailSheet({
 
   return (
     <Sheet open={Boolean(keyId)} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="sm:max-w-2xl overflow-y-auto">
+      <SheetContent className="w-full overflow-y-auto data-[side=right]:sm:max-w-2xl">
         <SheetHeader>
           <SheetTitle>
             {detail ? `${detail.key.api_key_name || detail.key.api_key_id}` : "API Key 详情"}

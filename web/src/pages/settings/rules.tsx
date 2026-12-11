@@ -113,7 +113,7 @@ export function SpaceRulesEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>编辑空间规则：{displayLabel}</DialogTitle>
           <DialogDescription>

@@ -998,7 +998,7 @@ function ArchiveFileReader({
       </ScrollRegion>
 
       <Dialog open={infoOpen} onOpenChange={setInfoOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>档案文件信息</DialogTitle>
             <DialogDescription>{file.relative_path}</DialogDescription>

@@ -1177,7 +1177,7 @@ function Reader({
 
   const infoDialog = (
     <Dialog open={dialog === "info"} onOpenChange={(open) => { if (!open) setDialog(null) }}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>页面信息</DialogTitle>
           <DialogDescription>{doc.title || doc.filename}</DialogDescription>
@@ -1286,7 +1286,7 @@ function Reader({
 
   const backlinksDialog = (
     <Dialog open={dialog === "backlinks"} onOpenChange={(open) => { if (!open) setDialog(null) }}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>反向引用</DialogTitle>
           <DialogDescription>引用当前页面的其他页面。</DialogDescription>
@@ -1309,7 +1309,7 @@ function Reader({
 
   const forwardDialog = (
     <Dialog open={dialog === "forward"} onOpenChange={(open) => { if (!open) setDialog(null) }}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>前向引用</DialogTitle>
           <DialogDescription>当前页面引用到的其他页面。</DialogDescription>
@@ -1333,7 +1333,7 @@ function Reader({
 
   const historyDialog = (
     <Dialog open={dialog === "history"} onOpenChange={(open) => { if (!open) setDialog(null) }}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>页面历史</DialogTitle>
           <DialogDescription>每次写入生成一个不可变版本。</DialogDescription>
@@ -1382,7 +1382,7 @@ function Reader({
 
   const tocDialog = (
     <Dialog open={dialog === "toc"} onOpenChange={(open) => { if (!open) setDialog(null) }}>
-      <DialogContent>
+      <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader><DialogTitle>目录</DialogTitle></DialogHeader>
         <NavList label="目录">{tocEntries}</NavList>
       </DialogContent>

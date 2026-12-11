@@ -151,7 +151,7 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right">
+      <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-2xl">
         <SheetHeader>
           <SheetTitle>{detail.data?.change_set.summary || "变更详情"}</SheetTitle>
           <SheetDescription>

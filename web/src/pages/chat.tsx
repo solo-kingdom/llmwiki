@@ -731,7 +731,7 @@ function Conversation({ session }: { session: IngestSession }) {
         ) : null}
       </ComposerDock>
       <Dialog open={renaming !== null} onOpenChange={(open) => { if (!open) setRenaming(null) }}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>重命名会话</DialogTitle>
             <DialogDescription>标题只影响列表展示。</DialogDescription>

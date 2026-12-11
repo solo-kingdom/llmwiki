@@ -362,7 +362,7 @@ export function SpacesSection() {
       </Section>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>创建空间</DialogTitle>
             <DialogDescription>新建独立的知识空间，隔离页面、档案与任务；创建后可再配置只读挂载与脱敏词表。</DialogDescription>
@@ -496,7 +496,7 @@ export function SpacesSection() {
       </Dialog>
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) setEditing(null) }}>
-        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>编辑空间：{editing?.id}</DialogTitle>
             <DialogDescription>配置空间元信息、脱敏词表、通知策略与可选存储隔离目录。</DialogDescription>
@@ -709,7 +709,7 @@ export function SpacesSection() {
       </Dialog>
 
       <Dialog open={mountOwner !== null} onOpenChange={(open) => { if (!open) setMountOwner(null) }}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>配置只读挂载：{mountOwner?.name}</DialogTitle>
             <DialogDescription>选择要只读挂载的共享空间（shared）；挂载后检索与问答可合并读取其中内容，写入仍留在当前空间。</DialogDescription>
@@ -751,7 +751,7 @@ export function SpacesSection() {
       </Dialog>
 
       <Dialog open={memberSpace !== null} onOpenChange={(open) => { if (!open) setMemberSpace(null) }}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>空间成员：{memberSpace?.name}</DialogTitle>
             <DialogDescription>分配或调整用户在此空间的读写权限（r / rw / admin）。</DialogDescription>

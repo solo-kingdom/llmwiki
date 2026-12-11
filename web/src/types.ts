@@ -911,6 +911,12 @@ export interface SpaceRulesView {
   rules_hash: string
   updated_at: string
   write_policies: SpaceWritePoliciesView
+  mirror_folders?: Array<{
+    path: string
+    display_name: string
+    description: string
+    categories: string[]
+  }>
   rendered_markdown: string
 }
 
@@ -2023,6 +2029,7 @@ export interface FlowImportResponse {
     category: MirrorCategory
     slug: string
     title: string
+    folder_path?: string
     action: "create" | "reuse" | "update" | "skip"
     item_id?: string
   }>

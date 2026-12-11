@@ -1,3 +1,6 @@
+import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
+import type { MirrorStore, Store } from "../store/interfaces.js";
+import type { MirrorFolderWithCounts, MirrorItem } from "../store/types.js";
 import {
   isMirrorAtlasCategory,
   normalizeMirrorFolderPath,
@@ -9,10 +12,9 @@ import {
   type MirrorRegistryCategory,
 } from "./categories.js";
 import { extractDerivedLinksFromFlowSpec } from "./flow_hydrator.js";
-import { validateFlowAtlasSpec, type FlowValidationResult } from "./flow_validator.js";
+import { validateFlowAtlasSpec, type FlowValidationIssue, type FlowValidationResult } from "./flow_validator.js";
 import { FlowAtlasSpecSchema, type FlowAtlasSpec } from "./payload_schema.js";
-import type { MirrorStore } from "../store/interfaces.js";
-import type { MirrorItem } from "../store/types.js";
+import { evaluateMirrorItemFolderPlacement, type MirrorPolicyStore } from "./placement_policy.js";
 
 export type FlowImportConflictStrategy = "reuse" | "update" | "skip";
 
@@ -22,7 +24,12 @@ export interface FlowImportOptions {
   slug?: string;
   title?: string;
   subtitle?: string;
+  /** Default target folder for extracted registry assets (entities/enums/configs/data/interfaces). */
   folder_path?: string;
+  /** Explicit alias for default target folder of extracted registry assets (takes precedence over folder_path). */
+  asset_folder_path?: string;
+  /** Optional per-asset folder override keyed by slug, config key, concept id, or concept name. */
+  asset_folders?: Record<string, string>;
   parent_flow_id?: string | null;
   status?: MirrorItemStatus;
   verified_at?: string;
@@ -37,6 +44,7 @@ export interface FlowImportPlannedAction {
   category: MirrorCategory;
   slug: string;
   title: string;
+  folder_path: string;
   action: "create" | "reuse" | "update" | "skip";
   item_id?: string;
 }
@@ -53,6 +61,19 @@ export interface FlowImportResult {
     skipped: number;
   };
 }
+
+export type FlowImportStore = Required<
+  Pick<
+    MirrorStore,
+    | "getMirrorItemBySlug"
+    | "createMirrorItem"
+    | "updateMirrorItem"
+    | "syncAutoMirrorLinks"
+    | "createMirrorFolder"
+  >
+> &
+  Partial<Pick<MirrorStore, "listMirrorFolders">> &
+  Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">>;
 
 /**
  * Map a Flow Atlas concept category into one of the 5 structured Mirror registry categories.
@@ -91,23 +112,37 @@ function parseAliases(raw?: string): string[] {
     .filter(Boolean);
 }
 
+function resolveOverrideFolder(
+  overrides: Record<string, string> | undefined,
+  keys: Array<string | undefined>,
+  entryFolderPath: string | undefined,
+  defaultFolder: string,
+): string {
+  if (overrides) {
+    for (const k of keys) {
+      if (!k) continue;
+      const direct = overrides[k];
+      if (typeof direct === "string" && direct.trim()) {
+        return normalizeMirrorFolderPath(direct);
+      }
+    }
+  }
+  if (typeof entryFolderPath === "string" && entryFolderPath.trim()) {
+    return normalizeMirrorFolderPath(entryFolderPath);
+  }
+  return defaultFolder;
+}
+
 /**
  * Import a standard flow-atlas spec into a Mirror Atlas category ("flows" or "architecture"):
- * - Validates the FlowAtlasSpec
+ * - Validates the FlowAtlasSpec (including structure policy folder placement for extracted assets)
  * - Optionally extracts & deduplicates configs -> configs and registry concepts
  *   -> entities / enums / configs / data / interfaces (keeping services/id/transform inline)
  * - Wires refItemId back into the spec so the atlas live-hydrates from the Mirror SSOT
  * - Persists the target atlas item and rebuilds auto-derived mirror_links
  */
 export async function importFlowAtlasSpec(
-  store: Required<Pick<
-    MirrorStore,
-    | "getMirrorItemBySlug"
-    | "createMirrorItem"
-    | "updateMirrorItem"
-    | "syncAutoMirrorLinks"
-    | "createMirrorFolder"
-  >>,
+  store: FlowImportStore,
   options: FlowImportOptions,
 ): Promise<FlowImportResult> {
   const targetCategory: MirrorAtlasCategory =
@@ -124,18 +159,38 @@ export async function importFlowAtlasSpec(
     };
   }
   const parsedSpec: FlowAtlasSpec = FlowAtlasSpecSchema.parse(options.spec);
-  const folderPath = normalizeMirrorFolderPath(options.folder_path ?? "");
+  const rawDefaultFolder = options.asset_folder_path ?? options.folder_path ?? "";
+  const defaultAssetFolder = normalizeMirrorFolderPath(rawDefaultFolder);
   const extractAssets = options.extract_assets !== false;
   const strategy: FlowImportConflictStrategy = options.conflict_strategy ?? "reuse";
   const dryRun = Boolean(options.dry_run);
   const status: MirrorItemStatus = options.status ?? "verified";
   const verifiedAt = options.verified_at ?? "";
   const baseTags = options.tags ?? [];
+  const assetFoldersOverride = options.asset_folders;
 
-  const actions: FlowImportPlannedAction[] = [];
-  const summary = { created: 0, reused: 0, updated: 0, skipped: 0 };
+  const policyStore: MirrorPolicyStore = store;
+  const policy = await resolveSpaceIngestPolicy(policyStore);
+  const policyMode = policy.structurePolicyMode;
+  const allFolders: MirrorFolderWithCounts[] | null =
+    typeof store.listMirrorFolders === "function"
+      ? await store.listMirrorFolders().catch(() => [] as MirrorFolderWithCounts[])
+      : null;
+  const foldersByCategory = new Map<MirrorCategory, MirrorFolderWithCounts[]>();
+  if (allFolders) {
+    for (const f of allFolders) {
+      const list = foldersByCategory.get(f.category) ?? [];
+      list.push(f);
+      foldersByCategory.set(f.category, list);
+    }
+  }
 
-  const upsertAsset = async (asset: {
+  // Collect candidate registry assets up front so folder placement validation runs
+  // atomically before any writes (and surfaces full errors/warnings in dry_run).
+  interface PreparedAsset {
+    kind: "config" | "concept";
+    configKey?: string;
+    conceptIdx?: number;
     category: MirrorRegistryCategory;
     slug: string;
     title: string;
@@ -144,101 +199,35 @@ export async function importFlowAtlasSpec(
     aliases?: string[];
     source_ref?: string;
     verified_at?: string;
+    folder_path: string;
     payload: Record<string, unknown>;
     markdown_body?: string;
-  }): Promise<string | undefined> => {
-    const cleanSlug = normalizeMirrorSlug(asset.slug);
-    const existing = await store.getMirrorItemBySlug(asset.category, cleanSlug);
-    if (existing) {
-      if (strategy === "reuse") {
-        actions.push({
-          category: asset.category,
-          slug: cleanSlug,
-          title: existing.title,
-          action: "reuse",
-          item_id: existing.id,
-        });
-        summary.reused += 1;
-        return existing.id;
-      }
-      if (strategy === "skip") {
-        actions.push({
-          category: asset.category,
-          slug: cleanSlug,
-          title: existing.title,
-          action: "skip",
-          item_id: existing.id,
-        });
-        summary.skipped += 1;
-        return existing.id;
-      }
-      actions.push({
-        category: asset.category,
-        slug: cleanSlug,
-        title: asset.title,
-        action: "update",
-        item_id: existing.id,
-      });
-      summary.updated += 1;
-      if (dryRun) return existing.id;
-      const updated = await store.updateMirrorItem(existing.id, {
-        title: asset.title,
-        subtitle: asset.subtitle ?? existing.subtitle,
-        plain: asset.plain || existing.plain,
-        aliases: asset.aliases?.length ? asset.aliases : existing.aliases,
-        source_ref: asset.source_ref || existing.source_ref,
-        verified_at: asset.verified_at || existing.verified_at,
-        payload: asset.payload,
-        markdown_body: asset.markdown_body ?? existing.markdown_body,
-      });
-      return updated?.id ?? existing.id;
-    }
-
-    actions.push({
-      category: asset.category,
-      slug: cleanSlug,
-      title: asset.title,
-      action: "create",
-    });
-    summary.created += 1;
-    if (dryRun) return undefined;
-    if (folderPath) {
-      await store.createMirrorFolder(asset.category, folderPath, "", "", true);
-    }
-    const created = await store.createMirrorItem({
-      category: asset.category,
-      folder_path: folderPath,
-      slug: cleanSlug,
-      title: asset.title,
-      subtitle: asset.subtitle ?? "",
-      plain: asset.plain ?? "",
-      aliases: asset.aliases ?? [],
-      source_ref: asset.source_ref ?? "",
-      status,
-      verified_at: asset.verified_at ?? verifiedAt,
-      tags: baseTags,
-      payload: asset.payload,
-      markdown_body: asset.markdown_body ?? "",
-    });
-    actions[actions.length - 1]!.item_id = created.id;
-    return created.id;
-  };
+  }
 
   const wiredSpec: FlowAtlasSpec = JSON.parse(JSON.stringify(parsedSpec)) as FlowAtlasSpec;
-  const configKeyToItemId = new Map<string, string>();
-  const slugLookup = new Map<string, { id: string; category: MirrorCategory; slug: string }>();
+  const preparedAssets: PreparedAsset[] = [];
+  const configKeysSet = new Set<string>();
 
   if (extractAssets) {
-    // 1. Top-level configs{} -> configs
     for (const [cfgKey, cfg] of Object.entries(wiredSpec.configs ?? {})) {
-      const slug = slugifyMirrorName(cfgKey, "cfg");
-      const id = await upsertAsset({
+      const slug = normalizeMirrorSlug(slugifyMirrorName(cfgKey, "cfg"));
+      configKeysSet.add(cfgKey);
+      const assetFolder = resolveOverrideFolder(
+        assetFoldersOverride,
+        [slug, cfgKey, cfg.title],
+        cfg.folder_path,
+        defaultAssetFolder,
+      );
+      preparedAssets.push({
+        kind: "config",
+        configKey: cfgKey,
         category: "configs",
         slug,
         title: cfg.title || cfgKey,
         plain: cfg.note ?? "",
         source_ref: cfg.source ?? "",
         verified_at: cfg.verifiedAt ?? verifiedAt,
+        folder_path: assetFolder,
         payload: {
           format: cfg.format ?? "json",
           location: cfg.source ?? "",
@@ -246,35 +235,23 @@ export async function importFlowAtlasSpec(
           note: cfg.note ?? "",
         },
       });
-      if (id) {
-        cfg.refItemId = id;
-        cfg.refSlug = slug;
-        configKeyToItemId.set(cfgKey, id);
-        slugLookup.set(cfgKey.toLowerCase(), { id, category: "configs", slug });
-      } else if (dryRun) {
-        configKeyToItemId.set(cfgKey, "__dry_run__");
-      }
     }
 
-    // 2. Concepts[] -> entities / enums / configs / data / interfaces
-    for (const concept of wiredSpec.concepts ?? []) {
+    for (let idx = 0; idx < (wiredSpec.concepts ?? []).length; idx++) {
+      const concept = wiredSpec.concepts[idx]!;
       const targetCat = conceptCategoryToRegistryCategory(concept.cat);
       if (!targetCat) continue;
-
-      if (targetCat === "configs" && concept.configRef && configKeyToItemId.has(concept.configRef)) {
-        const cfgItemId = configKeyToItemId.get(concept.configRef)!;
-        concept.refItemId = cfgItemId;
-        concept.refCategory = "configs";
-        concept.refSlug = slugifyMirrorName(concept.configRef, "cfg");
-        slugLookup.set(concept.name.toLowerCase(), {
-          id: cfgItemId,
-          category: "configs",
-          slug: concept.refSlug,
-        });
+      if (targetCat === "configs" && concept.configRef && configKeysSet.has(concept.configRef)) {
         continue;
       }
 
-      const slug = slugifyMirrorName(concept.name || concept.id, targetCat.slice(0, 3));
+      const slug = normalizeMirrorSlug(slugifyMirrorName(concept.name || concept.id, targetCat.slice(0, 3)));
+      const assetFolder = resolveOverrideFolder(
+        assetFoldersOverride,
+        [slug, concept.id, concept.name],
+        concept.folder_path,
+        defaultAssetFolder,
+      );
       let payload: Record<string, unknown> = {};
       if (targetCat === "entities") {
         payload = {
@@ -319,21 +296,226 @@ export async function importFlowAtlasSpec(
         };
       }
 
-      const id = await upsertAsset({
+      preparedAssets.push({
+        kind: "concept",
+        conceptIdx: idx,
         category: targetCat,
         slug,
         title: concept.name,
         plain: concept.plain ?? "",
         aliases: parseAliases(concept.alias),
         source_ref: concept.source ?? "",
+        folder_path: assetFolder,
         payload,
         markdown_body: concept.desc ?? "",
       });
+    }
+  }
+
+  // Pre-flight folder placement check for every asset that will create or update folder_path
+  const existingByKey = new Map<string, MirrorItem | null>();
+  const placementErrors: FlowValidationIssue[] = [];
+  const placementWarnings: FlowValidationIssue[] = [];
+
+  for (const asset of preparedAssets) {
+    const key = `${asset.category}|${asset.slug}`;
+    let existing = existingByKey.get(key);
+    if (existing === undefined) {
+      existing = await store.getMirrorItemBySlug(asset.category, asset.slug);
+      existingByKey.set(key, existing);
+    }
+
+    const needsFolderCheck =
+      !existing || (strategy === "update" && Boolean(asset.folder_path));
+    if (!needsFolderCheck) continue;
+
+    const knownFolders = foldersByCategory.get(asset.category) ?? [];
+    try {
+      const checked = await evaluateMirrorItemFolderPlacement(policyStore, {
+        category: asset.category,
+        folderPath: asset.folder_path,
+        knownFolders,
+        modeOverride: policyMode,
+      });
+      for (const warn of checked.warnings) {
+        placementWarnings.push({
+          severity: "warning",
+          code: asset.folder_path ? "MIRROR_FOLDER_UNREGISTERED" : "MIRROR_FOLDER_REQUIRED",
+          target: `${asset.category}/${asset.slug}`,
+          message: warn,
+        });
+      }
+    } catch (err) {
+      placementErrors.push({
+        severity: "error",
+        code: asset.folder_path ? "MIRROR_FOLDER_UNREGISTERED" : "MIRROR_FOLDER_REQUIRED",
+        target: `${asset.category}/${asset.slug}`,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (placementWarnings.length > 0) {
+    validation.warnings.push(...placementWarnings);
+  }
+  if (placementErrors.length > 0) {
+    validation.errors.push(...placementErrors);
+    validation.valid = false;
+    return {
+      dry_run: dryRun,
+      validation,
+      actions: [],
+      summary: { created: 0, reused: 0, updated: 0, skipped: 0 },
+    };
+  }
+
+  const actions: FlowImportPlannedAction[] = [];
+  const summary = { created: 0, reused: 0, updated: 0, skipped: 0 };
+
+  const upsertAsset = async (asset: PreparedAsset): Promise<string | undefined> => {
+    const cleanSlug = asset.slug;
+    const key = `${asset.category}|${cleanSlug}`;
+    const existing = existingByKey.get(key) ?? (await store.getMirrorItemBySlug(asset.category, cleanSlug));
+    if (existing) {
+      if (strategy === "reuse") {
+        actions.push({
+          category: asset.category,
+          slug: cleanSlug,
+          title: existing.title,
+          folder_path: existing.folder_path,
+          action: "reuse",
+          item_id: existing.id,
+        });
+        summary.reused += 1;
+        return existing.id;
+      }
+      if (strategy === "skip") {
+        actions.push({
+          category: asset.category,
+          slug: cleanSlug,
+          title: existing.title,
+          folder_path: existing.folder_path,
+          action: "skip",
+          item_id: existing.id,
+        });
+        summary.skipped += 1;
+        return existing.id;
+      }
+      const nextFolder = asset.folder_path || existing.folder_path;
+      actions.push({
+        category: asset.category,
+        slug: cleanSlug,
+        title: asset.title,
+        folder_path: nextFolder,
+        action: "update",
+        item_id: existing.id,
+      });
+      summary.updated += 1;
+      if (dryRun) return existing.id;
+      if (policyMode !== "enforce" && nextFolder) {
+        await store.createMirrorFolder(asset.category, nextFolder, "", "", true);
+      }
+      const updated = await store.updateMirrorItem(existing.id, {
+        title: asset.title,
+        subtitle: asset.subtitle ?? existing.subtitle,
+        folder_path: nextFolder !== existing.folder_path ? nextFolder : undefined,
+        plain: asset.plain || existing.plain,
+        aliases: asset.aliases?.length ? asset.aliases : existing.aliases,
+        source_ref: asset.source_ref || existing.source_ref,
+        verified_at: asset.verified_at || existing.verified_at,
+        payload: asset.payload,
+        markdown_body: asset.markdown_body ?? existing.markdown_body,
+      });
+      return updated?.id ?? existing.id;
+    }
+
+    actions.push({
+      category: asset.category,
+      slug: cleanSlug,
+      title: asset.title,
+      folder_path: asset.folder_path,
+      action: "create",
+    });
+    summary.created += 1;
+    if (dryRun) return undefined;
+    if (policyMode !== "enforce" && asset.folder_path) {
+      await store.createMirrorFolder(asset.category, asset.folder_path, "", "", true);
+    }
+    const created = await store.createMirrorItem({
+      category: asset.category,
+      folder_path: asset.folder_path,
+      slug: cleanSlug,
+      title: asset.title,
+      subtitle: asset.subtitle ?? "",
+      plain: asset.plain ?? "",
+      aliases: asset.aliases ?? [],
+      source_ref: asset.source_ref ?? "",
+      status,
+      verified_at: asset.verified_at ?? verifiedAt,
+      tags: baseTags,
+      payload: asset.payload,
+      markdown_body: asset.markdown_body ?? "",
+    });
+    existingByKey.set(key, created);
+    actions[actions.length - 1]!.item_id = created.id;
+    return created.id;
+  };
+
+  const configKeyToItemId = new Map<string, string>();
+  const slugLookup = new Map<string, { id: string; category: MirrorCategory; slug: string }>();
+
+  if (extractAssets) {
+    // 1. Top-level configs{} -> configs
+    for (const asset of preparedAssets) {
+      if (asset.kind !== "config" || !asset.configKey) continue;
+      const cfgKey = asset.configKey;
+      const cfg = wiredSpec.configs?.[cfgKey];
+      if (!cfg) continue;
+      const id = await upsertAsset(asset);
+      if (id) {
+        cfg.refItemId = id;
+        cfg.refSlug = asset.slug;
+        configKeyToItemId.set(cfgKey, id);
+        slugLookup.set(cfgKey.toLowerCase(), { id, category: "configs", slug: asset.slug });
+      } else if (dryRun) {
+        configKeyToItemId.set(cfgKey, "__dry_run__");
+      }
+    }
+
+    // 2. Concepts[] -> entities / enums / configs / data / interfaces
+    const conceptAssetByIdx = new Map<number, PreparedAsset>();
+    for (const asset of preparedAssets) {
+      if (asset.kind === "concept" && asset.conceptIdx !== undefined) {
+        conceptAssetByIdx.set(asset.conceptIdx, asset);
+      }
+    }
+
+    for (let idx = 0; idx < (wiredSpec.concepts ?? []).length; idx++) {
+      const concept = wiredSpec.concepts[idx]!;
+      const targetCat = conceptCategoryToRegistryCategory(concept.cat);
+      if (!targetCat) continue;
+
+      if (targetCat === "configs" && concept.configRef && configKeyToItemId.has(concept.configRef)) {
+        const cfgItemId = configKeyToItemId.get(concept.configRef)!;
+        concept.refItemId = cfgItemId;
+        concept.refCategory = "configs";
+        concept.refSlug = slugifyMirrorName(concept.configRef, "cfg");
+        slugLookup.set(concept.name.toLowerCase(), {
+          id: cfgItemId,
+          category: "configs",
+          slug: concept.refSlug,
+        });
+        continue;
+      }
+
+      const asset = conceptAssetByIdx.get(idx);
+      if (!asset) continue;
+      const id = await upsertAsset(asset);
       if (id) {
         concept.refItemId = id;
-        concept.refCategory = targetCat;
-        concept.refSlug = slug;
-        slugLookup.set(concept.name.toLowerCase(), { id, category: targetCat, slug });
+        concept.refCategory = asset.category;
+        concept.refSlug = asset.slug;
+        slugLookup.set(concept.name.toLowerCase(), { id, category: asset.category, slug: asset.slug });
       }
     }
 
@@ -356,6 +538,8 @@ export async function importFlowAtlasSpec(
   }
 
   // 4. Upsert the atlas item itself ("flows" or "architecture")
+  // Atlas items are rendered by parent_flow_id in the sidebar (not by mirror_folders),
+  // so avoid implicitly creating empty-display_name folders under architecture/flows.
   const fallbackTitle = targetCategory === "architecture" ? "Untitled Architecture" : "Untitled Flow";
   const slugPrefix = targetCategory === "architecture" ? "arch" : "flow";
   const flowTitle = (options.title ?? wiredSpec.meta.title ?? fallbackTitle).trim() || fallbackTitle;
@@ -363,12 +547,24 @@ export async function importFlowAtlasSpec(
   const flowSlug = normalizeMirrorSlug(options.slug || slugifyMirrorName(flowTitle, slugPrefix));
   const existingFlow = await store.getMirrorItemBySlug(targetCategory, flowSlug);
 
+  const registeredAtlasFolders = new Set(
+    (foldersByCategory.get(targetCategory) ?? []).map((f) => normalizeMirrorFolderPath(f.path)),
+  );
+  const atlasFolderPath =
+    policyMode === "legacy"
+      ? defaultAssetFolder
+      : defaultAssetFolder && registeredAtlasFolders.has(defaultAssetFolder)
+        ? defaultAssetFolder
+        : "";
+
   let flowItem: MirrorItem | undefined;
   if (existingFlow) {
+    const nextFlowFolder = atlasFolderPath || existingFlow.folder_path;
     actions.push({
       category: targetCategory,
       slug: flowSlug,
       title: flowTitle,
+      folder_path: nextFlowFolder,
       action: "update",
       item_id: existingFlow.id,
     });
@@ -378,7 +574,7 @@ export async function importFlowAtlasSpec(
         (await store.updateMirrorItem(existingFlow.id, {
           title: flowTitle,
           subtitle: flowSubtitle,
-          folder_path: folderPath || existingFlow.folder_path,
+          folder_path: nextFlowFolder,
           parent_flow_id:
             options.parent_flow_id !== undefined ? options.parent_flow_id : existingFlow.parent_flow_id,
           status,
@@ -392,16 +588,17 @@ export async function importFlowAtlasSpec(
       category: targetCategory,
       slug: flowSlug,
       title: flowTitle,
+      folder_path: atlasFolderPath,
       action: "create",
     });
     summary.created += 1;
     if (!dryRun) {
-      if (folderPath) {
-        await store.createMirrorFolder(targetCategory, folderPath, "", "", true);
+      if (policyMode === "legacy" && atlasFolderPath) {
+        await store.createMirrorFolder(targetCategory, atlasFolderPath, "", "", true);
       }
       flowItem = await store.createMirrorItem({
         category: targetCategory,
-        folder_path: folderPath,
+        folder_path: atlasFolderPath,
         slug: flowSlug,
         title: flowTitle,
         subtitle: flowSubtitle,

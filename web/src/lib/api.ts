@@ -1909,6 +1909,8 @@ export function importMirrorFlowSpec(body: {
   title?: string
   subtitle?: string
   folder_path?: string
+  asset_folder_path?: string
+  asset_folders?: Record<string, string>
   parent_flow_id?: string | null
   status?: MirrorItemStatus
   verified_at?: string

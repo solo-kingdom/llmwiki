@@ -8,6 +8,7 @@ import {
   isSystemAutoArchiveFolder,
 } from "../archive/path_policy.js";
 import { findRedactionTermMatches } from "../promote/sanitize.js";
+import { isMirrorAtlasCategory } from "../mirror/categories.js";
 import type { Store } from "../store/interfaces.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import { DEFAULT_SPACE_ID, type ReferenceEntryView, type WikiFolderWithCounts } from "../store/types.js";
@@ -40,6 +41,8 @@ import {
   LINT_CODE_GLOBAL_DUPLICATE_PAGE,
   LINT_CODE_KIND_INVALID,
   LINT_CODE_LEGACY_TYPE_ROOT,
+  LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
+  LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
   LINT_CODE_MISPLACED_WIKI_PAGE,
   LINT_CODE_MISSING_FRONTMATTER,
   LINT_CODE_ORPHAN_PAGE,
@@ -835,6 +838,42 @@ export async function lintDocuments(
             message: "档案目录应填写人类可读简体中文 display_name（勿留英文 slug 占位）与边界 description",
           });
         }
+      }
+    }
+  }
+  if (storedPolicyMode !== "legacy" && currentSpace?.mirror_enabled) {
+    const [mirrorFolders, mirrorItems] = await Promise.all([
+      typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
+      typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
+    ]);
+    for (const mf of mirrorFolders) {
+      const segments = mf.path.split("/").filter(Boolean);
+      if (segments.some((seg) => !isCanonicalSlugSegment(seg))) {
+        report.issues.push({
+          severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+          code: LINT_CODE_FILENAME_NONCANONICAL,
+          path: `mirror/${mf.category}/${mf.path}`,
+          message: "蓝图目录路径每段应使用全英文小写 kebab-case，中文名称请写入 display_name",
+        });
+      }
+      if (isBareSlugDisplayName(mf.display_name, mf.path) || !mf.description.trim()) {
+        report.issues.push({
+          severity: LINT_SEVERITY_WARNING,
+          code: LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
+          path: `mirror/${mf.category}/${mf.path}`,
+          message: "蓝图目录应填写人类可读简体中文 display_name（勿留空或英文 slug 占位）与边界 description",
+        });
+      }
+    }
+    for (const mi of mirrorItems) {
+      if (isMirrorAtlasCategory(mi.category)) continue;
+      if (!mi.folder_path.trim()) {
+        report.issues.push({
+          severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+          code: LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
+          path: `mirror/${mi.category}/${mi.slug}`,
+          message: `蓝图字典条目「${mi.title}」未归类（folder_path 为空），请移入已注册子目录`,
+        });
       }
     }
   }

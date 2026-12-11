@@ -26,6 +26,7 @@ import {
 import type {
   FlowImportResponse,
   MirrorCategory,
+  MirrorFolder,
   MirrorItem,
   MirrorItemStatus,
   MirrorItemSummary,
@@ -46,10 +47,13 @@ export interface ItemFormDialogProps {
   initialCategory: MirrorCategory
   initialFolder?: string
   editingItem?: MirrorItem | null
+  allFolders?: MirrorFolder[]
+  enforceFolders?: boolean
   allArchitectures: MirrorItemSummary[]
   allFlows: MirrorItemSummary[]
   onSaved: (item: MirrorItem) => void
   onSwitchToImport?: (targetCategory: "architecture" | "flows") => void
+  onRequestCreateFolder?: (category: MirrorCategory) => void
 }
 
 export function MirrorItemFormDialog({
@@ -59,10 +63,13 @@ export function MirrorItemFormDialog({
   initialCategory,
   initialFolder = "",
   editingItem,
+  allFolders = [],
+  enforceFolders = false,
   allArchitectures,
   allFlows,
   onSaved,
   onSwitchToImport,
+  onRequestCreateFolder,
 }: ItemFormDialogProps) {
   const [category, setCategory] = React.useState<MirrorCategory>(editingItem?.category ?? initialCategory)
   const [title, setTitle] = React.useState(editingItem?.title ?? "")
@@ -164,6 +171,13 @@ export function MirrorItemFormDialog({
 
   const parentPool = category === "architecture" ? allArchitectures : allFlows
   const availableParentAtlases = parentPool.filter((f) => f.id !== editingItem?.id)
+  const isRegistry = !isMirrorAtlasCategory(category)
+  const categoryFolders = React.useMemo(
+    () => allFolders.filter((f) => f.category === category),
+    [allFolders, category],
+  )
+  const requireFolder = isRegistry && enforceFolders && mode === "create"
+  const folderMissingError = requireFolder && !folderPath.trim()
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -278,13 +292,57 @@ export function MirrorItemFormDialog({
             </Stack>
 
             <Stack gap="xs">
-              <Label htmlFor="mirror-item-folder">子目录路径（可选）</Label>
-              <Input
-                id="mirror-item-folder"
-                value={folderPath}
-                onChange={(e) => setFolderPath(e.target.value)}
-                placeholder="例如：trade/payment（留空直挂维度根下）"
-              />
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="mirror-item-folder">
+                  {isRegistry
+                    ? requireFolder
+                      ? "所属子目录（必填）"
+                      : "所属子目录"
+                    : "子目录路径（可选，图谱按父子层级展示）"}
+                </Label>
+                {isRegistry && onRequestCreateFolder ? (
+                  <button
+                    type="button"
+                    className="text-xs text-primary hover:underline"
+                    onClick={() => onRequestCreateFolder(category)}
+                  >
+                    + 新建目录
+                  </button>
+                ) : null}
+              </div>
+              {isRegistry && categoryFolders.length > 0 ? (
+                <Select
+                  value={folderPath.trim() || "__root__"}
+                  onValueChange={(v) => setFolderPath(v === "__root__" ? "" : v)}
+                >
+                  <SelectTrigger id="mirror-item-folder" aria-label="所属子目录">
+                    <SelectValue placeholder="选择已注册目录…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {!enforceFolders || (mode === "edit" && !editingItem?.folder_path) ? (
+                      <SelectItem value="__root__">
+                        {enforceFolders ? "未归类（根目录，建议尽快归类）" : "无（直挂维度根下）"}
+                      </SelectItem>
+                    ) : null}
+                    {categoryFolders.map((f) => (
+                      <SelectItem key={f.id} value={f.path}>
+                        {f.display_name ? `${f.display_name}（${f.path}）` : f.path}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="mirror-item-folder"
+                  value={folderPath}
+                  onChange={(e) => setFolderPath(e.target.value)}
+                  placeholder={
+                    isRegistry && enforceFolders
+                      ? "当前维度暂无目录，请先点击右上角「+ 新建目录」"
+                      : "例如：trade/payment（留空直挂维度根下）"
+                  }
+                />
+              )}
             </Stack>
 
             <Stack gap="xs">
@@ -394,7 +452,7 @@ export function MirrorItemFormDialog({
           </Button>
           <Button
             type="button"
-            disabled={!title.trim() || saveMut.isPending}
+            disabled={!title.trim() || folderMissingError || saveMut.isPending}
             onClick={() => saveMut.mutate()}
           >
             {saveMut.isPending ? "保存中…" : "保存"}
@@ -409,17 +467,27 @@ export function MirrorFolderDialog({
   open,
   onOpenChange,
   initialCategory,
+  enforceFolders = false,
   onCreated,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   initialCategory: MirrorCategory
+  enforceFolders?: boolean
   onCreated: () => void
 }) {
-  const [category, setCategory] = React.useState<MirrorCategory>(initialCategory)
+  const [selectedCategory, setSelectedCategory] = React.useState<MirrorCategory | null>(null)
+  const category = selectedCategory ?? initialCategory
   const [path, setPath] = React.useState("")
   const [displayName, setDisplayName] = React.useState("")
   const [description, setDescription] = React.useState("")
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setSelectedCategory(null)
+    }
+    onOpenChange(nextOpen)
+  }
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -435,14 +503,14 @@ export function MirrorFolderDialog({
       setPath("")
       setDisplayName("")
       setDescription("")
-      onOpenChange(false)
+      handleOpenChange(false)
       onCreated()
     },
     onError: (err: Error) => notify.error(err, "创建目录失败"),
   })
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>新建子目录</DialogTitle>
@@ -451,7 +519,7 @@ export function MirrorFolderDialog({
         <Stack gap="md">
           <Stack gap="xs">
             <Label htmlFor="mf-cat">所属固定维度</Label>
-            <Select value={category} onValueChange={(v) => setCategory(v as MirrorCategory)}>
+            <Select value={category} onValueChange={(v) => setSelectedCategory(v as MirrorCategory)}>
               <SelectTrigger id="mf-cat">
                 <SelectValue />
               </SelectTrigger>
@@ -469,11 +537,11 @@ export function MirrorFolderDialog({
             <Input id="mf-path" value={path} onChange={(e) => setPath(e.target.value)} placeholder="trade/payment" />
           </Stack>
           <Stack gap="xs">
-            <Label htmlFor="mf-name">中文显示名（可选）</Label>
+            <Label htmlFor="mf-name">{enforceFolders ? "中文显示名（必填）" : "中文显示名（可选）"}</Label>
             <Input id="mf-name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="交易与支付" />
           </Stack>
           <Stack gap="xs">
-            <Label htmlFor="mf-desc">目录说明（可选）</Label>
+            <Label htmlFor="mf-desc">目录说明（建议填写收什么 / 不收什么）</Label>
             <Input id="mf-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="收什么 / 不收什么" />
           </Stack>
         </Stack>
@@ -481,7 +549,11 @@ export function MirrorFolderDialog({
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button type="button" disabled={!path.trim() || createMut.isPending} onClick={() => createMut.mutate()}>
+          <Button
+            type="button"
+            disabled={!path.trim() || (enforceFolders && !displayName.trim()) || createMut.isPending}
+            onClick={() => createMut.mutate()}
+          >
             {createMut.isPending ? "创建中…" : "创建"}
           </Button>
         </DialogFooter>
@@ -494,6 +566,8 @@ export function MirrorImportFlowDialog({
   open,
   onOpenChange,
   initialTargetCategory = "flows",
+  allFolders = [],
+  enforceFolders = false,
   allArchitectures,
   allFlows,
   onImported,
@@ -501,6 +575,8 @@ export function MirrorImportFlowDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   initialTargetCategory?: "flows" | "architecture"
+  allFolders?: MirrorFolder[]
+  enforceFolders?: boolean
   allArchitectures: MirrorItemSummary[]
   allFlows: MirrorItemSummary[]
   onImported: (flowItemId: string) => void
@@ -514,6 +590,20 @@ export function MirrorImportFlowDialog({
   const [strategy, setStrategy] = React.useState<"reuse" | "update" | "skip">("reuse")
   const [preview, setPreview] = React.useState<FlowImportResponse | null>(null)
   const [parseErr, setParseErr] = React.useState<string | null>(null)
+
+  const registryFolderOptions = React.useMemo(() => {
+    const byPath = new Map<string, { path: string; display_name: string }>()
+    for (const f of allFolders) {
+      if (isMirrorAtlasCategory(f.category)) continue
+      const existing = byPath.get(f.path)
+      if (!existing) {
+        byPath.set(f.path, { path: f.path, display_name: f.display_name })
+      } else if (!existing.display_name && f.display_name) {
+        existing.display_name = f.display_name
+      }
+    }
+    return [...byPath.values()]
+  }, [allFolders])
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
@@ -601,8 +691,34 @@ export function MirrorImportFlowDialog({
               <Input id="imp-slug" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="system-overall-arch / order-payment-e2e" />
             </Stack>
             <Stack gap="xs">
-              <Label htmlFor="imp-folder">目标子目录（可选）</Label>
-              <Input id="imp-folder" value={folderPath} onChange={(e) => setFolderPath(e.target.value)} placeholder="trade" />
+              <Label htmlFor="imp-folder">
+                {enforceFolders ? "拆解资产默认目录（必填）" : "拆解资产默认目录（可选）"}
+              </Label>
+              {registryFolderOptions.length > 0 ? (
+                <Select
+                  value={folderPath.trim() || "__none__"}
+                  onValueChange={(v) => setFolderPath(v === "__none__" ? "" : v)}
+                >
+                  <SelectTrigger id="imp-folder" aria-label="拆解资产默认目录">
+                    <SelectValue placeholder="选择已注册子目录…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {!enforceFolders ? <SelectItem value="__none__">无（直挂维度根下）</SelectItem> : null}
+                    {registryFolderOptions.map((f) => (
+                      <SelectItem key={f.path} value={f.path}>
+                        {f.display_name ? `${f.display_name}（${f.path}）` : f.path}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="imp-folder"
+                  value={folderPath}
+                  onChange={(e) => setFolderPath(e.target.value)}
+                  placeholder={enforceFolders ? "请先在对应字典维度创建子目录" : "trade"}
+                />
+              )}
             </Stack>
             <Stack gap="xs">
               <Label htmlFor="imp-parent">
@@ -674,6 +790,17 @@ export function MirrorImportFlowDialog({
                   [WARN:{w.code}] {w.message}
                 </div>
               ))}
+              {preview.actions.length > 0 ? (
+                <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                  {preview.actions.slice(0, 12).map((act, i) => (
+                    <div key={`act-${i}`}>
+                      [{act.action}] {act.category}
+                      {act.folder_path ? `/${act.folder_path}` : ""} / {act.slug}
+                    </div>
+                  ))}
+                  {preview.actions.length > 12 ? <div>… 其余 {preview.actions.length - 12} 项</div> : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </Stack>

@@ -37,6 +37,8 @@ export const LINT_CODE_TOPIC_DEPTH_EXCEEDED = "topic_depth_exceeded";
 export const LINT_CODE_FILENAME_NONCANONICAL = "filename_noncanonical";
 export const LINT_CODE_EXPERIENCE_SHAPE_MISMATCH = "experience_shape_mismatch";
 export const LINT_CODE_REDACTION_TERM_HIT = "redaction_term_hit";
+export const LINT_CODE_MIRROR_ITEM_UNCATEGORIZED = "mirror_item_uncategorized";
+export const LINT_CODE_MIRROR_FOLDER_METADATA_MISSING = "mirror_folder_metadata_missing";
 
 export interface LintIssue {
   severity: string;

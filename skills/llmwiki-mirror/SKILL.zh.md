@@ -64,10 +64,11 @@ metadata:
 
 ## 推荐工作流
 
-1. 确认目标空间已开启蓝图（`PATCH /api/v1/spaces/:id` 传 `{"mirror_enabled": true}`），并先调用 `GET /api/v1/spaces/:id/rules`（或 MCP `space_rules`）阅读该空间的写入与组织规则。
-2. 生成图谱并导入：先按上节 `flow-atlas` 流程产出并验收布局后的 `.tmp/<slug>.layout.spec.json`（含物化坐标 `x`/`y`/`w`/`h`、`points`、`labelPos`、`meta.width`/`height`，并保留 `meta.mode` 与 `col`/`tier`/`order`/`parent`），再调用 `POST /api/v1/mirror/flows/import-spec`（或 MCP `mirror_import_flow_spec`，先传 `dry_run: true` 预览）：
+1. **先查规则与已有蓝图目录**：确认目标空间已开启蓝图（`PATCH /api/v1/spaces/:id` 传 `{"mirror_enabled": true}`），先调用 `GET /api/v1/spaces/:id/rules`（或 MCP `space_rules`）与 `GET /api/v1/mirror/tree`（或 MCP `mirror_tree`）查看该空间的写入策略与已有子目录。
+2. **严格按目录归类 5 类字典**：向 `entities` / `enums` / `configs` / `data` / `interfaces` 写入条目或通过 `import-spec` 自动拆解资产时，必须显式传入已注册的小写英文 kebab-case `folder_path`（`enforce` 模式下空目录或未注册目录会被服务端拒绝；新建目录须先自顶向下调用 `POST /api/v1/mirror/folders` 或 MCP `mirror_folder` 并填简体中文 `display_name` 与边界 `description`）。
+   - `import-spec` 中，`folder_path` / `asset_folder_path` 作为拆解资产的默认归属目录；若单次导入包含跨子域共享资产（如 `shared-common`），可通过顶层 `asset_folders`（按 slug / config key / concept id 映射）或在单条 `configs[k].folder_path` / `concepts[i].folder_path` 上按资产粒度覆盖。
+3. **生成图谱并导入**：先按上节 `flow-atlas` 流程产出并验收布局后的 `.tmp/<slug>.layout.spec.json`（含物化坐标 `x`/`y`/`w`/`h`、`points`、`labelPos`、`meta.width`/`height`，并保留 `meta.mode` 与 `col`/`tier`/`order`/`parent`），再调用 `POST /api/v1/mirror/flows/import-spec`（或 MCP `mirror_import_flow_spec`，先传 `dry_run: true` 预览校验结果与每条资产目标目录）：
    - 传 `target_category: "architecture"` 导入整体/局部架构图谱，传 `"flows"`（默认）导入业务流程图谱；
-   - 自动校验（含明文凭据拦截与按 `meta.mode` 分级的 `flow-atlas` 质量告警）、去重拆解 `configs`/`entities`/`enums`/`data`/`interfaces` 字典并回填 `refItemId`（`services[]` 与 `id`/`transform` 概念保留在图谱内，不生成碎片文档）。
-3. 层级架构与层级流程均通过 `parent_flow_id` 组织 L0 → L1 → L2 树，并在节点填写 `drillDownFlowId` 实现画布内点击下钻（支持架构→局部架构、架构→业务流程、流程→子流程）。
-4. 读取图谱带 `?resolve=1` 可一次获得最新水合资产（含实体 `storage[]`/`fields[]`）、祖先面包屑、子图谱列表与双向引用。
-5. 语义/混合检索走 `GET /api/v1/mirror/search?q=...&mode=hybrid` 或 `GET /api/v1/search?q=...&scope=mirror|all&mode=hybrid`。
+   - 自动校验（含明文凭据拦截、目录合规校验与按 `meta.mode` 分级的 `flow-atlas` 质量告警）、去重拆解 `configs`/`entities`/`enums`/`data`/`interfaces` 字典并回填 `refItemId`（`services[]` 与 `id`/`transform` 概念保留在图谱内，不生成碎片文档）。
+4. **层级下钻与水合读取**：层级架构与层级流程均通过 `parent_flow_id` 组织 L0 → L1 → L2 树，并在节点填写 `drillDownFlowId` 实现画布内点击下钻（支持架构→局部架构、架构→业务流程、流程→子流程）；读取图谱带 `?resolve=1` 可一次获得最新水合资产、祖先面包屑、子图谱列表与双向引用。
+5. **检索与巡检**：语义/混合检索走 `GET /api/v1/mirror/search?q=...&mode=hybrid` 或 `GET /api/v1/search?scope=mirror|all&mode=hybrid`；批改后可跑 `GET /api/v1/lint` 核查是否存在未归类字典条目（`mirror_item_uncategorized`）或缺失中文名的目录（`mirror_folder_metadata_missing`）。

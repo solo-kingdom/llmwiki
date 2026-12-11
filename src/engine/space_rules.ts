@@ -12,8 +12,10 @@ import {
   type ArchiveDefaultSyncPolicy,
   type DocLanguage,
   type IngestReviewMode,
+  type MirrorFolderWithCounts,
   type Space,
 } from "../store/types.js";
+import { isMirrorAtlasCategory } from "../mirror/categories.js";
 import {
   MAX_GLOBAL_RULES_LEN,
   MAX_SPACE_PURPOSE_LEN,
@@ -41,6 +43,13 @@ export interface SpaceWritePoliciesView {
   redaction_terms_count: number;
 }
 
+export interface SpaceMirrorFolderSummary {
+  path: string;
+  display_name: string;
+  description: string;
+  categories: string[];
+}
+
 export interface SpaceRulesView {
   space_id: string;
   space_name: string;
@@ -57,6 +66,7 @@ export interface SpaceRulesView {
   rules_hash: string;
   updated_at: string;
   write_policies: SpaceWritePoliciesView;
+  mirror_folders?: SpaceMirrorFolderSummary[];
   rendered_markdown: string;
 }
 
@@ -186,11 +196,50 @@ export function formatSpaceRulesMarkdown(view: Omit<SpaceRulesView, "rendered_ma
     );
   }
 
+  if (view.write_policies.mirror_enabled && view.mirror_folders && view.mirror_folders.length > 0) {
+    lines.push("");
+    lines.push("## 蓝图已有字典目录（Mirror Registry Folders）");
+    lines.push("");
+    lines.push(
+      "向 `entities` / `enums` / `configs` / `data` / `interfaces` 写条目或 `import-spec` 拆解资产时，优先复用以下已注册 `folder_path`（缺目录时先调 `POST /api/v1/mirror/folders` 或 MCP `mirror_folder` 补建并填写中文 `display_name` 与边界 `description`）：",
+    );
+    lines.push("");
+    for (const mf of view.mirror_folders) {
+      const dn = mf.display_name ? `（${mf.display_name}）` : "";
+      const cats = mf.categories.length > 0 ? ` [${mf.categories.join("/")}]` : "";
+      const desc = mf.description ? `：${mf.description}` : "";
+      lines.push(`- \`${mf.path}\`${dn}${cats}${desc}`);
+    }
+  }
+
   return `${lines.join("\n")}\n`;
 }
 
+function summarizeMirrorFolders(folders: MirrorFolderWithCounts[]): SpaceMirrorFolderSummary[] {
+  const byPath = new Map<string, SpaceMirrorFolderSummary>();
+  for (const f of folders) {
+    if (isMirrorAtlasCategory(f.category)) continue;
+    const key = f.path.trim();
+    if (!key) continue;
+    const existing = byPath.get(key);
+    if (!existing) {
+      byPath.set(key, {
+        path: key,
+        display_name: f.display_name.trim(),
+        description: f.description.trim(),
+        categories: [f.category],
+      });
+    } else {
+      if (!existing.display_name && f.display_name.trim()) existing.display_name = f.display_name.trim();
+      if (!existing.description && f.description.trim()) existing.description = f.description.trim();
+      if (!existing.categories.includes(f.category)) existing.categories.push(f.category);
+    }
+  }
+  return [...byPath.values()];
+}
+
 export async function loadSpaceRulesView(
-  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">> | null | undefined,
+  db: Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace" | "listMirrorFolders">> | null | undefined,
   explicitSpaceId?: string,
 ): Promise<SpaceRulesView> {
   const spaceId = (explicitSpaceId ?? db?.spaceId ?? "").trim() || DEFAULT_SPACE_ID;
@@ -208,7 +257,16 @@ export async function loadSpaceRulesView(
     loadWorkspaceRules(scopedLike),
   ]);
 
-  return buildSpaceRulesViewFromPolicies(spaceId, space, bundle, policies);
+  let mirrorFolders: SpaceMirrorFolderSummary[] | undefined;
+  if (policies.mirror_enabled && typeof db?.listMirrorFolders === "function") {
+    const rawFolders = await db.listMirrorFolders().catch(() => [] as MirrorFolderWithCounts[]);
+    const summarized = summarizeMirrorFolders(rawFolders);
+    if (summarized.length > 0) {
+      mirrorFolders = summarized;
+    }
+  }
+
+  return buildSpaceRulesViewFromPolicies(spaceId, space, bundle, policies, mirrorFolders);
 }
 
 export function buildSpaceRulesViewFromPolicies(
@@ -216,13 +274,15 @@ export function buildSpaceRulesViewFromPolicies(
   space: Space | null,
   bundle: WorkspaceRulesBundle,
   policies: EffectiveSpacePolicies,
+  mirrorFolders?: SpaceMirrorFolderSummary[],
 ): SpaceRulesView {
   const globalRules = (bundle.globalRules ?? "").trim();
   const purpose = bundle.purpose.trim();
   const rules = bundle.rules.trim();
   const supplement = bundle.supplement.trim();
   const flags = computeSpaceRuleFlags({ purpose, rules, rules_supplement: supplement });
-  const policyKey = `${policies.structure_policy_mode}|${policies.effective_ingest_review_mode}|${policies.mirror_enabled ? "1" : "0"}`;
+  const mirrorKey = mirrorFolders?.map((f) => `${f.path}:${f.categories.join(",")}`).join(";") ?? "";
+  const policyKey = `${policies.structure_policy_mode}|${policies.effective_ingest_review_mode}|${policies.mirror_enabled ? "1" : "0"}|${mirrorKey}`;
   const rulesHash = computeRulesHash(
     { globalRules, purpose, rules, supplement },
     "",
@@ -257,6 +317,7 @@ export function buildSpaceRulesViewFromPolicies(
       mirror_enabled: policies.mirror_enabled,
       redaction_terms_count: policies.redaction_terms_count,
     },
+    ...(mirrorFolders ? { mirror_folders: mirrorFolders } : {}),
   };
   return {
     ...base,

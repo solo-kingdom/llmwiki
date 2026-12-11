@@ -62,21 +62,22 @@ Both `architecture` and `flows` atlases follow the `flow-atlas` `flow-spec.json`
    - Exit codes: `0` all passed; `1` validation `ERROR` / render or runtime verify failure; `2` HTML rendered cleanly but no headless browser available (`unverified`).
    - Standalone scripts remain compatible: `layout_flow.py`, `validate_flow.py [--json]` (mode-aware checks, badge/node/edge collision, secret hygiene, 0 symbol conflicts), `render_flow.py [--plain] [--auto-layout]`, `verify_html.py [--engine auto|playwright|chrome]` (Playwright + native Chrome single-process CDP), `export_md.py`.
 4. **Import the laid-out spec into llmwiki**:
+   - Inspect existing Mirror folders first via `GET /api/v1/spaces/<space_id>/rules` + `GET /api/v1/mirror/tree` (or MCP `space_rules` + `mirror_tree`). When `extract_assets=true` (default), pass a registered lowercase kebab-case `folder_path` (or `asset_folder_path`) for extracted registry items (`entities`/`enums`/`configs`/`data`/`interfaces`), and optionally override per-asset folders via `asset_folders` (map by slug / config key / concept id) or per-entry `folder_path` inside `configs{}` / `concepts[]`. Under `enforce` policy, empty or unregistered folders are rejected (create missing folders top-down via `POST /api/v1/mirror/folders` with human-readable `display_name` and `description` first).
    - Pass `.tmp/<slug>.layout.spec.json` (with materialized `x`/`y`/`w`/`h`, `points`, `labelPos`, `meta.width`/`height`, plus preserved `meta.mode` and `col`/`tier`/`order`/`parent`) to `POST /api/v1/mirror/flows/import-spec` (or MCP `mirror_import_flow_spec`), previewing with `dry_run: true` first.
 
 ## HTTP API (`/api/v1/mirror/*`)
 
-Always pass `X-LLMWiki-Space: <space_id>` (or `?space=<space_id>`), and read `GET /api/v1/spaces/<space_id>/rules` (or MCP `space_rules`) before writing or importing into Mirror.
+Always pass `X-LLMWiki-Space: <space_id>` (or `?space=<space_id>`), and read `GET /api/v1/spaces/<space_id>/rules` + `GET /api/v1/mirror/tree` (or MCP `space_rules` + `mirror_tree`) before writing or importing into Mirror.
 
 - `GET /api/v1/mirror/overview` — counts across all 7 dimensions, top-level architectures & flows, recent updates
 - `GET /api/v1/mirror/tree` — full directory tree (folders + items, including `parent_flow_id` hierarchy for both `architecture` and `flows`)
 - `GET /api/v1/mirror/search?q=&mode=hybrid|keyword|semantic&category=&status=&folder=&tag=` — hybrid/semantic/keyword search within Mirror (or `GET /api/v1/search?scope=mirror|all`)
-- `POST/PATCH/DELETE /api/v1/mirror/folders`, `POST /api/v1/mirror/folders/move` — manage subfolders under the 7 fixed roots
-- `GET/POST /api/v1/mirror/items`, `GET /api/v1/mirror/items/by-slug?category=&slug=`, `GET/PATCH/DELETE /api/v1/mirror/items/:id` (`?resolve=1` hydrates atlas asset refs, breadcrumbs, child atlases, and backlinks; `PATCH` supports `expected_version`)
+- `POST/PATCH/DELETE /api/v1/mirror/folders`, `POST /api/v1/mirror/folders/move` — manage subfolders under the 7 fixed roots (`enforce` requires lowercase kebab-case segments and non-empty human-readable `display_name`)
+- `GET/POST /api/v1/mirror/items`, `GET /api/v1/mirror/items/by-slug?category=&slug=`, `GET/PATCH/DELETE /api/v1/mirror/items/:id` (`?resolve=1` hydrates atlas asset refs, breadcrumbs, child atlases, and backlinks; `PATCH` supports `expected_version`; `enforce` requires a registered `folder_path` on the 5 registry categories)
 - `POST /api/v1/mirror/items/batch-get`, `POST /api/v1/mirror/items/batch` (`dry_run: true` supported)
 - `GET /api/v1/mirror/items/:id/references`, `POST /api/v1/mirror/items/:id/links`, `DELETE /api/v1/mirror/items/:id/links/:linkId`
 - `POST /api/v1/mirror/flows/validate` — validate a coordinate-materialized `flow-spec.json` payload (includes secret leak check & `meta.mode`-aware `flow-atlas` quality warnings)
-- `POST /api/v1/mirror/flows/import-spec` — validate, deduplicate & extract configs/entities/enums/data/interfaces, bind `refItemId`, and persist the laid-out spec into `target_category` (`flows` or `architecture`; `dry_run`, `conflict_strategy: reuse|update|skip`)
+- `POST /api/v1/mirror/flows/import-spec` — validate (including folder placement), deduplicate & extract configs/entities/enums/data/interfaces, bind `refItemId`, and persist the laid-out spec into `target_category` (`flows` or `architecture`; supports `folder_path`, `asset_folder_path`, `asset_folders`, `dry_run`, `conflict_strategy: reuse|update|skip`)
 
 ## MCP Tools
 

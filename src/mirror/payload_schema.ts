@@ -74,6 +74,7 @@ export const FlowAtlasConfigEntrySchema = z.object({
   format: z.enum(["json", "text", "yaml", "sql", "tsv", "properties"]).optional(),
   content: z.string().default(""),
   note: z.string().optional(),
+  folder_path: z.string().optional(),
   refItemId: z.string().optional(),
   refSlug: z.string().optional(),
 });
@@ -204,6 +205,7 @@ export const FlowAtlasConceptSchema = z.object({
   fromTo: z.string().optional(),
   why: z.string().optional(),
   // Mirror digital-twin extensions
+  folder_path: z.string().optional(),
   refItemId: z.string().optional(),
   refCategory: z.string().optional(),
   refSlug: z.string().optional(),

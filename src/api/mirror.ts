@@ -1,13 +1,10 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
-import { isBareSlugDisplayName } from "../archive/path_policy.js";
-import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
-import { isCanonicalSlugSegment } from "../engine/wiki_org.js";
-import { normalizeMirrorFolderPath } from "../mirror/categories.js";
 import {
   MIRROR_CATEGORIES,
   MIRROR_DISABLED_MESSAGE,
   collectFlowSpecRefIds,
+  evaluateMirrorItemFolderPlacement,
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
   importFlowAtlasSpec,
@@ -16,6 +13,7 @@ import {
   parseMirrorCategory,
   validateFlowAtlasSpec,
   validateMirrorAtlasPayload,
+  validateMirrorFolderMutation,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
   type MirrorAtlasCategory,
@@ -73,6 +71,21 @@ function parseStringArray(val: unknown): string[] | undefined {
   return val as string[];
 }
 
+function parseStringRecord(val: unknown): Record<string, string> | undefined {
+  if (val === undefined) return undefined;
+  if (!val || typeof val !== "object" || Array.isArray(val)) {
+    throw new MirrorValidationError("expected an object mapping keys to strings");
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (typeof v !== "string") {
+      throw new MirrorValidationError(`expected string value for "${k}"`);
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 export function mirrorApi(ctx: ApiContext) {
   return {
     async getMirrorOverview(c: Context): Promise<Response> {
@@ -115,23 +128,20 @@ export function mirrorApi(ctx: ApiContext) {
         const displayName = typeof body.display_name === "string" ? body.display_name : "";
         const description = typeof body.description === "string" ? body.description : "";
         const existOk = body.exist_ok === true;
-        const normPath = normalizeMirrorFolderPath(path);
-        const policy = await resolveSpaceIngestPolicy(ctx.db);
-        if (policy.structurePolicyMode !== "legacy" && normPath) {
-          for (const seg of normPath.split("/")) {
-            if (!isCanonicalSlugSegment(seg)) {
-              throw new MirrorValidationError(
-                `mirror folder segment "${seg}" must be lowercase English kebab-case (^[a-z0-9]+(?:-[a-z0-9]+)*$); put human-readable labels in display_name`,
-              );
-            }
-          }
-          if (policy.structurePolicyMode === "enforce" && isBareSlugDisplayName(displayName, normPath)) {
-            throw new MirrorValidationError(
-              `display_name is required for mirror folder "${normPath}" under enforce policy (do not leave empty or bare English slug)`,
-            );
-          }
-        }
-        const folder = await ctx.db.createMirrorFolder(category, normPath || path, displayName, description, existOk);
+        const checked = await validateMirrorFolderMutation(ctx.db, {
+          action: "create",
+          category,
+          path,
+          displayName,
+          existOk,
+        });
+        const folder = await ctx.db.createMirrorFolder(
+          checked.category,
+          checked.normPath || path,
+          displayName,
+          description,
+          existOk,
+        );
         return writeJson(c, 201, folder);
       } catch (err) {
         return handleMirrorError(c, err);
@@ -155,7 +165,13 @@ export function mirrorApi(ctx: ApiContext) {
         if (typeof body.display_name === "string") patch.display_name = body.display_name;
         if (typeof body.description === "string") patch.description = body.description;
         if (typeof body.sort_order === "number") patch.sort_order = body.sort_order;
-        const updated = await ctx.db.updateMirrorFolder(category, path, patch);
+        const checked = await validateMirrorFolderMutation(ctx.db, {
+          action: "update",
+          category,
+          path,
+          displayName: patch.display_name,
+        });
+        const updated = await ctx.db.updateMirrorFolder(checked.category, checked.normPath, patch);
         if (!updated) return writeError(c, 404, "mirror folder not found");
         return writeJson(c, 200, updated);
       } catch (err) {
@@ -178,7 +194,18 @@ export function mirrorApi(ctx: ApiContext) {
         const fromPath = typeof body.from === "string" ? body.from : "";
         const toPath = typeof body.to === "string" ? body.to : "";
         const onConflict = body.on_conflict === "merge" ? "merge" : "error";
-        const result = await ctx.db.moveMirrorFolder(category, fromPath, toPath, onConflict);
+        const checked = await validateMirrorFolderMutation(ctx.db, {
+          action: "move",
+          category,
+          path: fromPath,
+          toPath,
+        });
+        const result = await ctx.db.moveMirrorFolder(
+          checked.category,
+          checked.normPath,
+          checked.normToPath ?? toPath,
+          onConflict,
+        );
         return writeJson(c, 200, result);
       } catch (err) {
         return handleMirrorError(c, err);
@@ -360,9 +387,14 @@ export function mirrorApi(ctx: ApiContext) {
           }
         }
 
+        const placement = await evaluateMirrorItemFolderPlacement(ctx.db, {
+          category,
+          folderPath: typeof body.folder_path === "string" ? body.folder_path : "",
+        });
+
         const created = await ctx.db.createMirrorItem({
           category,
-          folder_path: typeof body.folder_path === "string" ? body.folder_path : "",
+          folder_path: placement.folderPath,
           slug,
           title,
           subtitle: typeof body.subtitle === "string" ? body.subtitle : "",
@@ -444,8 +476,17 @@ export function mirrorApi(ctx: ApiContext) {
           }
         }
 
+        let nextFolderPath: string | undefined;
+        if (typeof body.folder_path === "string") {
+          const placement = await evaluateMirrorItemFolderPlacement(ctx.db, {
+            category: existing.category,
+            folderPath: body.folder_path,
+          });
+          nextFolderPath = placement.folderPath;
+        }
+
         const updated = await ctx.db.updateMirrorItem(id, {
-          folder_path: typeof body.folder_path === "string" ? body.folder_path : undefined,
+          folder_path: nextFolderPath,
           slug: typeof body.slug === "string" ? body.slug : undefined,
           title: typeof body.title === "string" ? body.title : undefined,
           subtitle: typeof body.subtitle === "string" ? body.subtitle : undefined,
@@ -528,6 +569,21 @@ export function mirrorApi(ctx: ApiContext) {
       const results: Array<Record<string, unknown>> = [];
 
       try {
+        // Pre-validate all operations before executing any mutations so partial writes never occur.
+        type PreparedBatchOp =
+          | {
+              action: "upsert";
+              category: MirrorCategoryType;
+              slug: string;
+              title: string;
+              existing: Awaited<ReturnType<NonNullable<typeof ctx.db.getMirrorItemBySlug>>>;
+              op: Record<string, unknown>;
+              opPayload: Record<string, unknown> | undefined;
+              validatedFolderPath: string | undefined;
+            }
+          | { action: "delete"; id: string };
+
+        const preparedOps: PreparedBatchOp[] = [];
         for (const rawOp of body.operations) {
           if (!rawOp || typeof rawOp !== "object") {
             throw new MirrorValidationError("each operation must be an object");
@@ -562,14 +618,58 @@ export function mirrorApi(ctx: ApiContext) {
                 );
               }
             }
+            let validatedFolderPath: string | undefined;
+            if (existing) {
+              if (typeof op.folder_path === "string") {
+                const placement = await evaluateMirrorItemFolderPlacement(ctx.db, {
+                  category,
+                  folderPath: op.folder_path,
+                });
+                validatedFolderPath = placement.folderPath;
+              }
+            } else {
+              const placement = await evaluateMirrorItemFolderPlacement(ctx.db, {
+                category,
+                folderPath: typeof op.folder_path === "string" ? op.folder_path : "",
+              });
+              validatedFolderPath = placement.folderPath;
+            }
+            preparedOps.push({
+              action: "upsert",
+              category,
+              slug,
+              title,
+              existing,
+              op,
+              opPayload,
+              validatedFolderPath,
+            });
+          } else if (action === "delete") {
+            const id = String(op.id ?? "").trim();
+            if (!id) throw new MirrorValidationError("delete requires id");
+            preparedOps.push({ action: "delete", id });
+          } else {
+            throw new MirrorValidationError(`unsupported batch action: "${action}"`);
+          }
+        }
+
+        for (const item of preparedOps) {
+          if (item.action === "upsert") {
+            const { category, slug, title, existing, op, opPayload, validatedFolderPath } = item;
             if (existing) {
               if (dryRun) {
-                results.push({ action: "update", category, slug, id: existing.id });
+                results.push({
+                  action: "update",
+                  category,
+                  slug,
+                  id: existing.id,
+                  folder_path: validatedFolderPath ?? existing.folder_path,
+                });
               } else {
                 const updated = await ctx.db.updateMirrorItem(existing.id, {
                   title: title || existing.title,
                   subtitle: typeof op.subtitle === "string" ? op.subtitle : undefined,
-                  folder_path: typeof op.folder_path === "string" ? op.folder_path : undefined,
+                  folder_path: validatedFolderPath,
                   plain: typeof op.plain === "string" ? op.plain : undefined,
                   aliases: parseStringArray(op.aliases),
                   source_ref: typeof op.source_ref === "string" ? op.source_ref : undefined,
@@ -594,11 +694,11 @@ export function mirrorApi(ctx: ApiContext) {
               }
             } else {
               if (dryRun) {
-                results.push({ action: "create", category, slug });
+                results.push({ action: "create", category, slug, folder_path: validatedFolderPath ?? "" });
               } else {
                 const created = await ctx.db.createMirrorItem({
                   category,
-                  folder_path: typeof op.folder_path === "string" ? op.folder_path : "",
+                  folder_path: validatedFolderPath ?? "",
                   slug,
                   title,
                   subtitle: typeof op.subtitle === "string" ? op.subtitle : "",
@@ -623,17 +723,13 @@ export function mirrorApi(ctx: ApiContext) {
                 results.push({ action: "create", category, slug, id: created.id });
               }
             }
-          } else if (action === "delete") {
-            const id = String(op.id ?? "").trim();
-            if (!id) throw new MirrorValidationError("delete requires id");
-            if (dryRun) {
-              results.push({ action: "delete", id });
-            } else {
-              const deleted = await ctx.db.deleteMirrorItem(id);
-              results.push({ action: "delete", id, deleted });
-            }
           } else {
-            throw new MirrorValidationError(`unsupported batch action: "${action}"`);
+            if (dryRun) {
+              results.push({ action: "delete", id: item.id });
+            } else {
+              const deleted = await ctx.db.deleteMirrorItem(item.id);
+              results.push({ action: "delete", id: item.id, deleted });
+            }
           }
         }
         if (!dryRun && results.length > 0) {
@@ -757,6 +853,11 @@ export function mirrorApi(ctx: ApiContext) {
         const targetCategory: MirrorAtlasCategory = rawTargetCategory;
         const result = await importFlowAtlasSpec(
           {
+            spaceId: ctx.db.spaceId,
+            getConfig: typeof ctx.db.getConfig === "function" ? ctx.db.getConfig.bind(ctx.db) : undefined,
+            getSpace: typeof ctx.db.getSpace === "function" ? ctx.db.getSpace.bind(ctx.db) : undefined,
+            listMirrorFolders:
+              typeof ctx.db.listMirrorFolders === "function" ? ctx.db.listMirrorFolders.bind(ctx.db) : undefined,
             getMirrorItemBySlug: ctx.db.getMirrorItemBySlug.bind(ctx.db),
             createMirrorItem: ctx.db.createMirrorItem.bind(ctx.db),
             updateMirrorItem: ctx.db.updateMirrorItem.bind(ctx.db),
@@ -770,6 +871,8 @@ export function mirrorApi(ctx: ApiContext) {
             title: typeof body.title === "string" ? body.title : undefined,
             subtitle: typeof body.subtitle === "string" ? body.subtitle : undefined,
             folder_path: typeof body.folder_path === "string" ? body.folder_path : "",
+            asset_folder_path: typeof body.asset_folder_path === "string" ? body.asset_folder_path : undefined,
+            asset_folders: parseStringRecord(body.asset_folders),
             parent_flow_id:
               body.parent_flow_id === undefined
                 ? undefined
@@ -789,6 +892,17 @@ export function mirrorApi(ctx: ApiContext) {
         }
         if (!result.dry_run) {
           ctx.wakeEmbeddingWorker?.();
+          if (result.flow_item) {
+            record(ctx.db, {
+              level: "info",
+              category: "system",
+              action: "mirror_flow_imported",
+              message: `导入蓝图图谱 [${result.flow_item.category}] ${result.flow_item.title}（新建 ${result.summary.created} / 复用 ${result.summary.reused} / 更新 ${result.summary.updated}）`,
+              resourceType: "mirror_item",
+              resourceId: result.flow_item.id,
+              source: "api",
+            });
+          }
         }
         return writeJson(c, result.dry_run ? 200 : 201, result);
       } catch (err) {

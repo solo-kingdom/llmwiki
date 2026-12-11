@@ -257,7 +257,7 @@ export function systemContractSummaryMarkdown(
   policies: Pick<
     EffectiveSpacePolicies,
     "structure_policy_mode" | "effective_ingest_review_mode" | "redaction_terms_count"
-  >,
+  > & { mirror_enabled?: boolean },
 ): string {
   const isLegacy = policies.structure_policy_mode === "legacy";
   const skipReview = policies.effective_ingest_review_mode === "skip";
@@ -267,6 +267,11 @@ export function systemContractSummaryMarkdown(
       isLegacy
         ? "- **Directory Policy (`legacy`)**: Keep business pages inside topic folders under `wiki/` (not top-level `wiki/*.md`); raw sources stay in `archives/`; never create `overview.md` / `_overview.md`."
         : `- **Dual-Tree Pyramid (\`${policies.structure_policy_mode}\`)**: Organize \`wiki/\` and \`archives/\` symmetrically into 2–4 level lowercase English kebab-case knowledge-domain paths; set human-readable noun \`display_name\` + boundary \`description\` on every folder (create missing ancestors top-down); forbid legacy roots (\`concepts/\`, \`entities/\`, \`devices/\`, \`queries/\`, \`wiki/sources/\`) and archive type roots (\`experience/\`, \`knowledge/\`); never create \`overview.md\` / \`_overview.md\`.`,
+      ...(policies.mirror_enabled && !isLegacy
+        ? [
+            `- **Blueprint Registry Folders (\`${policies.structure_policy_mode}\`)**: Before creating/importing Mirror registry items (\`entities\`/\`enums\`/\`configs\`/\`data\`/\`interfaces\`), inspect existing folders via \`GET /api/v1/mirror/tree\` (or MCP \`mirror_tree\`) and pass a registered kebab-case \`folder_path\` (or \`asset_folder_path\` / \`asset_folders\` on \`import-spec\`). Under \`enforce\`, empty or unregistered \`folder_path\` is rejected; create new folders top-down with human-readable \`display_name\` and \`description\` first.`,
+          ]
+        : []),
       `- **Page Schema & Writing**: 7 business types (\`entity\` / \`concept\` / \`synthesis\` / \`comparison\` / \`query\` / \`experience\` / \`ledger\`); atomic single proper-noun \`entity\` titles; pyramid writing (conclusion → key points → evidence); required frontmatter (\`title\`, \`type\`, \`date\`, \`confidence\`, \`description\`, \`tags\`, \`sources\`, plus \`experience\`/\`ledger\`/\`last_verified\`/\`review_after\` rules) and H1 \`# <title>\`${
         skipReview ? "." : "; default review thresholds (≤8 entities, ≤3 non-entity pages, ≤2 concepts, ≤10 total)."
       }`,
@@ -284,6 +289,11 @@ export function systemContractSummaryMarkdown(
     isLegacy
       ? "- **目录规范（`legacy` 模式）**：业务页归入 `wiki/` 下主题目录（不写顶层）；原始来源归 `archives/`；禁止创建 `overview.md` / `_overview.md`。"
       : `- **双树对称金字塔（\`${policies.structure_policy_mode}\` 模式）**：\`wiki/\` 与 \`archives/\` 对称采用 2–4 级小写英文 kebab-case 知识域路径；每级目录必填简体中文名词 \`display_name\` 与边界 \`description\`（先自顶向下建目录再写页）；禁止 \`concepts/\`、\`entities/\`、\`devices/\`、\`queries/\`、\`wiki/sources/\` 及档案 \`experience/\`、\`knowledge/\` 类型根；禁止建 \`overview.md\` / \`_overview.md\`。`,
+    ...(policies.mirror_enabled && !isLegacy
+      ? [
+          `- **蓝图字典目录规范（\`${policies.structure_policy_mode}\` 模式）**：向蓝图 5 类字典（\`entities\`/\`enums\`/\`configs\`/\`data\`/\`interfaces\`）写条目或 \`import-spec\` 自动拆解资产前，须先查 \`GET /api/v1/mirror/tree\`（或 MCP \`mirror_tree\`）并显式传入已注册的小写英文 kebab-case \`folder_path\`（导入图谱支持 \`asset_folder_path\` 与按资产 \`asset_folders\` 覆盖）；\`enforce\` 模式下空目录或未注册目录一律拦截，需先自顶向下建目录并填简体中文 \`display_name\` 与边界 \`description\`。`,
+        ]
+      : []),
     `- **页面模型与金字塔写法**：7 类业务页（\`entity\` / \`concept\` / \`synthesis\` / \`comparison\` / \`query\` / \`experience\` / \`ledger\`），\`page_type\` 与 \`tags\` 不决定目录；实体标题须为单个具象专名；正文先结论与适用范围、再要点、最后证据；必填 frontmatter 与 \`# <title>\` 首行${
       skipReview ? "。" : "；默认单源审阅阈值（≤8 entity / ≤3 非 entity / ≤2 concept / ≤10 总页）。"
     }`,

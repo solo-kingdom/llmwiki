@@ -2,6 +2,7 @@ import {
   MIRROR_CATEGORY_KEYS,
   MIRROR_DISABLED_MESSAGE,
   collectFlowSpecRefIds,
+  evaluateMirrorItemFolderPlacement,
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
   importFlowAtlasSpec,
@@ -9,6 +10,7 @@ import {
   isSpaceMirrorEnabled,
   parseMirrorCategory,
   validateMirrorAtlasPayload,
+  validateMirrorFolderMutation,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
   type MirrorAtlasCategory,
@@ -204,7 +206,7 @@ export function registerMirrorTools(
     {
       name: "mirror_upsert",
       description:
-        "Create or update a Mirror item (by id or category+slug). Prefer mirror_import_flow_spec for creating architecture/flows atlases. Before writing to architecture, confirm the content truly requires an architecture diagram (multi-component topology, layers, boundaries, or dependencies): single-service cards, prose architecture docs/ADRs, or empty shells are rejected and belong in Wiki (linked via mirror_link) or a structured registry. Follow target space rules (`space_rules`).",
+        "Create or update a Mirror item (by id or category+slug). Prefer mirror_import_flow_spec for creating architecture/flows atlases. Before writing to the 5 structured registries (entities/enums/configs/data/interfaces), call mirror_tree (and space_rules) first and pass a registered folder_path (required under enforce policy; create missing folders via mirror_folder with Chinese display_name and description first). Before writing to architecture, confirm the content truly requires an architecture diagram (multi-component topology, layers, boundaries, or dependencies): single-service cards, prose architecture docs/ADRs, or empty shells are rejected and belong in Wiki (linked via mirror_link) or a structured registry.",
       inputSchema: {
         type: "object",
         properties: {
@@ -213,7 +215,11 @@ export function registerMirrorTools(
           slug: { type: "string" },
           title: { type: "string" },
           subtitle: { type: "string" },
-          folder_path: { type: "string" },
+          folder_path: {
+            type: "string",
+            description:
+              "Registered subfolder path under category (e.g. 'trade'). Required for entities/enums/configs/data/interfaces under enforce policy; inspect existing folders with mirror_tree first.",
+          },
           plain: { type: "string", description: "Plain-language 1-3 sentence explanation" },
           aliases: { type: "array", items: { type: "string" } },
           source_ref: { type: "string", description: "Source code / table / config location" },
@@ -264,12 +270,29 @@ export function registerMirrorTools(
         }
       }
 
+      let validatedFolderPath: string | undefined;
+      if (existing) {
+        if (typeof args.folder_path === "string") {
+          const placement = await evaluateMirrorItemFolderPlacement(db, {
+            category,
+            folderPath: args.folder_path,
+          });
+          validatedFolderPath = placement.folderPath;
+        }
+      } else {
+        const placement = await evaluateMirrorItemFolderPlacement(db, {
+          category,
+          folderPath: typeof args.folder_path === "string" ? args.folder_path : "",
+        });
+        validatedFolderPath = placement.folderPath;
+      }
+
       const saved = existing
         ? await db.updateMirrorItem(existing.id, {
             slug,
             title,
             subtitle: typeof args.subtitle === "string" ? args.subtitle : undefined,
-            folder_path: typeof args.folder_path === "string" ? args.folder_path : undefined,
+            folder_path: validatedFolderPath,
             plain: typeof args.plain === "string" ? args.plain : undefined,
             aliases: Array.isArray(args.aliases) ? (args.aliases as string[]) : undefined,
             source_ref: typeof args.source_ref === "string" ? args.source_ref : undefined,
@@ -286,7 +309,7 @@ export function registerMirrorTools(
             slug,
             title,
             subtitle: typeof args.subtitle === "string" ? args.subtitle : "",
-            folder_path: typeof args.folder_path === "string" ? args.folder_path : "",
+            folder_path: validatedFolderPath ?? "",
             plain: typeof args.plain === "string" ? args.plain : "",
             aliases: Array.isArray(args.aliases) ? (args.aliases as string[]) : [],
             source_ref: typeof args.source_ref === "string" ? args.source_ref : "",
@@ -330,7 +353,8 @@ export function registerMirrorTools(
   reg(
     {
       name: "mirror_folder",
-      description: "Create, update, move, or delete a custom subfolder under one of the 7 fixed Mirror categories.",
+      description:
+        "Create, update, move, or delete a custom subfolder under one of the 7 fixed Mirror categories. Under enforce policy, path segments must be lowercase English kebab-case and display_name must be a non-empty human-readable label (not a bare slug); create parent folders top-down first.",
       inputSchema: {
         type: "object",
         properties: {
@@ -338,8 +362,8 @@ export function registerMirrorTools(
           category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS] },
           path: { type: "string" },
           to: { type: "string", description: "Target path when action=move" },
-          display_name: { type: "string" },
-          description: { type: "string" },
+          display_name: { type: "string", description: "Human-readable folder label (required on create under enforce policy)" },
+          description: { type: "string", description: "Folder scope & boundaries" },
           exist_ok: { type: "boolean" },
           mode: { type: "string", enum: ["empty", "move_to_parent", "cascade"] },
         },
@@ -351,24 +375,47 @@ export function registerMirrorTools(
       const category = parseMirrorCategory(String(args.category ?? ""));
       const path = String(args.path ?? "");
       if (action === "create") {
-        const res = await db.createMirrorFolder?.(
+        const displayName = typeof args.display_name === "string" ? args.display_name : "";
+        const existOk = args.exist_ok !== false;
+        const checked = await validateMirrorFolderMutation(db, {
+          action: "create",
           category,
           path,
-          String(args.display_name ?? ""),
+          displayName,
+          existOk,
+        });
+        const res = await db.createMirrorFolder?.(
+          checked.category,
+          checked.normPath,
+          displayName,
           String(args.description ?? ""),
-          args.exist_ok !== false,
+          existOk,
         );
         return JSON.stringify(res, null, 2);
       }
       if (action === "update") {
-        const res = await db.updateMirrorFolder?.(category, path, {
-          display_name: typeof args.display_name === "string" ? args.display_name : undefined,
+        const displayName = typeof args.display_name === "string" ? args.display_name : undefined;
+        const checked = await validateMirrorFolderMutation(db, {
+          action: "update",
+          category,
+          path,
+          displayName,
+        });
+        const res = await db.updateMirrorFolder?.(checked.category, checked.normPath, {
+          display_name: displayName,
           description: typeof args.description === "string" ? args.description : undefined,
         });
         return JSON.stringify(res, null, 2);
       }
       if (action === "move") {
-        const res = await db.moveMirrorFolder?.(category, path, String(args.to ?? ""), "merge");
+        const to = String(args.to ?? "");
+        const checked = await validateMirrorFolderMutation(db, {
+          action: "move",
+          category,
+          path,
+          toPath: to,
+        });
+        const res = await db.moveMirrorFolder?.(checked.category, checked.normPath, checked.normToPath ?? to, "merge");
         return JSON.stringify(res, null, 2);
       }
       if (action === "delete") {
@@ -419,7 +466,7 @@ export function registerMirrorTools(
     {
       name: "mirror_import_flow_spec",
       description:
-        "Import a real, coordinate-materialized diagram (flow-spec.json) into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first). Use target_category=architecture ONLY when the content is genuinely an architecture diagram (system/subdomain topology, layers, boundaries, or dependencies across >=2 components); use target_category=flows for step-by-step execution/data flows, and Wiki (with mirror_link) for narrative architecture docs, ADRs, or single-service profiles. Follow target space rules (`space_rules`).",
+        "Import a real, coordinate-materialized diagram (flow-spec.json) into Mirror (target_category: flows or architecture; supports meta.mode standard|deep — run flow-atlas layout_flow.py or build_atlas.py --auto-layout --write-layout first). Before importing with extract_assets=true (default), call mirror_tree (and space_rules) first and pass a registered folder_path (or asset_folder_path / asset_folders) for extracted entities/enums/configs/data/interfaces — required under enforce policy! Use target_category=architecture ONLY for real system/subdomain topology architecture diagrams; use target_category=flows for step-by-step execution/data flows.",
       inputSchema: {
         type: "object",
         properties: {
@@ -436,7 +483,22 @@ export function registerMirrorTools(
           },
           slug: { type: "string" },
           title: { type: "string" },
-          folder_path: { type: "string" },
+          folder_path: {
+            type: "string",
+            description:
+              "Default registered folder_path for extracted registry assets (entities/enums/configs/data/interfaces). Required when extract_assets=true under enforce policy.",
+          },
+          asset_folder_path: {
+            type: "string",
+            description:
+              "Explicit alias for default target folder of extracted registry assets (takes precedence over folder_path).",
+          },
+          asset_folders: {
+            type: "object",
+            additionalProperties: { type: "string" },
+            description:
+              "Optional per-asset folder override map keyed by slug, config key, concept id, or concept name (e.g. {'shared-entity': 'shared-common'}).",
+          },
           parent_flow_id: { type: "string" },
           extract_assets: { type: "boolean" },
           conflict_strategy: { type: "string", enum: ["reuse", "update", "skip"] },
@@ -457,8 +519,20 @@ export function registerMirrorTools(
       }
       const targetCategory: MirrorAtlasCategory =
         args.target_category === "architecture" ? "architecture" : "flows";
+      const assetFolders =
+        args.asset_folders && typeof args.asset_folders === "object" && !Array.isArray(args.asset_folders)
+          ? Object.fromEntries(
+              Object.entries(args.asset_folders as Record<string, unknown>).filter(
+                (entry): entry is [string, string] => typeof entry[1] === "string",
+              ),
+            )
+          : undefined;
       const res = await importFlowAtlasSpec(
         {
+          spaceId: db.spaceId,
+          getConfig: typeof db.getConfig === "function" ? db.getConfig.bind(db) : undefined,
+          getSpace: typeof db.getSpace === "function" ? db.getSpace.bind(db) : undefined,
+          listMirrorFolders: typeof db.listMirrorFolders === "function" ? db.listMirrorFolders.bind(db) : undefined,
           getMirrorItemBySlug: db.getMirrorItemBySlug.bind(db),
           createMirrorItem: db.createMirrorItem.bind(db),
           updateMirrorItem: db.updateMirrorItem.bind(db),
@@ -471,6 +545,8 @@ export function registerMirrorTools(
           slug: typeof args.slug === "string" ? args.slug : undefined,
           title: typeof args.title === "string" ? args.title : undefined,
           folder_path: typeof args.folder_path === "string" ? args.folder_path : "",
+          asset_folder_path: typeof args.asset_folder_path === "string" ? args.asset_folder_path : undefined,
+          asset_folders: assetFolders,
           parent_flow_id: typeof args.parent_flow_id === "string" ? args.parent_flow_id : undefined,
           extract_assets: args.extract_assets !== false,
           conflict_strategy:

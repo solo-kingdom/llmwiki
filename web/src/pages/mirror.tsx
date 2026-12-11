@@ -64,6 +64,7 @@ import {
   getMirrorItem,
   getMirrorOverview,
   getMirrorTree,
+  getSpaceRules,
   updateMirrorItem,
   updateSpace,
 } from "@/lib/api"
@@ -123,6 +124,10 @@ export function MirrorPage() {
   }))
   const [expandedFolders, setExpandedFolders] = React.useState<Record<string, boolean>>({})
   const [statusFilter, setStatusFilter] = React.useState<"all" | MirrorItemStatus>("all")
+  const [folderFilterState, setFolderFilterState] = React.useState<{ scope: string; value: string }>({
+    scope: "",
+    value: "all",
+  })
   const [flowViewTab, setFlowViewTab] = React.useState<"canvas" | "spec" | "links" | "notes">("canvas")
 
   const [searchOpen, setSearchOpen] = React.useState(false)
@@ -134,13 +139,28 @@ export function MirrorPage() {
     editingItem?: MirrorItem | null
   }>({ open: false, mode: "create", category: "entities" })
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false)
+  const [folderDialogCategory, setFolderDialogCategory] = React.useState<MirrorCategory>("entities")
   const [importDialogOpen, setImportDialogOpen] = React.useState(false)
   const [importTargetCategory, setImportTargetCategory] = React.useState<"flows" | "architecture">("flows")
   const [linkDialogOpen, setLinkDialogOpen] = React.useState(false)
 
+  const folderFilterScope = `${activeSpaceId}|${activeCategory ?? ""}`
+  const folderFilter = folderFilterState.scope === folderFilterScope ? folderFilterState.value : "all"
+  const setFolderFilter = React.useCallback(
+    (value: string) => setFolderFilterState({ scope: folderFilterScope, value }),
+    [folderFilterScope],
+  )
+
   useSearchShortcut(() => setSearchOpen(true))
 
   const mirrorEnabled = Boolean(activeSpace?.mirror_enabled)
+
+  const spaceRulesQuery = useQuery({
+    queryKey: ["space-rules", activeSpaceId],
+    queryFn: () => getSpaceRules(activeSpaceId),
+    enabled: mirrorEnabled,
+  })
+  const enforceMirrorFolders = spaceRulesQuery.data?.write_policies.structure_policy_mode === "enforce"
 
   const enableMirrorMut = useMutation({
     mutationFn: () => updateSpace(activeSpaceId, { mirror_enabled: true }),
@@ -209,6 +229,16 @@ export function MirrorPage() {
       await invalidateMirror()
     },
     onError: (err: Error) => notify.error(err, "移除关联失败"),
+  })
+
+  const moveItemFolderMut = useMutation({
+    mutationFn: ({ id, folderPath }: { id: string; folderPath: string }) =>
+      updateMirrorItem(id, { folder_path: folderPath }),
+    onSuccess: async (updated) => {
+      notify.success(`已归类至「${updated.folder_path}」`)
+      await invalidateMirror()
+    },
+    onError: (err: Error) => notify.error(err, "修改目录失败"),
   })
 
   const allItems = React.useMemo(() => treeQuery.data?.items ?? [], [treeQuery.data?.items])
@@ -626,8 +656,17 @@ export function MirrorPage() {
 
   const renderCategoryView = (category: MirrorCategory) => {
     const meta = getMirrorCategoryUi(category)
+    const isRegistry = !isMirrorAtlasCategory(category)
+    const catFolders = foldersByCategory.get(category) ?? []
+    const folderNameByPath = new Map(catFolders.map((f) => [f.path, f.display_name || f.path]))
     const rawItems = itemsByCategory.get(category) ?? []
-    const items = statusFilter === "all" ? rawItems : rawItems.filter((i) => i.status === statusFilter)
+    const uncategorizedCount = isRegistry ? rawItems.filter((i) => !i.folder_path).length : 0
+    const statusFiltered = statusFilter === "all" ? rawItems : rawItems.filter((i) => i.status === statusFilter)
+    const items = !isRegistry || folderFilter === "all"
+      ? statusFiltered
+      : folderFilter === "__uncategorized__"
+        ? statusFiltered.filter((i) => !i.folder_path)
+        : statusFiltered.filter((i) => i.folder_path === folderFilter)
 
     return (
       <Stack gap="md">
@@ -637,6 +676,24 @@ export function MirrorPage() {
           description={meta.description}
           actions={
             <Inline gap="xs">
+              {isRegistry && (catFolders.length > 0 || uncategorizedCount > 0) ? (
+                <Select value={folderFilter} onValueChange={setFolderFilter}>
+                  <SelectTrigger size="sm" aria-label="目录筛选">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部目录</SelectItem>
+                    {uncategorizedCount > 0 ? (
+                      <SelectItem value="__uncategorized__">未归类（{uncategorizedCount}）</SelectItem>
+                    ) : null}
+                    {catFolders.map((f) => (
+                      <SelectItem key={f.id} value={f.path}>
+                        {f.display_name ? `${f.display_name}（${f.path}）` : f.path}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
               <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as "all" | MirrorItemStatus)}>
                 <SelectTrigger size="sm" aria-label="状态筛选">
                   <SelectValue />
@@ -705,15 +762,41 @@ export function MirrorPage() {
                         <Badge variant={item.status === "verified" ? "secondary" : "outline"}>
                           {mirrorStatusLabel(item.status)}
                         </Badge>
-                        {item.folder_path ? <Badge variant="outline">{item.folder_path}</Badge> : null}
+                        {item.folder_path ? (
+                          <Badge variant="outline">{folderNameByPath.get(item.folder_path) ?? item.folder_path}</Badge>
+                        ) : isRegistry ? (
+                          <Badge variant="destructive">未归类</Badge>
+                        ) : null}
                       </Inline>
                       {item.plain ? (
                         <div className="truncate text-xs text-muted-foreground">{item.plain}</div>
                       ) : null}
                     </div>
-                    <span className="text-xs text-muted-foreground">
-                      <Time value={item.updated_at} />
-                    </span>
+                    <Inline gap="xs">
+                      {isRegistry && !item.folder_path && catFolders.length > 0 ? (
+                        <Select
+                          value=""
+                          disabled={moveItemFolderMut.isPending}
+                          onValueChange={(nextPath) => {
+                            if (nextPath) moveItemFolderMut.mutate({ id: item.id, folderPath: nextPath })
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label={`归类 ${item.title}`}>
+                            <SelectValue placeholder="归类到…" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {catFolders.map((f) => (
+                              <SelectItem key={f.id} value={f.path}>
+                                {f.display_name ? `${f.display_name}（${f.path}）` : f.path}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : null}
+                      <span className="text-xs text-muted-foreground">
+                        <Time value={item.updated_at} />
+                      </span>
+                    </Inline>
                   </Row>
                 ))}
               </Rows>
@@ -1220,7 +1303,10 @@ export function MirrorPage() {
               type="button"
               size="icon-sm"
               variant="ghost"
-              onClick={() => setFolderDialogOpen(true)}
+              onClick={() => {
+                setFolderDialogCategory(activeCategory ?? "entities")
+                setFolderDialogOpen(true)
+              }}
               aria-label="新建子目录"
               title="新建子目录"
             >
@@ -1293,6 +1379,8 @@ export function MirrorPage() {
           initialCategory={itemDialog.category}
           initialFolder={itemDialog.folder ?? ""}
           editingItem={itemDialog.editingItem ?? null}
+          allFolders={allFolders}
+          enforceFolders={enforceMirrorFolders}
           allArchitectures={allArchitectures}
           allFlows={allFlows}
           onSaved={async (saved) => {
@@ -1303,13 +1391,18 @@ export function MirrorPage() {
             setImportTargetCategory(target)
             setImportDialogOpen(true)
           }}
+          onRequestCreateFolder={(cat) => {
+            setFolderDialogCategory(cat)
+            setFolderDialogOpen(true)
+          }}
         />
       ) : null}
 
       <MirrorFolderDialog
         open={folderDialogOpen}
         onOpenChange={setFolderDialogOpen}
-        initialCategory={activeCategory ?? "entities"}
+        initialCategory={folderDialogCategory || activeCategory || "entities"}
+        enforceFolders={enforceMirrorFolders}
         onCreated={() => void invalidateMirror()}
       />
 
@@ -1317,6 +1410,8 @@ export function MirrorPage() {
         open={importDialogOpen}
         onOpenChange={setImportDialogOpen}
         initialTargetCategory={importTargetCategory}
+        allFolders={allFolders}
+        enforceFolders={enforceMirrorFolders}
         allArchitectures={allArchitectures}
         allFlows={allFlows}
         onImported={async (flowId) => {

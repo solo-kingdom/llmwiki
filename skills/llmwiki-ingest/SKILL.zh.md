@@ -46,7 +46,7 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/ingest/jobs/{id}/source"   # 落盘�
 
 ## 大批量：并行处理
 
-作业默认串行。大批量摄入时打开并行并调大并发：
+作业默认已开启并行（`job_parallel_enabled: true`、`job_max_concurrent: 3`）。大批量摄入时可调高并发上限，或设为 `false` 切回串行：
 
 ```bash
 curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/settings" \
@@ -54,9 +54,9 @@ curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/settings" \
   -d '{"job_parallel_enabled":true,"job_max_concurrent":8}'
 ```
 
-- 改动对新认领的作业即时生效，不用重启；`job_parallel_enabled:false` 即回到串行。
+- 改动对新认领的作业即时生效，不用重启；`job_parallel_enabled:false` 即切回串行。
 - 同一 wiki 页面的写入会排队合并；不同路径但标题/文件名/alias 规范化后相同的页面会在 PostgreSQL 事务内去重，冲突作业失败并给出已有路径，不会落出副本。
-- analysis 必须产出有效 page plan；空 analysis、无计划、generation 偏离计划都会失败且不会写入。一个 source 新增超过 3 个业务页或 2 个 concept 必须走 review。
+- analysis 必须产出有效 page plan；空 analysis、无计划、generation 偏离计划都会失败且不会写入。除非 `ingest_review_mode` 设为 `skip`，单源新增超过 8 个原子 `entity` 页、3 个非 `entity` 业务页、2 个 `concept` 页或总计超过 10 页会转入 review。
 - `structure_policy_mode` 控制目录策略：`legacy` 兼容、`report` 记录旧类型根告警、`enforce` 禁止新自动页写旧类型根或未登记主题组。存量 update 与 rollback/reindex 保留兼容。
 - 限流（429）与瞬时错误（5xx、网络、流空闲）按有界退避自动重试，在作业事件里记为 `llm request retry`。供应商的每分钟请求上限会让高并发表现为「重试变多」而不是「失败变多」；重试占主导时调低 `job_max_concurrent`。
 
@@ -145,5 +145,5 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/rollback" \
 - 作业因缺依赖或模型不可用失败时，停下报告；重试解决不了配置问题。
 - 摄取遵循档案主权，后台不会自动搬迁档案目录。提交文本前先查 `GET /api/v1/tree` 与 `GET /api/v1/archives/tree`，按 2–4 级知识域金字塔显式传入 `archive_folder`（如 `products/llmwiki`），知识/经验归 `tags`，**不要用 `experience` / `knowledge` 做目录根**；若目录尚不存在，先自顶向下调用 `POST /api/v1/folders` 与 `POST /api/v1/archives/folders`（或传 `ancestors[]`）补齐每层简体中文 `display_name` 与边界 `description`。省略 `archive_folder` 时服务端优先从 `hints.target_folder` / `target_path` 提取知识域路径，否则兜底 `inbox`（「收件箱」）。失败或未同步的同路径重提会就地覆盖原档案，不再生成 `-2.md` 副本。
 - `mode: "full"` 支持传入可选 `"hints": {"page_type":"experience","experience_kind":"pitfall","target_folder":"<domain>/<group>","tags":["..."],"symptoms":["..."]}`（未传时也可从顶层 `page_type`、`tags`、`target_path` 回落），写入作业并透传至 analysis 与 generation prompt。
-- 对已结构化且目标路径明确的 Markdown，可通过 `POST /api/v1/ingest/jobs/text` 或 `POST /api/v1/ingest/jobs/text/batch` 传入 `"mode": "direct"`（配合 `"target_path"`、`"page_type"`、`"on_conflict": "fail"|"update"`），直接原子落盘 archive、wiki 页面与检索分块；批量作业状态查询用 `POST /api/v1/ingest/jobs/batch-get`。
+- 对已结构化且目标路径明确的 Markdown，可通过 `POST /api/v1/ingest/jobs/text` 或 `POST /api/v1/ingest/jobs/text/batch` 传入 `"mode": "direct"`（配合 `"target_path"` 或 `"hints": {"target_folder": "<domain>/<group>"}`，以及可选 `"page_type"`、`"on_conflict": "fail"|"update"`），直接原子落盘 archive、wiki 页面与检索分块；在 `report`/`enforce` 目录策略下，若同时省略 `target_path` 与 `hints.target_folder` 将返回 `400` 而不再回退旧类型根目录。批量作业状态查询用 `POST /api/v1/ingest/jobs/batch-get`。
 - 对既有页面做增量章节修改时，调用 `PATCH /api/v1/documents/{id}/content`：支持 `edits`（含按 Markdown 标题定位的 `append_section` / `replace_section`，可配 `create_if_missing: true`，以及 `replace` / `replace_lines` / `insert_after` / `prepend` / `append`）与同一锁内的 `frontmatter_merge`（数组字段按去重并集、`confidence` / `page_status` / 日期等标量覆盖），并支持 `expected_version` / `expected_content_hash` 乐观并发检查与 `dry_run: true` 预览。

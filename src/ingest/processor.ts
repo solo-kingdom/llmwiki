@@ -14,6 +14,7 @@ import {
 import { CanonicalPageConflictError } from "../engine/canonical.js";
 import { upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import { resolveEffectiveSpacePolicies } from "../engine/system_contract.js";
 import { buildSemanticClusterPlan } from "../engine/semantic_cluster.js";
 import { folderPathFromWikiRelPath, WIKI_TOPIC_MAX_DEPTH } from "../engine/wiki_org.js";
 import { ArchiveStorageService } from "../archive/storage.js";
@@ -610,8 +611,20 @@ export class JobProcessor {
     }
     pipeline.setAutoReviewRunner?.(await this.resolveAutoReviewRunner());
     await this.attachMCPRouter(pipeline);
-    pipeline.setDocLanguage(await resolveDocLang(this.db));
-    pipeline.setWorkspaceRules(await loadWorkspaceRules(this.db));
+    const [docLang, rulesBundle, resolved] = await Promise.all([
+      resolveDocLang(this.db),
+      loadWorkspaceRules(this.db),
+      resolveEffectiveSpacePolicies(this.db).catch(() => null),
+    ]);
+    pipeline.setDocLanguage(docLang);
+    pipeline.setWorkspaceRules(rulesBundle);
+    if (resolved && typeof pipeline.setPolicyHints === "function") {
+      pipeline.setPolicyHints({
+        structurePolicyMode: resolved.policies.structure_policy_mode,
+        ingestReviewMode: resolved.policies.effective_ingest_review_mode,
+        redactionTermsCount: resolved.policies.redaction_terms_count,
+      });
+    }
     return true;
   }
 
@@ -628,15 +641,31 @@ export class JobProcessor {
       return false;
     }
     await this.attachMCPRouter(pipeline);
-    pipeline.setDocLanguage(await resolveDocLang(this.db));
-    pipeline.setWorkspaceRules(await loadWorkspaceRules(this.db));
+    const [docLang, rulesBundle, resolved] = await Promise.all([
+      resolveDocLang(this.db),
+      loadWorkspaceRules(this.db),
+      resolveEffectiveSpacePolicies(this.db).catch(() => null),
+    ]);
+    pipeline.setDocLanguage(docLang);
+    pipeline.setWorkspaceRules(rulesBundle);
+    if (resolved && typeof pipeline.setPolicyHints === "function") {
+      pipeline.setPolicyHints({
+        structurePolicyMode: resolved.policies.structure_policy_mode,
+        ingestReviewMode: resolved.policies.effective_ingest_review_mode,
+        redactionTermsCount: resolved.policies.redaction_terms_count,
+      });
+    }
     return true;
   }
 
   async checkRulesDrift(pipeline: Pipeline, jobId: string): Promise<void> {
     const recorder = pipeline.currentRecorder();
     if (!recorder) return;
-    const current = computeRulesHash(await loadWorkspaceRules(this.db));
+    const [rulesBundle, docLang] = await Promise.all([
+      loadWorkspaceRules(this.db),
+      resolveDocLang(this.db),
+    ]);
+    const current = computeRulesHash(rulesBundle, docLang);
     const snapshot = await queuedRulesHash(this.db, jobId);
     if (snapshot && snapshot !== current) {
       recorder.record("system", "info", "rules_drift: workspace rules changed since job was queued", {
@@ -910,13 +939,20 @@ export class JobProcessor {
     }
 
     try {
-      const [minClusterSize, docs, folders, folderMeta, docLang, runner] = await Promise.all([
+      const [minClusterSize, docs, folders, folderMeta, docLang, runner, rulesBundle] = await Promise.all([
         this.readPositiveIntConfig(CONFIG_AUTO_CLUSTER_MIN_SIZE, DEFAULT_AUTO_CLUSTER_MIN_SIZE, 2),
         this.db.listDocumentsWithContent(),
         typeof this.db.listFolders === "function" ? this.db.listFolders(true).catch(() => []) : Promise.resolve([]),
         typeof this.db.getFolder === "function" ? this.db.getFolder(folder).catch(() => null) : Promise.resolve(null),
         resolveEffectiveDocLanguage(this.db),
         this.resolveOptionalClusterRunner(),
+        loadWorkspaceRules(this.db).catch(() => ({
+          globalRules: "",
+          purpose: "",
+          rules: "",
+          stepAppends: {},
+          supplement: "",
+        })),
       ]);
 
       const plan = await buildSemanticClusterPlan(docs, folder, {
@@ -926,6 +962,9 @@ export class JobProcessor {
         minClusterSize,
         docLang,
         mode: "auto",
+        globalRules: rulesBundle.globalRules,
+        spacePurpose: rulesBundle.purpose,
+        spaceRules: [rulesBundle.rules, rulesBundle.supplement].filter((s) => s.trim()).join("\n\n"),
       });
 
       if (plan.clusters.length === 0 || plan.entries.length === 0) {
@@ -1551,7 +1590,11 @@ export async function enqueueReviewApplyJob(
 
 export async function recordRulesSnapshot(db: Store, jobId: string, _workspace: string): Promise<void> {
   if (!jobId) return;
-  const hash = computeRulesHash(await loadWorkspaceRules(db));
+  const [rulesBundle, docLang] = await Promise.all([
+    loadWorkspaceRules(db),
+    resolveDocLang(db),
+  ]);
+  const hash = computeRulesHash(rulesBundle, docLang);
   let maxCount = DEFAULT_JOB_EVENTS_MAX_COUNT;
   try {
     const raw = await db.getConfig("ingest_job_events_max_count");

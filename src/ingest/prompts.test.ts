@@ -55,4 +55,49 @@ describe("ingest prompts A1 folder & path consistency", () => {
     const hEn = computeRulesHash({ purpose: "p", rules: "r" }, "", "en");
     expect(hZh).not.toBe(hEn);
   });
+
+  it("adapts L0 system contract dynamically to structure_policy_mode and ingest_review_mode", () => {
+    const legacyPrompt = composeSystemPrompt("analysis", {
+      ...baseContext,
+      docLang: "zh",
+      policies: { structurePolicyMode: "legacy", ingestReviewMode: "skip" },
+    });
+    expect(legacyPrompt).toContain("兼容模式（legacy）");
+    expect(legacyPrompt).not.toContain("禁止写入 `wiki/` 顶层、孤立 1 级业务目录");
+    expect(legacyPrompt).not.toContain("拆分审阅阈值");
+
+    const enforcePrompt = composeSystemPrompt("analysis", {
+      ...baseContext,
+      docLang: "zh",
+      policies: { structurePolicyMode: "enforce", ingestReviewMode: "auto" },
+    });
+    expect(enforcePrompt).toContain("双树对称金字塔");
+    expect(enforcePrompt).toContain("拆分审阅阈值");
+  });
+
+  it("removes wiki/queries/ from plan_qa, drops legacy source template, aligns EN prompts, and ignores retired stepAppends", () => {
+    for (const lang of ["zh", "en"]) {
+      const qaPlan = composeSystemPrompt("plan_qa", { ...baseContext, docLang: lang });
+      expect(qaPlan).not.toContain("wiki/queries/");
+      expect(qaPlan).toContain("```json");
+
+      const genPrompt = composeSystemPrompt("generation", { ...baseContext, docLang: lang });
+      expect(genPrompt).not.toContain("- source (include origin");
+      expect(genPrompt).not.toContain("- source（带 origin");
+      expect(genPrompt).toContain("tags");
+    }
+
+    const enPlanOrg = composeSystemPrompt("plan_organize", { ...baseContext, docLang: "en" });
+    expect(enPlanOrg).toContain("proposed_folders");
+
+    const enOrg = composeSystemPrompt("session_organize", { ...baseContext, docLang: "en" });
+    expect(enOrg).toContain("kind: pattern");
+    expect(enOrg).toContain("review_overdue");
+
+    const withRetiredStepAppend = composeSystemPrompt("analysis", {
+      ...baseContext,
+      stepAppends: { analysis: "SHOULD_NOT_BE_INJECTED_RETIRED" },
+    });
+    expect(withRetiredStepAppend).not.toContain("SHOULD_NOT_BE_INJECTED_RETIRED");
+  });
 });

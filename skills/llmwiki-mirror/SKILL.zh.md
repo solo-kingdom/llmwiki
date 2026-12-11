@@ -9,7 +9,7 @@ metadata:
 
 # llmwiki-mirror（系统蓝图）
 
-「蓝图」是 llmwiki 中面向大型系统的**现行态（As-Is）交互图谱与结构化字典工作台**。采用 **1 Space = 1 蓝图** 模型（空间开启 `mirror_enabled: true` 即可使用，通过新建空间管理多个系统）。
+「蓝图」是 llmwiki 中面向大型系统的**现行态（As-Is）交互图谱与结构化字典工作台**。采用 **1 Space = 1 蓝图** 模型（空间开启 `mirror_enabled: true` 即可使用，通过新建空间管理多个系统）。关闭 `mirror_enabled` 时，服务端会拦截所有 HTTP（`403`）与 MCP 蓝图写操作，并跳过 Chat 蓝图上下文注入，只读查询仍保留可用。
 
 ## 与知识库（Wiki）的硬边界
 

@@ -9,10 +9,10 @@ Recommended pattern: **one server instance + one Scoped API Key per device for d
 Create three spaces in **Settings › Spaces** or via the Spaces API:
 
 - `personal` (`private`): personal knowledge base
-- `work` (`private`): work knowledge base (private by default; only global admins can enable public read-only access in Settings with explicit confirmation); configure `redaction_terms` (company names, internal domains, project codenames) and `notify_policy` (`redacted` or `mute`) under Policy Overrides
+- `work` (`private`): work knowledge base (private by default; only global admins can enable public read-only access in Settings with explicit confirmation); configure `redaction_terms` (company names, internal domains, project codenames — auto-redacted on promote & notifications, and flagged as `redaction_term_hit` warnings in `lint`) and `notify_policy` (`redacted` or `mute`) under **Knowledge Base › Space Settings › Policies & Redaction**
 - `common` (`shared`): general engineering and reusable knowledge shared across devices
 
-By default every space inherits the global defaults from **Settings › Ingest & Search** (language, `report` folder policy, `auto` ingest review, and `auto` archive sync); override per space in **Settings › Spaces** only when needed.
+By default every space inherits the global defaults from **Settings › Ingest & Search** (language, `report` folder policy, `auto` ingest review, and `auto` archive sync); override per space in **Knowledge Base › Space Settings** only when needed.
 
 Mount `common` onto both `personal` and `work` in **Settings › Spaces** or via `PUT /api/v1/spaces/:id/mounts`.
 

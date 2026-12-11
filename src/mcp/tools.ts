@@ -164,7 +164,9 @@ export function registerTools(
   db: Store,
   activity?: McpActivity,
 ): void {
+  const registeredTools: Tool[] = [];
   const register = (tool: Tool, handler: ToolHandler) => {
+    registeredTools.push(tool);
     server.registerTool(tool, async (args, callCtx) => {
       await activity?.logMcpTool(db, tool.name);
       return handler(args, callCtx);
@@ -187,7 +189,7 @@ export function registerTools(
     async (args, callCtx) => {
       const resolved = resolveMcpSpace(db, args, callCtx, "r");
       if (resolved.error) return resolved.error;
-      return guideText(db, resolved.db, resolved.spaceId, resolved.auth);
+      return guideText(db, resolved.db, resolved.spaceId, registeredTools, resolved.auth);
     },
   );
 
@@ -253,7 +255,8 @@ export function registerTools(
           search_mode: { type: "string", enum: ["hybrid", "keyword", "semantic"], default: "hybrid" },
           match: { type: "string", enum: ["fuzzy", "all_terms", "phrase", "regex"], default: "fuzzy" },
           case_sensitive: { type: "boolean", default: false },
-          scope: { type: "string", enum: ["wiki", "archives", "all"], default: "wiki" },
+          scope: { type: "string", enum: ["wiki", "archives", "mirror", "all"], default: "wiki" },
+          category: { type: "string", description: "Optional Mirror category filter when scope=mirror or all" },
           sort: { type: "string", enum: ["relevance", "updated_desc", "updated_asc"], default: "relevance" },
           types: { type: "array", items: { type: "string" } },
           kinds: { type: "array", items: { type: "string" } },
@@ -557,20 +560,30 @@ export function registerTools(
       const auth = callCtx?.auth;
       const writableOnly = args["writable"] === true;
       const all = await db.listSpaces(false);
+      const globalRulesPresent = Boolean((await db.getConfig("global_rules").catch(() => "")).trim());
       const spaces = [];
       for (const s of all) {
         if (auth && !hasSpaceRole(auth, s.id, "r")) continue;
         const role = auth ? getEffectiveSpaceRole(auth, s.id) : "admin";
         if (writableOnly && role !== "rw" && role !== "admin") continue;
         const mountedSpaceIds = await resolveReadableMountIds(db, s.id, auth);
-        const flags = computeSpaceRuleFlags(s);
-        const purposePreview = s.purpose?.trim() ? s.purpose.trim().slice(0, 160) : "";
+        let flags = computeSpaceRuleFlags(s);
+        let purposeText = s.purpose?.trim() ?? "";
+        if (s.id === DEFAULT_SPACE_ID && !flags.has_rules) {
+          const fallbackView = await loadSpaceRulesView(db, s.id).catch(() => null);
+          if (fallbackView) {
+            flags = { has_rules: fallbackView.has_rules, is_custom_rules: fallbackView.is_custom_rules };
+            purposeText = fallbackView.purpose.trim();
+          }
+        }
+        const purposePreview = purposeText ? purposeText.slice(0, 160) : "";
         spaces.push({
           id: s.id,
           name: s.name,
           role,
           description: s.description,
           kind: s.kind,
+          has_global_rules: globalRulesPresent,
           has_rules: flags.has_rules,
           is_custom_rules: flags.is_custom_rules,
           ...(purposePreview ? { purpose_preview: purposePreview } : {}),
@@ -603,7 +616,7 @@ export function registerTools(
           source_ref: { type: "string" },
           archive_folder: {
             type: "string",
-            description: "Target archive folder path (inspect archive_list first, e.g. experience or knowledge)",
+            description: "Target archive folder path (2–4 level lowercase kebab-case topic path symmetric with wiki/, e.g. products/llmwiki; defaults to inbox)",
           },
           mode: { type: "string", enum: ["full", "direct"], default: "full" },
           target_path: { type: "string", description: "Target wiki path for direct mode" },
@@ -734,6 +747,7 @@ async function guideText(
   rootDb: Store,
   db: Store,
   activeSpaceId: string,
+  registeredTools: Tool[],
   auth?: AuthContext,
 ): Promise<string> {
   let output = "# LLM Wiki Guide\n\n";
@@ -753,7 +767,11 @@ async function guideText(
         for (const s of visible) {
           const mountedIds = await resolveReadableMountIds(rootDb, s.id, auth);
           const mountNote = mountedIds.length > 0 ? `, mounts=[${mountedIds.join(", ")}]` : "";
-          const flags = computeSpaceRuleFlags(s);
+          let flags = computeSpaceRuleFlags(s);
+          if (s.id === DEFAULT_SPACE_ID && !flags.has_rules) {
+            const fallback = await loadSpaceRulesView(rootDb, s.id).catch(() => null);
+            if (fallback) flags = { has_rules: fallback.has_rules, is_custom_rules: fallback.is_custom_rules };
+          }
           const ruleNote = flags.is_custom_rules ? ", custom-rules" : flags.has_rules ? ", rules" : "";
           const activeNote = s.id === activeSpaceId ? " **(active)**" : "";
           const descNote = s.description?.trim() ? ` — ${s.description.trim()}` : "";
@@ -797,38 +815,17 @@ async function guideText(
     output += `\n## Space Rules — Mandatory Before Writing (Space: \`${activeSpaceId}\`)\n\n`;
     output +=
       "Before creating, updating, moving, ingesting, or organizing content in ANY space, you MUST read and follow that space's rules (call `space_rules(space=\"<id>\")` whenever switching to another space).\n\n";
-    if (rulesView.global_rules.trim()) {
-      output += `### Global Rules (Applies to All Spaces)\n${rulesView.global_rules.trim()}\n\n`;
-    }
-    if (rulesView.purpose.trim()) {
-      output += `### Research Purpose\n${rulesView.purpose.trim()}\n\n`;
-    }
-    if (rulesView.rules.trim()) {
-      output += `### Rules\n${rulesView.rules.trim()}\n\n`;
-    }
-    if (rulesView.rules_supplement.trim()) {
-      output += `### Supplement Rules\n${rulesView.rules_supplement.trim()}\n\n`;
-    }
-    if (!rulesView.has_rules && !rulesView.has_global_rules) {
-      output += "(No custom space rules configured for this space yet; follow default LLM Wiki conventions.)\n\n";
-    }
+    output += `${rulesView.rendered_markdown.trim()}\n\n`;
   } catch {
     // ignore optional rules summary error
   }
 
   output += "## Available Tools\n\n";
-  output += "- **space_rules** — **(Mandatory before writing)** Read writing rules, document organization rules, research purpose, and effective write policies for a space\n";
-  output += "- **list_spaces** — List visible spaces with role, description, and rule status\n";
-  output += "- **search** — Hybrid/keyword/exact/regex search, list, reference graph, or lint across Wiki & Archives (supports `space`, `include_mounts`, `spaces`)\n";
-  output += "- **read / batch_read** — Read one or many documents by path or ID (with line range or outline_only)\n";
-  output += "- **write / batch_write** — Create, replace, patch (atomic edits + optimistic lock), or batch-mutate wiki pages\n";
-  output += "- **delete / move / folder / archive / reopen** — Lifecycle and folder hierarchy management\n";
-  if (!auth || auth.isGlobalAdmin || auth.allowPromote) {
-    output += "- **promote** — Sanitize and promote a page to another space (`preview` / `apply`, one-way without backpointers)\n";
+  for (const tool of registeredTools) {
+    if (tool.name === "promote" && auth && !auth.isGlobalAdmin && !auth.allowPromote) continue;
+    const summary = (tool.description ?? "").split(/\.\s+|\n/)[0]?.trim() || tool.name;
+    output += `- \`${tool.name}\` — ${summary}\n`;
   }
-  output += "- **archive_list / archive_read / archive_search / archive_update / archive_patch / archive_batch** — Raw Archive search, read, node metadata update, patch & batch operations\n";
-  output += "- **audit / structure / gaps / similar** — DB-native diagnostics\n";
-  output += "- **ping** — Test connectivity\n";
   return output;
 }
 

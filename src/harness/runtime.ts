@@ -21,10 +21,12 @@ import {
   formatRelatedMirrorSection,
   formatRelatedSubsetSection,
 } from "../ingest/context.js";
+import { resolveEffectiveSpacePolicies } from "../engine/system_contract.js";
 import { loadWorkspaceRules, promptStepForMode } from "../ingest/prompts.js";
 import { assembleIngestChatMessages } from "../ingest/session_chat.js";
 import { ChatWikiExecutor, recordToolReadReference } from "../ingest/tools.js";
 import { logger } from "../logger.js";
+import { isSpaceMirrorEnabled } from "../mirror/guard.js";
 import {
   resolveContextWindow,
   resolveEffectiveSettingsMaxTokens,
@@ -267,6 +269,56 @@ export class HarnixChatRuntime implements Runtime {
       sink.debug(ev.step, ev.phase, ev.message, ev.payload ?? {});
     };
 
+    const displayContent = request.displayUserContent || request.userContent;
+    const resolver = new ContextResolver(this.db, this.workspace);
+    let subsetSection = "";
+    try {
+      const mirrorEnabled = await isSpaceMirrorEnabled(this.db).catch(() => false);
+      const [subset, mirrorHits] = await Promise.all([
+        resolver.resolveRelatedSubset(displayContent, request.wikiRefs),
+        mirrorEnabled ? resolver.resolveRelatedMirrorSubset(displayContent) : Promise.resolve([]),
+      ]);
+      const wikiPart = formatRelatedSubsetSection(request.docLang, subset);
+      const mirrorPart = mirrorEnabled ? formatRelatedMirrorSection(request.docLang, mirrorHits) : "";
+      subsetSection = [wikiPart, mirrorPart].filter(Boolean).join("\n");
+    } catch (error) {
+      logger.warn({ error, sessionId: request.sessionId }, "harness subset resolve failed");
+    }
+
+    const step = promptStepForMode(request.mode);
+    const [rulesBundle, resolvedPolicies] = await Promise.all([
+      loadWorkspaceRules(this.db),
+      resolveEffectiveSpacePolicies(this.db).catch(() => null),
+    ]);
+    const messages = assembleIngestChatMessages(
+      request.history,
+      request.userContent,
+      request.docLang,
+      this.workspace,
+      rulesBundle.supplement,
+      subsetSection,
+      step,
+      rulesBundle,
+      resolvedPolicies
+        ? {
+            structurePolicyMode: resolvedPolicies.policies.structure_policy_mode,
+            ingestReviewMode: resolvedPolicies.policies.effective_ingest_review_mode,
+            redactionTermsCount: resolvedPolicies.policies.redaction_terms_count,
+          }
+        : undefined,
+    );
+
+    const systemPrompt = messages[0]?.role === "system" ? messages[0].content : undefined;
+    if (systemPrompt) {
+      sink.debug("compose", "system_prompt", "System prompt assembled", {
+        system_prompt: truncateText(systemPrompt, 32 * 1024),
+        total_chars: [...systemPrompt].length,
+        message_count: messages.length,
+        model: this.provider?.model ?? "",
+        harness_kind: this.harnessKind,
+      });
+    }
+
     if (this.harnessKind === "acp") {
       if (!this.acpEntry || !this.harnessMgr) {
         throw new AgentRuntimeError(ERR_NO_ACP_AGENT, "ACP agent or manager is unavailable");
@@ -286,6 +338,7 @@ export class HarnixChatRuntime implements Runtime {
         {
           sessionId: request.sessionId,
           cwd,
+          systemPrompt,
           input: request.userContent,
           history: toAcpHistoryMessages(request.history),
           limits: { timeoutMs: this.acpEntry.promptTimeoutMs },
@@ -301,44 +354,6 @@ export class HarnixChatRuntime implements Runtime {
     }
 
     // Native / Pi path
-    const displayContent = request.displayUserContent || request.userContent;
-    const resolver = new ContextResolver(this.db, this.workspace);
-    let subsetSection = "";
-    try {
-      const [subset, mirrorHits] = await Promise.all([
-        resolver.resolveRelatedSubset(displayContent, request.wikiRefs),
-        resolver.resolveRelatedMirrorSubset(displayContent),
-      ]);
-      const wikiPart = formatRelatedSubsetSection(request.docLang, subset);
-      const mirrorPart = formatRelatedMirrorSection(request.docLang, mirrorHits);
-      subsetSection = [wikiPart, mirrorPart].filter(Boolean).join("\n");
-    } catch (error) {
-      logger.warn({ error, sessionId: request.sessionId }, "harness subset resolve failed");
-    }
-
-    const step = promptStepForMode(request.mode);
-    const rulesBundle = await loadWorkspaceRules(this.db);
-    const messages = assembleIngestChatMessages(
-      request.history,
-      request.userContent,
-      request.docLang,
-      this.workspace,
-      rulesBundle.supplement,
-      subsetSection,
-      step,
-      rulesBundle,
-    );
-
-    const systemPrompt = messages[0]?.role === "system" ? messages[0].content : undefined;
-    if (systemPrompt) {
-      sink.debug("compose", "system_prompt", "System prompt assembled", {
-        system_prompt: truncateText(systemPrompt, 32 * 1024),
-        total_chars: [...systemPrompt].length,
-        message_count: messages.length,
-        model: this.provider?.model ?? "",
-        harness_kind: this.harnessKind,
-      });
-    }
 
     const historyMessages: HarnessMessage[] = messages
       .slice(systemPrompt ? 1 : 0, Math.max(0, messages.length - 1))

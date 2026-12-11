@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import {
   changeMyPassword,
@@ -22,6 +23,7 @@ import {
   listMyIdentities,
   revealApiKey,
   updateApiKey,
+  updateSettings,
 } from "@/lib/api"
 import { agentHandoffText, apiKeyCurlExample, copyToClipboard } from "@/lib/apikeys"
 import type { ApiKey, CreatedApiKey, SpaceRole } from "@/types"
@@ -39,9 +41,44 @@ async function copyText(text: string, label: string) {
 }
 
 export function AccountSection() {
+  const { settings, refresh } = useApp()
   const { me, user, visibleSpaces, allowPromote, refreshMe } = useAuth()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
+
+  const uiLangMut = useMutation({
+    mutationFn: (ui_language: string) => updateSettings({ ui_language }),
+    onSuccess: async () => {
+      await refresh()
+      notify.success("界面语言已保存")
+    },
+    onError: (err: Error) => notify.error(err, "保存界面语言失败"),
+  })
+
+  const uiLanguageSection = settings ? (
+    <Section size="lg" gap="lg" title="界面偏好" description="控制 Web 界面显示语言（与文档内容生成语言相互独立）。">
+      <Panel padding="none">
+        <Rows label="界面偏好">
+          <SettingRow
+            label="界面语言"
+            control={
+              <Select
+                value={settings.ui_language}
+                disabled={uiLangMut.isPending}
+                onValueChange={(value) => uiLangMut.mutate(value)}
+              >
+                <SelectTrigger aria-label="界面语言" className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="zh">简体中文</SelectItem>
+                  <SelectItem value="en">English</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+        </Rows>
+      </Panel>
+    </Section>
+  ) : null
 
   const [displayNameDraft, setDisplayNameDraft] = React.useState<string | null>(null)
   const displayName = displayNameDraft ?? user?.display_name ?? ""
@@ -249,39 +286,45 @@ export function AccountSection() {
 
   if (!user) {
     return (
-      <Section size="lg" gap="lg" title="个人账号" description="当前为全局令牌或免登模式，未关联具体用户账号。">
-        <Panel padding="md">
-          <EmptyState
-            title="未绑定用户会话"
-            description="请使用本地账号或 OAuth2 登录后在此管理个人资料、第三方绑定与自有 API Key。"
-          />
-        </Panel>
-      </Section>
+      <Stack gap="lg">
+        {uiLanguageSection}
+        <Section size="lg" gap="lg" title="个人账号" description="当前为全局令牌或免登模式，未关联具体用户账号。">
+          <Panel padding="md">
+            <EmptyState
+              title="未绑定用户会话"
+              description="请使用本地账号或 OAuth2 登录后在此管理个人资料、第三方绑定与自有 API Key。"
+            />
+          </Panel>
+        </Section>
+      </Stack>
     )
   }
 
   if (!canManageCredentials) {
     return (
-      <Section
-        size="lg"
-        gap="lg"
-        title="个人账号"
-        description={`当前账号：${user.display_name || user.username}（${user.role === "admin" ? "管理员" : "成员"}）`}
-      >
-        <div className="max-w-xl rounded-xl border border-border/80 bg-card p-5">
-          <div className="flex items-start gap-3.5">
-            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <KeyRoundIcon className="size-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 space-y-1.5">
-              <h3 className="text-sm font-semibold text-foreground">当前为 API Key 会话</h3>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                出于安全边界，API Key 会话仅用于访问授权空间，不可修改密码、管理第三方身份或签发个人 API Key。如需管理账号凭据，请退出后通过本地账号密码或 OAuth2 登录。
-              </p>
+      <Stack gap="lg">
+        {uiLanguageSection}
+        <Section
+          size="lg"
+          gap="lg"
+          title="个人账号"
+          description={`当前账号：${user.display_name || user.username}（${user.role === "admin" ? "管理员" : "成员"}）`}
+        >
+          <div className="max-w-xl rounded-xl border border-border/80 bg-card p-5">
+            <div className="flex items-start gap-3.5">
+              <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <KeyRoundIcon className="size-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 space-y-1.5">
+                <h3 className="text-sm font-semibold text-foreground">当前为 API Key 会话</h3>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  出于安全边界，API Key 会话仅用于访问授权空间，不可修改密码、管理第三方身份或签发个人 API Key。如需管理账号凭据，请退出后通过本地账号密码或 OAuth2 登录。
+                </p>
+              </div>
             </div>
           </div>
-        </div>
-      </Section>
+        </Section>
+      </Stack>
     )
   }
 
@@ -293,6 +336,7 @@ export function AccountSection() {
 
   return (
     <>
+      {uiLanguageSection}
       <Section size="lg" gap="lg" title="个人资料与密码" description={`当前账号：${user.username}（${user.role === "admin" ? "管理员" : "成员"}）`}>
         <Panel padding="none">
           <Rows label="个人资料与密码">

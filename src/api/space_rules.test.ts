@@ -714,16 +714,24 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     const afterView = (await afterRes.json()) as {
       global_rules: string;
       has_global_rules: boolean;
+      system_contract_summary: string;
+      rule_limits: { global_rules: number; purpose: number; rules: number };
+      write_policies: { effective_ingest_review_mode: string };
       rules_hash: string;
       rendered_markdown: string;
     };
     expect(afterView.has_global_rules).toBe(true);
     expect(afterView.global_rules).toContain("所有空间正文必须采用金字塔结构");
     expect(afterView.rules_hash).not.toBe(beforeView.rules_hash);
-    const globalIdx = afterView.rendered_markdown.indexOf("全局通用规则");
-    const spaceIdx = afterView.rendered_markdown.indexOf("空间规则（写入规则与文档组织规则）");
-    expect(globalIdx).toBeGreaterThan(-1);
+    const systemIdx = afterView.rendered_markdown.indexOf("系统内置规范（L0");
+    const globalIdx = afterView.rendered_markdown.indexOf("全局通用规则（L1");
+    const spaceIdx = afterView.rendered_markdown.indexOf("空间专属规则（L2 差异与补充）");
+    expect(systemIdx).toBeGreaterThan(-1);
+    expect(globalIdx).toBeGreaterThan(systemIdx);
     expect(spaceIdx).toBeGreaterThan(globalIdx);
+    expect(afterView.system_contract_summary).toContain("双树对称金字塔");
+    expect(afterView.rule_limits).toEqual({ global_rules: 8000, purpose: 4000, rules: 8000 });
+    expect(afterView.write_policies.effective_ingest_review_mode).toBeTruthy();
 
     // Personal space with empty own rules still inherits global_rules cleanly
     const personalRes = await app.request("/api/v1/spaces/personal/rules", { headers: adminHeader });
@@ -762,7 +770,8 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     expect(guideRes.status).toBe(200);
     const guideJson = (await guideRes.json()) as { result: { content: Array<{ text: string }> } };
     const guideText = guideJson.result.content[0]?.text ?? "";
-    expect(guideText).toContain("Global Rules (Applies to All Spaces)");
+    expect(guideText).toContain("系统内置规范（L0");
+    expect(guideText).toContain("全局通用规则（L1，所有空间共同遵守）");
     expect(guideText).toContain("所有空间正文必须采用金字塔结构");
     expect(guideText).toContain("所有排障页必须包含最短判别步骤");
   });

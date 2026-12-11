@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { StructureMigrationEntry } from "../cli/migrate_structure.js";
+import { truncateUtf8 } from "../ingest/prompts.js";
 import type { IngestRunner } from "../harness/ingest_runner.js";
 import { parseJsonWithRepair } from "../ingest/json_repair.js";
 import type { JobRecorder } from "../ingest/types.js";
@@ -87,6 +88,7 @@ export async function buildSemanticClusterPlan(
     };
   }
 
+  const isEn = docLang === "en";
   const docById = new Map(directDocs.map((d) => [d.id, d]));
   const existingSubfolderNames = (options.existingSubfolders ?? [])
     .map((f) => cleanWikiFolderPath(f.path))
@@ -94,7 +96,7 @@ export async function buildSemanticClusterPlan(
     .map((p) => {
       const seg = p.split("/").pop() ?? p;
       const meta = options.existingSubfolders?.find((f) => cleanWikiFolderPath(f.path) === p);
-      return `- ${seg} (${meta?.display_name || seg}): ${meta?.description || "暂无说明"}`;
+      return `- ${seg} (${meta?.display_name || seg}): ${meta?.description || (isEn ? "No description" : "暂无说明")}`;
     });
 
   const docSummaries = directDocs.slice(0, 60).map((d) => ({
@@ -112,7 +114,6 @@ export async function buildSemanticClusterPlan(
     count: detPlan.entries.filter((e) => e.new_path.startsWith(`wiki/${c.path}/`)).length,
   }));
 
-  const isEn = docLang === "en";
   const baseSystemPrompt = isEn
     ? `You are a wiki taxonomy architect. Group closely related pages inside folder "wiki/${cleanFolder}/" into 1-${maxClusters} cohesive subfolders.
 Output ONLY a single valid RFC 8259 fenced \`\`\`json block starting directly with \`{\`:
@@ -135,19 +136,20 @@ Rules:
   const trimmedGlobalRules = (options.globalRules ?? "").trim();
   const trimmedPurpose = (options.spacePurpose ?? "").trim();
   const trimmedRules = (options.spaceRules ?? "").trim();
+  const MAX_CLUSTER_RULE_LEN = 4000;
   if (trimmedGlobalRules) {
     spaceGuidanceParts.push(
-      `${isEn ? "## Global Rules (Mandatory — Applies to All Spaces)" : "## 全局通用规则（所有空间共同遵守）"}\n\n${trimmedGlobalRules.slice(0, 6000)}`,
+      `${isEn ? "## Global Rules (Applies to All Spaces)" : "## 全局通用规则（所有空间共同遵守）"}\n\n${truncateUtf8(trimmedGlobalRules, MAX_CLUSTER_RULE_LEN)}`,
     );
   }
   if (trimmedPurpose) {
     spaceGuidanceParts.push(
-      `${isEn ? "## Space Research Purpose" : "## 空间研究目标与收录边界"}\n\n${trimmedPurpose.slice(0, 3000)}`,
+      `${isEn ? "## Space Purpose & Inclusion Scope" : "## 空间定位与收录边界"}\n\n${truncateUtf8(trimmedPurpose, MAX_CLUSTER_RULE_LEN)}`,
     );
   }
   if (trimmedRules) {
     spaceGuidanceParts.push(
-      `${isEn ? "## Space Organization Rules (Mandatory)" : "## 空间规则（文档组织与命名 — 必须遵守）"}\n\n${trimmedRules.slice(0, 6000)}`,
+      `${isEn ? "## Space-Specific Rules (Overrides & Additions)" : "## 空间专属规则（差异与补充）"}\n\n${truncateUtf8(trimmedRules, MAX_CLUSTER_RULE_LEN)}`,
     );
   }
   const systemPrompt =

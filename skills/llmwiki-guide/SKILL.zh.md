@@ -24,14 +24,14 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace"
 | 字段 | 含义 | 不正常时怎么办 |
 |---|---|---|
 | `root` | 服务端的知识库路径 | 如实报告，不要当作本机路径 |
-| `layout.purpose` / `layout.rules` | `purpose.md` / `rules.md` 是否存在 | 缺失说明库未初始化，请用户在服务端跑 `llmwiki init`（没有 HTTP 初始化接口） |
-| `layout.wiki` / `layout.raw_sources` | 内容目录是否存在 | 同上 |
-| `layout.index_db` | PostgreSQL 是否可连通并已初始化 | `false` 时检查 `--database-url` 并跑 `llmwiki init` |
-| `counts` | 文档 / wiki 页面 / 来源数量 | 文件明明存在却全 0，跑 reindex |
+| `layout.purpose` / `layout.rules` | 是否已配置自定义 `purpose` / `rules` | 为 `false` 属正常（新建与默认空间直接使用系统内置规范 L0 与可选全局规则 L1） |
+| `layout.wiki` / `layout.raw_sources` | 是否已有知识页 / 原始档案 | 为 `false` 仅说明暂无内容 |
+| `layout.index_db` | PostgreSQL 是否可连通并已初始化 | `false` 时检查 `DATABASE_URL` 与服务端启动日志 |
+| `counts` | 文档 / wiki 页面 / 来源数量 | 已有内容却计数为 0 时跑 `POST /api/v1/reindex` |
 | `page_types` | 各类型页面数 | 与 `wiki_dirs` 不一致提示页面放错目录，见 `llmwiki-lint` |
 | `wiki_dirs` | `wiki/` 各子目录的 md 数，`""` 为顶层 | 子目录全空说明还没有内容 |
 
-这里返回 `503` 表示服务端启动时没带 `--workspace`，停下报告，重试无用。
+这里返回 `503` 表示服务端数据库尚未就绪，停下报告，循环重试无用。
 
 ## 2. 重建派生索引
 
@@ -58,7 +58,7 @@ curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/settings" \
   -d '{"job_instance_id":"<instance_id>","job_model":"<model id>"}'
 ```
 
-`PUT /api/v1/settings` 是部分更新，只发要改的键。可用键包括 `job_instance_id`、`job_model`、`job_parallel_enabled`、`job_max_concurrent`、`temperature`、`max_tokens`、`chunk_size`、`chunk_overlap`、`doc_language`（`zh`/`en`，全局默认值位于设置 → 摄取；空间级覆盖可通过 `PATCH /api/v1/spaces/:id` 在设置 → 空间中配置）、`ui_language`、`rules_supplement`、`embedding_instance_id`、`embedding_model`、`embedding_dim`、`embedding_auto_enabled`、`default_agent_kind`、`default_acp_agent_id`。未知键会被忽略，改完重新读 settings 确认。
+`PUT /api/v1/settings` 是部分更新，只发要改的键。全局管理员可用键包括 `global_rules`、`job_instance_id`、`job_model`、`job_parallel_enabled`、`job_max_concurrent`、`temperature`、`max_tokens`、`chunk_size`、`chunk_overlap`、`doc_language`（`zh`/`en`，全局默认位于 **设置 › 摄入与检索**；单空间覆盖通过 `PATCH /api/v1/spaces/:id` 在 **知识库 › 空间设置** 配置）、`structure_policy_mode`、`ingest_review_mode`、`archive_default_sync_policy`、`auto_cluster_mode`、`auto_cluster_min_size`、`auto_cluster_overcrowded_threshold`、`embedding_instance_id`、`embedding_model`、`embedding_dim`、`embedding_auto_enabled`、`default_agent_kind`、`default_acp_agent_id`；个人界面语言 `ui_language` 位于 **设置 › 个人账号**。未知键会被忽略，改完重新读 settings 确认。
 
 查 provider 实例时只返回 `api_key_masked`，不会回传密钥；`PUT /api/v1/provider-instances/{id}` 可换字段，包括 key。
 
@@ -76,13 +76,17 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/capabilities"
 
 知识库写入现在是 PostgreSQL 单一真源；每次写入都会生成 change set 与页面修订。
 
-## 5. 全局通用规则与空间规则（写作与文档组织规则）
+## 5. 分层规则体系（L0 系统内置 / L1 全局规则 / L2 空间设置）
 
-系统采用**全局通用规则 + 空间专属规则**双层叠加机制：全局管理员可在 **设置 › 全局通用规则**（`PUT /api/v1/settings` 的 `global_rules`）维护所有空间共同遵守的基线；每个空间还可在 **知识库 › 空间设置** 独立配置研究目标（`purpose`）、空间规则（`rules`）与补充规则（`rules_supplement`）。**Agent 在向任意空间写入前必须先读取该空间规则**（返回中已自动合并 `global_rules` 与空间规则）：
+系统采用清晰的四层规则模型：
+- **L0 系统内置规范（只读）**：双树 2–4 级金字塔目录、简体中文目录 `display_name` 与边界 `description`、7 类页面模板、内容忠实性与凭据 `<REDACTED>` 红线，由服务端内置保障并在 `system_contract_summary` 中返回。
+- **L1 全局通用规则（`global_rules`）**：全局管理员在 **设置 › 全局通用规则**（`PUT /api/v1/settings`，上限 8,000 字，可选）维护跨空间一致的实例级偏好。
+- **L2 空间设置（`purpose` / `rules`）**：空间管理员在 **知识库 › 空间设置** 维护当前空间的定位与收录边界（`purpose`，上限 4,000 字）与空间差异规则（`rules`，上限 8,000 字，可选留空）。
+
+**Agent 在向任意空间写入前必须先读取该空间规则**（返回中已自动合并 L0 系统摘要、生效 `write_policies`、L1 `global_rules` 与 L2 `purpose`/`rules`）：
 
 ```bash
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # 推荐：含全局规则、空间规则、生效写入策略与 rendered_markdown
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"       # 兼容端点（按 X-LLMWiki-Space 路由）
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # 权威入口：含 system_contract_summary、global_rules、purpose、rules、write_policies 与 rendered_markdown
 ```
 
 空间管理员可通过 API 或 Web **知识库 › 空间设置** 修改：
@@ -90,10 +94,10 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"       # 兼容
 ```bash
 curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules" \
   -H 'Content-Type: application/json' \
-  -d '{"purpose":"收录本域架构与排障沉淀","rules":"## 写入规则\n- 中文页面，实体页必须链接来源\n","rules_supplement":""}'
+  -d '{"purpose":"收录本域架构事实与排障经验；不收录无关业务流水。","rules":"## 专属术语约定\n- 核心服务名保持代码原文\n"}'
 ```
 
-`PUT` 支持按需更新 `purpose`、`rules`、`rules_supplement`（传 `""` 可清空对应字段）。只有用户要求修改约定时才动它——它会影响该空间之后每一次内置 LLM 摄取/聚类/对话，以及所有遵循协议的外部 Agent。不要把长篇空间规则塞进普通 Wiki 页面。
+`PUT` 支持按需更新 `purpose`、`rules`（传 `""` 清空；`rules_supplement` 与 `prompts_step_appends` 已退场）。只有用户要求修改约定时才动它——它会影响该空间之后每一次内置 LLM 摄取/评审/聚类/对话，以及所有遵循协议的外部 Agent。不要把系统已内置的通用规则重复抄入 `global_rules` 或 `rules`。
 
 ## 6. 历史与回滚
 

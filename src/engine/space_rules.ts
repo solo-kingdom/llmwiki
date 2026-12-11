@@ -5,7 +5,6 @@ import {
   type WorkspaceRulesBundle,
 } from "../ingest/prompts.js";
 import type { Store } from "../store/interfaces.js";
-import { resolveSpaceArchiveSyncPolicy } from "../archive/sync_policy.js";
 import {
   DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
   DEFAULT_INGEST_REVIEW_MODE,
@@ -16,19 +15,27 @@ import {
   type Space,
 } from "../store/types.js";
 import {
-  DEFAULT_STRUCTURE_POLICY_MODE,
-  resolveSpaceDocLanguage,
-  resolveSpaceIngestPolicy,
-} from "./placement_policy.js";
+  MAX_GLOBAL_RULES_LEN,
+  MAX_SPACE_PURPOSE_LEN,
+  MAX_SPACE_RULES_LEN,
+  RULE_LIMITS,
+  resolveEffectiveSpacePolicies,
+  systemContractSummaryMarkdown,
+  type EffectiveSpacePolicies,
+} from "./system_contract.js";
 
-export const MAX_SPACE_RULE_TEXT_LEN = 20000;
+export { MAX_GLOBAL_RULES_LEN, MAX_SPACE_PURPOSE_LEN, MAX_SPACE_RULES_LEN, RULE_LIMITS };
+/** Backward-compatible alias for max `rules` / `global_rules` length. */
+export const MAX_SPACE_RULE_TEXT_LEN = MAX_SPACE_RULES_LEN;
 
 export interface SpaceWritePoliciesView {
   effective_doc_language: DocLanguage;
   doc_language: "" | DocLanguage;
   structure_policy_mode: string;
   open_auto_folder_domains: string[] | null;
+  effective_open_auto_folder_domains: string[] | "*";
   ingest_review_mode: "" | IngestReviewMode;
+  effective_ingest_review_mode: IngestReviewMode;
   archive_default_sync_policy: ArchiveDefaultSyncPolicy;
   mirror_enabled: boolean;
   redaction_terms_count: number;
@@ -38,6 +45,8 @@ export interface SpaceRulesView {
   space_id: string;
   space_name: string;
   description: string;
+  system_contract_summary: string;
+  rule_limits: typeof RULE_LIMITS;
   global_rules: string;
   has_global_rules: boolean;
   purpose: string;
@@ -70,12 +79,19 @@ export function computeSpaceRuleFlags(input: {
   return { has_rules, is_custom_rules };
 }
 
+export function maxLengthForRuleField(field: "purpose" | "rules" | "global_rules"): number {
+  if (field === "purpose") return MAX_SPACE_PURPOSE_LEN;
+  if (field === "global_rules") return MAX_GLOBAL_RULES_LEN;
+  return MAX_SPACE_RULES_LEN;
+}
+
 export function validateSpaceRuleText(
   field: "purpose" | "rules" | "global_rules",
   value: string,
 ): void {
-  if ([...value].length > MAX_SPACE_RULE_TEXT_LEN) {
-    throw new Error(`${field} exceeds maximum length of ${MAX_SPACE_RULE_TEXT_LEN} characters`);
+  const limit = maxLengthForRuleField(field);
+  if ([...value].length > limit) {
+    throw new Error(`${field} exceeds maximum length of ${limit} characters`);
   }
 }
 
@@ -85,7 +101,7 @@ export function formatSpaceRulesMarkdown(view: Omit<SpaceRulesView, "rendered_ma
   lines.push(`# 空间规则（Space Rules）：${label}`);
   lines.push("");
   lines.push(
-    "> **写入前必读（Mandatory Before Writing）**：在向本空间新建、修改、移动、归档、摄取页面/目录或维护蓝图前，必须先阅读并严格遵循以下空间规则、研究目标与写入策略。",
+    "> **写入前必读（Mandatory Before Writing）**：在向本空间新建、修改、移动、归档、摄取页面/目录或维护蓝图前，必须先阅读并严格遵循以下系统内置规范、生效写入策略、全局规则与空间设置。",
   );
   if (view.description.trim()) {
     lines.push("");
@@ -101,62 +117,72 @@ export function formatSpaceRulesMarkdown(view: Omit<SpaceRulesView, "rendered_ma
   lines.push(
     `- **主题目录策略（\`structure_policy_mode\`）**：\`${view.write_policies.structure_policy_mode}\``,
   );
-  if (view.write_policies.open_auto_folder_domains !== null) {
-    const domains =
-      view.write_policies.open_auto_folder_domains.length > 0
-        ? view.write_policies.open_auto_folder_domains.join(", ")
-        : "（无）";
-    lines.push(`- **允许自动建目录的顶层域**：${domains}`);
-  }
-  if (view.write_policies.ingest_review_mode) {
-    lines.push(`- **自动摄入审阅模式**：\`${view.write_policies.ingest_review_mode}\``);
-  }
+  const effectiveOpen = view.write_policies.effective_open_auto_folder_domains;
+  const openLabel =
+    effectiveOpen === "*"
+      ? "`*`（允许自动建目录）"
+      : effectiveOpen.length > 0
+        ? effectiveOpen.join(", ")
+        : "（无，新目录需经审阅）";
+  lines.push(`- **允许自动建目录的顶层域（\`effective_open_auto_folder_domains\`）**：${openLabel}`);
   lines.push(
-    `- **档案默认同步策略**：\`${view.write_policies.archive_default_sync_policy}\``,
+    `- **自动摄入审阅模式（\`effective_ingest_review_mode\`）**：\`${view.write_policies.effective_ingest_review_mode}\`${view.write_policies.ingest_review_mode ? "（空间覆盖）" : "（继承全局）"}`,
   );
-  lines.push(`- **蓝图（Mirror）**：${view.write_policies.mirror_enabled ? "已开启" : "未开启"}`);
+  lines.push(
+    `- **档案默认同步策略（\`archive_default_sync_policy\`）**：\`${view.write_policies.archive_default_sync_policy}\``,
+  );
+  lines.push(
+    `- **蓝图（Mirror）**：${view.write_policies.mirror_enabled ? "已开启" : "未开启（写操作已禁止）"}`,
+  );
   if (view.write_policies.redaction_terms_count > 0) {
     lines.push(
-      `- **自定义脱敏词表**：已配置 ${view.write_policies.redaction_terms_count} 项（严禁明文写入敏感信息）`,
+      `- **敏感词脱敏表**：已配置 ${view.write_policies.redaction_terms_count} 项（跨空间提炼与通知自动脱敏，空间内 lint 检查告警）`,
     );
+  }
+
+  if (view.system_contract_summary.trim()) {
+    lines.push("");
+    lines.push("## 系统内置规范（L0，所有空间默认生效，无需重复配置）");
+    lines.push("");
+    lines.push(view.system_contract_summary.trim());
   }
 
   if (view.global_rules.trim()) {
     lines.push("");
-    lines.push("## 全局通用规则（所有空间共同遵守）");
+    lines.push("## 全局通用规则（L1，所有空间共同遵守）");
     lines.push("");
     lines.push(view.global_rules.trim());
   }
 
   if (view.purpose.trim()) {
     lines.push("");
-    lines.push("## 研究目标与收录边界（Purpose）");
+    lines.push("## 空间定位与收录边界（L2 Purpose）");
     lines.push("");
     lines.push(view.purpose.trim());
   }
 
   if (view.rules.trim()) {
     lines.push("");
-    lines.push("## 空间规则（写入规则与文档组织规则）");
+    lines.push("## 空间专属规则（L2 差异与补充）");
     lines.push("");
     lines.push(view.rules.trim());
   }
 
   if (view.rules_supplement.trim()) {
     lines.push("");
-    lines.push("## 补充规则（Supplement）");
+    lines.push("## 历史补充规则（已弃用，兼容读取）");
     lines.push("");
     lines.push(view.rules_supplement.trim());
   }
 
   if (!view.has_rules) {
     lines.push("");
-    lines.push("## 空间规则（写入规则与文档组织规则）");
+    lines.push("## 空间专属规则（L2 差异与补充）");
     lines.push("");
     lines.push(
       view.has_global_rules
-        ? "该空间暂未配置专属空间规则；请遵循上述全局通用规则、LLM Wiki 默认写入规范与生效写入策略。"
-        : "该空间暂未配置自定义空间规则；请遵循 LLM Wiki 默认写入规范与上述生效写入策略。",
+        ? "该空间暂未配置专属空间规则；请遵循上述系统内置规范、全局通用规则与生效写入策略。"
+        : "该空间暂未配置专属空间规则；请遵循上述系统内置规范与生效写入策略。",
     );
   }
 
@@ -177,65 +203,39 @@ export async function loadSpaceRulesView(
       }
     : null;
 
-  const [space, bundle, lang, policy, archiveSync] = await Promise.all([
-    scopedLike?.getSpace ? scopedLike.getSpace(spaceId).catch(() => null) : Promise.resolve(null),
+  const [{ space, policies }, bundle] = await Promise.all([
+    resolveEffectiveSpacePolicies(scopedLike, spaceId),
     loadWorkspaceRules(scopedLike),
-    resolveSpaceDocLanguage(scopedLike).catch(() => ({
-      effective: "zh" as DocLanguage,
-      own: "" as "" | DocLanguage,
-      global: "zh" as DocLanguage,
-    })),
-    resolveSpaceIngestPolicy(scopedLike).catch(() => ({
-      spaceId,
-      structurePolicyMode: DEFAULT_STRUCTURE_POLICY_MODE,
-      structurePolicyModeOwn: "" as const,
-      globalStructurePolicyMode: DEFAULT_STRUCTURE_POLICY_MODE,
-      openAutoFolderDomains: "*" as const,
-      openAutoFolderDomainsOwn: null,
-      ingestReviewMode: DEFAULT_INGEST_REVIEW_MODE,
-      ingestReviewModeOwn: "" as const,
-      globalIngestReviewMode: DEFAULT_INGEST_REVIEW_MODE,
-    })),
-    resolveSpaceArchiveSyncPolicy(scopedLike).catch(() => ({
-      effective: DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
-      own: "" as const,
-      global: DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
-    })),
   ]);
 
-  return buildSpaceRulesView(spaceId, space, bundle, {
-    effectiveDocLang: lang.effective,
-    ownDocLang: lang.own,
-    effectiveStructureMode: policy.structurePolicyMode,
-    effectiveArchiveSyncPolicy: archiveSync.effective,
-  });
+  return buildSpaceRulesViewFromPolicies(spaceId, space, bundle, policies);
 }
 
-export function buildSpaceRulesView(
+export function buildSpaceRulesViewFromPolicies(
   spaceId: string,
   space: Space | null,
   bundle: WorkspaceRulesBundle,
-  resolved: {
-    effectiveDocLang: DocLanguage;
-    ownDocLang: "" | DocLanguage;
-    effectiveStructureMode: string;
-    effectiveArchiveSyncPolicy?: ArchiveDefaultSyncPolicy;
-  },
+  policies: EffectiveSpacePolicies,
 ): SpaceRulesView {
   const globalRules = (bundle.globalRules ?? "").trim();
   const purpose = bundle.purpose.trim();
   const rules = bundle.rules.trim();
   const supplement = bundle.supplement.trim();
   const flags = computeSpaceRuleFlags({ purpose, rules, rules_supplement: supplement });
+  const policyKey = `${policies.structure_policy_mode}|${policies.effective_ingest_review_mode}|${policies.mirror_enabled ? "1" : "0"}`;
   const rulesHash = computeRulesHash(
-    { globalRules, purpose, rules, stepAppends: bundle.stepAppends, supplement },
+    { globalRules, purpose, rules, supplement },
     "",
-    resolved.effectiveDocLang,
+    policies.effective_doc_language,
+    policyKey,
   );
+  const systemSummary = systemContractSummaryMarkdown(policies.effective_doc_language, policies);
   const base: Omit<SpaceRulesView, "rendered_markdown"> = {
     space_id: space?.id ?? spaceId,
     space_name: space?.name ?? spaceId,
     description: space?.description ?? "",
+    system_contract_summary: systemSummary,
+    rule_limits: RULE_LIMITS,
     global_rules: globalRules,
     has_global_rules: Boolean(globalRules),
     purpose,
@@ -246,21 +246,64 @@ export function buildSpaceRulesView(
     rules_hash: rulesHash,
     updated_at: space?.updated_at ?? "",
     write_policies: {
-      effective_doc_language: resolved.effectiveDocLang,
-      doc_language: resolved.ownDocLang,
-      structure_policy_mode: space?.structure_policy_mode?.trim() || resolved.effectiveStructureMode,
-      open_auto_folder_domains: space?.open_auto_folder_domains ?? null,
-      ingest_review_mode: space?.ingest_review_mode ?? "",
-      archive_default_sync_policy:
-        space?.archive_default_sync_policy ||
-        resolved.effectiveArchiveSyncPolicy ||
-        DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
-      mirror_enabled: Boolean(space?.mirror_enabled),
-      redaction_terms_count: space?.redaction_terms?.length ?? 0,
+      effective_doc_language: policies.effective_doc_language,
+      doc_language: policies.doc_language,
+      structure_policy_mode: policies.structure_policy_mode,
+      open_auto_folder_domains: policies.open_auto_folder_domains,
+      effective_open_auto_folder_domains: policies.effective_open_auto_folder_domains,
+      ingest_review_mode: policies.ingest_review_mode,
+      effective_ingest_review_mode: policies.effective_ingest_review_mode,
+      archive_default_sync_policy: policies.archive_default_sync_policy,
+      mirror_enabled: policies.mirror_enabled,
+      redaction_terms_count: policies.redaction_terms_count,
     },
   };
   return {
     ...base,
     rendered_markdown: formatSpaceRulesMarkdown(base),
   };
+}
+
+/** Backward-compatible builder for callers/tests passing explicit resolved fields. */
+export function buildSpaceRulesView(
+  spaceId: string,
+  space: Space | null,
+  bundle: WorkspaceRulesBundle,
+  resolved: {
+    effectiveDocLang: DocLanguage;
+    ownDocLang: "" | DocLanguage;
+    effectiveStructureMode: string;
+    effectiveArchiveSyncPolicy?: ArchiveDefaultSyncPolicy;
+    effectiveIngestReviewMode?: IngestReviewMode;
+    effectiveOpenAutoFolderDomains?: string[] | "*";
+  },
+): SpaceRulesView {
+  const structureMode = (space?.structure_policy_mode?.trim() || resolved.effectiveStructureMode || "report") as EffectiveSpacePolicies["structure_policy_mode"];
+  const effectiveOpen =
+    resolved.effectiveOpenAutoFolderDomains ??
+    (space?.open_auto_folder_domains !== null && space?.open_auto_folder_domains !== undefined
+      ? space.open_auto_folder_domains
+      : structureMode === "enforce"
+        ? []
+        : "*");
+  const policies: EffectiveSpacePolicies = {
+    space_id: space?.id ?? spaceId,
+    effective_doc_language: resolved.effectiveDocLang,
+    doc_language: resolved.ownDocLang,
+    structure_policy_mode: structureMode,
+    structure_policy_mode_own: (space?.structure_policy_mode ?? "") as EffectiveSpacePolicies["structure_policy_mode_own"],
+    open_auto_folder_domains: space?.open_auto_folder_domains ?? null,
+    effective_open_auto_folder_domains: effectiveOpen,
+    ingest_review_mode: space?.ingest_review_mode ?? "",
+    effective_ingest_review_mode:
+      space?.ingest_review_mode || resolved.effectiveIngestReviewMode || DEFAULT_INGEST_REVIEW_MODE,
+    archive_default_sync_policy:
+      space?.archive_default_sync_policy ||
+      resolved.effectiveArchiveSyncPolicy ||
+      DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
+    archive_default_sync_policy_own: space?.archive_default_sync_policy ?? "",
+    mirror_enabled: Boolean(space?.mirror_enabled),
+    redaction_terms_count: space?.redaction_terms?.length ?? 0,
+  };
+  return buildSpaceRulesViewFromPolicies(spaceId, space, bundle, policies);
 }

@@ -284,8 +284,7 @@ export function spacesApi(ctx: ApiContext) {
           allow_public: visibility === "public_readonly",
           purpose: createPurpose,
           rules: createRules,
-          prompts_step_appends:
-            typeof body.prompts_step_appends === "string" ? body.prompts_step_appends : "",
+          prompts_step_appends: "",
           rules_supplement: createRulesSupplement,
           structure_policy_mode: structurePolicyMode,
           ...(openAutoFolderDomains !== undefined
@@ -386,9 +385,7 @@ export function spacesApi(ctx: ApiContext) {
         }
         patch.rules = val;
       }
-      if (body.prompts_step_appends !== undefined) {
-        patch.prompts_step_appends = String(body.prompts_step_appends);
-      }
+      // `prompts_step_appends` is retired (D-2); ignore incoming writes for backward compatibility.
       if (body.rules_supplement !== undefined) {
         const val = String(body.rules_supplement);
         try {

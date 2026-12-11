@@ -11,6 +11,7 @@ import {
   isDomainOpenForAutoFolder,
   resolveSpaceIngestPolicy,
 } from "../engine/placement_policy.js";
+import { resolveEffectiveSpacePolicies, type PromptPolicyHints } from "../engine/system_contract.js";
 import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
 import { formatFolderTreeForPrompt } from "../mcp/diagnostic_tools.js";
 import { runAutoReview } from "./auto_reviewer.js";
@@ -175,7 +176,7 @@ export class Pipeline {
   private globalRules = "";
   private workspacePurpose = "";
   private workspaceRules = "";
-  private stepAppends: Record<string, string> = {};
+  private policies: PromptPolicyHints = {};
   private forceOverwrite = false;
   private targetDir = "";
   private changeSetKind = "";
@@ -263,6 +264,10 @@ export class Pipeline {
     this.rulesSupplement = value;
   }
 
+  setPolicyHints(policies: PromptPolicyHints): void {
+    this.policies = { ...policies };
+  }
+
   setWorkspaceRules(rules: {
     globalRules?: string;
     purpose?: string;
@@ -273,7 +278,6 @@ export class Pipeline {
     if (rules.globalRules !== undefined) this.globalRules = rules.globalRules;
     if (rules.purpose !== undefined) this.workspacePurpose = rules.purpose;
     if (rules.rules !== undefined) this.workspaceRules = rules.rules;
-    if (rules.stepAppends !== undefined) this.stepAppends = rules.stepAppends;
     if (rules.supplement !== undefined) this.rulesSupplement = rules.supplement;
   }
 
@@ -324,7 +328,7 @@ export class Pipeline {
       globalRules: this.globalRules,
       workspacePurpose: this.workspacePurpose,
       workspaceRules: this.workspaceRules,
-      stepAppends: this.stepAppends,
+      policies: this.policies,
     };
   }
 
@@ -346,12 +350,24 @@ export class Pipeline {
       input_type: source.kind,
     });
 
+    if (this.db && !this.policies.structurePolicyMode) {
+      const { policies } = await resolveEffectiveSpacePolicies(this.db).catch(() => ({
+        policies: null,
+      }));
+      if (policies) {
+        this.policies = {
+          structurePolicyMode: policies.structure_policy_mode,
+          ingestReviewMode: policies.effective_ingest_review_mode,
+          redactionTermsCount: policies.redaction_terms_count,
+        };
+      }
+    }
+
     const rulesHash = computeRulesHash(
       {
         globalRules: this.globalRules,
         purpose: this.workspacePurpose,
         rules: this.workspaceRules,
-        stepAppends: this.stepAppends,
         supplement: this.rulesSupplement,
       },
       "",
@@ -665,6 +681,10 @@ export class Pipeline {
           triggerCode,
           triggerReason,
           docLang: this.docLang,
+          globalRules: this.globalRules,
+          spacePurpose: this.workspacePurpose,
+          spaceRules: this.workspaceRules,
+          structurePolicyMode: policy.structurePolicyMode,
           recorder: this.recorder,
         });
         if (reviewResult.decision === "approve") {
@@ -820,11 +840,12 @@ ${content}
     analysis: string,
     planJson: string,
   ): Promise<ApplyWikiResult> {
+    const treeCtx = await this.folderTreeContext();
     const isEn = this.docLang === "en";
     const prompt = isEn
       ? `Source file: **${name}**
 
-Approved plan (follow strictly — regenerate FILE blocks only from this plan):
+${treeCtx ? `${treeCtx}\n\n` : ""}Approved plan (follow strictly — regenerate FILE blocks only from this plan):
 ${planJson}
 
 Analysis (reference):
@@ -836,7 +857,7 @@ ${content}
 Generate the wiki pages using FILE blocks.`
       : `源文件：**${name}**
 
-已批准计划（必须遵循 — 仅据此重新生成 FILE 块）：
+${treeCtx ? `${treeCtx}\n\n` : ""}已批准计划（必须遵循 — 仅据此重新生成 FILE 块）：
 ${planJson}
 
 分析（参考）：

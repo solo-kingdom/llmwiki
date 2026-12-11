@@ -2,9 +2,9 @@
 
 ### New Wiki
 
-1. `llmwiki init ~/research` → edit `purpose.md` with your research goals
-2. Optional: edit `rules.md` to add domain rules and terminology
-3. `llmwiki serve ~/research` → configure Provider and model
+1. Initialize with `llmwiki init` and start the server with `llmwiki serve`
+2. Configure your Provider and model in **Settings › Providers**; optionally add instance-wide preferences in **Settings › Global Rules**
+3. Set the space's **Scope & Inclusion Boundaries** (`purpose`) and any **Space-specific Rules** (`rules`) in **Knowledge Base › Space Settings**
 4. Start ingesting your first batch of materials on **Ingest**
 
 ### Continuous Ingestion (daily)
@@ -25,4 +25,4 @@
 
 1. Switch to **QA** mode on **Ingest**
 2. Ask specific questions → AI retrieves existing wiki content and synthesizes answers
-3. Valuable answers can be archived to `wiki/queries/` as secondary knowledge sources
+3. Valuable answers can be saved as `type: query` pages in their relevant topic folder (`wiki/<domain>/<group>/`) as reusable knowledge pages

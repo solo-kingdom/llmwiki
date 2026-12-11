@@ -25,14 +25,14 @@ Read the workspace payload before anything else:
 | Field | Meaning | Action when it looks wrong |
 |---|---|---|
 | `root` | vault path on the server | report it; never assume it locally |
-| `layout.purpose` / `layout.rules` | `purpose.md` / `rules.md` present | missing ⇒ the vault is uninitialised; tell the user to run `llmwiki init` on the server (there is no HTTP init) |
-| `layout.wiki` / `layout.raw_sources` | content dirs present | missing ⇒ same as above |
-| `layout.index_db` | PostgreSQL is reachable and initialized | `false` ⇒ check `--database-url` and run `llmwiki init` |
-| `counts` | documents / wiki pages / sources | all zero with files presumably present ⇒ reindex |
+| `layout.purpose` / `layout.rules` | whether custom `purpose` / `rules` exist | `false` is normal for spaces relying on the L0 built-in contract + optional L1 `global_rules` |
+| `layout.wiki` / `layout.raw_sources` | whether wiki pages / archives exist | empty just means no content yet |
+| `layout.index_db` | PostgreSQL is reachable and initialized | `false` ⇒ check `DATABASE_URL` / server startup logs |
+| `counts` | documents / wiki pages / sources | all zero with content expected ⇒ run `POST /api/v1/reindex` |
 | `page_types` | pages per type (entity, concept, …) | mismatch with `wiki_dirs` hints at misplacement — see `llmwiki-lint` |
 | `wiki_dirs` | markdown files per `wiki/` subdir, `""` = top level | empty subdirs mean the vault has no content yet |
 
-`503` here means the server was started without `--workspace`. Stop and report; retrying cannot fix it.
+`503` here means the PostgreSQL store is not ready. Stop and report; retrying in a loop cannot fix it.
 
 ## 2. Rebuild the derived index
 
@@ -59,7 +59,7 @@ curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/settings" \
   -d '{"job_instance_id":"<instance_id>","job_model":"<model id>"}'
 ```
 
-`PUT /api/v1/settings` is a partial update: send only the keys you change. Accepted keys include `job_instance_id`, `job_model`, `job_parallel_enabled`, `job_max_concurrent`, `temperature`, `max_tokens`, `chunk_size`, `chunk_overlap`, `doc_language` (`zh`/`en`, global default under Settings → Ingest; per-space override via `PATCH /api/v1/spaces/:id` under Settings → Spaces), `ui_language`, `rules_supplement`, `embedding_instance_id`, `embedding_model`, `embedding_dim`, `embedding_auto_enabled`, `default_agent_kind`, `default_acp_agent_id`. Unknown keys are ignored — verify by re-reading settings.
+`PUT /api/v1/settings` is a partial update: send only the keys you change. Global admin keys include `global_rules`, `job_instance_id`, `job_model`, `job_parallel_enabled`, `job_max_concurrent`, `temperature`, `max_tokens`, `chunk_size`, `chunk_overlap`, `doc_language` (`zh`/`en`, global default under **Settings › Ingest & Search**; per-space override via `PATCH /api/v1/spaces/:id` under **Knowledge Base › Space Settings**), `structure_policy_mode`, `ingest_review_mode`, `archive_default_sync_policy`, `auto_cluster_mode`, `auto_cluster_min_size`, `auto_cluster_overcrowded_threshold`, `embedding_instance_id`, `embedding_model`, `embedding_dim`, `embedding_auto_enabled`, `default_agent_kind`, `default_acp_agent_id`; user preference key `ui_language` lives under **Settings › Account**. Unknown keys are ignored — verify by re-reading settings.
 
 `GET` on provider instances returns `api_key_masked` only, never the key. `PUT /api/v1/provider-instances/{id}` replaces fields, including the key.
 
@@ -77,24 +77,28 @@ Returns `file_types[]` with `tier`, `can_extract`, `can_chunk`, `missing_deps`, 
 
 Writes now land in PostgreSQL as the single source of truth; every write creates a change set and per-page revisions.
 
-## 5. Global & per-space rules (writing & document organization)
+## 5. Layered rules (L0 built-in contract, L1 global rules, L2 space settings)
 
-Rules are layered: global admins can maintain cross-space baseline rules in **Settings › Global Rules** (`global_rules` via `PUT /api/v1/settings`), and every space can maintain its own `purpose`, `rules`, and optional `rules_supplement` in **Knowledge Base › Space Settings**. **Agents MUST read the target space's rules before writing** (the response automatically combines `global_rules` and space rules):
+Rules follow a clear hierarchy:
+- **L0 Built-in System Contract (read-only)**: dual-tree 2–4 level pyramid paths, human-readable folder `display_name` + boundary `description`, 7 business page schemas, content fidelity, and secret `<REDACTED>` baseline — automatically enforced by the server and returned in `system_contract_summary`.
+- **L1 Global Rules (`global_rules`)**: instance-wide preferences maintained by global admins in **Settings › Global Rules** (`PUT /api/v1/settings`, max 8,000 chars, optional).
+- **L2 Space Settings (`purpose` / `rules`)**: per-space inclusion scope (`purpose`, max 4,000 chars) and space-specific overrides/additions (`rules`, max 8,000 chars, optional) maintained in **Knowledge Base › Space Settings**.
+
+**Agents MUST read the target space's rules before writing** (the response automatically combines L0 summary, effective `write_policies`, L1 `global_rules`, and L2 `purpose`/`rules`):
 
 ```bash
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # recommended: global_rules, space rules, effective write_policies & rendered_markdown
-curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/workspace/rule-files"       # compatible space-scoped endpoint (via X-LLMWiki-Space)
+curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules"   # authoritative: system_contract_summary, global_rules, purpose, rules, write_policies & rendered_markdown
 ```
 
-Space admins can update space rules via API or Web **Knowledge Base › Space Settings**:
+Space admins can update space settings via API or Web **Knowledge Base › Space Settings**:
 
 ```bash
 curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/spaces/<space_id>/rules" \
   -H 'Content-Type: application/json' \
-  -d '{"purpose":"Architecture & troubleshooting for this domain","rules":"## Writing Rules\n- Cite sources on every entity page\n","rules_supplement":""}'
+  -d '{"purpose":"Architecture & troubleshooting for this domain; excludes unrelated project notes.","rules":"## Domain Terminology\n- Keep canonical service names in code form\n"}'
 ```
 
-`PUT` accepts any subset of `purpose`, `rules`, and `rules_supplement` (pass `""` to clear a field). Only modify space rules when the user asks — they govern every future built-in LLM ingest/cluster/chat step and every external agent writing to that space. Do not paste long space policies into regular wiki pages.
+`PUT` accepts `purpose` and/or `rules` (pass `""` to clear a field; `rules_supplement` and `prompts_step_appends` are retired). Only modify space rules when the user asks — they govern every future built-in LLM ingest/review/cluster/chat step and every external agent writing to that space. Do not copy generic L0 system norms into `global_rules` or `rules`.
 
 ## 6. History and rollback
 

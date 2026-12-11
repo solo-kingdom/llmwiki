@@ -284,6 +284,7 @@ export async function diffMergeBody(
   if (!shouldUseDiffMerge(oldBody, newBody)) {
     const { mergeBodyLLM } = await import("./merge.js");
     return mergeBodyLLM(context.runner, context.docLang, context.recorder, oldBody, newBody, {
+      globalRules: context.globalRules,
       workspacePurpose: context.workspacePurpose,
       workspaceRules: context.workspaceRules,
       rulesSupplement: context.rulesSupplement,

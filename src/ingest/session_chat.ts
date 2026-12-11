@@ -1,3 +1,4 @@
+import type { PromptPolicyHints } from "../engine/system_contract.js";
 import type { Message } from "../llm/types.js";
 import type { IngestSessionMessage } from "../store/types.js";
 import { composeSystemPrompt } from "./prompts.js";
@@ -12,6 +13,7 @@ export function assembleIngestChatMessages(
   relatedSubsetSection: string,
   step: PromptStep,
   workspaceRules?: { globalRules?: string; purpose?: string; rules?: string; stepAppends?: Record<string, string> },
+  policies?: PromptPolicyHints,
 ): Message[] {
   let systemPrompt = composeSystemPrompt(step, {
     workspace,
@@ -20,7 +22,7 @@ export function assembleIngestChatMessages(
     globalRules: workspaceRules?.globalRules,
     workspacePurpose: workspaceRules?.purpose,
     workspaceRules: workspaceRules?.rules,
-    stepAppends: workspaceRules?.stepAppends,
+    policies,
   });
   if (relatedSubsetSection.trim()) systemPrompt += `\n\n${relatedSubsetSection.trim()}`;
 
@@ -36,7 +38,9 @@ export function assembleIngestChatMessages(
     if (!message.content.trim() && message.message_type !== "attachment_summary") continue;
     if (message.role !== "user" && message.role !== "assistant" && message.role !== "system") continue;
     let content = message.content;
-    if (message.message_type === "attachment_summary") content = `[附件摘要]\n${content}`;
+    if (message.message_type === "attachment_summary") {
+      content = `${docLang === "en" ? "[Attachment Summary]" : "[附件摘要]"}\n${content}`;
+    }
     out.push({ role: message.role, content });
   }
   if (userContent.trim()) out.push({ role: "user", content: userContent });

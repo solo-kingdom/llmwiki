@@ -1,10 +1,12 @@
 import {
   MIRROR_CATEGORY_KEYS,
+  MIRROR_DISABLED_MESSAGE,
   collectFlowSpecRefIds,
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
   importFlowAtlasSpec,
   isMirrorAtlasCategory,
+  isSpaceMirrorEnabled,
   parseMirrorCategory,
   validateMirrorAtlasPayload,
   type FlowAtlasSpec,
@@ -48,6 +50,9 @@ export function registerMirrorTools(
     register(scopedTool, async (args: Record<string, unknown>, callCtx?: McpCallContext) => {
       const resolved = resolveMcpSpace(rootDb, args, callCtx, requiredRole);
       if (resolved.error) return resolved.error;
+      if (!READONLY_MIRROR_TOOLS.has(tool.name) && !(await isSpaceMirrorEnabled(resolved.db))) {
+        return JSON.stringify({ error: MIRROR_DISABLED_MESSAGE }, null, 2);
+      }
       try {
         return await fn(args, resolved.db);
       } catch (err) {

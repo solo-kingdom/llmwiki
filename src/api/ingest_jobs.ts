@@ -19,7 +19,11 @@ import {
 } from "../store/postgres/archives.js";
 import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { isOverviewPseudoPath } from "../engine/folder_overview.js";
-import { assertCanonicalWikiFolderPath, assertCanonicalWikiWritePath } from "../engine/placement_policy.js";
+import {
+  assertCanonicalWikiFolderPath,
+  assertCanonicalWikiWritePath,
+  resolveSpaceIngestPolicy,
+} from "../engine/placement_policy.js";
 import {
   isValidExperienceKind,
   isValidPageType,
@@ -226,7 +230,11 @@ export interface TextIngestItemResult {
   error_message?: string;
 }
 
-function resolveDirectTargetPath(req: TextIngestItemInput, fallbackFilename: string): string {
+function resolveDirectTargetPath(
+  req: TextIngestItemInput,
+  fallbackFilename: string,
+  structurePolicyMode: string,
+): string {
   const explicit = (req.target_path ?? "").trim().replace(/^\/+/, "");
   if (explicit) {
     return explicit.startsWith("wiki/") ? explicit : `wiki/${explicit}`;
@@ -236,6 +244,11 @@ function resolveDirectTargetPath(req: TextIngestItemInput, fallbackFilename: str
   const hintFolder = normalizeHintTargetFolder(req.hints?.target_folder, undefined);
   if (hintFolder) {
     return `wiki/${hintFolder}/${stem}.md`;
+  }
+  if (structurePolicyMode !== "legacy") {
+    throw new Error(
+      'direct mode requires target_path or hints.target_folder (2-4 level kebab-case topic folder) under report/enforce structure policy; omit mode or use mode="full" for automatic placement',
+    );
   }
   const pageType = (req.page_type ?? "").trim().toLowerCase();
   const subdir = PAGE_TYPE_TO_WIKI_SUBDIR[pageType] || "notes";
@@ -277,8 +290,9 @@ export async function submitTextIngestItem(
   let directRelPath = "";
   let existingDoc: Document | null = null;
   if (mode === "direct") {
-    directRelPath = resolveDirectTargetPath(req, normalized.originalName);
+    const ingestPolicy = await resolveSpaceIngestPolicy(itemCtx.db);
     try {
+      directRelPath = resolveDirectTargetPath(req, normalized.originalName, ingestPolicy.structurePolicyMode);
       validateWikiWritePath(directRelPath);
     } catch (error) {
       const msg = errorMessage(error);

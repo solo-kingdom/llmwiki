@@ -96,32 +96,6 @@ export function formatReferencedPagesForAnalysis(
   return header + refs.map((ref) => `- ${ref.path} — ${ref.title || ref.path} [${ref.source}]\n`).join("");
 }
 
-export function formatReferencedPagesForAnalysisWithMode(
-  docLang: string,
-  refs: SessionArchiveReference[],
-  mode: string,
-): string {
-  if (refs.length === 0) return "";
-  let header: string;
-  if (mode === "organize") {
-    header =
-      docLang === "en"
-        ? "Wiki pages that may need reorganization (focus on update/move/merge):\n"
-        : "可能需要重组的 wiki 页面（侧重 update/move/merge）：\n";
-  } else if (mode === "qa") {
-    header =
-      docLang === "en"
-        ? "Wiki pages discussed during Q&A (update with new insights if needed):\n"
-        : "问答中讨论的 wiki 页面（如有新见解可更新）：\n";
-  } else {
-    header =
-      docLang === "en"
-        ? "Existing wiki pages referenced during the session (prefer update/merge over create when planning):\n"
-        : "会话中引用的已有 wiki 页面（规划时优先 update/merge，而非盲目 create）：\n";
-  }
-  return header + refs.map((ref) => `- ${ref.path} — ${ref.title || ref.path} [${ref.source}]\n`).join("");
-}
-
 export function normalizeSessionArchive(
   sessionId: string,
   title: string,

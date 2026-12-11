@@ -6,11 +6,13 @@ import { isCanonicalSlugSegment } from "../engine/wiki_org.js";
 import { normalizeMirrorFolderPath } from "../mirror/categories.js";
 import {
   MIRROR_CATEGORIES,
+  MIRROR_DISABLED_MESSAGE,
   collectFlowSpecRefIds,
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
   importFlowAtlasSpec,
   isMirrorAtlasCategory,
+  isSpaceMirrorEnabled,
   parseMirrorCategory,
   validateFlowAtlasSpec,
   validateMirrorAtlasPayload,
@@ -101,6 +103,9 @@ export function mirrorApi(ctx: ApiContext) {
       if (typeof ctx.db.createMirrorFolder !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
       }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");
       try {
@@ -137,6 +142,9 @@ export function mirrorApi(ctx: ApiContext) {
       if (typeof ctx.db.updateMirrorFolder !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
       }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");
       try {
@@ -159,6 +167,9 @@ export function mirrorApi(ctx: ApiContext) {
       if (typeof ctx.db.moveMirrorFolder !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
       }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");
       try {
@@ -177,6 +188,9 @@ export function mirrorApi(ctx: ApiContext) {
     async deleteMirrorFolder(c: Context): Promise<Response> {
       if (typeof ctx.db.deleteMirrorFolder !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
+      }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
       }
       const body = (await readJsonBody<Record<string, unknown>>(c)) ?? {};
       try {
@@ -318,6 +332,9 @@ export function mirrorApi(ctx: ApiContext) {
       if (typeof ctx.db.createMirrorItem !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
       }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");
       try {
@@ -395,6 +412,9 @@ export function mirrorApi(ctx: ApiContext) {
       if (typeof ctx.db.updateMirrorItem !== "function" || typeof ctx.db.getMirrorItem !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
       }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
       const id = getID(c);
       if (!id) return writeError(c, 400, "id is required");
       const body = await readJsonBody<Record<string, unknown>>(c);
@@ -471,6 +491,9 @@ export function mirrorApi(ctx: ApiContext) {
       if (typeof ctx.db.deleteMirrorItem !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
       }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
       const id = getID(c);
       if (!id) return writeError(c, 400, "id is required");
       try {
@@ -490,6 +513,9 @@ export function mirrorApi(ctx: ApiContext) {
         typeof ctx.db.getMirrorItemBySlug !== "function"
       ) {
         return writeError(c, 501, "mirror is not supported by this store");
+      }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
       }
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body || !Array.isArray(body.operations)) {
@@ -637,6 +663,9 @@ export function mirrorApi(ctx: ApiContext) {
       if (typeof ctx.db.createMirrorLink !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
       }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
       const sourceId = getID(c);
       if (!sourceId) return writeError(c, 400, "id is required");
       const body = await readJsonBody<Record<string, unknown>>(c);
@@ -668,6 +697,9 @@ export function mirrorApi(ctx: ApiContext) {
     async deleteMirrorLink(c: Context): Promise<Response> {
       if (typeof ctx.db.deleteMirrorLink !== "function") {
         return writeError(c, 501, "mirror is not supported by this store");
+      }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
       }
       const linkId = getID(c, "linkId");
       if (!linkId) return writeError(c, 400, "linkId is required");
@@ -706,6 +738,9 @@ export function mirrorApi(ctx: ApiContext) {
         typeof ctx.db.createMirrorFolder !== "function"
       ) {
         return writeError(c, 501, "mirror is not supported by this store");
+      }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
       }
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");

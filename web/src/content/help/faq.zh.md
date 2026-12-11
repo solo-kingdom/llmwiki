@@ -4,7 +4,7 @@
 A：页面、历史与检索索引都在 PostgreSQL；工作区 Markdown 可用 `llmwiki export` 导出，或作为 `init` 的导入源。
 
 **Q：界面语言与生成文档语言一样吗？**  
-A：不一定。**设置 → 通用/外观** 中的 `ui_language` 控制界面语言；**设置 → 摄取** 中的 `doc_language` 控制全局默认 Wiki 生成语言，也可在 **设置 → 空间** 为单个空间覆盖。
+A：不一定。**设置 › 个人账号** 中的 `ui_language` 控制界面语言；**设置 › 摄入与检索** 中的 `doc_language` 控制全局默认 Wiki 生成语言，也可在 **知识库 › 空间设置** 为单个空间单独覆写。
 
 **Q：PDF / Office 无法解析？**  
 A：查看 Settings 或 `GET /api/v1/capabilities` 的处理 tier；Tier B 可能需要 `pdftotext` 或 LibreOffice。

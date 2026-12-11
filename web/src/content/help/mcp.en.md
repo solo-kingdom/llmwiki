@@ -10,7 +10,7 @@
 
 ### Remote Agent Access
 
-Remote MCP access is disabled by default. A global admin can enable **Remote MCP Server (`POST /mcp`)** in **Settings › Access Control**. Requests require **Bearer API Key / Token authentication** and default to **readonly tools** only (guide, search, read, references, lint, ping).
+Remote MCP access is disabled by default. A global admin can enable **Remote MCP Server (`POST /mcp`)** in **Settings › Access Control**. Requests require **Bearer API Key / Token authentication** and default to **readonly tools** only (`guide`, `space_rules`, `list_spaces`, `search`, `read`, `batch_read`, `references`, `lint`, `ingest_job_status`, `archive_list`/`archive_read`/`archive_search`, `mirror_tree`/`mirror_read`/`mirror_search`/`mirror_references`, `ping`).
 
 1. Start the server:
    ```bash

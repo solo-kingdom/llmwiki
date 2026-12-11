@@ -36,6 +36,7 @@ export const LINT_CODE_FOLDER_FANOUT = "folder_fanout";
 export const LINT_CODE_TOPIC_DEPTH_EXCEEDED = "topic_depth_exceeded";
 export const LINT_CODE_FILENAME_NONCANONICAL = "filename_noncanonical";
 export const LINT_CODE_EXPERIENCE_SHAPE_MISMATCH = "experience_shape_mismatch";
+export const LINT_CODE_REDACTION_TERM_HIT = "redaction_term_hit";
 
 export interface LintIssue {
   severity: string;

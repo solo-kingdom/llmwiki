@@ -127,7 +127,7 @@ describe("Phase 1: permissions, mirror guard, lint redaction, auto_review & diff
       { session_message_events_max_count: 500 },
       { auto_cluster_mode: "off" },
       { temperature: "0.9" },
-      { rules_supplement: "hacked" },
+      { archive_sync_debounce_seconds: "30" },
     ]) {
       const res = await app.request("/api/v1/settings", {
         method: "PUT",

@@ -49,9 +49,9 @@ function stripJsonFence(raw: string): string {
   return raw;
 }
 
-export function formatFeedbackForPlan(feedback: string[]): string {
+export function formatFeedbackForPlan(feedback: string[], docLang = "zh"): string {
   if (feedback.length === 0) return "";
-  const lines = ["User feedback to incorporate:"];
+  const lines = [docLang === "en" ? "User feedback to incorporate:" : "需要采纳的用户反馈："];
   let counter = 0;
   for (const item of feedback) {
     const value = item.trim();

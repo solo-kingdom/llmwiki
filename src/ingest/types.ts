@@ -1,3 +1,4 @@
+import type { PromptPolicyHints } from "../engine/system_contract.js";
 import type { IngestRunner } from "../harness/ingest_runner.js";
 
 export type InputKind = "conversation" | "text" | "upload" | "session_archive" | "review_plan" | "review_apply";
@@ -131,7 +132,9 @@ export interface PromptContext {
   globalRules?: string;
   workspacePurpose?: string;
   workspaceRules?: string;
+  /** @deprecated Retired (D-2); ignored by composeSystemPrompt. */
   stepAppends?: Record<string, string>;
+  policies?: PromptPolicyHints;
 }
 
 export type PromptStep =

@@ -14,6 +14,7 @@ import {
 import { CanonicalPageConflictError } from "../engine/canonical.js";
 import { upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import { resolveEffectiveSpacePolicies } from "../engine/system_contract.js";
 import { buildSemanticClusterPlan } from "../engine/semantic_cluster.js";
 import { folderPathFromWikiRelPath, WIKI_TOPIC_MAX_DEPTH } from "../engine/wiki_org.js";
 import { ArchiveStorageService } from "../archive/storage.js";
@@ -610,8 +611,20 @@ export class JobProcessor {
     }
     pipeline.setAutoReviewRunner?.(await this.resolveAutoReviewRunner());
     await this.attachMCPRouter(pipeline);
-    pipeline.setDocLanguage(await resolveDocLang(this.db));
-    pipeline.setWorkspaceRules(await loadWorkspaceRules(this.db));
+    const [docLang, rulesBundle, resolved] = await Promise.all([
+      resolveDocLang(this.db),
+      loadWorkspaceRules(this.db),
+      resolveEffectiveSpacePolicies(this.db).catch(() => null),
+    ]);
+    pipeline.setDocLanguage(docLang);
+    pipeline.setWorkspaceRules(rulesBundle);
+    if (resolved && typeof pipeline.setPolicyHints === "function") {
+      pipeline.setPolicyHints({
+        structurePolicyMode: resolved.policies.structure_policy_mode,
+        ingestReviewMode: resolved.policies.effective_ingest_review_mode,
+        redactionTermsCount: resolved.policies.redaction_terms_count,
+      });
+    }
     return true;
   }
 
@@ -628,8 +641,20 @@ export class JobProcessor {
       return false;
     }
     await this.attachMCPRouter(pipeline);
-    pipeline.setDocLanguage(await resolveDocLang(this.db));
-    pipeline.setWorkspaceRules(await loadWorkspaceRules(this.db));
+    const [docLang, rulesBundle, resolved] = await Promise.all([
+      resolveDocLang(this.db),
+      loadWorkspaceRules(this.db),
+      resolveEffectiveSpacePolicies(this.db).catch(() => null),
+    ]);
+    pipeline.setDocLanguage(docLang);
+    pipeline.setWorkspaceRules(rulesBundle);
+    if (resolved && typeof pipeline.setPolicyHints === "function") {
+      pipeline.setPolicyHints({
+        structurePolicyMode: resolved.policies.structure_policy_mode,
+        ingestReviewMode: resolved.policies.effective_ingest_review_mode,
+        redactionTermsCount: resolved.policies.redaction_terms_count,
+      });
+    }
     return true;
   }
 

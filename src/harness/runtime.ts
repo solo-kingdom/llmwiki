@@ -21,6 +21,7 @@ import {
   formatRelatedMirrorSection,
   formatRelatedSubsetSection,
 } from "../ingest/context.js";
+import { resolveEffectiveSpacePolicies } from "../engine/system_contract.js";
 import { loadWorkspaceRules, promptStepForMode } from "../ingest/prompts.js";
 import { assembleIngestChatMessages } from "../ingest/session_chat.js";
 import { ChatWikiExecutor, recordToolReadReference } from "../ingest/tools.js";
@@ -285,7 +286,10 @@ export class HarnixChatRuntime implements Runtime {
     }
 
     const step = promptStepForMode(request.mode);
-    const rulesBundle = await loadWorkspaceRules(this.db);
+    const [rulesBundle, resolvedPolicies] = await Promise.all([
+      loadWorkspaceRules(this.db),
+      resolveEffectiveSpacePolicies(this.db).catch(() => null),
+    ]);
     const messages = assembleIngestChatMessages(
       request.history,
       request.userContent,
@@ -295,6 +299,13 @@ export class HarnixChatRuntime implements Runtime {
       subsetSection,
       step,
       rulesBundle,
+      resolvedPolicies
+        ? {
+            structurePolicyMode: resolvedPolicies.policies.structure_policy_mode,
+            ingestReviewMode: resolvedPolicies.policies.effective_ingest_review_mode,
+            redactionTermsCount: resolvedPolicies.policies.redaction_terms_count,
+          }
+        : undefined,
     );
 
     const systemPrompt = messages[0]?.role === "system" ? messages[0].content : undefined;

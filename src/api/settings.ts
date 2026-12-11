@@ -18,7 +18,7 @@ import {
   resolveProviderCredentials,
   saveHarnixSettings,
 } from "../harness/settings.js";
-import { CONFIG_GLOBAL_RULES, validateRulesSupplement } from "../ingest/prompts.js";
+import { CONFIG_GLOBAL_RULES } from "../ingest/prompts.js";
 import { validateSpaceRuleText } from "../engine/space_rules.js";
 import {
   CONFIG_STRUCTURE_POLICY_MODE,
@@ -246,7 +246,6 @@ const ALLOWED_KEYS = new Set([
   "ui_language",
   "doc_language",
   CONFIG_GLOBAL_RULES,
-  "rules_supplement",
   CONFIG_STRUCTURE_POLICY_MODE,
   CONFIG_INGEST_REVIEW_MODE,
   CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY,
@@ -613,7 +612,6 @@ export function settingsApi(ctx: ApiContext) {
             throw new Error(`${key} must be 'zh' or 'en'`);
           }
           if (key === CONFIG_GLOBAL_RULES) validateSpaceRuleText("global_rules", value);
-          if (key === "rules_supplement") validateRulesSupplement(value);
           if (key === CONFIG_STRUCTURE_POLICY_MODE) {
             value = parseStructurePolicyMode(value);
           }

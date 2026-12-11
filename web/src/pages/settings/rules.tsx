@@ -142,7 +142,7 @@ export function SpaceRulesEditorDialog({
             </Stack>
             <Stack gap="xs">
               <Actions align="between">
-                <Label htmlFor="space-rule-body">空间规则（写入规则、文档组织规则等）</Label>
+                <Label htmlFor="space-rule-body">空间规则（增量约定，留空遵循内置默认）</Label>
                 <Button
                   type="button"
                   size="xs"
@@ -157,7 +157,7 @@ export function SpaceRulesEditorDialog({
                 id="space-rule-body"
                 aria-label="空间规则"
                 className="min-h-56 font-mono text-xs break-words field-sizing-fixed"
-                placeholder="填写写入规则、目录组织规则、命名与标签约定、术语表或禁写边界（支持 Markdown）"
+                placeholder="留空即遵循系统默认规范；仅补充本空间的专属术语表、固定目录映射、标签或禁写边界（支持 Markdown）"
                 value={rules}
                 onChange={(event) => updateDraft({ rules: event.target.value })}
               />
@@ -165,17 +165,31 @@ export function SpaceRulesEditorDialog({
                 Markdown 格式，上限 20,000 字符；保存后立即对 API / MCP 外部 Agent 与内置摄取、聚类、对话生效。
               </p>
             </Stack>
-            <Stack gap="xs">
-              <Label htmlFor="space-rule-supplement">补充规则（Supplement，可选）</Label>
-              <Textarea
-                id="space-rule-supplement"
-                aria-label="补充规则"
-                className="min-h-20 font-mono text-xs break-words field-sizing-fixed"
-                placeholder="可选：近期专项约定或短期附加提示（上限 2,048 字符）"
-                value={supplement}
-                onChange={(event) => updateDraft({ supplement: event.target.value })}
-              />
-            </Stack>
+            {supplement.trim() ? (
+              <Stack gap="xs">
+                <Actions align="between">
+                  <Label htmlFor="space-rule-supplement">历史补充规则（已弃用，建议合并至空间规则）</Label>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      const merged = [rules.trim(), supplement.trim()].filter(Boolean).join("\n\n")
+                      updateDraft({ rules: merged, supplement: "" })
+                    }}
+                  >
+                    合并到空间规则并清空
+                  </Button>
+                </Actions>
+                <Textarea
+                  id="space-rule-supplement"
+                  aria-label="历史补充规则"
+                  className="min-h-20 font-mono text-xs break-words field-sizing-fixed"
+                  value={supplement}
+                  onChange={(event) => updateDraft({ supplement: event.target.value })}
+                />
+              </Stack>
+            ) : null}
           </Stack>
         )}
         <DialogFooter>
@@ -278,7 +292,7 @@ export function RulesSection() {
               <Inline gap="xs" wrap>
                 <Badge variant="outline" className="font-mono">{selectedSpaceId}</Badge>
                 <Badge variant={data?.is_custom_rules ? "secondary" : "outline"}>
-                  {data?.is_custom_rules ? "已自定义空间规则" : data?.has_rules ? "默认规则脚手架" : "未配置规则"}
+                  {data?.is_custom_rules ? "已自定义空间规则" : "遵循内置默认规则"}
                 </Badge>
                 {data?.write_policies ? (
                   <>
@@ -310,29 +324,27 @@ export function RulesSection() {
 
           <Panel
             title="空间规则（写入规则与文档组织规则）"
-            description="约定本空间的写作风格、目录层级、命名/标签规范与禁写红线，Agent 写入前必读。"
+            description="仅需填写本空间专属规则、术语表与禁写红线；留空自动遵循系统内置默认规范。"
           >
             {savedRules.trim() ? (
               <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/85">
                 {savedRules}
               </pre>
             ) : (
-              <p className="text-xs text-muted-foreground">尚未填写空间规则，点击右上角「编辑规则」添加或载入推荐模板。</p>
+              <p className="text-xs text-muted-foreground">当前遵循系统内置默认规范；如有空间专属约定，可点击右上角「编辑规则」补充。</p>
             )}
           </Panel>
 
-          <Panel
-            title="补充规则（Supplement）"
-            description="可选的短期约束或专项提示，与空间规则一并注入 Agent 上下文。"
-          >
-            {savedSupplement.trim() ? (
+          {savedSupplement.trim() ? (
+            <Panel
+              title="历史补充规则（已弃用）"
+              description="该字段保留只读兼容，建议点击「编辑规则」一键合并到空间规则中。"
+            >
               <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/85">
                 {savedSupplement}
               </pre>
-            ) : (
-              <p className="text-xs text-muted-foreground">未配置补充规则。</p>
-            )}
-          </Panel>
+            </Panel>
+          ) : null}
         </Stack>
       )}
 

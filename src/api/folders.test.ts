@@ -128,7 +128,7 @@ describe("folders and tree API", () => {
     const res1 = await okApp.request("/api/v1/folders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: "AI工程/Agent", display_name: "Agent" }),
+      body: JSON.stringify({ path: "ai-engineering/agent", display_name: "Agent" }),
     });
     expect(res1.status).toBe(201);
 
@@ -140,7 +140,7 @@ describe("folders and tree API", () => {
     const res2 = await conflictApp.request("/api/v1/folders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: "AI工程" }),
+      body: JSON.stringify({ path: "ai-engineering" }),
     });
     expect(res2.status).toBe(409);
 
@@ -180,16 +180,16 @@ describe("folders and tree API", () => {
     const moveRes = await app.request("/api/v1/folders/move", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ from_path: "AI工程/Agent", to_path: "工程/Agent" }),
+      body: JSON.stringify({ from_path: "ai-engineering/agent", to_path: "engineering/agent" }),
     });
     expect(moveRes.status).toBe(200);
 
-    const badDelRes = await app.request("/api/v1/folders?path=AI工程&mode=invalid", {
+    const badDelRes = await app.request("/api/v1/folders?path=ai-engineering&mode=invalid", {
       method: "DELETE",
     });
     expect(badDelRes.status).toBe(400);
 
-    const delRes = await app.request("/api/v1/folders?path=AI工程/Agent&mode=empty", {
+    const delRes = await app.request("/api/v1/folders?path=ai-engineering/agent&mode=empty", {
       method: "DELETE",
     });
     expect(delRes.status).toBe(200);

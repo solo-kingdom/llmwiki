@@ -1,10 +1,9 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
-import { parseArchiveDefaultSyncPolicy } from "../archive/sync_policy.js";
+import { parseSpaceArchiveDefaultSyncPolicy } from "../archive/sync_policy.js";
 import {
   CONFIG_WORKSPACE_PURPOSE,
   CONFIG_WORKSPACE_RULES,
-  RULES_SCAFFOLD_MD,
   validateRulesSupplement,
 } from "../ingest/prompts.js";
 import {
@@ -168,7 +167,8 @@ export function spacesApi(ctx: ApiContext) {
         visibility = body.visibility as SpaceVisibility;
       }
 
-      let notifyPolicy: SpaceNotifyPolicy = "full";
+      const lockedPrivate = isSpaceLockedPrivate(ctx, id);
+      let notifyPolicy: SpaceNotifyPolicy = lockedPrivate ? "redacted" : "full";
       if (body.notify_policy !== undefined) {
         if (
           typeof body.notify_policy !== "string" ||
@@ -179,9 +179,25 @@ export function spacesApi(ctx: ApiContext) {
         notifyPolicy = body.notify_policy as SpaceNotifyPolicy;
       }
 
-      if (isSpaceLockedPrivate(ctx, id) && body.allow_public === true) {
+      if (lockedPrivate && (body.allow_public === true || visibility === "public_readonly")) {
         return writeError(c, 400, "this space is locked private by server configuration");
       }
+      const effectiveAllowPublic = lockedPrivate
+        ? false
+        : body.allow_public !== undefined
+          ? Boolean(body.allow_public)
+          : body.visibility !== undefined
+            ? visibility === "public_readonly"
+            : false;
+      const effectiveVisibility: SpaceVisibility = lockedPrivate
+        ? "private"
+        : body.visibility !== undefined
+          ? visibility
+          : body.allow_public !== undefined
+            ? effectiveAllowPublic
+              ? "public_readonly"
+              : "private"
+            : "private";
       if (body.storage_config !== undefined && !isPlainObject(body.storage_config)) {
         return writeError(c, 400, "storage_config must be an object");
       }
@@ -193,7 +209,7 @@ export function spacesApi(ctx: ApiContext) {
         return writeError(c, 400, "redaction_terms must be a string array");
       }
 
-      let structurePolicyMode = "enforce";
+      let structurePolicyMode = "";
       if (body.structure_policy_mode !== undefined) {
         if (typeof body.structure_policy_mode !== "string") {
           return writeError(c, 400, "structure_policy_mode must be a string");
@@ -240,15 +256,13 @@ export function spacesApi(ctx: ApiContext) {
         }
       }
 
-      let archiveDefaultSyncPolicy: ArchiveDefaultSyncPolicy = "manual";
+      let archiveDefaultSyncPolicy: "" | ArchiveDefaultSyncPolicy = "";
       if (body.archive_default_sync_policy !== undefined) {
         if (typeof body.archive_default_sync_policy !== "string") {
           return writeError(c, 400, "archive_default_sync_policy must be a string");
         }
         try {
-          archiveDefaultSyncPolicy = parseArchiveDefaultSyncPolicy(body.archive_default_sync_policy, {
-            allowEmpty: true,
-          });
+          archiveDefaultSyncPolicy = parseSpaceArchiveDefaultSyncPolicy(body.archive_default_sync_policy);
         } catch (error) {
           return writeError(c, 400, errorMessage(error));
         }
@@ -267,7 +281,7 @@ export function spacesApi(ctx: ApiContext) {
       }
 
       const createPurpose = typeof body.purpose === "string" ? body.purpose : "";
-      const createRules = typeof body.rules === "string" ? body.rules : RULES_SCAFFOLD_MD;
+      const createRules = typeof body.rules === "string" ? body.rules : "";
       const createRulesSupplement =
         typeof body.rules_supplement === "string" ? body.rules_supplement : "";
       try {
@@ -284,8 +298,8 @@ export function spacesApi(ctx: ApiContext) {
           name,
           description: typeof body.description === "string" ? body.description : "",
           kind,
-          visibility,
-          allow_public: isSpaceLockedPrivate(ctx, id) ? false : Boolean(body.allow_public),
+          visibility: effectiveVisibility,
+          allow_public: effectiveAllowPublic,
           purpose: createPurpose,
           rules: createRules,
           prompts_step_appends:
@@ -339,11 +353,15 @@ export function spacesApi(ctx: ApiContext) {
 
       if (
         !auth.isGlobalAdmin &&
-        ("allow_public" in body || "storage_config" in body || "archived_at" in body)
+        ("allow_public" in body ||
+          "storage_config" in body ||
+          "archived_at" in body ||
+          body.visibility === "public_readonly")
       ) {
         return writeError(c, 403, "forbidden: global admin required for protected space fields");
       }
-      if (isSpaceLockedPrivate(ctx, id) && body.allow_public === true) {
+      const lockedPrivate = isSpaceLockedPrivate(ctx, id);
+      if (lockedPrivate && (body.allow_public === true || body.visibility === "public_readonly")) {
         return writeError(c, 400, "this space is locked private by server configuration");
       }
 
@@ -366,9 +384,15 @@ export function spacesApi(ctx: ApiContext) {
           return writeError(c, 400, "invalid visibility: must be private or public_readonly");
         }
         patch.visibility = body.visibility as SpaceVisibility;
+        if (body.allow_public === undefined) {
+          patch.allow_public = lockedPrivate ? false : patch.visibility === "public_readonly";
+        }
       }
       if (body.allow_public !== undefined) {
-        patch.allow_public = Boolean(body.allow_public);
+        patch.allow_public = lockedPrivate ? false : Boolean(body.allow_public);
+        if (body.visibility === undefined) {
+          patch.visibility = patch.allow_public ? "public_readonly" : "private";
+        }
       }
       if (body.purpose !== undefined) {
         const val = String(body.purpose);
@@ -446,9 +470,8 @@ export function spacesApi(ctx: ApiContext) {
           return writeError(c, 400, "archive_default_sync_policy must be a string");
         }
         try {
-          patch.archive_default_sync_policy = parseArchiveDefaultSyncPolicy(
+          patch.archive_default_sync_policy = parseSpaceArchiveDefaultSyncPolicy(
             body.archive_default_sync_policy,
-            { allowEmpty: true },
           );
         } catch (error) {
           return writeError(c, 400, errorMessage(error));

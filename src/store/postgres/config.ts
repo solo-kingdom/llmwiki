@@ -56,8 +56,9 @@ export function configRepo(pool: Pool): ConfigStore {
     },
 
     async parallelEnabled(): Promise<boolean> {
-      const value = await this.getConfig("job_parallel_enabled");
-      return value === "true" || value === "1";
+      const value = (await this.getConfig("job_parallel_enabled")).trim().toLowerCase();
+      if (!value) return true;
+      return value !== "false" && value !== "0";
     },
   };
 }

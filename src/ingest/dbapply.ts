@@ -47,7 +47,7 @@ export async function applyBlocksToStore(
   const { structurePolicyMode: mode } = await resolveSpaceIngestPolicy(state.db);
   const origin = writeOriginForChangeSet(state.changeSetKind);
   const folders = new Set<string>();
-  if (mode === "enforce" && origin === "auto_ingest") {
+  if (mode === "enforce") {
     for (const folder of await state.db.listFolders(true)) folders.add(folder.path);
   }
   const existingByPath = new Map<string, Document | null>();

@@ -10,7 +10,7 @@ import { IngestCache } from "./cache.js";
 import { PageLockManager, withPageLocks } from "./lock.js";
 import { Pipeline } from "./pipeline.js";
 
-const PAGE = "wiki/concepts/共享页.md";
+const PAGE = "wiki/engineering/concurrency/shared-page.md";
 const tempDirs: string[] = [];
 
 afterEach(async () => {

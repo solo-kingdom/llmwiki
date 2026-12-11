@@ -43,7 +43,7 @@ export interface Space {
   structure_policy_mode: string;
   open_auto_folder_domains?: string[] | null;
   ingest_review_mode?: "" | IngestReviewMode;
-  archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+  archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy;
   doc_language?: "" | DocLanguage;
   mirror_enabled?: boolean;
   storage_config: SpaceStorageConfig;
@@ -633,6 +633,7 @@ export interface PageWrite {
 export type IngestReviewMode = "skip" | "manual" | "auto";
 
 export const CONFIG_INGEST_REVIEW_MODE = "ingest_review_mode";
+export const DEFAULT_INGEST_REVIEW_MODE: IngestReviewMode = "auto";
 export const CONFIG_AUTO_REVIEW_INSTANCE_ID = "auto_review_instance_id";
 export const CONFIG_AUTO_REVIEW_MODEL = "auto_review_model";
 
@@ -649,6 +650,8 @@ export const CONFIG_HELA_NOTIFY_EVENTS = "hela_notify_events";
 export const DEFAULT_HELA_NOTIFY_EVENTS = "ingest_failed,review_required,server_error";
 
 export const DEFAULT_ARCHIVE_INLINE_MAX_BYTES = 131072; // 128 KB
+export const CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY = "archive_default_sync_policy";
+export const DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY: ArchiveDefaultSyncPolicy = "auto";
 export const CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS = "archive_sync_debounce_seconds";
 export const DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS = 20;
 

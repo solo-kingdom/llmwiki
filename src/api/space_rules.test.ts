@@ -236,6 +236,7 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
       db: store,
       token: adminToken,
       publicWiki: false,
+      lockedPrivateSpaces: ["work"],
       noMcp: true,
       mcpAllowWrite: false,
       workspace: "",
@@ -582,5 +583,79 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     });
     expect(capturedPrompts[2]).toContain("核心工程域");
     expect(capturedPrompts[2]).toContain("子目录必须以服务名命名");
+  });
+
+  it("creates spaces with clean inheritance defaults and syncs visibility with allow_public", async () => {
+    const { store, spaces } = makeStore();
+    spaces.delete("work");
+    const app = createApp({
+      db: store,
+      token: adminToken,
+      publicWiki: false,
+      lockedPrivateSpaces: ["work"],
+      noMcp: true,
+      mcpAllowWrite: false,
+      workspace: "",
+      webRoot: "",
+      skillsRoot: path.resolve("skills"),
+      statsCollector: null,
+    });
+
+    // Newly created regular space inherits global policies and starts with empty rules
+    const createNotes = await app.request("/api/v1/spaces", {
+      method: "POST",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "notes", name: "Notes", kind: "shared" }),
+    });
+    expect(createNotes.status).toBe(201);
+    const notes = (await createNotes.json()) as Space;
+    expect(notes.structure_policy_mode).toBe("");
+    expect(notes.archive_default_sync_policy).toBe("");
+    expect(notes.ingest_review_mode).toBe("");
+    expect(notes.doc_language).toBe("");
+    expect(notes.rules).toBe("");
+    expect(notes.notify_policy).toBe("full");
+    expect(notes.visibility).toBe("private");
+    expect(notes.allow_public).toBe(false);
+
+    // Single-field visibility update auto-syncs allow_public
+    const pubRes = await app.request("/api/v1/spaces/notes", {
+      method: "PATCH",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ visibility: "public_readonly" }),
+    });
+    expect(pubRes.status).toBe(200);
+    const pubSpace = (await pubRes.json()) as Space;
+    expect(pubSpace.visibility).toBe("public_readonly");
+    expect(pubSpace.allow_public).toBe(true);
+
+    // Turning off via allow_public auto-syncs visibility back to private
+    const privRes = await app.request("/api/v1/spaces/notes", {
+      method: "PATCH",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ allow_public: false }),
+    });
+    expect(privRes.status).toBe(200);
+    const privSpace = (await privRes.json()) as Space;
+    expect(privSpace.visibility).toBe("private");
+    expect(privSpace.allow_public).toBe(false);
+
+    // Newly created work space defaults notify_policy to redacted and blocks visibility=public_readonly
+    const badWork = await app.request("/api/v1/spaces", {
+      method: "POST",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "work", name: "Work", visibility: "public_readonly" }),
+    });
+    expect(badWork.status).toBe(400);
+
+    const createWork = await app.request("/api/v1/spaces", {
+      method: "POST",
+      headers: { ...adminHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "work", name: "Work" }),
+    });
+    expect(createWork.status).toBe(201);
+    const work = (await createWork.json()) as Space;
+    expect(work.notify_policy).toBe("redacted");
+    expect(work.rules).toBe("");
   });
 });

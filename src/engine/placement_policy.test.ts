@@ -13,9 +13,10 @@ import {
 const folders = new Set(["system-network", "system-network/proxy-dns", "products"]);
 
 describe("wiki placement policy", () => {
-  it("defaults to legacy and parses only explicit modes", () => {
-    expect(parseStructurePolicyMode("")).toBe("legacy");
+  it("defaults to report and parses only explicit modes", () => {
+    expect(parseStructurePolicyMode("")).toBe("report");
     expect(parseStructurePolicyMode("REPORT")).toBe("report");
+    expect(parseStructurePolicyMode("legacy")).toBe("legacy");
     expect(parseStructurePolicyMode("enforce")).toBe("enforce");
     expect(() => parseStructurePolicyMode("strict")).toThrow("structure_policy_mode");
   });
@@ -79,7 +80,7 @@ describe("wiki placement policy", () => {
       existing: false,
       folders,
     })).not.toThrow();
-    expect(OPEN_AUTO_FOLDER_DOMAINS.has("products")).toBe(true);
+    expect(OPEN_AUTO_FOLDER_DOMAINS.size).toBe(0);
   });
 
   it("keeps sources, migration, rollback and reindex compatible", () => {
@@ -103,10 +104,10 @@ describe("wiki placement policy", () => {
   });
 
   it("parses ingestReviewMode and normalizes open auto folder domains", () => {
-    expect(parseIngestReviewMode("")).toBe("manual");
+    expect(parseIngestReviewMode("")).toBe("auto");
     expect(parseIngestReviewMode("", { allowEmpty: true })).toBe("");
     expect(parseIngestReviewMode("SKIP")).toBe("skip");
-    expect(parseIngestReviewMode("auto")).toBe("auto");
+    expect(parseIngestReviewMode("manual")).toBe("manual");
     expect(() => parseIngestReviewMode("unknown")).toThrow("ingest_review_mode");
 
     expect(normalizeOpenAutoFolderDomains([" Products ", "dev-tools", "products"])).toEqual([
@@ -120,10 +121,10 @@ describe("wiki placement policy", () => {
     expect(isDomainOpenForAutoFolder("git-ops", ["products"])).toBe(false);
   });
 
-  it("resolves space ingest policy with default fallback and non-default isolation", async () => {
+  it("resolves space ingest policy uniformly via space override -> global config -> built-in default", async () => {
     const defaultPolicy = await resolveSpaceIngestPolicy({
       spaceId: "default",
-      getConfig: async (key) => (key === "structure_policy_mode" ? "enforce" : key === "ingest_review_mode" ? "auto" : ""),
+      getConfig: async (key) => (key === "structure_policy_mode" ? "enforce" : key === "ingest_review_mode" ? "manual" : ""),
       getSpace: async () => ({
         id: "default",
         name: "Default",
@@ -148,13 +149,15 @@ describe("wiki placement policy", () => {
       }),
     });
     expect(defaultPolicy.structurePolicyMode).toBe("enforce");
-    expect(defaultPolicy.openAutoFolderDomains).toEqual(["products"]);
-    expect(defaultPolicy.ingestReviewMode).toBe("auto");
+    expect(defaultPolicy.structurePolicyModeOwn).toBe("");
+    expect(defaultPolicy.globalStructurePolicyMode).toBe("enforce");
+    expect(defaultPolicy.openAutoFolderDomains).toEqual([]);
+    expect(defaultPolicy.ingestReviewMode).toBe("manual");
 
-    // Non-default space with empty overrides defaults to report + "*" open domains
+    // Non-default space with empty overrides inherits global config (same model as default)
     const devPolicy = await resolveSpaceIngestPolicy({
       spaceId: "development",
-      getConfig: async (key) => (key === "structure_policy_mode" ? "enforce" : key === "ingest_review_mode" ? "manual" : ""),
+      getConfig: async () => "",
       getSpace: async () => ({
         id: "development",
         name: "Dev",
@@ -211,7 +214,7 @@ describe("wiki placement policy", () => {
     });
     expect(strictDevPolicy.structurePolicyMode).toBe("enforce");
     expect(strictDevPolicy.openAutoFolderDomains).toEqual([]);
-    expect(strictDevPolicy.ingestReviewMode).toBe("manual");
+    expect(strictDevPolicy.ingestReviewMode).toBe("auto");
   });
 
   it("blocks Chinese or mixed paths for manual writes under both report and enforce modes", () => {

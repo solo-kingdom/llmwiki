@@ -552,7 +552,7 @@ export interface SpaceUpdatePatch {
   structure_policy_mode?: string;
   open_auto_folder_domains?: string[] | null;
   ingest_review_mode?: string;
-  archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+  archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy;
   doc_language?: "" | DocLanguage;
   mirror_enabled?: boolean;
   storage_config?: SpaceStorageConfig;
@@ -580,7 +580,7 @@ export interface SpaceManagementStore {
     structure_policy_mode?: string;
     open_auto_folder_domains?: string[] | null;
     ingest_review_mode?: string;
-    archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+    archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy;
     doc_language?: "" | DocLanguage;
     mirror_enabled?: boolean;
     storage_config?: SpaceStorageConfig;

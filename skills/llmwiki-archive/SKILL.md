@@ -19,7 +19,7 @@ Archives store raw files and media independently from the Wiki abstraction layer
 - **Preserve original filenames**: Uploaded binary files and attachments keep their original filenames rather than being renamed to slugs.
 - **Document boundaries**: When creating a folder with `POST /api/v1/archives/folders`, always fill `description` stating what belongs there and what does not.
 - **Archive sovereignty**: Agents own the archive folder tree and files. Background wiki sync never relocates or deletes user/agent archive files.
-- **Lightweight node attributes**: Files support `tags` (`string[]`), `metadata` (including optional `wiki_folder_hint` and `page_type_hint` to guide wiki organization without polluting source text), `sync_policy` (`inherit|auto|manual|ignore`), `sync_status` (`untracked|pending|review_pending|synced|dirty|failed|ignored`), and `last_review_id`. Folders support `sync_policy` (`inherit|auto|manual|ignore`), inherited from file → nearest ancestor folder → space `archive_default_sync_policy` (default `manual`).
+- **Lightweight node attributes**: Files support `tags` (`string[]`), `metadata` (including optional `wiki_folder_hint` and `page_type_hint` to guide wiki organization without polluting source text), `sync_policy` (`inherit|auto|manual|ignore`), `sync_status` (`untracked|pending|review_pending|synced|dirty|failed|ignored`), and `last_review_id`. Folders support `sync_policy` (`inherit|auto|manual|ignore`), inherited from file → nearest ancestor folder → space `archive_default_sync_policy` → global default (`auto`).
 
 ## Storage model
 

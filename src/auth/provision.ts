@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from "node:crypto";
-import { RULES_SCAFFOLD_MD } from "../ingest/prompts.js";
 import { logger } from "../logger.js";
 import type { Store } from "../store/interfaces.js";
 import {
@@ -88,8 +87,9 @@ export async function ensurePersonalSpaceForUser(db: Store, user: UserRecord): P
       visibility: "private",
       allow_public: false,
       owner_user_id: user.id,
-      structure_policy_mode: "enforce",
-      rules: RULES_SCAFFOLD_MD,
+      structure_policy_mode: "",
+      archive_default_sync_policy: "",
+      rules: "",
     });
     if (typeof db.upsertSpaceMember === "function") {
       await db.upsertSpaceMember(targetId, user.id, "admin");

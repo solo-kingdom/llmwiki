@@ -17,6 +17,7 @@ import type { Store } from "../store/interfaces.js";
 import {
   CONFIG_DOC_LANGUAGE,
   CONFIG_INGEST_REVIEW_MODE,
+  DEFAULT_INGEST_REVIEW_MODE,
   DEFAULT_SPACE_ID,
   type DocLanguage,
   type IngestReviewMode,
@@ -26,8 +27,9 @@ export const CONFIG_STRUCTURE_POLICY_MODE = "structure_policy_mode";
 
 export const STRUCTURE_POLICY_MODES = ["legacy", "report", "enforce"] as const;
 export type StructurePolicyMode = (typeof STRUCTURE_POLICY_MODES)[number];
+export const DEFAULT_STRUCTURE_POLICY_MODE: StructurePolicyMode = "report";
 
-export const OPEN_AUTO_FOLDER_DOMAINS = new Set(["products"]);
+export const OPEN_AUTO_FOLDER_DOMAINS = new Set<string>();
 
 export type WikiWriteOrigin =
   | "auto_ingest"
@@ -62,7 +64,7 @@ export const LEGACY_TYPE_ROOTS = new Set([
 
 export function parseStructurePolicyMode(raw: string): StructurePolicyMode {
   const value = raw.trim().toLowerCase();
-  if (!value) return "legacy";
+  if (!value) return DEFAULT_STRUCTURE_POLICY_MODE;
   if (value === "legacy" || value === "report" || value === "enforce") return value;
   throw new Error(`structure_policy_mode must be legacy, report, or enforce; got "${raw}"`);
 }
@@ -74,7 +76,7 @@ export function parseIngestReviewMode(
   const value = raw.trim().toLowerCase();
   if (!value) {
     if (options.allowEmpty) return "";
-    return "manual";
+    return DEFAULT_INGEST_REVIEW_MODE;
   }
   if (value === "skip" || value === "manual" || value === "auto") return value;
   throw new Error(`ingest_review_mode must be skip, manual, or auto; got "${raw}"`);
@@ -154,10 +156,13 @@ export function isDomainOpenForAutoFolder(
 export interface ResolvedSpaceIngestPolicy {
   spaceId: string;
   structurePolicyMode: StructurePolicyMode;
+  structurePolicyModeOwn: "" | StructurePolicyMode;
+  globalStructurePolicyMode: StructurePolicyMode;
   openAutoFolderDomains: string[] | "*";
   openAutoFolderDomainsOwn: string[] | null;
   ingestReviewMode: IngestReviewMode;
   ingestReviewModeOwn: "" | IngestReviewMode;
+  globalIngestReviewMode: IngestReviewMode;
 }
 
 export async function resolveSpaceIngestPolicy(
@@ -166,41 +171,43 @@ export async function resolveSpaceIngestPolicy(
   if (!db) {
     return {
       spaceId: DEFAULT_SPACE_ID,
-      structurePolicyMode: "legacy",
-      openAutoFolderDomains: ["products"],
+      structurePolicyMode: DEFAULT_STRUCTURE_POLICY_MODE,
+      structurePolicyModeOwn: "",
+      globalStructurePolicyMode: DEFAULT_STRUCTURE_POLICY_MODE,
+      openAutoFolderDomains: "*",
       openAutoFolderDomainsOwn: null,
-      ingestReviewMode: "manual",
+      ingestReviewMode: DEFAULT_INGEST_REVIEW_MODE,
       ingestReviewModeOwn: "",
+      globalIngestReviewMode: DEFAULT_INGEST_REVIEW_MODE,
     };
   }
   const spaceId = (db.spaceId ?? "").trim() || DEFAULT_SPACE_ID;
-  const isDefault = spaceId === DEFAULT_SPACE_ID;
-  const space =
-    typeof db.getSpace === "function" ? await db.getSpace(spaceId).catch(() => null) : null;
+  const [space, rawGlobalMode, rawGlobalReview] = await Promise.all([
+    typeof db.getSpace === "function" ? db.getSpace(spaceId).catch(() => null) : Promise.resolve(null),
+    typeof db.getConfig === "function"
+      ? db.getConfig(CONFIG_STRUCTURE_POLICY_MODE).catch(() => "")
+      : Promise.resolve(""),
+    typeof db.getConfig === "function"
+      ? db.getConfig(CONFIG_INGEST_REVIEW_MODE).catch(() => "")
+      : Promise.resolve(""),
+  ]);
 
-  let structurePolicyMode: StructurePolicyMode | null = null;
+  let globalStructurePolicyMode: StructurePolicyMode = DEFAULT_STRUCTURE_POLICY_MODE;
+  try {
+    globalStructurePolicyMode = parseStructurePolicyMode(rawGlobalMode);
+  } catch {
+    globalStructurePolicyMode = DEFAULT_STRUCTURE_POLICY_MODE;
+  }
+
+  let structurePolicyModeOwn: "" | StructurePolicyMode = "";
   if (space?.structure_policy_mode?.trim()) {
     try {
-      structurePolicyMode = parseStructurePolicyMode(space.structure_policy_mode);
+      structurePolicyModeOwn = parseStructurePolicyMode(space.structure_policy_mode);
     } catch {
-      structurePolicyMode = null;
+      structurePolicyModeOwn = "";
     }
   }
-  if (!structurePolicyMode) {
-    if (isDefault || !space) {
-      const rawGlobalMode =
-        typeof db.getConfig === "function"
-          ? await db.getConfig(CONFIG_STRUCTURE_POLICY_MODE).catch(() => "")
-          : "";
-      try {
-        structurePolicyMode = parseStructurePolicyMode(rawGlobalMode);
-      } catch {
-        structurePolicyMode = "legacy";
-      }
-    } else {
-      structurePolicyMode = "report";
-    }
-  }
+  const structurePolicyMode: StructurePolicyMode = structurePolicyModeOwn || globalStructurePolicyMode;
 
   let openAutoFolderDomains: string[] | "*";
   let openAutoFolderDomainsOwn: string[] | null = null;
@@ -208,37 +215,37 @@ export async function resolveSpaceIngestPolicy(
     const normalized = normalizeOpenAutoFolderDomains(space.open_auto_folder_domains);
     openAutoFolderDomainsOwn = normalized;
     openAutoFolderDomains = normalized.includes("*") ? "*" : normalized;
-  } else if (isDefault || !space) {
-    openAutoFolderDomains = ["products"];
   } else {
     openAutoFolderDomains = structurePolicyMode === "enforce" ? [] : "*";
   }
 
+  let globalIngestReviewMode: IngestReviewMode = DEFAULT_INGEST_REVIEW_MODE;
+  try {
+    globalIngestReviewMode = (parseIngestReviewMode(rawGlobalReview) || DEFAULT_INGEST_REVIEW_MODE) as IngestReviewMode;
+  } catch {
+    globalIngestReviewMode = DEFAULT_INGEST_REVIEW_MODE;
+  }
+
   let ingestReviewModeOwn: "" | IngestReviewMode = "";
-  let ingestReviewMode: IngestReviewMode;
   if (space?.ingest_review_mode?.trim()) {
-    const parsed = parseIngestReviewMode(space.ingest_review_mode, { allowEmpty: true });
-    ingestReviewModeOwn = parsed;
-    ingestReviewMode = parsed || "manual";
-  } else {
-    const rawGlobalReview =
-      typeof db.getConfig === "function"
-        ? await db.getConfig(CONFIG_INGEST_REVIEW_MODE).catch(() => "")
-        : "";
     try {
-      ingestReviewMode = parseIngestReviewMode(rawGlobalReview) as IngestReviewMode;
+      ingestReviewModeOwn = parseIngestReviewMode(space.ingest_review_mode, { allowEmpty: true });
     } catch {
-      ingestReviewMode = "manual";
+      ingestReviewModeOwn = "";
     }
   }
+  const ingestReviewMode: IngestReviewMode = ingestReviewModeOwn || globalIngestReviewMode;
 
   return {
     spaceId,
     structurePolicyMode,
+    structurePolicyModeOwn,
+    globalStructurePolicyMode,
     openAutoFolderDomains,
     openAutoFolderDomainsOwn,
     ingestReviewMode,
     ingestReviewModeOwn,
+    globalIngestReviewMode,
   };
 }
 

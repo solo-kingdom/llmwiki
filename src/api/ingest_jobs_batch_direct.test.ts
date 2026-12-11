@@ -326,7 +326,7 @@ describe("llmwiki batch, direct ingest, spaces?writable=1, and MCP tools", () =>
         title: "Fleet Probe",
         filename: "fleet-probe.md",
         mode: "direct",
-        target_path: "wiki/experiences/fleet-probe.md",
+        target_path: "wiki/ops/fleet/fleet-probe.md",
       }),
     });
     expect(okRes.status, await okRes.clone().text()).toBe(201);
@@ -338,7 +338,7 @@ describe("llmwiki batch, direct ingest, spaces?writable=1, and MCP tools", () =>
     };
     expect(okBody.mode).toBe("direct");
     expect(okBody.job.status).toBe("succeeded");
-    expect(okBody.document.relative_path).toBe("wiki/experiences/fleet-probe.md");
+    expect(okBody.document.relative_path).toBe("wiki/ops/fleet/fleet-probe.md");
     expect(docArchiveLinks.get(okBody.document.id)).toEqual([okBody.archive_file.id]);
 
     // 3. Duplicate path without on_conflict=update -> 409; with on_conflict=update -> 201
@@ -348,7 +348,7 @@ describe("llmwiki batch, direct ingest, spaces?writable=1, and MCP tools", () =>
       body: JSON.stringify({
         content: "# Dup",
         mode: "direct",
-        target_path: "wiki/experiences/fleet-probe.md",
+        target_path: "wiki/ops/fleet/fleet-probe.md",
       }),
     });
     expect(dupRes.status).toBe(409);
@@ -359,7 +359,7 @@ describe("llmwiki batch, direct ingest, spaces?writable=1, and MCP tools", () =>
       body: JSON.stringify({
         content: "---\ntitle: Fleet Probe Updated\ndate: 2026-12-02\ntype: experience\n---\n\n# Updated\n",
         mode: "direct",
-        target_path: "wiki/experiences/fleet-probe.md",
+        target_path: "wiki/ops/fleet/fleet-probe.md",
         on_conflict: "update",
       }),
     });

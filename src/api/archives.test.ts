@@ -523,14 +523,16 @@ describe("Archives HTTP API & storage settings", () => {
     });
     expect(unlinkRes.status).toBe(200);
 
-    // archive -> ingest
+    // archive -> ingest (spec.md upload already auto-queued 1 debounced job under default auto policy)
+    const jobsBeforeManualIngest = jobs.size;
+    expect(jobsBeforeManualIngest).toBe(1);
     const ingestOk = await app.request(`/api/v1/archives/files/${specFile.id}/ingest`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
     expect(ingestOk.status).toBe(201);
-    expect(jobs.size).toBe(1);
+    expect(jobs.size).toBe(jobsBeforeManualIngest + 1);
 
     const ingestUnsupported = await app.request(`/api/v1/archives/files/${clipFile.id}/ingest`, {
       method: "POST",

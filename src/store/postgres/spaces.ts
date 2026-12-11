@@ -91,10 +91,10 @@ const SPACE_SELECT = `
   open_auto_folder_domains_json, ingest_review_mode, archive_default_sync_policy,
   doc_language, mirror_enabled`;
 
-function parseArchiveDefaultPolicyValue(raw: string): ArchiveDefaultSyncPolicy {
+function parseArchiveDefaultPolicyValue(raw: string): "" | ArchiveDefaultSyncPolicy {
   const clean = raw.trim().toLowerCase();
   if (clean === "auto" || clean === "manual" || clean === "ignore") return clean;
-  return "manual";
+  return "";
 }
 
 function scanSpace(row: unknown[]): Space {
@@ -216,7 +216,7 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
           input.structure_policy_mode ?? "",
           openDomainsJson,
           input.ingest_review_mode ?? "",
-          input.archive_default_sync_policy ?? "manual",
+          input.archive_default_sync_policy ?? "",
           input.doc_language ?? "",
           Boolean(input.mirror_enabled),
           JSON.stringify(input.storage_config ?? {}),

@@ -197,7 +197,7 @@ describe("POST /api/v1/ingest/jobs/text ?wait=", () => {
         tags: ["ops", "cache"],
         hints: {
           experience_kind: "pitfall",
-          target_folder: "wiki/研发与架构/缓存/",
+          target_folder: "wiki/engineering/cache/",
           symptoms: ["cache miss", "timeout"],
         },
       }),
@@ -207,7 +207,7 @@ describe("POST /api/v1/ingest/jobs/text ?wait=", () => {
     expect(JSON.parse(body.job.hints_json ?? "{}")).toEqual({
       page_type: "experience",
       experience_kind: "pitfall",
-      target_folder: "研发与架构/缓存",
+      target_folder: "engineering/cache",
       tags: ["ops", "cache"],
       symptoms: ["cache miss", "timeout"],
     });

@@ -48,7 +48,7 @@ function clientRunner(analysis: string, generated: string, onGenerate?: () => vo
   });
 }
 
-const pagePath = "wiki/产品与项目/llmwiki/Provider协议错配导致401.md";
+const pagePath = "wiki/products/llmwiki/provider-protocol-mismatch-401.md";
 const plan = JSON.stringify({
   pages: [{
     path: pagePath,
@@ -486,11 +486,12 @@ describe("Pipeline page plan gate", () => {
     const genFile =
       "---FILE: wiki/dev-tools/grepom/grepom-semantics.md\n---\ntitle: grepom 语义\ntype: experience\nkind: practice\nstatus: draft\n---\n# grepom\n正文\n---END FILE---\n";
 
-    // 1. skip mode bypasses non-open folder review gate
+    // 1. skip mode bypasses non-open folder review gate under enforce mode
     const skipFolders: string[] = [];
     const skipDb = {
       ...mockStore(),
-      getConfig: async (key: string) => (key === "ingest_review_mode" ? "skip" : ""),
+      getConfig: async (key: string) =>
+        key === "ingest_review_mode" ? "skip" : key === "structure_policy_mode" ? "enforce" : "",
       listFolders: async () => skipFolders.map((p) => ({ path: p, display_name: p, description: "", sort_order: 0 })),
       createFolder: async (f: { path: string }) => {
         skipFolders.push(f.path);
@@ -510,7 +511,8 @@ describe("Pipeline page plan gate", () => {
     const autoFolders: string[] = [];
     const autoDb = {
       ...mockStore(),
-      getConfig: async (key: string) => (key === "ingest_review_mode" ? "auto" : ""),
+      getConfig: async (key: string) =>
+        key === "ingest_review_mode" ? "auto" : key === "structure_policy_mode" ? "enforce" : "",
       listFolders: async () => autoFolders.map((p) => ({ path: p, display_name: p, description: "", sort_order: 0 })),
       createFolder: async (f: { path: string }) => {
         autoFolders.push(f.path);
@@ -535,7 +537,8 @@ describe("Pipeline page plan gate", () => {
     // 3. auto mode escalate falls back to PagePlanReviewRequiredError with autoReviewNote
     const escDb = {
       ...mockStore(),
-      getConfig: async (key: string) => (key === "ingest_review_mode" ? "auto" : ""),
+      getConfig: async (key: string) =>
+        key === "ingest_review_mode" ? "auto" : key === "structure_policy_mode" ? "enforce" : "",
       listFolders: async () => [],
       createFolder: async () => undefined,
     } as unknown as Store;

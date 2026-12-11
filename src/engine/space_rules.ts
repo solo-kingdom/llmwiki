@@ -5,14 +5,21 @@ import {
   type WorkspaceRulesBundle,
 } from "../ingest/prompts.js";
 import type { Store } from "../store/interfaces.js";
+import { resolveSpaceArchiveSyncPolicy } from "../archive/sync_policy.js";
 import {
+  DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
+  DEFAULT_INGEST_REVIEW_MODE,
   DEFAULT_SPACE_ID,
   type ArchiveDefaultSyncPolicy,
   type DocLanguage,
   type IngestReviewMode,
   type Space,
 } from "../store/types.js";
-import { resolveSpaceDocLanguage, resolveSpaceIngestPolicy } from "./placement_policy.js";
+import {
+  DEFAULT_STRUCTURE_POLICY_MODE,
+  resolveSpaceDocLanguage,
+  resolveSpaceIngestPolicy,
+} from "./placement_policy.js";
 
 export const MAX_SPACE_RULE_TEXT_LEN = 20000;
 
@@ -154,7 +161,7 @@ export async function loadSpaceRulesView(
       }
     : null;
 
-  const [space, bundle, lang, policy] = await Promise.all([
+  const [space, bundle, lang, policy, archiveSync] = await Promise.all([
     scopedLike?.getSpace ? scopedLike.getSpace(spaceId).catch(() => null) : Promise.resolve(null),
     loadWorkspaceRules(scopedLike),
     resolveSpaceDocLanguage(scopedLike).catch(() => ({
@@ -164,11 +171,19 @@ export async function loadSpaceRulesView(
     })),
     resolveSpaceIngestPolicy(scopedLike).catch(() => ({
       spaceId,
-      structurePolicyMode: "report" as const,
-      openAutoFolderDomains: [] as string[],
+      structurePolicyMode: DEFAULT_STRUCTURE_POLICY_MODE,
+      structurePolicyModeOwn: "" as const,
+      globalStructurePolicyMode: DEFAULT_STRUCTURE_POLICY_MODE,
+      openAutoFolderDomains: "*" as const,
       openAutoFolderDomainsOwn: null,
-      ingestReviewMode: "manual" as IngestReviewMode,
+      ingestReviewMode: DEFAULT_INGEST_REVIEW_MODE,
       ingestReviewModeOwn: "" as const,
+      globalIngestReviewMode: DEFAULT_INGEST_REVIEW_MODE,
+    })),
+    resolveSpaceArchiveSyncPolicy(scopedLike).catch(() => ({
+      effective: DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
+      own: "" as const,
+      global: DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
     })),
   ]);
 
@@ -176,6 +191,7 @@ export async function loadSpaceRulesView(
     effectiveDocLang: lang.effective,
     ownDocLang: lang.own,
     effectiveStructureMode: policy.structurePolicyMode,
+    effectiveArchiveSyncPolicy: archiveSync.effective,
   });
 }
 
@@ -187,6 +203,7 @@ export function buildSpaceRulesView(
     effectiveDocLang: DocLanguage;
     ownDocLang: "" | DocLanguage;
     effectiveStructureMode: string;
+    effectiveArchiveSyncPolicy?: ArchiveDefaultSyncPolicy;
   },
 ): SpaceRulesView {
   const purpose = bundle.purpose.trim();
@@ -215,7 +232,10 @@ export function buildSpaceRulesView(
       structure_policy_mode: space?.structure_policy_mode?.trim() || resolved.effectiveStructureMode,
       open_auto_folder_domains: space?.open_auto_folder_domains ?? null,
       ingest_review_mode: space?.ingest_review_mode ?? "",
-      archive_default_sync_policy: space?.archive_default_sync_policy ?? "manual",
+      archive_default_sync_policy:
+        space?.archive_default_sync_policy ||
+        resolved.effectiveArchiveSyncPolicy ||
+        DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
       mirror_enabled: Boolean(space?.mirror_enabled),
       redaction_terms_count: space?.redaction_terms?.length ?? 0,
     },

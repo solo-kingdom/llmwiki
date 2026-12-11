@@ -47,7 +47,7 @@ async function putSettings(app: App, body: Record<string, unknown>) {
 }
 
 describe("settings: ingest parallelism", () => {
-  it("defaults to serial processing with the historical concurrency default", async () => {
+  it("defaults to parallel processing, report structure policy, auto review, and auto archive sync", async () => {
     const { store } = makeStore();
     const app = makeApp(store);
 
@@ -55,9 +55,10 @@ describe("settings: ingest parallelism", () => {
     const body = (await res.json()) as Record<string, unknown>;
 
     expect(res.status).toBe(200);
-    expect(body.job_parallel_enabled).toBe("false");
+    expect(body.job_parallel_enabled).toBe("true");
     expect(body.job_max_concurrent).toBe("3");
-    expect(body.structure_policy_mode).toBe("legacy");
+    expect(body.structure_policy_mode).toBe("report");
+    expect(body.archive_default_sync_policy).toBe("auto");
   });
 
   it("stores the switch canonically and reads back the new values", async () => {
@@ -241,7 +242,8 @@ describe("settings: hela notifications", () => {
     const initial = await app.request("/api/v1/settings");
     expect(initial.status).toBe(200);
     const initialBody = (await initial.json()) as Record<string, unknown>;
-    expect(initialBody.ingest_review_mode).toBe("manual");
+    expect(initialBody.ingest_review_mode).toBe("auto");
+    expect(initialBody.archive_default_sync_policy).toBe("auto");
     expect(initialBody.auto_cluster_mode).toBe("auto");
     expect(initialBody.auto_cluster_min_size).toBe("3");
     expect(initialBody.auto_cluster_overcrowded_threshold).toBe("12");
@@ -433,5 +435,67 @@ describe("settings: hela notifications", () => {
       body: JSON.stringify({ embedding_min_cosine: 1.5 }),
     });
     expect(bad.status).toBe(400);
+  });
+
+  it("supports global structure_policy_mode and archive_default_sync_policy with per-space overrides", async () => {
+    const config = new Map<string, string>();
+    const spaces = new Map<string, Record<string, unknown>>([
+      ["default", { id: "default", name: "Personal", structure_policy_mode: "", archive_default_sync_policy: "" }],
+      ["work", { id: "work", name: "Work", structure_policy_mode: "", archive_default_sync_policy: "" }],
+    ]);
+    const store = {
+      spaceId: "default",
+      getConfig: vi.fn(async (key: string) => config.get(key) ?? ""),
+      setConfig: vi.fn(async (key: string, value: string) => {
+        config.set(key, value);
+      }),
+      getAllConfig: vi.fn(async () => Object.fromEntries(config.entries())),
+      getSpace: vi.fn(async (id: string) => (spaces.get(id) ?? null) as never),
+      updateSpace: vi.fn(async (id: string, patch: Record<string, unknown>) => {
+        const cur = spaces.get(id);
+        if (!cur) return null;
+        const next = { ...cur, ...patch };
+        spaces.set(id, next);
+        return next as never;
+      }),
+      createActivityLog: vi.fn().mockResolvedValue(undefined),
+      forSpace: vi.fn((sid: string) => ({ ...store, spaceId: sid })),
+    } as unknown as Store;
+
+    const app = makeApp(store);
+
+    const setGlobal = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        structure_policy_mode: "enforce",
+        archive_default_sync_policy: "manual",
+      }),
+    });
+    expect(setGlobal.status).toBe(200);
+    const gBody = (await setGlobal.json()) as Record<string, unknown>;
+    expect(gBody.structure_policy_mode).toBe("enforce");
+    expect(gBody.space_structure_policy_mode).toBe("");
+    expect(gBody.effective_structure_policy_mode).toBe("enforce");
+    expect(gBody.archive_default_sync_policy).toBe("manual");
+    expect(gBody.space_archive_default_sync_policy).toBe("");
+    expect(gBody.effective_archive_default_sync_policy).toBe("manual");
+
+    const overrideWork = await app.request("/api/v1/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-LLMWiki-Space": "work" },
+      body: JSON.stringify({
+        space_structure_policy_mode: "report",
+        space_archive_default_sync_policy: "ignore",
+      }),
+    });
+    expect(overrideWork.status).toBe(200);
+    const wBody = (await overrideWork.json()) as Record<string, unknown>;
+    expect(wBody.structure_policy_mode).toBe("enforce");
+    expect(wBody.space_structure_policy_mode).toBe("report");
+    expect(wBody.effective_structure_policy_mode).toBe("report");
+    expect(wBody.archive_default_sync_policy).toBe("manual");
+    expect(wBody.space_archive_default_sync_policy).toBe("ignore");
+    expect(wBody.effective_archive_default_sync_policy).toBe("ignore");
   });
 });

@@ -1024,6 +1024,12 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_mirror_embeddings_space_model ON mirror_embeddings(space_id, model)`,
     ],
   },
+  {
+    version: 24,
+    statements: [
+      `ALTER TABLE spaces ALTER COLUMN archive_default_sync_policy SET DEFAULT ''`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

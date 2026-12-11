@@ -19,7 +19,7 @@ metadata:
 - **保留原始文件名**：上传的二进制文件与附件保留原始文件名，不会强制改写为 slug。
 - **写清边界说明**：调用 `POST /api/v1/archives/folders` 新建目录时，务必填写 `description` 说明该目录收录与不收录的内容边界。
 - **档案主权**：档案目录树与文件归用户/Agent 管理；后台 Wiki 同步不会自动搬迁或删除档案文件。
-- **轻量节点属性**：文件支持 `tags`（`string[]`）、`metadata`（含可选的 `wiki_folder_hint` 与 `page_type_hint`）、`sync_policy`（`inherit|auto|manual|ignore`）、`sync_status` 与 `last_review_id`。目录同样支持 `sync_policy`，继承顺序为：文件 → 最近祖先目录 → 空间 `archive_default_sync_policy`（默认 `manual`）。
+- **轻量节点属性**：文件支持 `tags`（`string[]`）、`metadata`（含可选的 `wiki_folder_hint` 与 `page_type_hint`）、`sync_policy`（`inherit|auto|manual|ignore`）、`sync_status` 与 `last_review_id`。目录同样支持 `sync_policy`，继承顺序为：文件 → 最近祖先目录 → 空间 `archive_default_sync_policy` → 全局默认（默认 `auto`）。
 
 ## 存储模型
 

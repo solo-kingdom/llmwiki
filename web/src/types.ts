@@ -462,10 +462,15 @@ export interface Settings {
   effective_doc_language?: "zh" | "en"
   rules_supplement?: string
   structure_policy_mode?: "legacy" | "report" | "enforce"
+  space_structure_policy_mode?: "" | "legacy" | "report" | "enforce"
+  effective_structure_policy_mode?: "legacy" | "report" | "enforce"
   open_auto_folder_domains?: string[] | null
   open_auto_folder_domains_own?: string[] | null
   space_ingest_review_mode?: "" | "skip" | "manual" | "auto"
+  effective_ingest_review_mode?: "skip" | "manual" | "auto"
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy
+  space_archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy
+  effective_archive_default_sync_policy?: ArchiveDefaultSyncPolicy
   archive_sync_debounce_seconds?: string | number
   auto_cluster_mode?: "off" | "suggest" | "auto"
   auto_cluster_min_size?: string | number
@@ -705,7 +710,7 @@ export interface SpaceRecord extends SpaceSummary {
   structure_policy_mode: string
   open_auto_folder_domains?: string[] | null | null
   ingest_review_mode?: "" | "skip" | "manual" | "auto"
-  archive_default_sync_policy?: ArchiveDefaultSyncPolicy
+  archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy
   doc_language?: "" | "zh" | "en"
   storage_config: {
     local_dir?: string

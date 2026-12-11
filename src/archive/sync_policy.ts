@@ -1,6 +1,8 @@
 import type { Store } from "../store/interfaces.js";
 import { ArchiveValidationError, normalizeArchiveFolderPath } from "../store/postgres/archives.js";
 import {
+  CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY,
+  DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
   DEFAULT_SPACE_ID,
   type ArchiveDefaultSyncPolicy,
   type ArchiveFile,
@@ -18,12 +20,23 @@ export function parseArchiveDefaultSyncPolicy(
 ): ArchiveDefaultSyncPolicy {
   const clean = raw.trim().toLowerCase();
   if (!clean) {
-    if (options.allowEmpty) return "manual";
+    if (options.allowEmpty) return DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY;
     throw new ArchiveValidationError("archive_default_sync_policy must be auto, manual, or ignore");
   }
   if (!VALID_DEFAULT_POLICIES.has(clean as ArchiveDefaultSyncPolicy)) {
     throw new ArchiveValidationError(
       `invalid archive_default_sync_policy "${raw}": must be auto, manual, or ignore`,
+    );
+  }
+  return clean as ArchiveDefaultSyncPolicy;
+}
+
+export function parseSpaceArchiveDefaultSyncPolicy(raw: string): "" | ArchiveDefaultSyncPolicy {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return "";
+  if (!VALID_DEFAULT_POLICIES.has(clean as ArchiveDefaultSyncPolicy)) {
+    throw new ArchiveValidationError(
+      `invalid archive_default_sync_policy "${raw}": must be auto, manual, ignore, or empty`,
     );
   }
   return clean as ArchiveDefaultSyncPolicy;
@@ -124,15 +137,52 @@ export function buildFolderPolicyMap(
   return map;
 }
 
-export async function resolveSpaceArchiveDefaultSyncPolicy(
-  db: Pick<Store, "spaceId" | "getSpace">,
-): Promise<ArchiveDefaultSyncPolicy> {
+export interface ResolvedSpaceArchiveSyncPolicy {
+  effective: ArchiveDefaultSyncPolicy;
+  own: "" | ArchiveDefaultSyncPolicy;
+  global: ArchiveDefaultSyncPolicy;
+}
+
+export async function resolveSpaceArchiveSyncPolicy(
+  db: Partial<Pick<Store, "spaceId" | "getSpace" | "getConfig">> | null | undefined,
+): Promise<ResolvedSpaceArchiveSyncPolicy> {
+  if (!db) {
+    return {
+      effective: DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
+      own: "",
+      global: DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY,
+    };
+  }
   const sid = (db.spaceId ?? "").trim() || DEFAULT_SPACE_ID;
-  if (typeof db.getSpace !== "function") return "manual";
-  const space = await db.getSpace(sid).catch(() => null);
-  return parseArchiveDefaultSyncPolicy(String(space?.archive_default_sync_policy ?? ""), {
-    allowEmpty: true,
-  });
+  const [space, rawGlobal] = await Promise.all([
+    typeof db.getSpace === "function" ? db.getSpace(sid).catch(() => null) : Promise.resolve(null),
+    typeof db.getConfig === "function"
+      ? db.getConfig(CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY).catch(() => "")
+      : Promise.resolve(""),
+  ]);
+  let globalPolicy: ArchiveDefaultSyncPolicy = DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY;
+  try {
+    globalPolicy = parseArchiveDefaultSyncPolicy(rawGlobal, { allowEmpty: true });
+  } catch {
+    globalPolicy = DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY;
+  }
+  let ownPolicy: "" | ArchiveDefaultSyncPolicy = "";
+  try {
+    ownPolicy = parseSpaceArchiveDefaultSyncPolicy(String(space?.archive_default_sync_policy ?? ""));
+  } catch {
+    ownPolicy = "";
+  }
+  return {
+    effective: ownPolicy || globalPolicy,
+    own: ownPolicy,
+    global: globalPolicy,
+  };
+}
+
+export async function resolveSpaceArchiveDefaultSyncPolicy(
+  db: Partial<Pick<Store, "spaceId" | "getSpace" | "getConfig">>,
+): Promise<ArchiveDefaultSyncPolicy> {
+  return (await resolveSpaceArchiveSyncPolicy(db)).effective;
 }
 
 export async function resolveArchiveEffectiveSyncPolicyFromStore(

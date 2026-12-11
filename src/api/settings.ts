@@ -55,7 +55,8 @@ import {
 } from "../archive/storage.js";
 import {
   parseArchiveDefaultSyncPolicy,
-  resolveSpaceArchiveDefaultSyncPolicy,
+  parseSpaceArchiveDefaultSyncPolicy,
+  resolveSpaceArchiveSyncPolicy,
 } from "../archive/sync_policy.js";
 import { parseArchiveSyncDebounceSeconds } from "../archive/sync_scheduler.js";
 import {
@@ -78,9 +79,11 @@ import {
   CONFIG_HELA_NOTIFY_ENABLED,
   CONFIG_HELA_NOTIFY_EVENTS,
   CONFIG_INGEST_REVIEW_MODE,
+  CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY,
   CONFIG_ARCHIVE_INLINE_MAX_BYTES,
   CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
   DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
+  DEFAULT_INGEST_REVIEW_MODE,
   CONFIG_AUTO_CLUSTER_MODE,
   DEFAULT_AUTO_CLUSTER_MODE,
   CONFIG_AUTO_CLUSTER_MIN_SIZE,
@@ -205,7 +208,8 @@ function validateApiToken(token: string): void {
 
 function jobParallelEnabledForResponse(stored: string): string {
   const value = stored.trim().toLowerCase();
-  return value === "true" || value === "1" ? "true" : "false";
+  if (!value) return "true";
+  return value === "false" || value === "0" ? "false" : "true";
 }
 
 function jobMaxConcurrentForResponse(stored: string): string {
@@ -240,6 +244,7 @@ const ALLOWED_KEYS = new Set([
   "rules_supplement",
   CONFIG_STRUCTURE_POLICY_MODE,
   CONFIG_INGEST_REVIEW_MODE,
+  CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY,
   CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS,
   CONFIG_AUTO_CLUSTER_MODE,
   CONFIG_AUTO_CLUSTER_MIN_SIZE,
@@ -288,18 +293,12 @@ export function settingsApi(ctx: ApiContext) {
     }
     const helaConfig = await resolveHelaConfig(ctx.db);
     const spaceCtx = withRequestSpace(ctx, c);
-    const [spacePolicy, archiveDefaultSyncPolicy, docLangInfo] = await Promise.all([
+    const [spacePolicy, archiveSyncInfo, docLangInfo] = await Promise.all([
       resolveSpaceIngestPolicy(spaceCtx.db),
-      resolveSpaceArchiveDefaultSyncPolicy(spaceCtx.db),
+      resolveSpaceArchiveSyncPolicy(spaceCtx.db),
       resolveSpaceDocLanguage(spaceCtx.db),
     ]);
     const value = (key: string) => all[key] ?? "";
-    let globalReviewMode = "manual";
-    try {
-      globalReviewMode = parseIngestReviewMode(value(CONFIG_INGEST_REVIEW_MODE)) || "manual";
-    } catch {
-      globalReviewMode = "manual";
-    }
     return writeJson(c, 200, {
       last_instance_id: value("last_instance_id"),
       last_model: value("last_model"),
@@ -322,12 +321,17 @@ export function settingsApi(ctx: ApiContext) {
       space_doc_language: docLangInfo.own,
       effective_doc_language: docLangInfo.effective,
       rules_supplement: value("rules_supplement"),
-      structure_policy_mode: spacePolicy.structurePolicyMode,
+      structure_policy_mode: spacePolicy.globalStructurePolicyMode,
+      space_structure_policy_mode: spacePolicy.structurePolicyModeOwn,
+      effective_structure_policy_mode: spacePolicy.structurePolicyMode,
       open_auto_folder_domains:
         spacePolicy.openAutoFolderDomains === "*" ? ["*"] : spacePolicy.openAutoFolderDomains,
       open_auto_folder_domains_own: spacePolicy.openAutoFolderDomainsOwn,
       space_ingest_review_mode: spacePolicy.ingestReviewModeOwn,
-      archive_default_sync_policy: archiveDefaultSyncPolicy,
+      effective_ingest_review_mode: spacePolicy.ingestReviewMode,
+      archive_default_sync_policy: archiveSyncInfo.global,
+      space_archive_default_sync_policy: archiveSyncInfo.own,
+      effective_archive_default_sync_policy: archiveSyncInfo.effective,
       archive_sync_debounce_seconds:
         value(CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS).trim() || String(DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS),
       auto_cluster_mode: value(CONFIG_AUTO_CLUSTER_MODE).trim() || DEFAULT_AUTO_CLUSTER_MODE,
@@ -338,7 +342,7 @@ export function settingsApi(ctx: ApiContext) {
         String(DEFAULT_AUTO_CLUSTER_OVERCROWDED_THRESHOLD_CONFIG),
       auto_cluster_debounce_seconds:
         value(CONFIG_AUTO_CLUSTER_DEBOUNCE_SECONDS).trim() || String(DEFAULT_AUTO_CLUSTER_DEBOUNCE_SECONDS),
-      ingest_review_mode: globalReviewMode,
+      ingest_review_mode: spacePolicy.globalIngestReviewMode,
       auto_review_instance_id: value(CONFIG_AUTO_REVIEW_INSTANCE_ID),
       auto_review_model: value(CONFIG_AUTO_REVIEW_MODEL),
       session_tool_loop_max_rounds_ingest: sessionToolLoopMaxRoundsForResponse(
@@ -448,7 +452,9 @@ export function settingsApi(ctx: ApiContext) {
           CONFIG_EMBEDDING_DIM,
           CONFIG_EMBEDDING_AUTO_ENABLED,
           CONFIG_EMBEDDING_MIN_COSINE,
+          CONFIG_STRUCTURE_POLICY_MODE,
           CONFIG_INGEST_REVIEW_MODE,
+          CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY,
           CONFIG_AUTO_REVIEW_INSTANCE_ID,
           CONFIG_AUTO_REVIEW_MODEL,
           "job_events_max_count",
@@ -524,9 +530,21 @@ export function settingsApi(ctx: ApiContext) {
         structure_policy_mode?: string;
         open_auto_folder_domains?: string[] | null;
         ingest_review_mode?: string;
-        archive_default_sync_policy?: ArchiveDefaultSyncPolicy;
+        archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy;
         doc_language?: "" | DocLanguage;
       } = {};
+      if ("space_structure_policy_mode" in req) {
+        const rawMode = parseSettingsValue(req.space_structure_policy_mode).trim();
+        if (!rawMode) {
+          spacePatch.structure_policy_mode = "";
+        } else {
+          try {
+            spacePatch.structure_policy_mode = parseStructurePolicyMode(rawMode);
+          } catch (error) {
+            return writeError(c, 400, errorMessage(error));
+          }
+        }
+      }
       if ("open_auto_folder_domains" in req) {
         const rawDomains = req.open_auto_folder_domains;
         if (rawDomains === null || rawDomains === "") {
@@ -551,11 +569,10 @@ export function settingsApi(ctx: ApiContext) {
           return writeError(c, 400, errorMessage(error));
         }
       }
-      if ("archive_default_sync_policy" in req) {
+      if ("space_archive_default_sync_policy" in req) {
         try {
-          spacePatch.archive_default_sync_policy = parseArchiveDefaultSyncPolicy(
-            parseSettingsValue(req.archive_default_sync_policy),
-            { allowEmpty: true },
+          spacePatch.archive_default_sync_policy = parseSpaceArchiveDefaultSyncPolicy(
+            parseSettingsValue(req.space_archive_default_sync_policy),
           );
         } catch (error) {
           return writeError(c, 400, errorMessage(error));
@@ -587,14 +604,12 @@ export function settingsApi(ctx: ApiContext) {
           if (key === "rules_supplement") validateRulesSupplement(value);
           if (key === CONFIG_STRUCTURE_POLICY_MODE) {
             value = parseStructurePolicyMode(value);
-            spacePatch.structure_policy_mode = value;
-            if (targetSpaceId !== DEFAULT_SPACE_ID && typeof ctx.db.updateSpace === "function") {
-              // Non-default spaces store structure_policy_mode on the space record instead of global app_config.
-              continue;
-            }
           }
           if (key === CONFIG_INGEST_REVIEW_MODE) {
-            value = parseIngestReviewMode(value) || "manual";
+            value = parseIngestReviewMode(value) || DEFAULT_INGEST_REVIEW_MODE;
+          }
+          if (key === CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY) {
+            value = parseArchiveDefaultSyncPolicy(value, { allowEmpty: true });
           }
           if (key === CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS) {
             value = String(parseArchiveSyncDebounceSeconds(value));

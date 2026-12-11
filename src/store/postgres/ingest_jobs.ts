@@ -137,8 +137,8 @@ function clampJobEventsMaxCount(raw: string): number {
 }
 
 async function concurrencyLimit(db: Pool | PoolClient): Promise<number> {
-  const parallel = await ingestConfigValue(db, "job_parallel_enabled");
-  if (parallel !== "true" && parallel !== "1") return 1;
+  const parallel = (await ingestConfigValue(db, "job_parallel_enabled")).trim().toLowerCase();
+  if (parallel === "false" || parallel === "0") return 1;
   const raw = await ingestConfigValue(db, "job_max_concurrent");
   const parsed = Number.parseInt(raw.trim(), 10);
   if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_MAX_CONCURRENT_JOBS;

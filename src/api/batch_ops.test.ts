@@ -431,13 +431,14 @@ describe("s3 atomic batch & bulk operations", () => {
     expect(mvRes.status).toBe(200);
     expect(archiveFiles.get("af-1")!.relative_path).toBe("archive-new/a.md");
 
+    const jobsBeforeBulkIngest = jobs.length;
     const ingRes = await app.request("/api/v1/archives/files/bulk-ingest", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids: ["af-1", "af-2"] }),
     });
     expect(ingRes.status).toBe(201);
-    expect(jobs).toHaveLength(1);
+    expect(jobs.length - jobsBeforeBulkIngest).toBe(1);
 
     const linkRes = await app.request("/api/v1/archives/files/bulk-link", {
       method: "POST",

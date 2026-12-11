@@ -140,6 +140,11 @@ export async function scheduleArchiveSync(
     return { action: "unsupported", effective_policy: effectivePolicy, sync_status: "ignored" };
   }
 
+  if (typeof db.createIngestJob !== "function") {
+    const nextStatus = dirtyOrCurrentStatus(file);
+    return { action: "skipped", effective_policy: effectivePolicy, sync_status: nextStatus };
+  }
+
   const debounceSec =
     syncMode === "now" ? 0 : await resolveDebounceSeconds(db, options.debounceSecondsOverride);
   const nowDate = options.now ?? new Date();

@@ -34,11 +34,17 @@ Severities: `error` (breaks navigation, indexing or the page contract), `warning
 | Code | Severity | Meaning | Repair |
 |---|---|---|---|
 | `missing_frontmatter` | error | `title`, `date` or `type` absent in a typed page | `PUT /documents/{id}/content` with a complete frontmatter block |
-| `type_dir_mismatch` | error | `type` disagrees with the directory | decide which is right; usually move the page into the correct dir (create + delete), otherwise fix `type` |
+| `type_dir_mismatch` | error | `type` disagrees with a legacy directory (`wiki/sources/` or legacy type root) | decide which is right; usually move via `POST /documents/{id}/move` (preserves `document_id` and history), otherwise fix `type` |
 | `dead_link` | error | `[[target]]` resolves to nothing | create the target page, or repoint the link to the page that exists |
-| `misplaced_wiki_page` | warning | business page sits at `wiki/*.md` | move it into a topic folder; business pages belong under `wiki/<topic>/...` |
+| `misplaced_wiki_page` | warning | business page sits at `wiki/*.md` | move it into a topic folder via `POST /documents/{id}/move`; business pages belong under `wiki/<domain>/<group>/...` |
+| `legacy_type_root` | warning/error | active page still resides under legacy type roots (`concepts/`, `entities/`, etc.); `error` under `enforce` | move to a topic folder via `POST /documents/{id}/move` (preserves `document_id` and rewrites links) |
+| `global_duplicate_page` | error | cross-folder collision on normalized title, filename, or alias | pick one canonical page, merge unique facts, repoint backlinks, delete the redundant page |
+| `folder_metadata_missing` | warning | wiki or archive folder lacks human-readable `display_name` (or uses bare English slug) or boundary `description` | update folder metadata via `PATCH /folders` or `PATCH /archives/folders` |
+| `folder_fanout` / `topic_depth_exceeded` | warning/error | folder is over-crowded, sparse, or exceeds depth limit | review taxonomy manually; do not auto-split solely by count |
+| `filename_noncanonical` / `non_canonical_path` | warning/error | archive/wiki folder or filename violates lowercase English kebab-case rules | rename/move to lowercase English kebab-case (`display_name` / `title` holds localized names) |
+| `experience_shape_mismatch` | warning | `concept` page body actually describes a troubleshooting experience | reclassify as `experience` and add required experience frontmatter |
+| `redaction_term_hit` | warning | active page hits a space `redaction_terms` pattern | verify whether the sensitive term should be replaced with `<REDACTED>` or kept inside the private space |
 | `orphan_page` | warning | no other active wiki page links here | link it from a related page in the same topic folder |
-| `non_canonical_path` | warning/error | archive or wiki path violates lowercase kebab-case slug rules | rename/move to lowercase English kebab-case (`display_name` holds localized titles) |
 | `duplicate_page` | warning | two pages in one dir share a normalized filename | merge into one, repoint inbound links, delete the loser |
 | `entity_concept_coupling` | warning | a concept page's title is bound to one entity | rename/generalize the concept and link the entity case as `[[entities/…]]` |
 | `confidence_invalid` / `confidence_missing` | error / warning | invalid or missing `confidence` on active page | set `high`/`medium`/`low` |
@@ -52,9 +58,9 @@ Severities: `error` (breaks navigation, indexing or the page contract), `warning
 
 A freshly initialized PostgreSQL workspace lints clean.
 
-Frontmatter is not validated beyond presence and directory agreement: an odd `date` value passes lint but displays wrong, so check dates when you touch a page anyway.
+Topic folders do not determine `page_type`; only legacy type roots and `wiki/sources/` retain compatibility inference. `date` is validated as `YYYY-MM-DD`, and `redaction_terms` matches are flagged as `redaction_term_hit` warnings.
 
-`page_count` / `source_count` in `stats` are the fastest sanity check after a bulk import: a sudden drop means reindex pruned files that are actually gone from disk.
+`page_count` / `source_count` in `stats` are the fastest sanity check after a bulk import to verify active PostgreSQL document counts.
 
 ## Sweep protocol
 

@@ -770,7 +770,8 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     expect(guideRes.status).toBe(200);
     const guideJson = (await guideRes.json()) as { result: { content: Array<{ text: string }> } };
     const guideText = guideJson.result.content[0]?.text ?? "";
-    expect(guideText).toContain("Global Rules (Applies to All Spaces)");
+    expect(guideText).toContain("系统内置规范（L0");
+    expect(guideText).toContain("全局通用规则（L1，所有空间共同遵守）");
     expect(guideText).toContain("所有空间正文必须采用金字塔结构");
     expect(guideText).toContain("所有排障页必须包含最短判别步骤");
   });

@@ -49,7 +49,7 @@ Do not poll in a tight loop. Check once, then wait ~10–30s between checks, and
 
 ## Large batches: parallel processing
 
-Jobs run one at a time by default. For a large batch, enable parallel processing and raise the limit:
+Parallel processing is enabled by default (`job_parallel_enabled: true`, `job_max_concurrent: 3`). For large batches, raise the concurrency limit (or disable parallel processing to run serially):
 
 ```bash
 curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/settings" \
@@ -57,9 +57,9 @@ curl -fsS "${AUTH[@]}" -X PUT "$LLMWIKI_URL/api/v1/settings" \
   -d '{"job_parallel_enabled":true,"job_max_concurrent":8}'
 ```
 
-- Applies to new claims immediately, no restart needed; `job_parallel_enabled:false` returns to serial.
+- Applies to new claims immediately, no restart needed; `job_parallel_enabled:false` switches to serial execution.
 - Writes to the same wiki page are serialized and merged. Cross-path duplicates with equivalent normalized title/filename/alias are locked and rejected in PostgreSQL, so no second copy is committed.
-- Empty analysis, a missing page plan, or generation drift fails before writing. More than 3 new business pages or 2 concepts per source requires review.
+- Empty analysis, a missing page plan, or generation drift fails before writing. Unless `ingest_review_mode` is `skip`, exceeding 8 atomic `entity` pages, 3 non-entity business pages, 2 concepts, or 10 total pages per source triggers review.
 - `structure_policy_mode`: `legacy` keeps compatibility, `report` warns on legacy roots, and `enforce` rejects new automatic pages under legacy roots or unregistered topic groups. Existing updates and rollback/reindex remain compatible.
 - Rate-limited (429) and transient (5xx, network, idle stream) requests are retried with bounded backoff and show up as `llm request retry` in the job events. A provider's per-minute request cap turns high concurrency into more retries rather than more failures; lower `job_max_concurrent` if retries dominate.
 
@@ -120,7 +120,7 @@ curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/reviews/{id}/feedback
 curl -fsS "${AUTH[@]}" -X POST "$LLMWIKI_URL/api/v1/ingest/reviews/{id}/replan"   # 202, regenerates the plan
 ```
 
-Show the user `plan_markdown` before approving — this is the last checkpoint before the vault changes. `approve` is only accepted in `ready_for_review` and returns `202` with an apply job id; the write happens in a worktree and merges on success, so the vault is never left half-written.
+Show the user `plan_markdown` before approving — this is the last checkpoint before the vault changes. `approve` is only accepted in `ready_for_review` and returns `202` with an apply job id; writes execute atomically inside a PostgreSQL transaction, so the vault is never left half-written.
 
 ### Verify
 
@@ -148,5 +148,5 @@ Queues a deterministic rollback job: each page in the change set returns to its 
 - If a job fails for a missing dependency or unavailable model, stop and report; retrying cannot fix configuration.
 - Ingest never relocates existing archive files (`llmwiki-archive` sovereignty). Always inspect `GET /api/v1/tree` and `GET /api/v1/archives/tree` first and pass a 2–4 level knowledge-domain `archive_folder` (e.g. `products/llmwiki`), storing `experience`/`knowledge` in `tags` instead of type-root folders. Before targeting a new folder, create it (and any missing ancestors) with human-readable `display_name` and boundary `description` via `POST /api/v1/folders` and `POST /api/v1/archives/folders` (supports `ancestors[]`). When `archive_folder` is omitted on text ingest, the server derives it from `hints.target_folder` / `target_path` or falls back to `inbox`. Retrying a failed/untracked text ingest with the same `filename` overwrites in place instead of creating `-2.md` duplicates.
 - In `mode: "full"`, optional `"hints": {"page_type":"experience","experience_kind":"pitfall","target_folder":"<domain>/<group>","tags":["..."],"symptoms":["..."]}` (and top-level `page_type`/`tags`/`target_path` fallbacks) are persisted with the job and injected into analysis & generation prompts as preferred placement/taxonomy hints.
-- For already-structured Markdown with a known target path, pass `"mode": "direct"` (and optional `"target_path"`, `"page_type"`, `"on_conflict": "fail"|"update"`) to `POST /api/v1/ingest/jobs/text` or `POST /api/v1/ingest/jobs/text/batch` to persist the archive, wiki page, chunks, and job receipt immediately without secondary LLM generation. Use `POST /api/v1/ingest/jobs/batch-get` to fetch status snapshots for multiple jobs in one call.
+- For already-structured Markdown with a known target path, pass `"mode": "direct"` (and `"target_path"` or `"hints": {"target_folder": "<domain>/<group>"}`, optional `"page_type"`, `"on_conflict": "fail"|"update"`) to `POST /api/v1/ingest/jobs/text` or `POST /api/v1/ingest/jobs/text/batch` to persist the archive, wiki page, chunks, and job receipt immediately without secondary LLM generation. Under `report`/`enforce` structure policy, omitting both `target_path` and `hints.target_folder` returns `400` instead of falling back to legacy type roots. Use `POST /api/v1/ingest/jobs/batch-get` to fetch status snapshots for multiple jobs in one call.
 - For targeted incremental edits on an existing page, use `PATCH /api/v1/documents/{id}/content` with `edits` (`append_section` / `replace_section`, supporting `heading` and optional `create_if_missing: true`, plus `replace` / `replace_lines` / `insert_after` / `prepend` / `append`) and optional atomic `frontmatter_merge` (`tags`, `aliases`, `symptoms`, `confidence`, `page_status`, `last_verified`, `review_after`, `date`). Pass `expected_version` / `expected_content_hash` for optimistic concurrency and `dry_run: true` to preview.

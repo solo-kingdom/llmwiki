@@ -4,11 +4,12 @@ PostgreSQL is the single source of truth for wiki pages, topic folders, revision
 
 ```text
 PostgreSQL SSOT
-├── Global Rules (app_config.global_rules, applies to all spaces)
-├── Space Settings & Rules (spaces)
-│   ├── Purpose
-│   ├── Space-specific Rules (rules / rules_supplement)
-│   └── Write Policy Overrides (structure / language / review / archive sync)
+├── L0 Built-in System Contract (code-owned: fidelity, dual-tree folders, 7 page types, redaction baseline; read-only summary in Space Settings)
+├── L1 Global Rules (app_config.global_rules, instance-wide preferences across all spaces)
+├── L2 & L3 Space Settings & Rules (spaces)
+│   ├── Scope & Inclusion Boundaries (purpose)
+│   ├── Space-specific Rules (rules, space-only differences; leave empty when not needed)
+│   └── Typed Policy Overrides (structure / language / review / archive sync / mirror / redaction)
 ├── wiki/                     # Structured knowledge pages (overviews computed dynamically from DB)
 │   ├── <domain>/             # Lowercase kebab-case topic domain
 │   │   └── <group>/          # Lowercase kebab-case topic group
@@ -18,4 +19,4 @@ PostgreSQL SSOT
 
 - **`archives/`**: original PDFs, notes, and session attachments stored via ArchiveStorageService.
 - **`wiki/`**: knowledge pages organized by topic domain and group; `page_type` describes page role.
-- **Layered Rules**: global admins maintain cross-space baseline rules in **Settings → Global Rules**; each space maintains its own purpose, specific rules, and write policies in **Knowledge Base → Space Settings**. Both layers stack automatically into ingest, chat, and organize prompts.
+- **Four-layer Rule Model**: L0 built-in contract and L3 typed policies apply automatically; global admins maintain L1 instance preferences in **Settings › Global Rules**; each space maintains its L2 scope, space-specific rules, and L3 policy overrides in **Knowledge Base › Space Settings**. All layers assemble automatically for ingest, chat, and organize prompts.

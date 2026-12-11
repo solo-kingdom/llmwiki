@@ -27,7 +27,7 @@ curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
 ```
 
 - `q` 必填，空值返回 `400`。
-- `scope`（`wiki|archives|all`，默认 `wiki`）：可只查 Wiki、只查档案（返回 `archive_results` / `archive_total`）或并行联合检索。
+- `scope`（`wiki|archives|mirror|all`，默认 `wiki`）：可只查 Wiki、只查档案（`archive_results` / `archive_total`）、只查蓝图（`mirror_results` / `mirror_total`）或并行联合检索。
 - `mode`（`hybrid|keyword|semantic`，默认 `hybrid`）：`hybrid` 关键词 + 向量融合，适合一般提问；`semantic` 只走向量，适合换了说法的口语化问法和查重；`keyword` 适合标识符、报错码、命令名——这类查询在 `hybrid` 下精确命中可能被挤到第 2–3 位。
 - `filter=wiki`（默认）只查业务 wiki 页面并跳过 `wiki/sources/`；`filter=wiki/sources` 查 `wiki/sources/` 下的来源摘要页（`filter=sources` 仅匹配 `source_kind!=wiki` 的非 wiki 旧来源记录，搜不到 `wiki/sources/`）；`filter=wiki/<子目录>` 按目录前缀缩小范围，`folder=<子目录>` 在当前 `filter` 允许的范围内进一步筛选（默认 `filter=wiki` 下 `folder=sources` 同样被排除）。
 - `match`（`fuzzy|all_terms|phrase|regex`，默认 `fuzzy`）与 `case_sensitive=true|false`：`phrase` 与 `regex`（非法正则返回 `400`）只走关键词，`effective_mode` 变为 `keyword`，并返回 `matched_lines: [{line, text}]`。

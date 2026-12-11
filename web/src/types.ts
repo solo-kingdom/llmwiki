@@ -883,7 +883,9 @@ export interface SpaceWritePoliciesView {
   doc_language: "" | "zh" | "en"
   structure_policy_mode: string
   open_auto_folder_domains: string[] | null
+  effective_open_auto_folder_domains?: string[] | "*"
   ingest_review_mode: "" | "skip" | "manual" | "auto"
+  effective_ingest_review_mode?: "skip" | "manual" | "auto"
   archive_default_sync_policy: ArchiveDefaultSyncPolicy
   mirror_enabled: boolean
   redaction_terms_count: number
@@ -893,6 +895,12 @@ export interface SpaceRulesView {
   space_id: string
   space_name: string
   description: string
+  system_contract_summary?: string
+  rule_limits?: {
+    global_rules: number
+    purpose: number
+    rules: number
+  }
   global_rules?: string
   has_global_rules?: boolean
   purpose: string

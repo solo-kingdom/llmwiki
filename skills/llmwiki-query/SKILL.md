@@ -26,7 +26,7 @@ curl -fsS -G "${AUTH[@]}" "$LLMWIKI_URL/api/v1/search" \
 ```
 
 - `q` is required; an empty `q` returns `400`.
-- `scope` (`wiki|archives|all`, default `wiki`): searches Wiki pages, raw Archives (`archive_results` / `archive_total`), or both in parallel.
+- `scope` (`wiki|archives|mirror|all`, default `wiki`): searches Wiki pages, raw Archives (`archive_results` / `archive_total`), Mirror items (`mirror_results` / `mirror_total`), or all in parallel.
 - `mode` (`hybrid|keyword|semantic`, default `hybrid`): `hybrid` fuses keyword + vector results for general questions; `semantic` uses vectors only and fits paraphrased queries and deduplication; `keyword` fits identifiers, error codes, and command names — exact hits can drop to rank 2–3 under `hybrid`.
 - `filter=wiki` (default) searches business wiki pages and skips hidden dirs (`wiki/sources/`); use `filter=wiki/sources` to search source summaries under `wiki/sources/` (`filter=sources` only matches legacy non-wiki `source_kind!=wiki` rows and will not return `wiki/sources/`); `filter=wiki/<subpath>` narrows by path prefix, while `folder=<subpath>` filters inside the active `filter` scope (under the default `filter=wiki`, `folder=sources` is still excluded).
 - `match` (`fuzzy|all_terms|phrase|regex`, default `fuzzy`) and `case_sensitive=true|false`: exact `phrase` and `regex` (invalid regex returns `400`) run keyword-only (`effective_mode` becomes `keyword`) and return `matched_lines: [{line, text}]`.

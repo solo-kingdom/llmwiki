@@ -8,7 +8,7 @@ Workbench navigation:
 | **Jobs** | Ingest job lifecycle (queued / running / succeeded / failed), retry and cancel |
 | **Timeline** | Change history, diffs and rollbacks for `wiki/` (PostgreSQL revisions) |
 | **Logs** | System activity logs |
-| **Settings** | Providers, UI language, content generation language (global in Ingest, per-space override in Spaces), wiki rules supplement, MCP config |
-| **Wiki** | Read-only reader: `/wiki` global overview, `/wiki/folder/*` folder overviews, tree, search (⌘K / Ctrl+K), knowledge graph |
+| **Settings** | Providers, Account (UI language), Ingest & Search (global doc language, folder & review policies), Global Rules, Access Control (API Keys & remote MCP) |
+| **Wiki** | Reader & space workbench: `/wiki` global overview, `/wiki/folder/*` folder overviews, tree, search (⌘K / Ctrl+K), knowledge graph, and **Space Settings** (scope, space rules, and policy overrides) |
 
 Recommended flow: **chat or add context → archive → confirm plan in review → watch Jobs → read Wiki**.

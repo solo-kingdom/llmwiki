@@ -19,14 +19,15 @@ Use 2–4 level knowledge-domain pyramid folders `wiki/<topic-domain>/<topic-gro
 
 | `type` | Independent-page threshold | Required sections |
 |---|---|---|
-| `entity` | Unique identity and reusable facts | 概述 / 关键事实 / 相关概念 / 来源 |
-| `concept` | Neutral and reusable across cases | 定义 / 核心要点 / 适用边界 / 来源 |
-| `synthesis` | Relationship analysis has independent value | 问题与结论 / 分析 / 证据 / 未决项 |
-| `comparison` | At least two objects and explicit dimensions | 对比维度 / 异同 / 结论 |
-| `query` | Reusable question and answer | 问题 / 回答 / 引用 |
-| `experience` | One complete reusable experience, not one page per phrase | 现象 / 经验结论 / 最短判别 / 根因 / 处理 / 验证 / 边界 / 证据 |
-| `ledger` | Current state plus append-only history | 当前状态 / 历史 / 来源 |
-| `source` | Source summary; always under `wiki/sources/` | 摘要 / 关键观点 / 相关实体或概念 |
+| `entity` | Unique identity and reusable facts | Overview / Key Facts / Related Concepts / Sources |
+| `concept` | Neutral and reusable across cases | Definition / Key Points / Related Entities / Sources |
+| `synthesis` | Relationship analysis has independent value | Question/Purpose / Analysis / References / Next Steps |
+| `comparison` | At least two objects and explicit dimensions | Comparison Dimensions / Similarities and Differences / Conclusion |
+| `query` | Reusable question and answer | Question / Answer / References |
+| `experience` | One complete reusable experience, not one page per phrase | Applicable Scenarios / Trigger Signals / Conclusion / Prevention & Handling / Verification / Evidence / Boundaries & Failure Conditions / Sources (`pitfall`/`pattern` also include Misconceptions & Detours, Shortest Discrimination; `pitfall` adds Recurrence Log) |
+| `ledger` | Current state plus append-only history | Current State / History (append-only) / Sources |
+
+> Raw sources live in `archives/` (referenced via `sources: ["archive:<relative_path>"]`). Do not create new `wiki/sources/` summary pages (`type: source` is retained only for legacy compatibility).
 
 Write content as a pyramid: conclusion and applicability, then key points, then evidence. Ordinary relationships use wikilinks/structured references, not relation pages. Filenames use stable readable names, `-` for whitespace, never `_` word splitting; old names and abbreviations belong in `aliases`.
 
@@ -44,7 +45,7 @@ tags: [transformer, nlp]
 
 Rules the linter enforces:
 
-- `type` must be valid (`entity`, `concept`, `source`, `synthesis`, `comparison`, `query`, `experience`, `ledger`, `page`). Only `wiki/sources/` requires `type: source`; business pages can live in any nested topic folder under `wiki/`.
+- `type` must be valid (`entity`, `concept`, `synthesis`, `comparison`, `query`, `experience`, `ledger`, `page`; legacy `source` is only for pre-existing `wiki/sources/` pages — do not create new `wiki/sources/` pages). Business pages can live in any nested topic folder under `wiki/`.
 - `experience` requires `status` (`draft`/`validated`/`deprecated`) and supports `kind` (`practice`/`pitfall`/`pattern`) and `symptoms`; `ledger` requires `status`; `confidence: high` requires `last_verified`, and `validated` experience requires `last_verified` and `review_after`.
 - Business pages live inside topic subfolders (e.g. `wiki/ai-agent/agent-runtime/harness.md`) using lowercase English kebab-case slugs; store Chinese or human-readable titles in `display_name`. `wiki/foo.md` is `misplaced_wiki_page`; global and folder overviews are computed dynamically from PostgreSQL rather than stored as `overview.md` / `_overview.md` files.
 - Body headings: start with a single H1 matching frontmatter `title` (`# <title>`) and use `##` for all sections (never use `# Overview` or `# Definition` as H1). Reference archive files in `sources:` as `archive:<relative_path>`.

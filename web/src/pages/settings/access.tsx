@@ -721,21 +721,9 @@ export function AccessSection() {
 
   return (
     <>
-      <Section size="lg" gap="lg" title="访问控制" description="界面语言、公开只读与远程 MCP 开关、API 访问与身份认证。">
+      <Section size="lg" gap="lg" title="访问控制" description="公开只读与远程 MCP 开关、API 访问与身份认证（界面语言已迁至「设置 › 个人账号」）。">
         <Panel padding="none">
           <Rows label="访问设置">
-            <SettingRow
-              label="界面语言"
-              control={
-                <Select value={settings.ui_language} onValueChange={(value) => save.mutate({ ui_language: value })}>
-                  <SelectTrigger aria-label="界面语言" className="w-40"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="zh">简体中文</SelectItem>
-                    <SelectItem value="en">English</SelectItem>
-                  </SelectContent>
-                </Select>
-              }
-            />
             {isGlobalAdmin ? (
               <>
                 <SettingRow

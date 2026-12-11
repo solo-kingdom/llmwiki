@@ -9,7 +9,7 @@ metadata:
 
 # llmwiki-mirror
 
-Mirror is llmwiki's **As-Is system blueprint & structured spec registry** workbench. Each Space maps 1:1 to a Mirror (`mirror_enabled: true`).
+Mirror is llmwiki's **As-Is system blueprint & structured spec registry** workbench. Each Space maps 1:1 to a Mirror (`mirror_enabled: true`). When `mirror_enabled` is `false`, all Mirror write APIs and MCP write tools reject requests (`403` / error) and Chat skips Mirror context injection, while read-only queries remain available.
 
 ## Hard Boundary with Wiki
 

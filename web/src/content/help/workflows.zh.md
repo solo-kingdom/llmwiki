@@ -2,9 +2,9 @@
 
 ### 新建知识库
 
-1. `llmwiki init ~/research` → 编辑 `purpose.md` 填写研究目标
-2. 可选：编辑 `rules.md` 添加领域规则和术语表
-3. `llmwiki serve ~/research` → 配置 Provider 和模型
+1. `llmwiki init` 初始化工作区，运行 `llmwiki serve` 启动服务
+2. 在 **设置 › 模型配置** 配好 Provider 与模型；按需在 **设置 › 全局通用规则** 补充跨空间偏好
+3. 在 **知识库 › 空间设置** 填写当前空间的「空间定位与收录边界」（`purpose`）及必要的「空间专属规则」（`rules`）
 4. 在「摄入」页面开始消化第一批源材料
 
 ### 持续摄入（日常）
@@ -25,4 +25,4 @@
 
 1. 在「摄入」页面切换到 QA 模式
 2. 提出具体问题 → AI 检索已有 Wiki 内容综合回答
-3. 有价值的回答可归档到 `wiki/queries/`，成为二级知识源
+3. 有价值的回答可按 `type: query` 归档到对应知识域主题目录（`wiki/<domain>/<group>/`），成为可复用知识页

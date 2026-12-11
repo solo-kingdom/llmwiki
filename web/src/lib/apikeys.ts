@@ -59,7 +59,7 @@ export function agentHandoffText(apiBase: string, key: string): string {
     `   - API Key: ${key}`,
     `   - Skill 文档: ${base}/skill.md（中文见 ${base}/skills/llmwiki.zh.md，各阶段文档索引见 ${base}/api/v1/skills，均免鉴权）`,
     `2. 拉取 ${base}/skill.md（或中文版）阅读完整 API 与操作规范，按需加载对应阶段的 skill 文档。`,
-    "3. 所有 `/api/v1/*` 请求带 Header `Authorization: Bearer <API Key>`；先调用 `GET /api/v1/workspace` 验证连通与权限。401 表示 Key 已失效，提醒我在 llmwiki 设置 › 访问控制 重建。",
+    "3. 所有 `/api/v1/*` 请求带 Header `Authorization: Bearer <API Key>`；先调用 `GET /api/v1/spaces` 查看可用空间，写入任意空间前必须先读 `GET /api/v1/spaces/{id}/rules`（或 MCP 工具 `space_rules`）遵循系统规范与空间边界。401 表示 Key 已失效，提醒我在 llmwiki 设置 › 访问控制 重建。",
     "",
     "注意：API Key 不能管理凭证（api-keys 与 settings.api_token），凭证管理请在 llmwiki Web 端进行。",
   ].join("\n")

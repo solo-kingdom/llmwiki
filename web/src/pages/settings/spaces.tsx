@@ -1,8 +1,7 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  ChevronDownIcon,
-  ChevronRightIcon,
+  ArrowRightIcon,
   Link2Icon,
   PencilIcon,
   PlusIcon,
@@ -17,13 +16,11 @@ import { EmptyState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Actions, Inline, Panel, Row, Rows, Section, Stack } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { Textarea } from "@/components/ui/textarea"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import {
@@ -37,7 +34,7 @@ import {
   updateSpace,
   upsertSpaceMember,
 } from "@/lib/api"
-import type { ArchiveDefaultSyncPolicy, SpaceNotifyPolicy, SpaceRecord, SpaceRole } from "@/types"
+import type { SpaceNotifyPolicy, SpaceRecord, SpaceRole } from "@/types"
 
 function countPolicyOverrides(space: SpaceRecord): number {
   let count = 0
@@ -80,16 +77,6 @@ export function SpacesSection() {
   const [editPublicReadonly, setEditPublicReadonly] = React.useState(false)
   const [editMirrorEnabled, setEditMirrorEnabled] = React.useState(false)
   const [editNotify, setEditNotify] = React.useState<SpaceNotifyPolicy>("full")
-  const [editStructureMode, setEditStructureMode] = React.useState("")
-  const [editOpenDomains, setEditOpenDomains] = React.useState("")
-  const [editReviewMode, setEditReviewMode] = React.useState("")
-  const [editArchiveSyncPolicy, setEditArchiveSyncPolicy] = React.useState<"" | ArchiveDefaultSyncPolicy>("")
-  const [editDocLanguage, setEditDocLanguage] = React.useState("")
-  const [editTerms, setEditTerms] = React.useState("")
-  const [editLocalDir, setEditLocalDir] = React.useState("")
-  const [editS3Prefix, setEditS3Prefix] = React.useState("")
-  const [policySectionOpen, setPolicySectionOpen] = React.useState(false)
-  const [storageSectionOpen, setStorageSectionOpen] = React.useState(false)
 
   const [mountOwner, setMountOwner] = React.useState<SpaceRecord | null>(null)
   const [mountTargets, setMountTargets] = React.useState<string[]>([])
@@ -164,17 +151,6 @@ export function SpacesSection() {
   const updateMut = useMutation({
     mutationFn: () => {
       if (!editing) throw new Error("no space selected")
-      const terms = editTerms
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-      const storage_config: { local_dir?: string; s3_prefix?: string } = {}
-      if (editLocalDir.trim()) storage_config.local_dir = editLocalDir.trim()
-      if (editS3Prefix.trim()) storage_config.s3_prefix = editS3Prefix.trim()
-      const rawDomains = editOpenDomains.trim()
-      const openDomains = rawDomains
-        ? rawDomains.split(/[,\s]+/).map((item) => item.trim()).filter(Boolean)
-        : null
       return updateSpace(editing.id, {
         name: editName.trim(),
         description: editDesc.trim(),
@@ -182,14 +158,7 @@ export function SpacesSection() {
           ? { visibility: editPublicReadonly ? "public_readonly" : "private" }
           : {}),
         notify_policy: editNotify,
-        structure_policy_mode: editStructureMode,
-        open_auto_folder_domains: openDomains,
-        ingest_review_mode: editReviewMode,
-        archive_default_sync_policy: editArchiveSyncPolicy,
-        doc_language: editDocLanguage,
         mirror_enabled: editMirrorEnabled,
-        redaction_terms: terms,
-        storage_config,
       })
     },
     onSuccess: async () => {
@@ -225,11 +194,6 @@ export function SpacesSection() {
   const spaces = spacesQuery.data ?? []
   const sharedSpaces = spaces.filter((s) => s.kind === "shared")
 
-  const globalDocLangLabel = settings?.doc_language === "en" ? "English" : "简体中文"
-  const globalStructureLabel = settings?.structure_policy_mode ?? "report"
-  const globalReviewLabel = settings?.ingest_review_mode ?? "auto"
-  const globalArchiveSyncLabel = settings?.archive_default_sync_policy ?? "auto"
-
   function openEdit(space: SpaceRecord) {
     setEditing(space)
     setEditName(space.name)
@@ -237,16 +201,6 @@ export function SpacesSection() {
     setEditPublicReadonly(space.visibility === "public_readonly")
     setEditMirrorEnabled(Boolean(space.mirror_enabled))
     setEditNotify(space.notify_policy)
-    setEditStructureMode(space.structure_policy_mode ?? "")
-    setEditOpenDomains((space.open_auto_folder_domains ?? []).join(", "))
-    setEditReviewMode(space.ingest_review_mode ?? "")
-    setEditArchiveSyncPolicy(space.archive_default_sync_policy ?? "")
-    setEditDocLanguage(space.doc_language ?? "")
-    setEditTerms((space.redaction_terms ?? []).join("\n"))
-    setEditLocalDir(space.storage_config?.local_dir ?? "")
-    setEditS3Prefix(space.storage_config?.s3_prefix ?? "")
-    setPolicySectionOpen(false)
-    setStorageSectionOpen(false)
   }
 
   function openMounts(space: SpaceRecord) {
@@ -254,24 +208,13 @@ export function SpacesSection() {
     setMountTargets(space.mounted_space_ids ?? [])
   }
 
-  const editPolicyOverrideCount =
-    (editDocLanguage ? 1 : 0) +
-    (editStructureMode ? 1 : 0) +
-    (editOpenDomains.trim() ? 1 : 0) +
-    (editReviewMode ? 1 : 0) +
-    (editArchiveSyncPolicy ? 1 : 0) +
-    (editTerms.trim() ? 1 : 0)
-
-  const editHasStorageOverride = Boolean(editLocalDir.trim() || editS3Prefix.trim())
-  const showOpenDomainsInput = editStructureMode === "enforce" || Boolean(editOpenDomains.trim())
-
   return (
     <Stack gap="lg">
       <Section
         size="lg"
         gap="lg"
         title="空间管理"
-        description="管理私有与共享知识空间、只读挂载与成员权限；空间默认继承全局摄入、语言与档案同步策略，按需在编辑中覆写。"
+        description="管理私有与共享知识空间的创建、可见性、只读挂载与成员权限；单空间的规则定位、写入策略、脱敏词表与存储覆写请进入对应「空间设置」。"
       >
         <Stack gap="md">
           <Panel padding="none">
@@ -550,7 +493,7 @@ export function SpacesSection() {
               <Stack gap="xs">
                 <Label htmlFor="edit-space-mirror">启用蓝图（系统架构与字典）</Label>
                 <p className="text-xs text-muted-foreground">
-                  1 空间 = 1 蓝图；关闭仅隐藏入口，不删除已有蓝图数据。
+                  1 空间 = 1 蓝图；关闭后禁止写入蓝图并跳过对话蓝图注入（已有蓝图仍可只读查看）。
                 </p>
               </Stack>
               <Switch
@@ -577,164 +520,28 @@ export function SpacesSection() {
               </p>
             </Stack>
 
-            <Collapsible open={policySectionOpen} onOpenChange={setPolicySectionOpen} className="rounded-md border border-border/70">
-              <CollapsibleTrigger asChild>
-                <button
+            {editing ? (
+              <div className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/25 px-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-foreground">规则定位、写入策略覆写、脱敏词表与独立存储</p>
+                  <p className="text-xs text-muted-foreground">统一在「知识库 › 空间设置」维护，避免多处重复配置。</p>
+                </div>
+                <Button
                   type="button"
-                  className="flex w-full items-center justify-between px-3 py-2.5 text-left text-sm font-medium hover:bg-muted/40"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    const targetId = editing.id
+                    setEditing(null)
+                    switchSpace(targetId)
+                    navigate(`/space/settings?space=${encodeURIComponent(targetId)}&tab=policies`)
+                  }}
                 >
-                  <Inline gap="xs">
-                    {policySectionOpen ? <ChevronDownIcon className="size-4 text-muted-foreground" /> : <ChevronRightIcon className="size-4 text-muted-foreground" />}
-                    <span>策略覆写与脱敏词表</span>
-                  </Inline>
-                  <Badge variant={editPolicyOverrideCount > 0 ? "secondary" : "outline"}>
-                    {editPolicyOverrideCount > 0 ? `已覆写 ${editPolicyOverrideCount} 项` : "全部继承全局"}
-                  </Badge>
-                </button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="border-t border-border/70 px-3 py-3">
-                <Stack gap="md">
-                  <Stack gap="xs">
-                    <Label htmlFor="edit-space-doc-language">内容生成语言</Label>
-                    <Select
-                      value={editDocLanguage || "__inherit__"}
-                      onValueChange={(v) => setEditDocLanguage(v === "__inherit__" ? "" : v)}
-                    >
-                      <SelectTrigger id="edit-space-doc-language" aria-label="空间内容生成语言" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__inherit__">继承全局（当前：{globalDocLangLabel}）</SelectItem>
-                        <SelectItem value="zh">简体中文</SelectItem>
-                        <SelectItem value="en">English</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Stack>
-                  <Stack gap="xs">
-                    <Label htmlFor="edit-space-structure-mode">主题目录写入策略</Label>
-                    <Select
-                      value={editStructureMode || "__inherit__"}
-                      onValueChange={(v) => setEditStructureMode(v === "__inherit__" ? "" : v)}
-                    >
-                      <SelectTrigger id="edit-space-structure-mode" aria-label="空间主题目录策略" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__inherit__">继承全局（当前：{globalStructureLabel}）</SelectItem>
-                        <SelectItem value="report">规范校验 + 告警（report）</SelectItem>
-                        <SelectItem value="enforce">强制已登记目录（enforce）</SelectItem>
-                        <SelectItem value="legacy">兼容旧结构（legacy）</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Stack>
-                  {showOpenDomainsInput ? (
-                    <Stack gap="xs">
-                      <Label htmlFor="edit-space-open-domains">允许自动建目录的顶层域（enforce 模式白名单）</Label>
-                      <Input
-                        id="edit-space-open-domains"
-                        aria-label="允许自动建目录的顶层域"
-                        placeholder="逗号分隔或 * 通配；留空则禁止自动新建未登记目录"
-                        value={editOpenDomains}
-                        onChange={(e) => setEditOpenDomains(e.target.value)}
-                      />
-                    </Stack>
-                  ) : null}
-                  <Stack gap="xs">
-                    <Label htmlFor="edit-space-review-mode">自动摄入审阅模式</Label>
-                    <Select
-                      value={editReviewMode || "__inherit__"}
-                      onValueChange={(v) => setEditReviewMode(v === "__inherit__" ? "" : v)}
-                    >
-                      <SelectTrigger id="edit-space-review-mode" aria-label="空间自动摄入审阅模式" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__inherit__">继承全局（当前：{globalReviewLabel}）</SelectItem>
-                        <SelectItem value="auto">自动评审（auto）</SelectItem>
-                        <SelectItem value="manual">人工评审（manual）</SelectItem>
-                        <SelectItem value="skip">直接落库（skip）</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Stack>
-                  <Stack gap="xs">
-                    <Label htmlFor="edit-space-archive-sync">档案默认同步策略</Label>
-                    <Select
-                      value={editArchiveSyncPolicy || "__inherit__"}
-                      onValueChange={(v) =>
-                        setEditArchiveSyncPolicy(v === "__inherit__" ? "" : (v as ArchiveDefaultSyncPolicy))
-                      }
-                    >
-                      <SelectTrigger id="edit-space-archive-sync" aria-label="空间档案默认同步策略" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__inherit__">继承全局（当前：{globalArchiveSyncLabel}）</SelectItem>
-                        <SelectItem value="auto">自动同步（auto）</SelectItem>
-                        <SelectItem value="manual">手动触发（manual）</SelectItem>
-                        <SelectItem value="ignore">忽略（ignore）</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Stack>
-                  <Stack gap="xs">
-                    <Label htmlFor="edit-space-redaction">自定义脱敏词表（可选）</Label>
-                    <Textarea
-                      id="edit-space-redaction"
-                      aria-label="自定义脱敏词表"
-                      placeholder="每行一项，例如：InternalCodename"
-                      value={editTerms}
-                      onChange={(e) => setEditTerms(e.target.value)}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      每行一个敏感词，在跨空间提炼（promote）与脱敏通知时自动替换。
-                    </p>
-                  </Stack>
-                </Stack>
-              </CollapsibleContent>
-            </Collapsible>
-
-            <Collapsible open={storageSectionOpen} onOpenChange={setStorageSectionOpen} className="rounded-md border border-border/70">
-              <CollapsibleTrigger asChild>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between px-3 py-2.5 text-left text-sm font-medium hover:bg-muted/40"
-                >
-                  <Inline gap="xs">
-                    {storageSectionOpen ? <ChevronDownIcon className="size-4 text-muted-foreground" /> : <ChevronRightIcon className="size-4 text-muted-foreground" />}
-                    <span>高级存储路径覆写</span>
-                  </Inline>
-                  <Badge variant={editHasStorageOverride ? "secondary" : "outline"}>
-                    {editHasStorageOverride ? "已覆写" : "默认按 space 隔离"}
-                  </Badge>
-                </button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="border-t border-border/70 px-3 py-3">
-                <Stack gap="md">
-                  <p className="text-xs text-muted-foreground">
-                    系统默认已按 <code className="font-mono">space_id</code> 自动隔离本地大文件目录与 S3 对象前缀，仅在需要独立挂载卷或自定义前缀时填写。
-                  </p>
-                  <Stack gap="xs">
-                    <Label htmlFor="edit-space-local-dir">独立本地存储目录（可选）</Label>
-                    <Input
-                      id="edit-space-local-dir"
-                      aria-label="空间独立本地存储目录"
-                      placeholder="留空沿用全局档案存储目录"
-                      value={editLocalDir}
-                      onChange={(e) => setEditLocalDir(e.target.value)}
-                    />
-                  </Stack>
-                  <Stack gap="xs">
-                    <Label htmlFor="edit-space-s3-prefix">独立 S3 对象前缀（可选）</Label>
-                    <Input
-                      id="edit-space-s3-prefix"
-                      aria-label="空间独立 S3 前缀"
-                      placeholder="留空沿用全局 S3 前缀，例如 spaces/work"
-                      value={editS3Prefix}
-                      onChange={(e) => setEditS3Prefix(e.target.value)}
-                    />
-                  </Stack>
-                </Stack>
-              </CollapsibleContent>
-            </Collapsible>
+                  前往空间设置
+                  <ArrowRightIcon className="size-3.5" />
+                </Button>
+              </div>
+            ) : null}
           </Stack>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)}>取消</Button>

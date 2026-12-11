@@ -10,7 +10,7 @@ metadata:
 
 # llmwiki
 
-LLM Wiki 是由 PostgreSQL 驱动的 markdown 知识库（`wiki/` + `raw/`）。本 skill 只通过 HTTP 访问服务端：你既不需要、也不应该伸手去摸知识库所在文件系统，所有读写都走 API。
+LLM Wiki 是由 PostgreSQL 驱动的 markdown 知识库（`wiki/` + `archives/`）。本 skill 只通过 HTTP 访问服务端：你既不需要、也不应该伸手去摸知识库所在文件系统，所有读写都走 API。
 
 ## 接入与认证
 
@@ -64,7 +64,7 @@ curl -fsS "$APP_API_BASE/skills/<name>.zh.md" # 各阶段中文文档（英文�
 | 历史 | `GET /api/v1/history?kind=&from=&to=&q=&limit=&offset=`、`GET /api/v1/history/:id{,/diff}`、`POST /api/v1/history/:id/rollback`、`GET /api/v1/pages/history`、`POST /api/v1/revisions/:id/restore` | 变更集、差异、回滚、版本恢复 |
 | 档案 | `GET /api/v1/archives/tree`、`GET /api/v1/archives/search`、`POST/PATCH/DELETE /api/v1/archives/folders`、`POST /api/v1/archives/folders/move`、`POST /api/v1/archives/files`、`GET /api/v1/archives/files/by-path{,/raw}`、`GET/PATCH/DELETE /api/v1/archives/files/:id`、`PUT/PATCH /api/v1/archives/files/:id/content`、`POST /api/v1/archives/files/{batch-get,bulk-move,bulk-delete,bulk-ingest,bulk-link}`、`POST /api/v1/archives/files/:id/ingest`、`POST/DELETE /api/v1/documents/:id/archive-sources` | 原始档案目录与文件存储（JSON/multipart 上传、`PATCH /content`、批量操作、Range 流、Wiki 关联与摄取） |
 | 蓝图 | `GET /api/v1/mirror/{overview,tree,search}`、`POST/PATCH/DELETE /api/v1/mirror/folders`、`POST /api/v1/mirror/folders/move`、`GET/POST /api/v1/mirror/items`、`GET /api/v1/mirror/items/by-slug`、`GET/PATCH/DELETE /api/v1/mirror/items/:id`、`POST /api/v1/mirror/items/{batch,batch-get}`、`GET /api/v1/mirror/items/:id/references`、`POST/DELETE /api/v1/mirror/items/:id/links*`、`POST /api/v1/mirror/flows/{validate,import-spec}` | 系统蓝图（1 空间 = 1 蓝图）：固定 7 大维度（2 类 Flow Atlas 图谱：`architecture`/`flows` + 5 类字典：`entities`/`enums`/`configs`/`data`/`interfaces`）、实时水合、向量混合检索与 Chat 联动（见 `/skills/llmwiki-mirror.zh.md`） |
-| 设置 | `GET/PUT /api/v1/settings`、`GET/PUT /api/v1/workspace/rule-files` | 运行设置（API Key 不可改 `api_token`）与 `purpose.md` / `rules.md` |
+| 设置 | `GET/PUT /api/v1/settings`、`POST /api/v1/settings/storage/check`、`GET/PUT /api/v1/spaces/:id/rules` | 运行设置（API Key 不可改 `api_token` 与存储凭据）、全局规则 `global_rules` 与空间规则 `purpose` / `rules` |
 
 ## 知识库模型
 
@@ -76,7 +76,10 @@ PostgreSQL             页面、目录树、版本、规则、搜索、图谱、
 ```
 
 - **写操作走 API**；所有变更直接写入 PostgreSQL 并自动记录 `change_sets` 与版本历史。
-- `archives/` 承载原始来源：agent 只引用、不修改。
+- `archives/` 承载原始来源与工作附件，由用户与 Agent 自主管理（可自由上传、局部 patch、移动、删除）；Wiki 同步不会擅自搬移或删除原始档案。
+- **两条推荐知识路径**：
+  1. **原始资料、笔记、草稿、媒体 → 档案库（`llmwiki-archive`）**：在 `archives/` 内按与 `wiki/` 对称的 2–4 级知识域目录管理；按需配置 `sync_policy`（`auto`/`manual`/`ignore`）与 `metadata.wiki_folder_hint`/`page_type_hint` 自动同步 Wiki。
+  2. **已结构化整理好的知识 → 直写 Wiki（`llmwiki-organize` 或 `POST /api/v1/ingest/jobs/text` 的 `mode: "direct"`）**：直接读写/补丁 Wiki 页面。
 - 响应里的路径都是逻辑相对路径（如 `wiki/products/llmwiki/page.md`），汇报时照抄这个路径。
 
 ## 路由
@@ -86,6 +89,7 @@ PostgreSQL             页面、目录树、版本、规则、搜索、图谱、
 | 初次安装、配置模型与 embedding、历史与回滚 | `llmwiki-guide` | `GET /skills/llmwiki-guide.zh.md` |
 | 回答问题、找页面、看引用关系 | `llmwiki-query` | `GET /skills/llmwiki-query.zh.md` |
 | 新建、改写、合并、移动、删除页面 | `llmwiki-organize` | `GET /skills/llmwiki-organize.zh.md` |
+| 管理原始档案、目录树、媒体与 Wiki 来源关联 | `llmwiki-archive` | `GET /skills/llmwiki-archive.zh.md` |
 | 把文件/文本变成 wiki 知识 | `llmwiki-ingest` | `GET /skills/llmwiki-ingest.zh.md` |
 | 维护系统蓝图、Flow Atlas 图谱（架构/流程）与结构化字典 | `llmwiki-mirror` | `GET /skills/llmwiki-mirror.zh.md` |
 | 发现并修复知识库问题 | `llmwiki-lint` | `GET /skills/llmwiki-lint.zh.md` |

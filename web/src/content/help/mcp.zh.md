@@ -10,7 +10,7 @@
 
 ### 远程 Agent 接入
 
-远程 MCP 访问默认关闭，需由全局管理员在 **设置 › 访问控制** 中开启「远程 MCP 服务（`POST /mcp`）」，并使用 **Bearer API Key / Token 认证**。开启后默认仅暴露**只读工具**（guide、search、read、references、lint、ping）。
+远程 MCP 访问默认关闭，需由全局管理员在 **设置 › 访问控制** 中开启「远程 MCP 服务（`POST /mcp`）」，并使用 **Bearer API Key / Token 认证**。开启后默认仅暴露**只读工具**（`guide`、`space_rules`、`list_spaces`、`search`、`read`、`batch_read`、`references`、`lint`、`ingest_job_status`、`archive_list`/`archive_read`/`archive_search`、`mirror_tree`/`mirror_read`/`mirror_search`/`mirror_references`、`ping`）。
 
 1. 启动服务并创建管理员账号或签发 API Key：
    ```bash

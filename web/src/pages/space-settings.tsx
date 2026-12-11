@@ -37,7 +37,7 @@ import {
   updateSpace,
   upsertSpaceMember,
 } from "@/lib/api"
-import { SpaceRulesEditorDialog } from "@/pages/settings/rules"
+import { SpaceRulesEditorDialog } from "@/components/space-rules-editor-dialog"
 import { SettingRow } from "@/pages/settings/shared"
 import type { ArchiveDefaultSyncPolicy, SpaceNotifyPolicy, SpaceRecord, SpaceRole } from "@/types"
 
@@ -233,6 +233,7 @@ function SpaceRulesTab({
   isGlobalAdmin: boolean
 }) {
   const [open, setOpen] = React.useState(false)
+  const [systemExpanded, setSystemExpanded] = React.useState(false)
   const [globalExpanded, setGlobalExpanded] = React.useState(false)
 
   const spaceRulesQuery = useQuery({
@@ -249,6 +250,7 @@ function SpaceRulesTab({
   }
 
   const data = spaceRulesQuery.data
+  const systemSummary = data?.system_contract_summary ?? ""
   const globalRules = data?.global_rules ?? ""
   const hasGlobalRules = Boolean(data?.has_global_rules && globalRules.trim())
   const savedPurpose = data?.purpose ?? ""
@@ -256,33 +258,67 @@ function SpaceRulesTab({
   const savedSupplement = data?.rules_supplement ?? ""
 
   const spaceRuleStatusLabel = data?.is_custom_rules
-    ? "已自定义空间规则"
+    ? "已自定义空间设置"
     : hasGlobalRules
-      ? "继承全局通用规则"
-      : "遵循内置默认规则"
+      ? "遵循系统规范 + 全局规则"
+      : "遵循系统内置规范"
 
   return (
     <Section
       size="lg"
       gap="lg"
-      title="空间规则"
-      description="仅作用于当前空间的研究目标、专属写入/组织规则与补充规则；Agent 写入前通过 GET /api/v1/spaces/{id}/rules 或 MCP 工具 space_rules 必读（自动合并全局通用规则）。"
+      title="空间规则与定位"
+      description="系统内置规范已默认生效，此处只需维护本空间的定位边界与空间差异约定；Agent 写入前通过 GET /api/v1/spaces/{id}/rules 或 MCP 工具 space_rules 必读。"
       actions={
         canEdit ? (
           <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
             <PencilIcon />
-            编辑空间规则
+            编辑空间设置
           </Button>
         ) : undefined
       }
     >
       <Stack gap="md">
         <Panel
-          title="继承的全局通用规则（只读基线）"
+          title="系统内置规范（L0，只读默认生效）"
+          description="双树金字塔、中文目录名、7 类页面模板、内容忠实性与凭据脱敏已由系统内置保障，无需在下方重复填写。"
+          actions={
+            systemSummary.trim() ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setSystemExpanded((prev) => !prev)}
+              >
+                {systemExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                {systemExpanded ? "收起" : "展开查看"}
+              </Button>
+            ) : undefined
+          }
+        >
+          {systemSummary.trim() ? (
+            systemExpanded ? (
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/85">
+                {systemSummary}
+              </pre>
+            ) : (
+              <p className="line-clamp-2 font-mono text-xs text-muted-foreground">
+                {systemSummary}
+              </p>
+            )
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              系统内置规范由当前空间生效的目录与审阅策略自动联动生成。
+            </p>
+          )}
+        </Panel>
+
+        <Panel
+          title="继承的全局通用规则（L1，只读）"
           description={
             hasGlobalRules
-              ? "以下全局规则自动作用于所有空间，并与本空间规则叠加注入 Agent 上下文。"
-              : "当前未配置全局通用规则，仅生效本空间规则与内置默认规范。"
+              ? "以下实例级全局规则自动作用于所有空间，并与本空间设置叠加注入 Agent 上下文。"
+              : "当前未配置实例级全局规则，直接基于上方系统内置规范生效。"
           }
           actions={
             <Inline gap="xs">
@@ -320,16 +356,16 @@ function SpaceRulesTab({
             )
           ) : (
             <p className="text-xs text-muted-foreground">
-              如需让多个空间共同遵守同一套写作与脱敏规范，可由全局管理员在「设置 › 全局通用规则」中配置。
+              如需配置跨空间一致的实例偏好（如路径、日期、外部密钥键名写法），可由全局管理员在「设置 › 全局通用规则」中维护。
             </p>
           )}
         </Panel>
 
         <Panel
-          title="生效摘要与协议入口"
+          title="生效策略与 Agent 协议入口"
           description={
             canEdit
-              ? "Agent 写入本空间前必读以下规则与生效策略。"
+              ? "Agent 写入本空间前必读以下生效策略与规则。"
               : "你当前对该空间仅有只读/读写权限，需空间管理员（admin）修改规则。"
           }
         >
@@ -341,6 +377,9 @@ function SpaceRulesTab({
                 <>
                   <Badge variant="outline">语言: {data.write_policies.effective_doc_language}</Badge>
                   <Badge variant="outline">目录策略: {data.write_policies.structure_policy_mode}</Badge>
+                  {data.write_policies.effective_ingest_review_mode ? (
+                    <Badge variant="outline">审阅: {data.write_policies.effective_ingest_review_mode}</Badge>
+                  ) : null}
                   <Badge variant="outline">档案同步: {data.write_policies.archive_default_sync_policy}</Badge>
                   {data.write_policies.mirror_enabled ? <Badge variant="secondary">已启用蓝图</Badge> : null}
                 </>
@@ -353,7 +392,7 @@ function SpaceRulesTab({
         </Panel>
 
         <Panel
-          title="研究目标与收录边界（Purpose）"
+          title="空间定位与收录边界（L2 Purpose）"
           description="说明本空间的核心主题、收什么与不收什么，帮助 Agent 判断内容归属。"
         >
           {savedPurpose.trim() ? (
@@ -361,13 +400,13 @@ function SpaceRulesTab({
               {savedPurpose}
             </pre>
           ) : (
-            <p className="text-xs text-muted-foreground">尚未填写研究目标，点击右上角「编辑空间规则」补充。</p>
+            <p className="text-xs text-muted-foreground">尚未填写空间定位与收录边界，点击右上角「编辑空间设置」补充。</p>
           )}
         </Panel>
 
         <Panel
-          title="空间专属规则（写入与文档组织规则）"
-          description="约定本空间特有的目录层级、术语表、命名规范与禁写红线，在全局规则基础上叠加生效。"
+          title="空间专属规则（L2 差异与补充，可选）"
+          description="仅填写相对系统内置规范与全局规则的本空间差异约定（专属术语、标签、模板补充或隔离例外）。"
         >
           {savedRules.trim() ? (
             <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/85">
@@ -376,8 +415,8 @@ function SpaceRulesTab({
           ) : (
             <p className="text-xs text-muted-foreground">
               {hasGlobalRules
-                ? "未配置空间差异规则，当前直接使用上方全局通用规则。"
-                : "尚未填写空间规则，点击右上角「编辑空间规则」添加或载入推荐模板。"}
+                ? "未配置空间差异规则，当前已自动遵循上方系统内置规范与全局通用规则（留空即为推荐默认态）。"
+                : "未配置空间差异规则，当前已自动遵循上方系统内置规范（留空即为推荐默认态）。"}
             </p>
           )}
         </Panel>
@@ -642,7 +681,7 @@ function SpacePoliciesTab({
             />
             <SettingRow
               label="启用蓝图（系统架构与字典）"
-              description="1 空间 = 1 蓝图；关闭仅隐藏入口，不删除已有蓝图数据"
+              description="1 空间 = 1 蓝图；关闭后禁止写入蓝图并跳过对话蓝图上下文注入（已有蓝图仍可只读查看）"
               control={
                 <Switch
                   disabled={!canEdit}
@@ -673,12 +712,12 @@ function SpacePoliciesTab({
               }
             />
             <SettingRow
-              label="自定义脱敏词表"
-              description="每行一个敏感词，在跨空间提炼（promote）与脱敏通知时自动替换"
+              label="敏感词脱敏表"
+              description="每行一个敏感词（支持 /regex/）；跨空间提炼（promote）与通知自动脱敏，空间内 lint 检查触发告警"
               control={
                 <Textarea
                   disabled={!canEdit}
-                  aria-label="自定义脱敏词表"
+                  aria-label="敏感词脱敏表"
                   className="min-h-20 w-full font-mono text-xs sm:max-w-sm"
                   placeholder="每行一项，例如：InternalCodename"
                   value={redactionTerms}

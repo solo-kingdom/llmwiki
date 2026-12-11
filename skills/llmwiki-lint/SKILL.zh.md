@@ -35,7 +35,7 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 | Code | 严重度 | 含义 | 修法 |
 |---|---|---|---|
 | `missing_frontmatter` | error | 类型页面缺 `title`/`date`/`type` | 用 `PUT /documents/{id}/content` 补全 frontmatter |
-| `type_dir_mismatch` | error | `type` 与目录不符 | 判断哪边对：通常移动页面（新建+删除），否则改 `type` |
+| `type_dir_mismatch` | error | `type` 与 legacy 目录或 `wiki/sources/` 不符 | 判断哪边对：通常用 `POST /documents/{id}/move` 移至主题目录（保留 `document_id` 与历史），否则改 `type` |
 | `dead_link` | error | `[[target]]` 指向不存在的页面 | 补建目标页，或把链接改到真实存在的页面 |
 | `misplaced_wiki_page` | warning | 业务页放在 `wiki/*.md` | 移到主题域/主题组目录；不要把业务页放在 `wiki/` 根目录 |
 | `legacy_type_root` | warning/error | 活跃页仍在 concepts/entities 等旧类型根；enforce 下为 error | 按主题迁移并保留 document_id 与入链 |
@@ -44,6 +44,7 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 | `folder_fanout` / `topic_depth_exceeded` | warning/error | 目录过挤、过稀或层级过深 | 人工复核稳定分类轴，不按阈值自动拆并 |
 | `filename_noncanonical` / `non_canonical_path` | warning/error | 路径或文件名不符合小写英文 kebab-case 规范 | 改为小写英文 kebab-case slug，中文可读名放到 `display_name` / `title` |
 | `experience_shape_mismatch` | warning | concept 正文实际是完整排障经验 | 复核为 experience 并补齐经验元数据 |
+| `redaction_term_hit` | warning | 活跃页命中当前空间配置的 `redaction_terms` 脱敏词 | 核查是否应脱敏为 `<REDACTED>`，或确认仅允许在私有空间内保留 |
 | `orphan_page` | warning | 没有其他活跃 wiki 页面链过来 | 从相关主题页面加一条链接 |
 | `duplicate_page` | warning | 同目录下归一化文件名重复 | 合并成一页，改写入链，删掉多余页 |
 | `entity_concept_coupling` | warning | 概念页标题绑定到某个实体 | 把概念页标题改中性，用 `[[entities/…]]` 链案例 |
@@ -60,7 +61,7 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 
 主题目录不决定 page_type；只有 legacy 目录与 `sources/` 保留兼容推断。`date` 会校验 YYYY-MM-DD，title/H1 与经验形态也会单独提示。
 
-`stats.page_count` / `source_count` 是批量导入后最快的体检指标：数量突然下降说明 reindex 清掉了确实消失的文件。
+`stats.page_count` / `source_count` 是批量导入后最快的体检指标，用于快速核对 PostgreSQL 中的活跃文档计数。
 
 ## 体检流程
 

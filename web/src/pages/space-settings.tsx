@@ -4,6 +4,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   GlobeIcon,
+  InfoIcon,
   LayersIcon,
   PencilIcon,
   SlidersHorizontalIcon,
@@ -14,7 +15,7 @@ import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { AppLink } from "@/components/blocks/router"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
-import { Actions, Body, Inline, Page, Panel, Row, Rows, ScrollRegion, Section, Stack } from "@/components/blocks/surfaces"
+import { Actions, Inline, Page, Panel, Row, Rows, Section, Stack } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -23,6 +24,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import {
@@ -90,6 +92,10 @@ export function SpaceSettingsPage() {
 
   const spaceName = currentSpaceRecord?.name ?? activeSpace?.name ?? activeSpaceId
   const spaceKind = currentSpaceRecord?.kind ?? activeSpace?.kind ?? "private"
+  const spaceDescription =
+    currentSpaceRecord?.description ||
+    activeSpace?.description ||
+    "本页所有规则、写入策略与挂载配置仅作用于当前知识空间；全局默认项位于系统「设置」。"
   const effectiveRole = currentSpaceRecord?.role ?? activeSpaceRole
   const roleText = roleLabel(effectiveRole, isGlobalAdmin)
 
@@ -102,7 +108,50 @@ export function SpaceSettingsPage() {
     <Page
       title="空间设置"
       icon={<SlidersHorizontalIcon className="llmwiki-tone-emerald" aria-hidden="true" />}
-      layout="fill"
+      width="full"
+      toolbar={
+        <div
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 @4xl/header:flex-nowrap"
+          aria-label={`当前空间：${spaceName}`}
+        >
+          <span
+            className="min-w-12 max-w-44 truncate text-sm font-medium text-foreground"
+            title={`当前空间：${spaceName}`}
+          >
+            {spaceName}
+          </span>
+          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5">
+            <Badge variant="outline" className="font-mono">{activeSpaceId}</Badge>
+            <Badge variant={spaceKind === "shared" ? "secondary" : "outline"}>
+              {spaceKind === "shared" ? "共享空间" : "私有空间"}
+            </Badge>
+            {roleText ? <Badge variant="outline">{roleText}</Badge> : null}
+            {currentSpaceRecord?.mirror_enabled ? <Badge variant="secondary">已启用蓝图</Badge> : null}
+            {currentSpaceRecord?.visibility === "public_readonly" ? (
+              <Badge variant={publicWikiEnabled ? "secondary" : "outline"}>
+                {publicWikiEnabled ? "已公开只读" : "公开只读（全局未开启）"}
+              </Badge>
+            ) : null}
+          </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="当前空间说明"
+                className="inline-flex min-w-0 items-center gap-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground @4xl/header:flex-1"
+              >
+                <InfoIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden min-w-0 truncate @4xl/header:inline">
+                  {spaceDescription}
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="start" className="max-w-sm leading-relaxed">
+              {spaceDescription}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      }
       primary={
         visibleSpaces.length > 1 ? (
           <Select value={activeSpaceId} onValueChange={switchSpace}>
@@ -121,85 +170,56 @@ export function SpaceSettingsPage() {
         ) : undefined
       }
     >
-      <ScrollRegion name="main">
-        <Body width="narrow" align="center">
-      <Stack gap="lg">
-        <Panel
-          title={`当前空间：${spaceName}`}
-          description={
-            currentSpaceRecord?.description ||
-            activeSpace?.description ||
-            "本页所有规则、写入策略与挂载配置仅作用于当前知识空间；全局默认项位于系统「设置」。"
-          }
-        >
-          <Inline gap="xs" wrap>
-            <Badge variant="outline" className="font-mono">{activeSpaceId}</Badge>
-            <Badge variant={spaceKind === "shared" ? "secondary" : "outline"}>
-              {spaceKind === "shared" ? "共享空间" : "私有空间"}
-            </Badge>
-            {roleText ? <Badge variant="outline">{roleText}</Badge> : null}
-            {currentSpaceRecord?.mirror_enabled ? <Badge variant="secondary">已启用蓝图</Badge> : null}
-            {currentSpaceRecord?.visibility === "public_readonly" ? (
-              <Badge variant={publicWikiEnabled ? "secondary" : "outline"}>
-                {publicWikiEnabled ? "已公开只读" : "公开只读（全局未开启）"}
-              </Badge>
-            ) : null}
-          </Inline>
-        </Panel>
+      <Tabs value={tab} onValueChange={handleTabChange}>
+        <TabsList>
+          <TabsTrigger value="rules">空间规则</TabsTrigger>
+          <TabsTrigger value="policies">写入与策略</TabsTrigger>
+          <TabsTrigger value="access">挂载与成员</TabsTrigger>
+        </TabsList>
 
-        <Tabs value={tab} onValueChange={handleTabChange}>
-          <TabsList>
-            <TabsTrigger value="rules">空间规则</TabsTrigger>
-            <TabsTrigger value="policies">写入与策略</TabsTrigger>
-            <TabsTrigger value="access">挂载与成员</TabsTrigger>
-          </TabsList>
+        <TabsContent value="rules" className="mt-4">
+          <SpaceRulesTab
+            spaceId={activeSpaceId}
+            spaceName={spaceName}
+            canEdit={canEdit}
+            isGlobalAdmin={isGlobalAdmin}
+          />
+        </TabsContent>
 
-          <TabsContent value="rules" className="mt-4">
-            <SpaceRulesTab
-              spaceId={activeSpaceId}
-              spaceName={spaceName}
+        <TabsContent value="policies" className="mt-4">
+          {spacesQuery.isLoading ? (
+            <RowsSkeleton rows={6} />
+          ) : spacesQuery.isError ? (
+            <ErrorState error={spacesQuery.error} onRetry={() => void spacesQuery.refetch()} />
+          ) : currentSpaceRecord ? (
+            <SpacePoliciesTab
+              key={`${currentSpaceRecord.id}:${currentSpaceRecord.updated_at}`}
+              space={currentSpaceRecord}
               canEdit={canEdit}
               isGlobalAdmin={isGlobalAdmin}
             />
-          </TabsContent>
+          ) : (
+            <EmptyState title="未找到当前空间" description="请通过空间切换器选择一个可访问的空间。" />
+          )}
+        </TabsContent>
 
-          <TabsContent value="policies" className="mt-4">
-            {spacesQuery.isLoading ? (
-              <RowsSkeleton rows={6} />
-            ) : spacesQuery.isError ? (
-              <ErrorState error={spacesQuery.error} onRetry={() => void spacesQuery.refetch()} />
-            ) : currentSpaceRecord ? (
-              <SpacePoliciesTab
-                key={`${currentSpaceRecord.id}:${currentSpaceRecord.updated_at}`}
-                space={currentSpaceRecord}
-                canEdit={canEdit}
-                isGlobalAdmin={isGlobalAdmin}
-              />
-            ) : (
-              <EmptyState title="未找到当前空间" description="请通过空间切换器选择一个可访问的空间。" />
-            )}
-          </TabsContent>
-
-          <TabsContent value="access" className="mt-4">
-            {spacesQuery.isLoading ? (
-              <RowsSkeleton rows={4} />
-            ) : spacesQuery.isError ? (
-              <ErrorState error={spacesQuery.error} onRetry={() => void spacesQuery.refetch()} />
-            ) : currentSpaceRecord ? (
-              <SpaceAccessTab
-                space={currentSpaceRecord}
-                allSpaces={spaces}
-                canEdit={canEdit}
-                isGlobalAdmin={isGlobalAdmin}
-              />
-            ) : (
-              <EmptyState title="未找到当前空间" description="请通过空间切换器选择一个可访问的空间。" />
-            )}
-          </TabsContent>
-        </Tabs>
-      </Stack>
-        </Body>
-      </ScrollRegion>
+        <TabsContent value="access" className="mt-4">
+          {spacesQuery.isLoading ? (
+            <RowsSkeleton rows={4} />
+          ) : spacesQuery.isError ? (
+            <ErrorState error={spacesQuery.error} onRetry={() => void spacesQuery.refetch()} />
+          ) : currentSpaceRecord ? (
+            <SpaceAccessTab
+              space={currentSpaceRecord}
+              allSpaces={spaces}
+              canEdit={canEdit}
+              isGlobalAdmin={isGlobalAdmin}
+            />
+          ) : (
+            <EmptyState title="未找到当前空间" description="请通过空间切换器选择一个可访问的空间。" />
+          )}
+        </TabsContent>
+      </Tabs>
     </Page>
   )
 }
@@ -497,7 +517,7 @@ function SpacePoliciesTab({
                   value={structureMode || "__default__"}
                   onValueChange={(v) => setStructureMode(v === "__default__" ? "" : v)}
                 >
-                  <SelectTrigger aria-label="空间主题目录写入策略" className="w-56 max-sm:w-full">
+                  <SelectTrigger aria-label="空间主题目录写入策略" className="w-full sm:max-w-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -516,7 +536,7 @@ function SpacePoliciesTab({
                 <Input
                   disabled={!canEdit}
                   aria-label="开放自动建目录域"
-                  className="w-56 max-sm:w-full"
+                  className="w-full sm:max-w-sm"
                   placeholder="例如：products, dev-tools 或 *"
                   value={openDomains}
                   onChange={(e) => setOpenDomains(e.target.value)}
@@ -532,7 +552,7 @@ function SpacePoliciesTab({
                   value={reviewMode || "__inherit__"}
                   onValueChange={(v) => setReviewMode(v === "__inherit__" ? "" : (v as "skip" | "manual" | "auto"))}
                 >
-                  <SelectTrigger aria-label="空间自动摄入审阅模式" className="w-56 max-sm:w-full">
+                  <SelectTrigger aria-label="空间自动摄入审阅模式" className="w-full sm:max-w-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -553,7 +573,7 @@ function SpacePoliciesTab({
                   value={docLanguage || "__inherit__"}
                   onValueChange={(v) => setDocLanguage(v === "__inherit__" ? "" : (v as "zh" | "en"))}
                 >
-                  <SelectTrigger aria-label="空间内容生成语言" className="w-56 max-sm:w-full">
+                  <SelectTrigger aria-label="空间内容生成语言" className="w-full sm:max-w-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -573,7 +593,7 @@ function SpacePoliciesTab({
                   value={archiveSyncPolicy || "__inherit__"}
                   onValueChange={(v) => setArchiveSyncPolicy(v === "__inherit__" ? "" : (v as ArchiveDefaultSyncPolicy))}
                 >
-                  <SelectTrigger aria-label="空间档案默认同步策略" className="w-56 max-sm:w-full">
+                  <SelectTrigger aria-label="空间档案默认同步策略" className="w-full sm:max-w-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -603,7 +623,7 @@ function SpacePoliciesTab({
                 <Input
                   disabled={!canEdit}
                   aria-label="空间名称"
-                  className="w-64 max-sm:w-full"
+                  className="w-full sm:max-w-sm"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
@@ -616,7 +636,7 @@ function SpacePoliciesTab({
                 <Input
                   disabled={!canEdit}
                   aria-label="空间说明"
-                  className="w-64 max-sm:w-full"
+                  className="w-full sm:max-w-sm"
                   placeholder="简述该空间的用途与收录范围"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
@@ -644,7 +664,7 @@ function SpacePoliciesTab({
                   value={notifyPolicy}
                   onValueChange={(v) => setNotifyPolicy(v as SpaceNotifyPolicy)}
                 >
-                  <SelectTrigger aria-label="通知策略" className="w-56 max-sm:w-full">
+                  <SelectTrigger aria-label="通知策略" className="w-full sm:max-w-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -662,7 +682,7 @@ function SpacePoliciesTab({
                 <Textarea
                   disabled={!canEdit}
                   aria-label="自定义脱敏词表"
-                  className="min-h-20 w-64 font-mono text-xs max-sm:w-full"
+                  className="min-h-20 w-full font-mono text-xs sm:max-w-sm"
                   placeholder="每行一项，例如：InternalCodename"
                   value={redactionTerms}
                   onChange={(e) => setRedactionTerms(e.target.value)}
@@ -706,7 +726,7 @@ function SpacePoliciesTab({
                   control={
                     <Input
                       aria-label="独立本地存储目录"
-                      className="w-64 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder="留空沿用全局档案存储目录"
                       value={localDir}
                       onChange={(e) => setLocalDir(e.target.value)}
@@ -719,7 +739,7 @@ function SpacePoliciesTab({
                   control={
                     <Input
                       aria-label="独立 S3 对象前缀"
-                      className="w-64 max-sm:w-full"
+                      className="w-full sm:max-w-sm"
                       placeholder="留空沿用全局 S3 前缀，例如 spaces/team"
                       value={s3Prefix}
                       onChange={(e) => setS3Prefix(e.target.value)}

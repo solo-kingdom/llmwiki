@@ -1394,6 +1394,18 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       });
     },
 
+    async listMirrorLinkedDocumentIds(): Promise<string[]> {
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT DISTINCT l.target_id
+         FROM mirror_links l
+         JOIN mirror_items s ON s.id = l.source_item_id AND s.deleted_at = ''
+         WHERE l.space_id = $1 AND l.target_type = 'wiki_document'`,
+        [primarySpaceId],
+      );
+      return rows.map((r) => asString(r[0])).filter(Boolean);
+    },
+
     async getMirrorFlowBreadcrumbs(flowId: string): Promise<Array<{ id: string; slug: string; title: string }>> {
       const trail: Array<{ id: string; slug: string; title: string }> = [];
       const visited = new Set<string>();

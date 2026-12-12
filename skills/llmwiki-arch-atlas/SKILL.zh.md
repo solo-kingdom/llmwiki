@@ -45,7 +45,7 @@ llmwiki 蓝图内置的 **2D 分层嵌套架构图（`meta.diagramType: "archite
 - `kind`：`"process"`（服务/引擎）\| `"hub"`（共享存储/消息总线/中枢）\| `"entity"`（外部入口/产物）\| `"config"`（配置源）。
 - 可选 `archRole`：`"entry"` \| `"service"` \| `"engine"` \| `"storage"` \| `"bus"` \| `"control"` \| `"external"` \| `"infra"`。
 - `milestone: true`：突出核心枢纽节点（架构模式下**不会**触发 `MAINLINE_PROCESS_MISSING_FLOW` 步骤缺失告警）。
-- `drillDownFlowId`：把 L0 架构模块直接绑定到蓝图已有的 L1 业务流程或 L1 局部架构，实现画布内一键下钻！
+- `drillDownFlowId` / `drillDownFlowSlug`：把 L0 架构模块直接绑定到同空间的 L1 业务流程或 L1 局部架构（`drillDownFlowSlug` 支持导入期与 `?resolve=1` 水合期懒解析），实现画布内一键下钻！
 
 ### 3. 语义连线（`edges[]`）
 

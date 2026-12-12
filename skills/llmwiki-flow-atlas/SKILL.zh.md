@@ -89,7 +89,7 @@ llmwiki 蓝图内置的 **1D 流程全景图（`meta.diagramType: "flow"`）** �
 3. **概念归一化、配置去重与脱敏**：
    - 概念名按真实数据结构归一化（Map 用 `*Map`/`*Index`、集合用 `*Set`、缓存用 `*Cache`），原代码标识符 1:1 记入 `alias`，文件路径放 `source`；标量 ID 与内存 Map 拆为独立概念，保证符号 0 冲突。
    - 真实全量配置收拢至顶层 `configs{}`（记 `source`/`verifiedAt`），所有密码、Token、私钥必须脱敏为 `<redacted>`；停用或现网 0 条配置显式注明，跨枚举重号在 `plain` 注明。
-   - 连线仅在跨阶段、分支或核心转换处贴短标签（≤40%）；关键节点挂 `drillDownFlowId` 实现点击下钻。
+   - 连线仅在跨阶段、分支或核心转换处贴短标签（≤40%）；关键节点挂 `drillDownFlowId` 或同空间 `drillDownFlowSlug` 实现点击下钻（支持导入期与 `?resolve=1` 水合期解析）。
 
 ## 服务端自动布局、校验与导入工作流
 

@@ -9,11 +9,12 @@ import {
   slugifyMirrorName,
 } from "./categories.js";
 import {
+  collectFlowSpecDrillDownSlugs,
   collectFlowSpecRefIds,
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
 } from "./flow_hydrator.js";
-import { importFlowAtlasSpec } from "./flow_importer.js";
+import { importFlowAtlasSpec, importFlowAtlasSpecBatch } from "./flow_importer.js";
 import { validateFlowAtlasSpec, validateMirrorAtlasPayload } from "./flow_validator.js";
 import { validateMirrorPayload, type FlowAtlasSpec } from "./payload_schema.js";
 import type { MirrorFolder, MirrorItem, MirrorLinkTargetType } from "../store/types.js";
@@ -671,5 +672,83 @@ describe("flow importer & hydrator", () => {
       category: "flows",
       slug: "order-payment-e2e",
     });
+  });
+
+  it("preserves explicit plain, resolves drillDownFlowSlug & parent_flow_slug, supports batch flows[], and ignores embedded library repos in mixed-service check", async () => {
+    const store = createInMemoryMirrorStore();
+
+    // Embedded shared library in repo must NOT emit MIXED_DEPLOYED_SERVICES when svc.name is a single service
+    const singleSvcSpec = sampleOrderFlowSpec();
+    singleSvcSpec.services[0]!.name = "order-service";
+    singleSvcSpec.services[0]!.repo = "services/order-service + libs/payment-client";
+    const singleVal = validateFlowAtlasSpec(singleSvcSpec);
+    expect(singleVal.valid).toBe(true);
+    expect(singleVal.warnings.map((w) => w.code)).not.toContain("MIXED_DEPLOYED_SERVICES");
+
+    // 1. Explicit plain preserved on create & update, fallback to subtitle when omitted
+    const parentSpec = sampleOrderFlowSpec();
+    parentSpec.nodes[0]!.drillDownFlowSlug = "checkout-detail-subflow";
+    const childSpec = sampleOrderFlowSpec();
+    childSpec.meta.title = "下单校验子流程";
+    childSpec.meta.subtitle = "L1 细化校验步骤";
+
+    const batchRes = await importFlowAtlasSpecBatch(store, [
+      {
+        spec: parentSpec,
+        slug: "checkout-parent-flow",
+        title: "结账主流程",
+        plain: "自定义的 L0 结账主流程白话说明",
+        folder_path: "trade",
+        extract_assets: false,
+      },
+      {
+        spec: childSpec,
+        slug: "checkout-detail-subflow",
+        title: "下单校验子流程",
+        parent_flow_slug: "checkout-parent-flow",
+        folder_path: "trade",
+        extract_assets: false,
+      },
+    ]);
+    expect(batchRes.valid).toBe(true);
+    expect(batchRes.items).toHaveLength(2);
+    const parentItem = batchRes.items[0]!.flow_item!;
+    const childItem = batchRes.items[1]!.flow_item!;
+    expect(parentItem.plain).toBe("自定义的 L0 结账主流程白话说明");
+    expect(childItem.plain).toBe("L1 细化校验步骤");
+    expect(childItem.parent_flow_id).toBe(parentItem.id);
+
+    // Pass 2 resolved forward drillDownFlowSlug -> drillDownFlowId and synced drill_down mirror_links
+    const persistedParentSpec = parentItem.payload.spec as FlowAtlasSpec;
+    expect(persistedParentSpec.nodes[0]!.drillDownFlowId).toBe(childItem.id);
+    expect(
+      store.autoLinks.get(parentItem.id)?.some(
+        (l) => l.relation === "drill_down" && l.target_id === childItem.id,
+      ),
+    ).toBe(true);
+
+    // Re-importing without plain preserves existing plain; explicit plain updates it
+    const reimportKeep = await importFlowAtlasSpec(store, {
+      spec: parentSpec,
+      slug: "checkout-parent-flow",
+      extract_assets: false,
+    });
+    expect(reimportKeep.flow_item?.plain).toBe("自定义的 L0 结账主流程白话说明");
+    const reimportUpdate = await importFlowAtlasSpec(store, {
+      spec: parentSpec,
+      slug: "checkout-parent-flow",
+      plain: "更新后的 L0 结账说明",
+      extract_assets: false,
+    });
+    expect(reimportUpdate.flow_item?.plain).toBe("更新后的 L0 结账说明");
+
+    // 2. Lazy hydration via drillDownFlowSlug when L0 was imported before L1 (without drillDownFlowId persisted)
+    const lazySpec = sampleOrderFlowSpec();
+    lazySpec.nodes[0]!.drillDownFlowSlug = "checkout-detail-subflow";
+    expect(collectFlowSpecDrillDownSlugs(lazySpec)).toEqual(["checkout-detail-subflow"]);
+    const slugMap = new Map<string, MirrorItem>([["checkout-detail-subflow", childItem]]);
+    const hydrated = hydrateFlowSpec(lazySpec, store.items, slugMap);
+    expect(hydrated.spec.nodes[0]!.drillDownFlowId).toBe(childItem.id);
+    expect(hydrated.drillDownFlows[childItem.id]?.slug).toBe("checkout-detail-subflow");
   });
 });

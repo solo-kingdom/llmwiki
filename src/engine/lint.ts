@@ -8,7 +8,7 @@ import {
   isSystemAutoArchiveFolder,
 } from "../archive/path_policy.js";
 import { findRedactionTermMatches } from "../promote/sanitize.js";
-import { isMirrorAtlasCategory } from "../mirror/categories.js";
+import { MIRROR_CATEGORY_KEYS, isMirrorAtlasCategory } from "../mirror/categories.js";
 import type { Store } from "../store/interfaces.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import { DEFAULT_SPACE_ID, type ReferenceEntryView, type WikiFolderWithCounts } from "../store/types.js";
@@ -97,12 +97,16 @@ export interface WikiPage {
 export interface LintPageInput extends WikiPage {
   content: string;
   referenceEntries?: ReferenceEntryView[];
+  /** True when at least one active Mirror item links to this wiki document. */
+  linkedToMirror?: boolean;
 }
 
 export interface LintOptions {
   today?: string;
   rawSources?: Set<string>;
   archivePaths?: Set<string>;
+  /** Set of "<category>/<slug>" keys for existing Mirror items in this space. */
+  mirrorItemKeys?: Set<string>;
   workspaceRoot?: string;
   logContent?: string;
   sourceCount?: number;
@@ -131,6 +135,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
   const byRelPath = new Map<string, ParsedLintPage>();
   const rawSources = options.rawSources ?? new Set<string>();
   const archivePaths = options.archivePaths;
+  const mirrorItemKeys = options.mirrorItemKeys;
 
   for (const page of pages) {
     pageContents.set(page.relPath, page.content);
@@ -375,7 +380,15 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
       const fmSources = fm.sources ?? [];
       const originIsConversation =
         fm.type === "source" && (fm.origin === "user-input" || fm.origin === "conversation");
-      if (!archived && !isOverview && !originIsConversation && fmSources.length === 0 && dbSourceEntries.length === 0) {
+      const synthesisLinkedToMirror = fm.type === "synthesis" && Boolean(page.linkedToMirror);
+      if (
+        !archived &&
+        !isOverview &&
+        !originIsConversation &&
+        !synthesisLinkedToMirror &&
+        fmSources.length === 0 &&
+        dbSourceEntries.length === 0
+      ) {
         issues.push({
           severity: LINT_SEVERITY_WARNING,
           code: LINT_CODE_SOURCES_MISSING,
@@ -385,7 +398,15 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
       }
 
       for (const srcRef of fmSources) {
-        const err = validateSourceRef(srcRef, item.dirPath, refParser, byRelPath, rawSources, archivePaths);
+        const err = validateSourceRef(
+          srcRef,
+          item.dirPath,
+          refParser,
+          byRelPath,
+          rawSources,
+          archivePaths,
+          mirrorItemKeys,
+        );
         if (err) {
           issues.push({
             severity: LINT_SEVERITY_ERROR,
@@ -614,6 +635,10 @@ function matchesArchiveSource(target: string, archivePaths: Set<string>): boolea
   return archivePaths.has(path.posix.basename(normalized));
 }
 
+const REPO_SOURCE_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*(?:@[A-Za-z0-9._/-]+)?$/;
+const MIRROR_SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/i;
+const MIRROR_CATEGORY_SET = new Set<string>(MIRROR_CATEGORY_KEYS);
+
 function validateSourceRef(
   reference: string,
   docDirPath: string,
@@ -621,9 +646,30 @@ function validateSourceRef(
   byRelPath: Map<string, ParsedLintPage>,
   rawSources: Set<string>,
   archivePaths?: Set<string>,
+  mirrorItemKeys?: Set<string>,
 ): string | null {
   const value = reference.trim();
   if (!value) return "空来源";
+  if (value.startsWith("repo:")) {
+    const repoTarget = value.slice("repo:".length).trim();
+    if (!repoTarget || !REPO_SOURCE_RE.test(repoTarget)) {
+      return `代码仓来源格式无效: ${value}`;
+    }
+    return null;
+  }
+  if (value.startsWith("mirror:")) {
+    const mirrorTarget = value.slice("mirror:".length).trim().replace(/^\/+/, "");
+    const slashIdx = mirrorTarget.indexOf("/");
+    const cat = slashIdx > 0 ? mirrorTarget.slice(0, slashIdx) : "";
+    const slug = slashIdx > 0 ? mirrorTarget.slice(slashIdx + 1) : "";
+    if (!cat || !slug || !MIRROR_CATEGORY_SET.has(cat) || !MIRROR_SLUG_RE.test(slug)) {
+      return `蓝图来源格式无效: ${value}`;
+    }
+    if (mirrorItemKeys && !mirrorItemKeys.has(`${cat}/${slug}`)) {
+      return `蓝图来源不存在: ${value}`;
+    }
+    return null;
+  }
   if (value.startsWith("archive:")) {
     if (!archivePaths) return null;
     const archiveTarget = value.slice("archive:".length).trim();
@@ -760,6 +806,22 @@ export async function lintDocuments(
       if (file.filename) archivePaths.add(file.filename);
     }
   }
+  const mirrorEnabled = Boolean(currentSpace?.mirror_enabled);
+  const [mirrorFolders, mirrorItems, deadLinks, mirrorLinkedDocIds] = mirrorEnabled
+    ? await Promise.all([
+        typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorDeadLinks === "function" ? store.listMirrorDeadLinks().catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorLinkedDocumentIds === "function"
+          ? store.listMirrorLinkedDocumentIds().catch(() => [])
+          : Promise.resolve([]),
+      ])
+    : [[], [], [], []];
+  const mirrorItemKeys = mirrorEnabled
+    ? new Set(mirrorItems.map((mi) => `${mi.category}/${mi.slug}`))
+    : undefined;
+  const linkedDocIdSet = new Set(mirrorLinkedDocIds);
+
   const pages: LintPageInput[] = [];
   let sourceCount = 0;
 
@@ -786,6 +848,7 @@ export async function lintDocuments(
       isMisplaced: kind === "misplaced",
       content: doc.content ?? "",
       referenceEntries,
+      linkedToMirror: linkedDocIdSet.has(doc.id),
     });
   }
 
@@ -813,6 +876,7 @@ export async function lintDocuments(
     today: options.today,
     rawSources,
     archivePaths,
+    mirrorItemKeys,
     workspaceRoot: options.workspace,
     sourceCount,
     folders,
@@ -843,12 +907,7 @@ export async function lintDocuments(
       }
     }
   }
-  if (storedPolicyMode !== "legacy" && currentSpace?.mirror_enabled) {
-    const [mirrorFolders, mirrorItems, deadLinks] = await Promise.all([
-      typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
-      typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
-      typeof store.listMirrorDeadLinks === "function" ? store.listMirrorDeadLinks().catch(() => []) : Promise.resolve([]),
-    ]);
+  if (storedPolicyMode !== "legacy" && mirrorEnabled) {
     const registeredMirrorFolders = new Set<string>();
     for (const mf of mirrorFolders) {
       registeredMirrorFolders.add(`${mf.category}|${mf.path.trim()}`);

@@ -933,5 +933,89 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     };
     expect(mcpLayoutPayload.validation.valid).toBe(true);
     expect(mcpLayoutPayload.validation.diagramType).toBe("architecture");
+
+    // 14. import-spec preserves explicit plain, supports batch flows[] + drillDownFlowSlug + parent_flow_slug,
+    //     and ?resolve=1 lazily resolves drillDownFlowSlug when L0 is imported before L1
+    const l0Spec = makeFlowSpec();
+    (l0Spec.nodes[0] as Record<string, unknown>).drillDownFlowSlug = "batch-l1-subflow";
+    const l1Spec = makeFlowSpec();
+    l1Spec.meta.title = "批量子流程 L1";
+    l1Spec.meta.subtitle = "L1 子流程默认副标题";
+
+    const batchRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        extract_assets: false,
+        flows: [
+          {
+            slug: "batch-l0-parent",
+            title: "批量主流程 L0",
+            plain: "显式传入的 L0 白话摘要",
+            spec: l0Spec,
+          },
+          {
+            slug: "batch-l1-subflow",
+            title: "批量子流程 L1",
+            parent_flow_slug: "batch-l0-parent",
+            spec: l1Spec,
+          },
+        ],
+      }),
+    });
+    expect(batchRes.status).toBe(201);
+    const batchJson = (await batchRes.json()) as {
+      valid: boolean;
+      items: Array<{ flow_item: MirrorItem }>;
+    };
+    expect(batchJson.valid).toBe(true);
+    expect(batchJson.items).toHaveLength(2);
+    const batchL0 = batchJson.items[0]!.flow_item;
+    const batchL1 = batchJson.items[1]!.flow_item;
+    expect(batchL0.plain).toBe("显式传入的 L0 白话摘要");
+    expect(batchL1.plain).toBe("L1 子流程默认副标题");
+    expect(batchL1.parent_flow_id).toBe(batchL0.id);
+
+    // Lazy resolve=1 for L0 imported BEFORE L1 (no batch)
+    const lazyParentSpec = makeFlowSpec();
+    (lazyParentSpec.nodes[0] as Record<string, unknown>).drillDownFlowSlug = "later-created-child";
+    const lazyParentRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        slug: "lazy-parent-flow",
+        plain: "先导入的父流程",
+        extract_assets: false,
+        spec: lazyParentSpec,
+      }),
+    });
+    expect(lazyParentRes.status).toBe(201);
+    const lazyParent = ((await lazyParentRes.json()) as { flow_item: MirrorItem }).flow_item;
+    expect(lazyParent.plain).toBe("先导入的父流程");
+
+    const laterChildRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        slug: "later-created-child",
+        parent_flow_slug: "lazy-parent-flow",
+        extract_assets: false,
+        spec: makeFlowSpec(),
+      }),
+    });
+    expect(laterChildRes.status).toBe(201);
+    const laterChild = ((await laterChildRes.json()) as { flow_item: MirrorItem }).flow_item;
+    expect(laterChild.parent_flow_id).toBe(lazyParent.id);
+
+    const lazyResolvedRes = await app.request(`/api/v1/mirror/items/${lazyParent.id}?resolve=1`, { headers: hdr });
+    expect(lazyResolvedRes.status).toBe(200);
+    const lazyResolved = (await lazyResolvedRes.json()) as {
+      hydrated: {
+        spec: { nodes: Array<{ drillDownFlowId?: string }> };
+        drill_down_flows: Record<string, { slug: string }>;
+      };
+    };
+    expect(lazyResolved.hydrated.spec.nodes[0]?.drillDownFlowId).toBe(laterChild.id);
+    expect(lazyResolved.hydrated.drill_down_flows[laterChild.id]?.slug).toBe("later-created-child");
   });
 });

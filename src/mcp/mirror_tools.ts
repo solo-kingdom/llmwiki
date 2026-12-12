@@ -532,6 +532,11 @@ export function registerMirrorTools(
           },
           slug: { type: "string" },
           title: { type: "string" },
+          subtitle: { type: "string" },
+          plain: {
+            type: "string",
+            description: "Optional explicit plain-language summary (falls back to subtitle/meta.subtitle only when empty)",
+          },
           folder_path: {
             type: "string",
             description:
@@ -549,6 +554,10 @@ export function registerMirrorTools(
               "Optional per-asset folder override map keyed by slug, config key, concept id, or concept name (e.g. {'shared-entity': 'shared-common'}).",
           },
           parent_flow_id: { type: "string" },
+          parent_flow_slug: {
+            type: "string",
+            description: "Same-space slug of the parent atlas (resolved to parent_flow_id when parent_flow_id is omitted)",
+          },
           extract_assets: { type: "boolean" },
           conflict_strategy: { type: "string", enum: ["reuse", "update", "skip"] },
           dry_run: { type: "boolean" },
@@ -601,10 +610,13 @@ export function registerMirrorTools(
           target_category: targetCategory,
           slug: typeof args.slug === "string" ? args.slug : undefined,
           title: typeof args.title === "string" ? args.title : undefined,
+          subtitle: typeof args.subtitle === "string" ? args.subtitle : undefined,
+          plain: typeof args.plain === "string" ? args.plain : undefined,
           folder_path: typeof args.folder_path === "string" ? args.folder_path : "",
           asset_folder_path: typeof args.asset_folder_path === "string" ? args.asset_folder_path : undefined,
           asset_folders: assetFolders,
           parent_flow_id: typeof args.parent_flow_id === "string" ? args.parent_flow_id : undefined,
+          parent_flow_slug: typeof args.parent_flow_slug === "string" ? args.parent_flow_slug : undefined,
           extract_assets: args.extract_assets !== false,
           conflict_strategy:
             args.conflict_strategy === "update" || args.conflict_strategy === "skip"

@@ -3,11 +3,13 @@ import { record } from "../activity/index.js";
 import {
   MIRROR_CATEGORIES,
   MIRROR_DISABLED_MESSAGE,
+  collectFlowSpecDrillDownSlugs,
   collectFlowSpecRefIds,
   evaluateMirrorItemFolderPlacement,
   extractDerivedLinksFromFlowSpec,
   hydrateFlowSpec,
   importFlowAtlasSpec,
+  importFlowAtlasSpecBatch,
   isMirrorAtlasCategory,
   isSpaceMirrorEnabled,
   layoutAtlasSpec,
@@ -18,6 +20,7 @@ import {
   validateMirrorFolderMutation,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
+  type FlowImportOptions,
   type MirrorAtlasCategory,
 } from "../mirror/index.js";
 import { hybridMirrorSearchDetailed, normalizeSearchMode } from "./search.js";
@@ -320,7 +323,18 @@ export function mirrorApi(ctx: ApiContext) {
             const refIds = collectFlowSpecRefIds(spec);
             const refItems = refIds.length > 0 ? await ctx.db.batchGetMirrorItems(refIds) : [];
             const refMap = new Map(refItems.map((r) => [r.id, r]));
-            const res = hydrateFlowSpec(spec, refMap);
+            const drillSlugs = collectFlowSpecDrillDownSlugs(spec);
+            let slugMap: Map<string, (typeof refItems)[number]> | undefined;
+            if (drillSlugs.length > 0 && typeof ctx.db.getMirrorItemBySlug === "function") {
+              slugMap = new Map();
+              for (const slug of drillSlugs) {
+                const target =
+                  (await ctx.db.getMirrorItemBySlug("flows", slug)) ??
+                  (await ctx.db.getMirrorItemBySlug("architecture", slug));
+                if (target) slugMap.set(slug, target);
+              }
+            }
+            const res = hydrateFlowSpec(spec, refMap, slugMap);
             hydrated = {
               spec: res.spec,
               resolved_items: res.resolvedItems,
@@ -882,54 +896,101 @@ export function mirrorApi(ctx: ApiContext) {
       const body = await readJsonBody<Record<string, unknown>>(c);
       if (!body) return writeError(c, 400, "invalid request body");
       try {
-        const rawStrategy = String(body.conflict_strategy ?? "reuse") as FlowImportConflictStrategy;
-        if (!VALID_CONFLICT_STRATEGIES.has(rawStrategy)) {
-          throw new MirrorValidationError("conflict_strategy must be reuse, update, or skip");
-        }
-        const rawTargetCategory =
-          typeof body.target_category === "string" ? body.target_category.trim().toLowerCase() : "flows";
-        if (rawTargetCategory !== "flows" && rawTargetCategory !== "architecture") {
-          throw new MirrorValidationError('target_category must be "flows" or "architecture"');
-        }
-        const targetCategory: MirrorAtlasCategory = rawTargetCategory;
-        const result = await importFlowAtlasSpec(
-          {
-            spaceId: ctx.db.spaceId,
-            getConfig: typeof ctx.db.getConfig === "function" ? ctx.db.getConfig.bind(ctx.db) : undefined,
-            getSpace: typeof ctx.db.getSpace === "function" ? ctx.db.getSpace.bind(ctx.db) : undefined,
-            listMirrorFolders:
-              typeof ctx.db.listMirrorFolders === "function" ? ctx.db.listMirrorFolders.bind(ctx.db) : undefined,
-            getMirrorItemBySlug: ctx.db.getMirrorItemBySlug.bind(ctx.db),
-            createMirrorItem: ctx.db.createMirrorItem.bind(ctx.db),
-            updateMirrorItem: ctx.db.updateMirrorItem.bind(ctx.db),
-            syncAutoMirrorLinks: ctx.db.syncAutoMirrorLinks.bind(ctx.db),
-            createMirrorFolder: ctx.db.createMirrorFolder.bind(ctx.db),
-          },
-          {
-            spec: body.spec,
-            target_category: targetCategory,
-            slug: typeof body.slug === "string" ? body.slug : undefined,
-            title: typeof body.title === "string" ? body.title : undefined,
-            subtitle: typeof body.subtitle === "string" ? body.subtitle : undefined,
-            folder_path: typeof body.folder_path === "string" ? body.folder_path : "",
-            asset_folder_path: typeof body.asset_folder_path === "string" ? body.asset_folder_path : undefined,
-            asset_folders: parseStringRecord(body.asset_folders),
+        const importStore = {
+          spaceId: ctx.db.spaceId,
+          getConfig: typeof ctx.db.getConfig === "function" ? ctx.db.getConfig.bind(ctx.db) : undefined,
+          getSpace: typeof ctx.db.getSpace === "function" ? ctx.db.getSpace.bind(ctx.db) : undefined,
+          listMirrorFolders:
+            typeof ctx.db.listMirrorFolders === "function" ? ctx.db.listMirrorFolders.bind(ctx.db) : undefined,
+          getMirrorItemBySlug: ctx.db.getMirrorItemBySlug.bind(ctx.db),
+          createMirrorItem: ctx.db.createMirrorItem.bind(ctx.db),
+          updateMirrorItem: ctx.db.updateMirrorItem.bind(ctx.db),
+          syncAutoMirrorLinks: ctx.db.syncAutoMirrorLinks.bind(ctx.db),
+          createMirrorFolder: ctx.db.createMirrorFolder.bind(ctx.db),
+        };
+
+        const parseImportOptions = (
+          entry: Record<string, unknown>,
+          defaults?: Record<string, unknown>,
+        ): FlowImportOptions => {
+          const pick = (key: string) => (entry[key] !== undefined ? entry[key] : defaults?.[key]);
+          const rawStrategy = String(pick("conflict_strategy") ?? "reuse") as FlowImportConflictStrategy;
+          if (!VALID_CONFLICT_STRATEGIES.has(rawStrategy)) {
+            throw new MirrorValidationError("conflict_strategy must be reuse, update, or skip");
+          }
+          const rawCatVal = pick("target_category");
+          const rawTargetCategory =
+            typeof rawCatVal === "string" ? rawCatVal.trim().toLowerCase() : "flows";
+          if (rawTargetCategory !== "flows" && rawTargetCategory !== "architecture") {
+            throw new MirrorValidationError('target_category must be "flows" or "architecture"');
+          }
+          const parentFlowIdVal = entry.parent_flow_id;
+          return {
+            spec: entry.spec,
+            target_category: rawTargetCategory,
+            slug: typeof entry.slug === "string" ? entry.slug : undefined,
+            title: typeof entry.title === "string" ? entry.title : undefined,
+            subtitle: typeof entry.subtitle === "string" ? entry.subtitle : undefined,
+            plain: typeof entry.plain === "string" ? entry.plain : undefined,
+            folder_path: typeof pick("folder_path") === "string" ? String(pick("folder_path")) : "",
+            asset_folder_path:
+              typeof pick("asset_folder_path") === "string" ? String(pick("asset_folder_path")) : undefined,
+            asset_folders: parseStringRecord(pick("asset_folders")),
             parent_flow_id:
-              body.parent_flow_id === undefined
+              parentFlowIdVal === undefined
                 ? undefined
-                : typeof body.parent_flow_id === "string"
-                  ? body.parent_flow_id
+                : typeof parentFlowIdVal === "string"
+                  ? parentFlowIdVal
                   : null,
-            status: parseOptionalStatus(typeof body.status === "string" ? body.status : undefined) ?? "verified",
-            verified_at: typeof body.verified_at === "string" ? body.verified_at : "",
-            tags: parseStringArray(body.tags) ?? [],
-            extract_assets: body.extract_assets !== false,
+            parent_flow_slug:
+              typeof entry.parent_flow_slug === "string" ? entry.parent_flow_slug : undefined,
+            status:
+              parseOptionalStatus(typeof pick("status") === "string" ? String(pick("status")) : undefined) ??
+              "verified",
+            verified_at: typeof pick("verified_at") === "string" ? String(pick("verified_at")) : "",
+            tags: parseStringArray(pick("tags")) ?? [],
+            extract_assets: pick("extract_assets") !== false,
             conflict_strategy: rawStrategy,
-            dry_run: body.dry_run === true,
-            auto_layout: body.auto_layout !== false,
-            force_layout: body.force_layout === true,
-          },
-        );
+            dry_run: pick("dry_run") === true,
+            auto_layout: pick("auto_layout") !== false,
+            force_layout: pick("force_layout") === true,
+          };
+        };
+
+        if (Array.isArray(body.flows)) {
+          if (body.flows.length === 0 || body.flows.length > 50) {
+            throw new MirrorValidationError("flows must contain between 1 and 50 items");
+          }
+          const batchOptions: FlowImportOptions[] = body.flows.map((rawEntry) => {
+            if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+              throw new MirrorValidationError("each entry in flows must be an object");
+            }
+            return parseImportOptions(rawEntry as Record<string, unknown>, body);
+          });
+          const batchResult = await importFlowAtlasSpecBatch(importStore, batchOptions);
+          if (!batchResult.valid) {
+            return writeJson(c, 400, batchResult);
+          }
+          if (!batchResult.dry_run) {
+            ctx.wakeEmbeddingWorker?.();
+            for (const itemRes of batchResult.items) {
+              if (itemRes.flow_item) {
+                record(ctx.db, {
+                  level: "info",
+                  category: "system",
+                  action: "mirror_flow_imported",
+                  message: `导入蓝图图谱 [${itemRes.flow_item.category}] ${itemRes.flow_item.title}（新建 ${itemRes.summary.created} / 复用 ${itemRes.summary.reused} / 更新 ${itemRes.summary.updated}）`,
+                  resourceType: "mirror_item",
+                  resourceId: itemRes.flow_item.id,
+                  source: "api",
+                });
+              }
+            }
+          }
+          return writeJson(c, batchResult.dry_run ? 200 : 201, batchResult);
+        }
+
+        const result = await importFlowAtlasSpec(importStore, parseImportOptions(body));
         if (!result.validation.valid) {
           return writeJson(c, 400, result);
         }

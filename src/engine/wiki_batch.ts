@@ -19,6 +19,7 @@ import {
   isValidExperienceStatus,
   isValidPageType,
   isWikiSystemPath,
+  normalizeCreateDocumentRelPath,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
   resolvePageType,
   validateOptionalFolderPath,
@@ -58,6 +59,7 @@ export type BatchDocOp =
       title?: string;
       tags?: string[];
       page_type?: string;
+      source_kind?: string;
     }
   | {
       op: "replace";
@@ -275,8 +277,7 @@ export async function executeWikiBatch(
         if (!item.filename || !item.filename.trim()) {
           throw new BatchOperationError(400, "BATCH_VALIDATION_ERROR", `op[${i}] create requires filename`, i);
         }
-        const relPath = path.posix.join("/", item.path ?? "", item.filename).replace(/^\/+/, "");
-        const sourceKind = relPath.startsWith("wiki/") ? "wiki" : "source";
+        const { relPath, sourceKind } = normalizeCreateDocumentRelPath(item.path, item.filename, item.source_kind);
         if (sourceKind === "wiki") {
           try {
             validateWikiWritePath(relPath);
@@ -488,7 +489,15 @@ export async function executeWikiBatch(
       case "move": {
         const doc = await resolveTargetDoc(db, snapshotById, snapshotByPath, deletedIds, item, i);
         assertOptimisticLock(doc, item.expected_version, item.expected_content_hash, i);
-        if (doc.source_kind !== "wiki" || isSystemDocPath(doc.relative_path)) {
+        if (doc.source_kind !== "wiki") {
+          throw new BatchOperationError(
+            400,
+            "NON_WIKI_DOCUMENT",
+            `op[${i}] only wiki documents can be moved: ${doc.relative_path}`,
+            i,
+          );
+        }
+        if (isSystemDocPath(doc.relative_path)) {
           throw new BatchOperationError(400, "SYSTEM_PAGE_PROTECTED", `op[${i}] cannot move ${doc.relative_path}`, i);
         }
         let targetFolder: string;

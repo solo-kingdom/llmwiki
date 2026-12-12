@@ -539,4 +539,74 @@ describe("lintPages pyramid structure", () => {
     const badErrs = report.issues.filter((i) => i.path === "wiki/services/bad-refs.md" && i.code === LINT_CODE_SOURCE_INVALID);
     expect(badErrs).toHaveLength(3);
   });
+
+  it("exempts origin=conversation synthesis pages from sources_missing and flags dead atlas drillDownFlowId", async () => {
+    const mockStore = {
+      spaceId: "work",
+      getConfig: async (key: string) => (key === "structure_policy_mode" ? "enforce" : ""),
+      getSpace: async () => ({ id: "work", mirror_enabled: true }),
+      listDocumentsWithContent: async () => [
+        {
+          id: "syn-1",
+          source_kind: "wiki",
+          relative_path: "wiki/data-pipeline/warehouse/catalog.md",
+          filename: "catalog.md",
+          content: [
+            "---",
+            "title: 数仓总纲",
+            "type: synthesis",
+            "date: 2026-12-12",
+            "confidence: high",
+            "origin: conversation",
+            "description: 源码实证总纲",
+            "---",
+            "# 数仓总纲",
+          ].join("\n"),
+        },
+      ],
+      listFolders: async () => [
+        { path: "data-pipeline", display_name: "数据管道", description: "收数据管道", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 1 },
+        { path: "data-pipeline/warehouse", display_name: "离线数仓", description: "收离线数仓", sort_order: 0, created_at: "", updated_at: "", direct_count: 1, total_count: 1 },
+      ],
+      listArchiveFolders: async () => [],
+      listArchiveFiles: async () => [],
+      listReferenceEntries: async () => [],
+      listSourceBlobs: async () => [],
+      listMirrorFolders: async () => [
+        { id: "mf1", category: "entities", path: "dw", display_name: "数仓", description: "收数仓实体", sort_order: 0 },
+      ],
+      listMirrorItems: async () => [
+        { id: "arch-1", category: "architecture", slug: "panorama", title: "全景", folder_path: "" },
+        { id: "ent-1", category: "entities", slug: "dw-table", title: "数仓表", folder_path: "dw" },
+      ],
+      getMirrorItem: async (id: string) =>
+        id === "arch-1"
+          ? {
+              id: "arch-1",
+              category: "architecture",
+              slug: "panorama",
+              title: "全景",
+              folder_path: "",
+              payload: {
+                spec: {
+                  nodes: [
+                    { id: "n1", entity: "DeadNode", drillDownFlowId: "missing-uuid" },
+                    { id: "n2", entity: "NonAtlasNode", drillDownFlowId: "ent-1" },
+                  ],
+                },
+              },
+            }
+          : null,
+      listMirrorDeadLinks: async () => [],
+    };
+
+    const report = await lintDocuments(mockStore as never, { today: "2026-12-12" });
+    expect(
+      report.issues.some((i) => i.code === "sources_missing" && i.path === "wiki/data-pipeline/warehouse/catalog.md"),
+    ).toBe(false);
+    const mirrorDead = report.issues.filter((i) => i.code === "mirror_dead_link");
+    expect(mirrorDead).toHaveLength(2);
+    expect(mirrorDead.some((i) => i.message.includes("missing-uuid"))).toBe(true);
+    expect(mirrorDead.some((i) => i.message.includes("非图谱条目"))).toBe(true);
+  });
 });

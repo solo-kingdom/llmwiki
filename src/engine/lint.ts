@@ -379,7 +379,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
       const dbSourceEntries = (page.referenceEntries ?? []).filter((e) => e.kind === "source");
       const fmSources = fm.sources ?? [];
       const originIsConversation =
-        fm.type === "source" && (fm.origin === "user-input" || fm.origin === "conversation");
+        fm.origin === "user-input" || fm.origin === "conversation";
       const synthesisLinkedToMirror = fm.type === "synthesis" && Boolean(page.linkedToMirror);
       if (
         !archived &&
@@ -929,8 +929,56 @@ export async function lintDocuments(
         });
       }
     }
+    const mirrorItemById = new Map(mirrorItems.map((m) => [m.id, m]));
+    const seenDeadDrillDown = new Set<string>(
+      deadLinks
+        .filter((dl) => dl.relation === "drill_down")
+        .map((dl) => `${dl.source_item_id}|${dl.target_id}`),
+    );
     for (const mi of mirrorItems) {
-      if (isMirrorAtlasCategory(mi.category)) continue;
+      if (isMirrorAtlasCategory(mi.category)) {
+        const inlinePayload = (mi as { payload?: unknown }).payload;
+        let rawPayload: Record<string, unknown> | undefined =
+          inlinePayload && typeof inlinePayload === "object" && !Array.isArray(inlinePayload)
+            ? (inlinePayload as Record<string, unknown>)
+            : undefined;
+        if (!rawPayload && typeof store.getMirrorItem === "function") {
+          const fullItem = await store.getMirrorItem(mi.id).catch(() => null);
+          if (fullItem?.payload && typeof fullItem.payload === "object" && !Array.isArray(fullItem.payload)) {
+            rawPayload = fullItem.payload as Record<string, unknown>;
+          }
+        }
+        const specObj =
+          rawPayload && typeof rawPayload.spec === "object" && rawPayload.spec !== null
+            ? (rawPayload.spec as Record<string, unknown>)
+            : rawPayload;
+        const nodes = Array.isArray(specObj?.nodes) ? (specObj.nodes as Array<Record<string, unknown>>) : [];
+        for (const node of nodes) {
+          const targetId = typeof node?.drillDownFlowId === "string" ? node.drillDownFlowId.trim() : "";
+          if (!targetId) continue;
+          const nodeLabel = String(node.entity || node.id || "unknown");
+          const targetItem = mirrorItemById.get(targetId);
+          if (!targetItem) {
+            const key = `${mi.id}|${targetId}`;
+            if (seenDeadDrillDown.has(key)) continue;
+            seenDeadDrillDown.add(key);
+            report.issues.push({
+              severity: LINT_SEVERITY_WARNING,
+              code: LINT_CODE_MIRROR_DEAD_LINK,
+              path: `mirror/${mi.category}/${mi.slug}`,
+              message: `蓝图图谱「${mi.title}」节点「${nodeLabel}」的 drillDownFlowId 指向不存在的蓝图条目 "${targetId}"`,
+            });
+          } else if (!isMirrorAtlasCategory(targetItem.category)) {
+            report.issues.push({
+              severity: LINT_SEVERITY_WARNING,
+              code: LINT_CODE_MIRROR_DEAD_LINK,
+              path: `mirror/${mi.category}/${mi.slug}`,
+              message: `蓝图图谱「${mi.title}」节点「${nodeLabel}」的 drillDownFlowId "${targetId}" 指向非图谱条目 (${targetItem.category}/${targetItem.slug})`,
+            });
+          }
+        }
+        continue;
+      }
       const fp = mi.folder_path.trim();
       if (!fp) {
         report.issues.push({

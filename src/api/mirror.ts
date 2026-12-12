@@ -477,14 +477,78 @@ export function mirrorApi(ctx: ApiContext) {
         const existing = await ctx.db.getMirrorItem(id);
         if (!existing) return writeError(c, 404, "mirror item not found");
 
-        const payload =
-          body.payload !== undefined
-            ? body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
-              ? (body.payload as Record<string, unknown>)
-              : (() => {
-                  throw new MirrorValidationError("payload must be an object");
-                })()
-            : undefined;
+        const hasRawPayload = body.payload !== undefined;
+        const hasNodePatches = body.node_patches !== undefined;
+        if (hasRawPayload && hasNodePatches) {
+          throw new MirrorValidationError("cannot specify both payload and node_patches");
+        }
+
+        let payload: Record<string, unknown> | undefined;
+        if (hasRawPayload) {
+          if (body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)) {
+            payload = body.payload as Record<string, unknown>;
+          } else {
+            throw new MirrorValidationError("payload must be an object");
+          }
+        } else if (hasNodePatches) {
+          if (!isMirrorAtlasCategory(existing.category)) {
+            throw new MirrorValidationError("node_patches is only supported on architecture/flows items");
+          }
+          if (!Array.isArray(body.node_patches) || body.node_patches.length === 0) {
+            throw new MirrorValidationError("node_patches must be a non-empty array");
+          }
+          const cloned = structuredClone((existing.payload ?? {}) as Record<string, unknown>);
+          const specObj =
+            cloned.spec && typeof cloned.spec === "object" && !Array.isArray(cloned.spec)
+              ? (cloned.spec as Record<string, unknown>)
+              : null;
+          const nodes = Array.isArray(specObj?.nodes) ? (specObj.nodes as Array<Record<string, unknown>>) : null;
+          if (!nodes) {
+            throw new MirrorValidationError("existing atlas item has no payload.spec.nodes");
+          }
+          const nodeById = new Map<string, Record<string, unknown>>();
+          for (const n of nodes) {
+            if (typeof n?.id === "string" && n.id) nodeById.set(n.id, n);
+          }
+          for (const rawPatch of body.node_patches) {
+            if (!rawPatch || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+              throw new MirrorValidationError("each entry in node_patches must be an object");
+            }
+            const patchObj = rawPatch as Record<string, unknown>;
+            const nodeId = typeof patchObj.node_id === "string" ? patchObj.node_id.trim() : "";
+            if (!nodeId) {
+              throw new MirrorValidationError("node_patches entry requires node_id");
+            }
+            const targetNode = nodeById.get(nodeId);
+            if (!targetNode) {
+              throw new MirrorValidationError(`node_patches target node_id not found: "${nodeId}"`);
+            }
+            if ("drillDownFlowId" in patchObj) {
+              const rawId = patchObj.drillDownFlowId;
+              if (rawId === null || (typeof rawId === "string" && !rawId.trim())) {
+                delete targetNode.drillDownFlowId;
+                if (!("drillDownFlowSlug" in patchObj)) {
+                  delete targetNode.drillDownFlowSlug;
+                }
+              } else if (typeof rawId === "string") {
+                targetNode.drillDownFlowId = rawId.trim();
+              } else {
+                throw new MirrorValidationError(`node_patches[${nodeId}].drillDownFlowId must be string or null`);
+              }
+            }
+            if ("drillDownFlowSlug" in patchObj) {
+              const rawSlug = patchObj.drillDownFlowSlug;
+              if (rawSlug === null || (typeof rawSlug === "string" && !rawSlug.trim())) {
+                delete targetNode.drillDownFlowSlug;
+              } else if (typeof rawSlug === "string") {
+                targetNode.drillDownFlowSlug = rawSlug.trim();
+              } else {
+                throw new MirrorValidationError(`node_patches[${nodeId}].drillDownFlowSlug must be string or null`);
+              }
+            }
+          }
+          payload = cloned;
+        }
 
         const nextMarkdown = typeof body.markdown_body === "string" ? body.markdown_body : existing.markdown_body;
         if (isMirrorAtlasCategory(existing.category) && payload !== undefined) {
@@ -494,6 +558,13 @@ export function mirrorApi(ctx: ApiContext) {
             return writeJson(c, 400, {
               error: first ? `[${first.code}] ${first.message}` : "invalid atlas spec",
               validation: check,
+            });
+          }
+          if (hasRawPayload && typeof body.expected_version !== "number") {
+            return writeJson(c, 428, {
+              error: "expected_version is required when replacing atlas payload (or use node_patches for partial updates)",
+              code: "PRECONDITION_REQUIRED",
+              current_version: existing.version,
             });
           }
         }
@@ -913,6 +984,15 @@ export function mirrorApi(ctx: ApiContext) {
           updateMirrorItem: ctx.db.updateMirrorItem.bind(ctx.db),
           syncAutoMirrorLinks: ctx.db.syncAutoMirrorLinks.bind(ctx.db),
           createMirrorFolder: ctx.db.createMirrorFolder.bind(ctx.db),
+          createMirrorLink:
+            typeof ctx.db.createMirrorLink === "function" ? ctx.db.createMirrorLink.bind(ctx.db) : undefined,
+          listMirrorLinks:
+            typeof ctx.db.listMirrorLinks === "function" ? ctx.db.listMirrorLinks.bind(ctx.db) : undefined,
+          getDocument: typeof ctx.db.getDocument === "function" ? ctx.db.getDocument.bind(ctx.db) : undefined,
+          getDocumentByRelativePath:
+            typeof ctx.db.getDocumentByRelativePath === "function"
+              ? ctx.db.getDocumentByRelativePath.bind(ctx.db)
+              : undefined,
         };
 
         const parseImportOptions = (
@@ -960,6 +1040,10 @@ export function mirrorApi(ctx: ApiContext) {
             dry_run: pick("dry_run") === true,
             auto_layout: pick("auto_layout") !== false,
             force_layout: pick("force_layout") === true,
+            documented_by:
+              typeof entry.documented_by === "string"
+                ? [entry.documented_by]
+                : parseStringArray(entry.documented_by),
           };
         };
 

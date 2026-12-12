@@ -406,6 +406,28 @@ function createFakeMirrorStore(): Store {
           links.set(link.id, link);
         }
       },
+      async getDocument(id: string) {
+        if (id === "doc-wiki-1") {
+          return {
+            id: "doc-wiki-1",
+            relative_path: "wiki/data-pipeline/warehouse/catalog.md",
+            filename: "catalog.md",
+            title: "DW Catalog",
+          };
+        }
+        return null;
+      },
+      async getDocumentByRelativePath(relPath: string) {
+        if (relPath === "wiki/data-pipeline/warehouse/catalog.md") {
+          return {
+            id: "doc-wiki-1",
+            relative_path: "wiki/data-pipeline/warehouse/catalog.md",
+            filename: "catalog.md",
+            title: "DW Catalog",
+          };
+        }
+        return null;
+      },
       async getMirrorFlowBreadcrumbs(flowId: string) {
         const trail: Array<{ id: string; slug: string; title: string }> = [];
         let cur: string | null = flowId;
@@ -1021,5 +1043,112 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     };
     expect(lazyResolved.hydrated.spec.nodes[0]?.drillDownFlowId).toBe(laterChild.id);
     expect(lazyResolved.hydrated.drill_down_flows[laterChild.id]?.slug).toBe("later-created-child");
+
+    // 15. Full atlas payload PATCH requires expected_version (428), while node_patches merges cleanly
+    const archId = archLogicalImportJson.flow_item.id;
+    const noVerRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({ payload: { spec: layoutJson.spec } }),
+    });
+    expect(noVerRes.status).toBe(428);
+    const noVerJson = (await noVerRes.json()) as { code: string; current_version: number };
+    expect(noVerJson.code).toBe("PRECONDITION_REQUIRED");
+    expect(noVerJson.current_version).toBe(1);
+
+    // node_patches merges single node drillDownFlowId without touching sibling nodes
+    const nodePatchRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        expected_version: 1,
+        node_patches: [{ node_id: "n_dw", drillDownFlowId: parentFlowId, drillDownFlowSlug: "trade-e2e" }],
+      }),
+    });
+    expect(nodePatchRes.status).toBe(200);
+    const nodePatchJson = (await nodePatchRes.json()) as {
+      version: number;
+      payload: { spec: { nodes: Array<{ id: string; drillDownFlowId?: string; drillDownFlowSlug?: string }> } };
+    };
+    expect(nodePatchJson.version).toBe(2);
+    const dwNode = nodePatchJson.payload.spec.nodes.find((n) => n.id === "n_dw");
+    const gwNode = nodePatchJson.payload.spec.nodes.find((n) => n.id === "n_gw");
+    expect(dwNode?.drillDownFlowId).toBe(parentFlowId);
+    expect(dwNode?.drillDownFlowSlug).toBe("trade-e2e");
+    expect(gwNode?.drillDownFlowId).toBeUndefined();
+
+    // Stale expected_version on node_patches returns 409
+    const staleNodePatchRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        expected_version: 1,
+        node_patches: [{ node_id: "n_dw", drillDownFlowId: null }],
+      }),
+    });
+    expect(staleNodePatchRes.status).toBe(409);
+
+    // Unknown node_id returns 400
+    const badNodePatchRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        node_patches: [{ node_id: "no_such_node", drillDownFlowId: parentFlowId }],
+      }),
+    });
+    expect(badNodePatchRes.status).toBe(400);
+
+    // 16. import-spec with documented_by validates missing doc on dry_run and creates/reuses link in one step
+    const missingDocImport = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+        dry_run: true,
+        documented_by: ["wiki/data-pipeline/warehouse/does-not-exist.md"],
+      }),
+    });
+    expect(missingDocImport.status).toBe(400);
+    const missingDocJson = (await missingDocImport.json()) as { validation: { errors: Array<{ code: string }> } };
+    expect(missingDocJson.validation.errors.map((e) => e.code)).toContain("DOCUMENTED_BY_NOT_FOUND");
+
+    const oneStepImport = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+        documented_by: ["data-pipeline/warehouse/catalog.md"],
+      }),
+    });
+    expect(oneStepImport.status).toBe(201);
+    const oneStepJson = (await oneStepImport.json()) as {
+      linked_documents: Array<{ doc_id: string; relative_path: string; action: string; link_id?: string }>;
+    };
+    expect(oneStepJson.linked_documents).toHaveLength(1);
+    expect(oneStepJson.linked_documents[0]?.doc_id).toBe("doc-wiki-1");
+    expect(oneStepJson.linked_documents[0]?.action).toBe("create");
+    expect(oneStepJson.linked_documents[0]?.link_id).toBeTruthy();
+
+    // Re-importing same documented_by reuses existing link idempotently
+    const oneStepReuse = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+        documented_by: ["doc-wiki-1"],
+      }),
+    });
+    expect(oneStepReuse.status).toBe(201);
+    const oneStepReuseJson = (await oneStepReuse.json()) as {
+      linked_documents: Array<{ doc_id: string; action: string; link_id?: string }>;
+    };
+    expect(oneStepReuseJson.linked_documents[0]?.action).toBe("reuse");
+    expect(oneStepReuseJson.linked_documents[0]?.link_id).toBe(oneStepJson.linked_documents[0]?.link_id);
   });
 });

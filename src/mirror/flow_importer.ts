@@ -1,6 +1,6 @@
 import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import type { MirrorStore, Store } from "../store/interfaces.js";
-import type { MirrorFolderWithCounts, MirrorItem } from "../store/types.js";
+import type { Document, MirrorFolderWithCounts, MirrorItem } from "../store/types.js";
 import {
   isMirrorAtlasCategory,
   normalizeMirrorFolderPath,
@@ -47,6 +47,15 @@ export interface FlowImportOptions {
   auto_layout?: boolean;
   /** Force recomputing all coordinates and edge routes even when already present. */
   force_layout?: boolean;
+  /** Optional wiki document IDs or relative paths to attach via documented_by mirror_links. */
+  documented_by?: string[];
+}
+
+export interface FlowImportLinkedDocument {
+  doc_id: string;
+  relative_path: string;
+  action: "create" | "reuse";
+  link_id?: string;
 }
 
 export interface FlowImportPlannedAction {
@@ -64,6 +73,7 @@ export interface FlowImportResult {
   validation: FlowValidationResult;
   flow_item?: MirrorItem;
   actions: FlowImportPlannedAction[];
+  linked_documents?: FlowImportLinkedDocument[];
   summary: {
     created: number;
     reused: number;
@@ -94,8 +104,8 @@ export type FlowImportStore = Required<
     | "createMirrorFolder"
   >
 > &
-  Partial<Pick<MirrorStore, "listMirrorFolders">> &
-  Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace">>;
+  Partial<Pick<MirrorStore, "listMirrorFolders" | "createMirrorLink" | "listMirrorLinks">> &
+  Partial<Pick<Store, "spaceId" | "getConfig" | "getSpace" | "getDocument" | "getDocumentByRelativePath">>;
 
 /**
  * Map a Flow Atlas concept category into one of the 5 structured Mirror registry categories.
@@ -406,6 +416,38 @@ export async function importFlowAtlasSpec(
     }
   }
 
+  const docByRefs = (options.documented_by ?? []).map((s) => s.trim()).filter(Boolean);
+  const resolvedDocTargets: Document[] = [];
+  if (docByRefs.length > 0) {
+    const seenDocIds = new Set<string>();
+    for (const rawRef of docByRefs) {
+      let found: Document | null = null;
+      if (typeof store.getDocument === "function") {
+        found = await store.getDocument(rawRef).catch(() => null);
+      }
+      if (!found && typeof store.getDocumentByRelativePath === "function") {
+        const cleanRef = rawRef.replace(/^\/+/, "");
+        found = await store.getDocumentByRelativePath(cleanRef).catch(() => null);
+        if (!found && !cleanRef.startsWith("wiki/")) {
+          found = await store.getDocumentByRelativePath(`wiki/${cleanRef}`).catch(() => null);
+        }
+      }
+      if (!found) {
+        placementErrors.push({
+          severity: "error",
+          code: "DOCUMENTED_BY_NOT_FOUND",
+          target: rawRef,
+          message: `documented_by target wiki document not found: "${rawRef}"`,
+        });
+        continue;
+      }
+      if (!seenDocIds.has(found.id)) {
+        seenDocIds.add(found.id);
+        resolvedDocTargets.push(found);
+      }
+    }
+  }
+
   if (placementWarnings.length > 0) {
     validation.warnings.push(...placementWarnings);
   }
@@ -689,12 +731,54 @@ export async function importFlowAtlasSpec(
     await store.syncAutoMirrorLinks(flowItem.id, derivedLinks);
   }
 
+  let linkedDocuments: FlowImportLinkedDocument[] | undefined;
+  if (resolvedDocTargets.length > 0) {
+    linkedDocuments = [];
+    const existingOutgoing =
+      !dryRun && flowItem && typeof store.listMirrorLinks === "function"
+        ? (await store.listMirrorLinks(flowItem.id).catch(() => ({ outgoing: [], incoming: [] }))).outgoing
+        : [];
+    for (const targetDoc of resolvedDocTargets) {
+      const existingLink = existingOutgoing.find(
+        (l) => l.relation === "documented_by" && l.target_type === "wiki_document" && l.target_id === targetDoc.id,
+      );
+      if (existingLink) {
+        linkedDocuments.push({
+          doc_id: targetDoc.id,
+          relative_path: targetDoc.relative_path,
+          action: "reuse",
+          link_id: existingLink.id,
+        });
+      } else if (!dryRun && flowItem && typeof store.createMirrorLink === "function") {
+        const createdLink = await store.createMirrorLink({
+          source_item_id: flowItem.id,
+          target_type: "wiki_document",
+          target_id: targetDoc.id,
+          relation: "documented_by",
+        });
+        linkedDocuments.push({
+          doc_id: targetDoc.id,
+          relative_path: targetDoc.relative_path,
+          action: "create",
+          link_id: createdLink.id,
+        });
+      } else {
+        linkedDocuments.push({
+          doc_id: targetDoc.id,
+          relative_path: targetDoc.relative_path,
+          action: "create",
+        });
+      }
+    }
+  }
+
   return {
     dry_run: dryRun,
     layout_applied: layoutApplied,
     validation,
     flow_item: flowItem,
     actions,
+    ...(linkedDocuments ? { linked_documents: linkedDocuments } : {}),
     summary,
   };
 }

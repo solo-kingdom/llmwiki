@@ -367,6 +367,10 @@ async function applyPageWrite(
     );
     await client.query("DELETE FROM document_chunks WHERE document_id = $1", [existing.id]);
     await client.query("DELETE FROM document_references WHERE source_document_id = $1", [existing.id]);
+    await client.query(
+      `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2`,
+      [spaceId, existing.id],
+    );
     await insertRevision(
       client,
       spaceId,

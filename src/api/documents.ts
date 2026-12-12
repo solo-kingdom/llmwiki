@@ -30,6 +30,7 @@ import {
   isValidExperienceStatus,
   isValidPageType,
   isWikiSystemPath,
+  normalizeCreateDocumentRelPath,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
   resolvePageType,
   validateWikiWritePath,
@@ -63,6 +64,7 @@ interface CreateDocumentRequest {
   title?: string;
   tags?: string[];
   page_type?: string;
+  source_kind?: string;
 }
 
 interface UpdateContentRequest {
@@ -326,8 +328,7 @@ export function documentsApi(ctx: ApiContext) {
       if (!req) return writeError(c, 400, "invalid request body");
       if (!req.filename) return writeError(c, 400, "filename is required");
 
-      const relPath = path.posix.join("/", req.path ?? "", req.filename).replace(/^\/+/, "");
-      const sourceKind = relPath.startsWith("wiki/") ? "wiki" : "source";
+      const { relPath, sourceKind } = normalizeCreateDocumentRelPath(req.path, req.filename, req.source_kind);
       if (sourceKind === "wiki") {
         if (isOverviewPseudoPath(relPath)) {
           return writeError(c, 400, `overview pages (${relPath}) are dynamically computed from DB`);

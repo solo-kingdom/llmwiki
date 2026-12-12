@@ -194,6 +194,18 @@ test.describe("Flow Atlas modal cards, source code blocks, and mini-card vertica
           },
         })
       }
+      if (url.includes("/spaces/") && url.includes("/rules")) {
+        return route.fulfill({
+          json: {
+            space_id: "personal",
+            write_policies: {
+              structure_policy_mode: "enforce",
+              ingest_review_mode: "off",
+              open_auto_folder_domains: [],
+            },
+          },
+        })
+      }
       if (url.includes("/spaces")) {
         return route.fulfill({ json: { spaces: [sampleSpace], items: [sampleSpace] } })
       }

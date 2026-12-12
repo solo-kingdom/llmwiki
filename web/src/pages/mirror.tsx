@@ -178,7 +178,7 @@ export function MirrorPage() {
     queryFn: () => getSpaceRules(activeSpaceId),
     enabled: mirrorEnabled,
   })
-  const enforceMirrorFolders = spaceRulesQuery.data?.write_policies.structure_policy_mode === "enforce"
+  const enforceMirrorFolders = spaceRulesQuery.data?.write_policies?.structure_policy_mode === "enforce"
 
   const enableMirrorMut = useMutation({
     mutationFn: () => updateSpace(activeSpaceId, { mirror_enabled: true }),

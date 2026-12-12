@@ -830,9 +830,15 @@ export function mirrorApi(ctx: ApiContext) {
       const force = body.force === true || body.force_layout === true;
       const rawSpec = body.spec !== undefined ? body.spec : body;
       try {
+        const layoutApplied = force || needsAutoLayout(rawSpec);
         const laidOut = layoutAtlasSpec(rawSpec, { force });
         const validation = validateFlowAtlasSpec(laidOut, { category });
-        return writeJson(c, 200, { spec: laidOut, validation });
+        return writeJson(c, 200, {
+          spec: laidOut,
+          layout_applied: layoutApplied,
+          diagram_type: validation.diagramType,
+          validation,
+        });
       } catch (err) {
         const validation = validateFlowAtlasSpec(rawSpec, { category });
         return writeJson(c, 400, {

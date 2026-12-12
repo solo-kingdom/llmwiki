@@ -884,8 +884,12 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(layoutRes.status).toBe(200);
     const layoutJson = (await layoutRes.json()) as {
       spec: { meta: { diagramType: string; width: number; height: number }; nodes: Array<{ x: number; y: number }> };
+      layout_applied: boolean;
+      diagram_type: string;
       validation: { valid: boolean; diagramType: string; errors: unknown[]; warnings: unknown[] };
     };
+    expect(layoutJson.layout_applied).toBe(true);
+    expect(layoutJson.diagram_type).toBe("architecture");
     expect(layoutJson.validation.valid).toBe(true);
     expect(layoutJson.validation.diagramType).toBe("architecture");
     expect(layoutJson.validation.errors).toEqual([]);

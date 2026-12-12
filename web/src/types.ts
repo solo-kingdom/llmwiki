@@ -2059,6 +2059,8 @@ export interface FlowValidationResponse {
 
 export interface FlowLayoutResponse {
   spec: FlowAtlasSpec
+  layout_applied?: boolean
+  diagram_type?: "flow" | "architecture"
   validation: FlowValidationResponse
 }
 

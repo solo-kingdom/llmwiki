@@ -51,7 +51,11 @@ import type {
   HistoryDetailResponse,
   PageHistoryResponse,
   RollbackResponse,
+  SearchMatchMode,
   SearchMode,
+  SearchScope,
+  SearchSortMode,
+  TextEdit,
   ProviderCheckResult,
   ProviderDraftTestResult,
   ProviderModelsDiscoveryResult,
@@ -143,11 +147,27 @@ async function fetchApi(url: string, init?: RequestInit): Promise<Response> {
   return res
 }
 
+export class ApiError extends Error {
+  status: number
+  code?: string
+  details?: Record<string, unknown>
+
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+    if (code !== undefined) this.code = code
+    if (details !== undefined) this.details = details
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetchApi(url, init)
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error(body.error || res.statusText)
+    const body = (await res.json().catch(() => ({ error: res.statusText }))) as Record<string, unknown>
+    const msg = typeof body.error === "string" && body.error ? body.error : res.statusText
+    const code = typeof body.code === "string" ? body.code : undefined
+    throw new ApiError(msg, res.status, code, body)
   }
   return res.json()
 }
@@ -262,9 +282,58 @@ export function createDocument(payload: {
   })
 }
 
+export function updateDocumentContent(
+  id: string,
+  content: string,
+  opts?: { expected_version?: number | undefined; expected_content_hash?: string | undefined },
+): Promise<Document> {
+  return request<Document>(`/api/v1/documents/${encodeURIComponent(id)}/content`, {
+    method: "PUT",
+    body: JSON.stringify({
+      content,
+      ...(opts?.expected_version !== undefined ? { expected_version: opts.expected_version } : {}),
+      ...(opts?.expected_content_hash !== undefined ? { expected_content_hash: opts.expected_content_hash } : {}),
+    }),
+  })
+}
+
+export function patchDocumentContent(
+  id: string,
+  payload: {
+    edits?: TextEdit[]
+    frontmatter_merge?: Record<string, unknown>
+    expected_version?: number
+    expected_content_hash?: string
+    dry_run?: boolean
+  },
+): Promise<Document & { applied_edits?: number; changed?: boolean; line_delta?: number }> {
+  return request<Document & { applied_edits?: number; changed?: boolean; line_delta?: number }>(
+    `/api/v1/documents/${encodeURIComponent(id)}/content`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
 export function updateDocumentMetadata(
   id: string,
-  payload: { title?: string; tags?: string[]; date?: string; metadata?: string; page_type?: string },
+  payload: {
+    title?: string
+    tags?: string[]
+    date?: string
+    metadata?: string
+    page_type?: string
+    confidence?: string
+    page_status?: string
+    experience_kind?: string
+    last_verified?: string
+    review_after?: string
+    aliases?: string[]
+    symptoms?: string[]
+    expected_version?: number
+    expected_content_hash?: string
+  },
 ): Promise<Document> {
   return request<Document>(`/api/v1/documents/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -312,6 +381,44 @@ export function reopenDocument(
     method: "POST",
     body: JSON.stringify(payload ?? {}),
   })
+}
+
+export interface UnifiedSearchParams {
+  q: string
+  scope?: SearchScope
+  mode?: SearchMode
+  match?: SearchMatchMode
+  sort?: SearchSortMode
+  spaces?: string[]
+  include_mounts?: boolean
+  types?: string[]
+  archived?: ArchiveFilter
+  folder?: string
+  tags?: string[]
+  mirror_category?: MirrorCategory
+  archive_kind?: string
+  limit?: number
+  offset?: number
+}
+
+export function searchUnified(params: UnifiedSearchParams): Promise<SearchResponse> {
+  const sp = new URLSearchParams({ q: params.q })
+  if (params.scope) sp.set("scope", params.scope)
+  if (params.mode) sp.set("mode", params.mode)
+  if (params.match) sp.set("match", params.match)
+  if (params.sort) sp.set("sort", params.sort)
+  if (params.spaces?.length) sp.set("spaces", params.spaces.join(","))
+  if (params.include_mounts === false) sp.set("include_mounts", "false")
+  else if (params.include_mounts === true) sp.set("include_mounts", "true")
+  for (const t of params.types ?? []) sp.append("types", t)
+  if (params.archived) sp.set("archived", params.archived)
+  if (params.folder) sp.set("folder", params.folder)
+  for (const tag of params.tags ?? []) sp.append("tags", tag)
+  if (params.mirror_category) sp.set("mirror_category", params.mirror_category)
+  if (params.archive_kind && params.archive_kind !== "all") sp.set("archive_kind", params.archive_kind)
+  if (params.limit !== undefined) sp.set("limit", String(params.limit))
+  if (params.offset !== undefined && params.offset > 0) sp.set("offset", String(params.offset))
+  return request<SearchResponse>(`/api/v1/search?${sp.toString()}`)
 }
 
 export function searchDocuments(
@@ -477,6 +584,18 @@ export function createTextIngestJob(payload: {
   title?: string
   filename?: string
   source_ref?: string
+  mode?: "full" | "direct"
+  target_path?: string
+  page_type?: string
+  tags?: string[]
+  on_conflict?: "fail" | "update"
+  hints?: {
+    page_type?: string
+    experience_kind?: string
+    target_folder?: string
+    tags?: string[]
+    symptoms?: string[]
+  }
 }): Promise<IngestJobResponse> {
   return request<IngestJobResponse>("/api/v1/ingest/jobs/text", {
     method: "POST",
@@ -696,6 +815,8 @@ async function consumeSessionSSE(
       parseSSEPart(buffer, onEvent)
     }
   } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") throw e
+    if (typeof DOMException !== "undefined" && e instanceof DOMException && e.name === "AbortError") throw e
     const msg = e instanceof Error ? e.message : String(e)
     if (msg.includes("input stream") || msg.includes("network")) {
       throw new Error(`__i18n:error.connection_interrupted:${msg}`, { cause: e })

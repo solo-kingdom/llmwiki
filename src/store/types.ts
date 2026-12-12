@@ -249,6 +249,8 @@ export interface Reference {
 }
 
 export interface ReferenceSummary {
+  document_id?: string;
+  space_id?: string;
   path: string;
   filename: string;
   title: string;

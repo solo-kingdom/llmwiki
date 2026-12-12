@@ -11,14 +11,16 @@ import { searchArchiveFiles, searchDocuments, searchMirrorItems } from "@/lib/ap
 import { WikiFileIcon } from "@/lib/file-icons"
 import {
   buildContentSnippet,
+  extractLastHeadingSlug,
   formatMirrorHitPath,
   nextMirrorCategoryFilter,
   resolveMirrorHitSnippet,
   splitHighlightSegments,
   type MirrorCategoryFilter,
 } from "@/lib/search-snippet"
+import { ARCHIVE_MATCH_LABELS, WIKI_TYPE_LABELS, isImeComposingEvent } from "@/lib/global-search-helpers"
 import { MIRROR_CATEGORY_LIST, getMirrorCategoryUi } from "@/pages/mirror-meta"
-import type { ArchiveSearchHit, DocumentListItem, SearchChunk } from "@/types"
+import type { DocumentListItem, SearchChunk } from "@/types"
 
 function useDebounced<T>(value: T, delay = 220): T {
   const [debounced, setDebounced] = React.useState(value)
@@ -33,6 +35,7 @@ function useDebounced<T>(value: T, delay = 220): T {
 export function useSearchShortcut(onOpen: () => void) {
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposingEvent(event)) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault()
         onOpen()
@@ -43,7 +46,7 @@ export function useSearchShortcut(onOpen: () => void) {
   }, [onOpen])
 }
 
-function HighlightText({ text, query }: { text: string; query: string }) {
+export function HighlightText({ text, query }: { text: string; query: string }) {
   const segments = React.useMemo(() => splitHighlightSegments(text, query), [text, query])
   return (
     <>
@@ -64,25 +67,6 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-const ARCHIVE_MATCH_LABELS: Record<ArchiveSearchHit["match_type"], string> = {
-  both: "名称与正文",
-  filename: "文件名",
-  path: "路径",
-  content: "正文命中",
-}
-
-const WIKI_TYPE_LABELS: Record<string, string> = {
-  concept: "概念",
-  entity: "实体",
-  experience: "经验",
-  ledger: "台账",
-  synthesis: "综合",
-  comparison: "对比",
-  query: "问题",
-  page: "普通页面",
-  system: "系统",
 }
 
 const ARCHIVE_KIND_LABELS: Record<string, string> = {
@@ -213,7 +197,7 @@ export function WikiSearchDialog({
   onClearTypeFilter?: () => void
   showArchived: boolean
   onShowArchivedChange?: (value: boolean) => void
-  onSelectDocument: (docId: string) => void
+  onSelectDocument: (docId: string, meta?: { query: string; section?: string; spaceId?: string }) => void
 }) {
   const { activeSpace, activeSpaceId, switchSpace } = useAuth()
   const hasMounts = (activeSpace?.mounted_space_ids?.length ?? 0) > 0
@@ -339,7 +323,12 @@ export function WikiSearchDialog({
                 if (hit.space_id && hit.space_id !== activeSpaceId) {
                   switchSpace(hit.space_id)
                 }
-                onSelectDocument(hit.document_id)
+                const section = extractLastHeadingSlug(hit.header_breadcrumb)
+                onSelectDocument(hit.document_id, {
+                  query: debounced,
+                  ...(section ? { section } : {}),
+                  ...(hit.space_id ? { spaceId: hit.space_id } : {}),
+                })
               }}
             >
               <span className="llmwiki-search-item-icon">
@@ -355,6 +344,7 @@ export function WikiSearchDialog({
                       <Badge variant="outline">{hit.space_name || hit.space_id}</Badge>
                     ) : null}
                     {hit.archived_at ? <Badge variant="outline">已归档</Badge> : null}
+                    {hit.match_type === "hybrid" ? <Badge variant="secondary">混合</Badge> : null}
                     {hit.match_type === "semantic" ? <Badge variant="secondary">语义</Badge> : null}
                     <StatusBadge status={pageType} />
                   </div>
@@ -387,8 +377,9 @@ export function ArchiveSearchDialog({
   onOpenChange: (open: boolean) => void
   kindFilter: string
   onClearKindFilter?: () => void
-  onSelectFile: (fileId: string) => void
+  onSelectFile: (fileId: string, query?: string) => void
 }) {
+  const { activeSpaceId } = useAuth()
   const [query, setQuery] = React.useState("")
   const handleOpenChange = React.useCallback(
     (nextOpen: boolean) => {
@@ -400,7 +391,7 @@ export function ArchiveSearchDialog({
 
   const debounced = useDebounced(query.trim(), 220)
   const search = useQuery({
-    queryKey: ["archive-modal-search", debounced, kindFilter],
+    queryKey: ["archive-modal-search", activeSpaceId, debounced, kindFilter],
     queryFn: () => searchArchiveFiles({ q: debounced, kind: kindFilter, limit: 20 }),
     enabled: open && debounced.length > 0,
     placeholderData: keepPreviousData,
@@ -466,7 +457,7 @@ export function ArchiveSearchDialog({
               className="llmwiki-search-item"
               onSelect={() => {
                 handleOpenChange(false)
-                onSelectFile(file.id)
+                onSelectFile(file.id, debounced)
               }}
             >
               <span className="llmwiki-search-item-icon">
@@ -478,7 +469,7 @@ export function ArchiveSearchDialog({
                     <HighlightText text={file.filename} query={debounced} />
                   </span>
                   <div className="llmwiki-search-item-badges">
-                    <Badge variant="secondary">{ARCHIVE_MATCH_LABELS[hit.match_type]}</Badge>
+                    <Badge variant="secondary">{ARCHIVE_MATCH_LABELS[hit.match_type] ?? hit.match_type}</Badge>
                     <Badge variant="outline">{formatSize(file.size)}</Badge>
                   </div>
                 </div>

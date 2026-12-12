@@ -6,6 +6,7 @@ import { McpServer } from "../mcp/server.js";
 import { registerTools } from "../mcp/tools.js";
 import { createApp } from "../server/app.js";
 import type { Store } from "../store/interfaces.js";
+import { chunksRepo } from "../store/postgres/chunks.js";
 import { ArchiveConflictError } from "../store/postgres/archives.js";
 import { FolderConflictError } from "../store/postgres/folders.js";
 import type { ArchiveFile, Document } from "../store/types.js";
@@ -391,5 +392,88 @@ describe("s2 patch, optimistic locking & folder merge", () => {
     });
     const archText = (archPatchRes?.result as { content: Array<{ text: string }> }).content[0]!.text;
     expect(archText).toContain("Patched archive");
+  });
+
+  it("syncs frontmatter metadata on PUT /documents/:id/content and enforces expected_version 409", async () => {
+    const { app, docs } = makeTestEnv();
+
+    const conflictRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "# Stale", expected_version: 1 }),
+    });
+    expect(conflictRes.status).toBe(409);
+    const conflictBody = (await conflictRes.json()) as { code?: string; current_version?: number };
+    expect(conflictBody.code).toBe("VERSION_CONFLICT");
+    expect(conflictBody.current_version).toBe(3);
+
+    const updatedMd = [
+      "---",
+      "title: Updated Agent API",
+      "type: concept",
+      "confidence: high",
+      "status: validated",
+      "tags: [search, editor]",
+      "aliases: [Agent Interface]",
+      "---",
+      "",
+      "# Updated Agent API",
+      "New body.",
+    ].join("\n");
+
+    const okRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: updatedMd, expected_version: 3 }),
+    });
+    expect(okRes.status).toBe(200);
+    const saved = docs.get("doc-1")!;
+    expect(saved.version).toBe(4);
+    expect(saved.title).toBe("Updated Agent API");
+    expect(saved.confidence).toBe("high");
+    expect(saved.page_status).toBe("validated");
+    expect(saved.tags).toEqual(["search", "editor"]);
+    expect(saved.aliases).toEqual(["Agent Interface"]);
+  });
+
+  it("returns document_id and space_id from postgres chunksRepo getBacklinks and getForwardReferences", async () => {
+    const queryMock = vi.fn(async (arg: string | { text?: string }) => {
+      const sql = typeof arg === "string" ? arg : (arg.text ?? "");
+      if (sql.includes("dr.target_document_id = $1")) {
+        return {
+          rows: [["doc-src", "work", "/wiki/arch/", "overview.md", "系统总览", "links_to"]],
+        };
+      }
+      return {
+        rows: [["doc-dst", "shared-1", "spec.md", "检索规范", "/wiki/search/", "cites", 3]],
+      };
+    });
+    const repo = chunksRepo({ query: queryMock } as unknown as Parameters<typeof chunksRepo>[0], "work");
+
+    const backlinks = await repo.getBacklinks("doc-1");
+    expect(backlinks).toEqual([
+      {
+        document_id: "doc-src",
+        space_id: "work",
+        path: "/wiki/arch/",
+        filename: "overview.md",
+        title: "系统总览",
+        reference_type: "links_to",
+        page: 0,
+      },
+    ]);
+
+    const forward = await repo.getForwardReferences("doc-1");
+    expect(forward).toEqual([
+      {
+        document_id: "doc-dst",
+        space_id: "shared-1",
+        filename: "spec.md",
+        title: "检索规范",
+        path: "/wiki/search/",
+        reference_type: "cites",
+        page: 3,
+      },
+    ]);
   });
 });

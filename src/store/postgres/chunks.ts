@@ -957,7 +957,7 @@ export function chunksRepo(
     async getBacklinks(docID: string) {
       const rows = await queryRows(
         pool,
-        `SELECT d.path, d.filename, d.title, dr.reference_type
+        `SELECT d.id, d.space_id, d.path, d.filename, d.title, dr.reference_type
          FROM document_references dr
          JOIN documents d ON dr.source_document_id = d.id
          WHERE dr.target_document_id = $1 AND d.space_id = $2
@@ -966,10 +966,12 @@ export function chunksRepo(
         [docID, primarySpaceId],
       );
       return rows.map((row) => ({
-        path: asString(row[0]),
-        filename: asString(row[1]),
-        title: asString(row[2]),
-        reference_type: asString(row[3]),
+        document_id: asString(row[0]),
+        space_id: asString(row[1]),
+        path: asString(row[2]),
+        filename: asString(row[3]),
+        title: asString(row[4]),
+        reference_type: asString(row[5]),
         page: 0,
       }));
     },
@@ -977,7 +979,7 @@ export function chunksRepo(
     async getForwardReferences(docID: string) {
       const rows = await queryRows(
         pool,
-        `SELECT d.filename, d.title, d.path, dr.reference_type, dr.page
+        `SELECT d.id, d.space_id, d.filename, d.title, d.path, dr.reference_type, dr.page
          FROM document_references dr
          JOIN documents src ON dr.source_document_id = src.id AND src.space_id = $2
          JOIN documents d ON dr.target_document_id = d.id
@@ -994,11 +996,13 @@ export function chunksRepo(
         [docID, primarySpaceId],
       );
       return rows.map((row) => ({
-        filename: asString(row[0]),
-        title: asString(row[1]),
-        path: asString(row[2]),
-        reference_type: asString(row[3]),
-        page: asNumber(row[4]),
+        document_id: asString(row[0]),
+        space_id: asString(row[1]),
+        filename: asString(row[2]),
+        title: asString(row[3]),
+        path: asString(row[4]),
+        reference_type: asString(row[5]),
+        page: asNumber(row[6]),
       }));
     },
 

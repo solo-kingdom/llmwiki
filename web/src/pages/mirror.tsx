@@ -44,7 +44,7 @@ import {
 } from "@/components/blocks/surfaces"
 import { FlowAtlasSpecEditor } from "@/components/flow-atlas/flow-atlas-spec-editor"
 import { FlowAtlasViewer } from "@/components/flow-atlas/flow-atlas-viewer"
-import { MirrorSearchDialog, useSearchShortcut } from "@/components/search-modal"
+import { MirrorSearchDialog } from "@/components/search-modal"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -168,8 +168,6 @@ export function MirrorPage() {
     (value: string) => setFolderFilterState({ scope: folderFilterScope, value }),
     [folderFilterScope],
   )
-
-  useSearchShortcut(() => setSearchOpen(true))
 
   const mirrorEnabled = Boolean(activeSpace?.mirror_enabled)
 

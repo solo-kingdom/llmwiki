@@ -194,33 +194,81 @@ export interface FolderOverviewData {
   total_count: number
 }
 
+export type SearchScope = "all" | "wiki" | "archives" | "mirror"
+export type SearchMatchMode = "fuzzy" | "all_terms" | "phrase" | "regex"
+export type SearchSortMode = "relevance" | "updated_desc" | "updated_asc"
+
 export interface SearchChunk {
   document_id: string
   space_id?: string
   space_name?: string
   content: string
+  snippet?: string
   page: number
   header_breadcrumb: string
   chunk_index: number
   filename: string
   title: string
   path: string
+  relative_path?: string
   file_type: string
   page_type?: string
+  confidence?: string
+  page_status?: string
+  tags?: string[]
+  aliases?: string[]
+  updated_at?: string
   archived_at?: string
   score: number
-  match_type?: "keyword" | "semantic"
+  match_type?: "keyword" | "semantic" | "hybrid"
 }
 
 export type SearchMode = "keyword" | "semantic" | "hybrid"
 
+export interface UnifiedSearchResult {
+  domain: "wiki" | "archives" | "mirror"
+  id: string
+  title: string
+  path: string
+  space_id: string
+  space_name?: string
+  snippet: string
+  score: number
+  domain_score: number
+  match_type: string
+  updated_at?: string
+  item: SearchChunk | ArchiveSearchHit | MirrorSearchHit
+}
+
 export interface SearchResponse {
   query: string
+  scope?: SearchScope
   space_id?: string
   searched_spaces?: string[]
   mode?: SearchMode
+  effective_mode?: string
+  degraded_reason?: string
   results: SearchChunk[]
+  archive_results?: ArchiveSearchHit[]
+  mirror_results?: MirrorSearchHit[]
+  unified_results?: UnifiedSearchResult[]
+  total?: number
+  archive_total?: number
+  mirror_total?: number
+  unified_total?: number
+  limit?: number
+  offset?: number
+  has_more?: boolean
 }
+
+export type TextEdit =
+  | { op: "replace"; old_text: string; new_text: string; replace_all?: boolean }
+  | { op: "replace_lines"; start_line: number; end_line: number; new_text: string }
+  | { op: "append"; text: string }
+  | { op: "prepend"; text: string }
+  | { op: "insert_after"; anchor: string; text: string }
+  | { op: "append_section"; heading: string; text: string; create_if_missing?: boolean }
+  | { op: "replace_section"; heading: string; text: string; create_if_missing?: boolean }
 
 export type ProviderApiFormat = "openai" | "anthropic" | "ollama"
 
@@ -644,10 +692,12 @@ export interface ArchiveTreeResponse {
   files: ArchiveFile[]
 }
 
-export type ArchiveSearchMatchType = "filename" | "path" | "content" | "both"
+export type ArchiveSearchMatchType = "filename" | "title" | "path" | "content" | "both"
 
 export interface ArchiveSearchHit {
   file: ArchiveFile
+  space_id?: string
+  space_name?: string
   match_type: ArchiveSearchMatchType
   snippet: string
   score: number
@@ -953,6 +1003,8 @@ export interface ActivityLog {
 }
 
 export interface ReferenceSummary {
+  document_id?: string
+  space_id?: string
   path: string
   filename: string
   title: string
@@ -1017,6 +1069,13 @@ export interface IngestJob {
 
 export interface IngestJobResponse {
   job: IngestJob
+  mode?: "full" | "direct"
+  document?: {
+    id: string
+    relative_path: string
+    version: number
+    page_type?: string
+  }
 }
 
 export interface IngestJobStatusCounts {
@@ -1228,7 +1287,7 @@ export interface ChangeSet {
   created_at: string
 }
 
-export type RevisionOperation = "create" | "update" | "delete" | "restore"
+export type RevisionOperation = "create" | "update" | "delete" | "restore" | "move" | "archive" | "reopen"
 
 /** Immutable snapshot of one page within a change set. */
 export interface PageRevision {
@@ -1778,7 +1837,7 @@ export interface MirrorSearchHit {
   tags: string[]
   snippet: string
   score: number
-  match_type?: "keyword" | "semantic"
+  match_type?: "keyword" | "semantic" | "hybrid"
   updated_at: string
 }
 

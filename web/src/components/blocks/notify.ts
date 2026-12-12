@@ -7,9 +7,16 @@ import { toast } from "sonner"
 import { errorMessage } from "@/components/blocks/state-boundary"
 import { vocab } from "@/lib/vocab"
 
+export interface NotifyAction {
+  label: string
+  onClick: () => void
+}
+
 export const notify = {
-  success: (message: string = vocab.copy.saved) => toast.success(message),
-  info: (message: string) => toast(message),
+  success: (message: string = vocab.copy.saved, options?: { action?: NotifyAction; duration?: number }) =>
+    toast.success(message, options),
+  info: (message: string, options?: { action?: NotifyAction; duration?: number }) =>
+    toast(message, options),
   error: (error: unknown, title?: string) => toast.error(title ?? errorMessage(error), title !== undefined ? { description: errorMessage(error) } : undefined),
   undo: (message: string, onUndo: () => void, durationMs = 6000) => toast(message, { duration: durationMs, action: { label: vocab.copy.undo, onClick: onUndo } }),
   /** Tie a toast to a promise: pending → success/error. */

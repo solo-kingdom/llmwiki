@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest"
 import {
   buildContentSnippet,
   cleanMarkdownForSnippet,
+  extractLastHeadingSlug,
   formatMirrorHitPath,
+  headingSlugify,
   nextMirrorCategoryFilter,
   resolveMirrorHitSnippet,
   splitHighlightSegments,
@@ -74,5 +76,23 @@ See [[wiki/concepts/rag.md|RAG]] and [docs](https://example.com) for \`hybrid_se
         "order_id",
       ),
     ).toBe("概述 用于校验 order_id 生成规则")
+  })
+
+  it("supports mixed English/Chinese tokenization and Chinese 2-gram fallback highlighting", () => {
+    const fallbackSegs = splitHighlightSegments("这里介绍了向量索引和检索优化方案", "向量检索")
+    const matchedTexts = fallbackSegs.filter((s) => s.match).map((s) => s.text)
+    expect(matchedTexts).toEqual(["向量", "检索"])
+
+    const exactSegs = splitHighlightSegments("这里介绍了向量检索原理", "向量检索")
+    expect(exactSegs.filter((s) => s.match).map((s) => s.text)).toEqual(["向量检索"])
+
+    const mixedSegs = splitHighlightSegments("支持 pg_trgm 中文分词与混合检索", "pg_trgm混合检索")
+    expect(mixedSegs.filter((s) => s.match).map((s) => s.text)).toEqual(["pg_trgm", "混合检索"])
+  })
+
+  it("extracts last heading slug from chunk header_breadcrumb consistently", () => {
+    expect(headingSlugify("核心架构 / Hybrid Search")).toBe("核心架构-hybrid-search")
+    expect(extractLastHeadingSlug("系统设计 > 检索内核 > 混合打分")).toBe("混合打分")
+    expect(extractLastHeadingSlug("")).toBe("")
   })
 })

@@ -422,6 +422,7 @@ export function documentsApi(ctx: ApiContext) {
           if (fm.type) {
             doc.page_type = resolvePageType(fm.type, doc.page_type ?? "", doc.relative_path);
           }
+          syncDocumentMetaFromContent(doc);
         }
         await withPageLock(ctx, doc.relative_path, () =>
           applyPageWrite(ctx, "manual", "update page content", doc, "update"),

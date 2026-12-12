@@ -16,6 +16,7 @@ import {
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   ScrollTextIcon,
+  SearchIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -27,7 +28,9 @@ import { AuthGate } from "@/components/auth-gate"
 import { AppShell, type NavGroup } from "@/components/blocks/app-shell"
 import { RowsSkeleton } from "@/components/blocks/state-boundary"
 import { ThemeMenu } from "@/components/blocks/theme-menu"
+import { GlobalSearchDialog } from "@/components/global-search-dialog"
 import { Badge } from "@/components/ui/badge"
+import { Kbd } from "@/components/ui/kbd"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,8 +44,9 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useAuth } from "@/context/auth-context"
 import { listIngestReviews } from "@/lib/api"
+import { isImeComposingEvent } from "@/lib/global-search-helpers"
 import { isPendingReview } from "@/lib/reviews"
-import { isSpaceIsolatedRoute, resolveSpaceSwitchTarget } from "@/lib/space-route"
+import { buildSpaceSwitchUrl, isSpaceIsolatedRoute, withSpaceQuery } from "@/lib/space-route"
 
 function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   const TintedIcon = React.forwardRef<SVGSVGElement, LucideProps>(({ className, ...props }, ref) => (
@@ -100,37 +104,43 @@ function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
   ]
 }
 
-function Brand() {
+function Brand({ onOpenSearch }: { onOpenSearch: () => void }) {
   return (
-    <div className="flex min-w-0 items-center gap-2.5 px-2 py-1.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-      <img src="/icon.png" alt="" width={34} height={34} className="size-8.5 shrink-0 rounded-[9px] object-contain shadow-xs group-data-[collapsible=icon]:size-8" draggable={false} />
-      <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
-        <span className="truncate text-sm font-semibold tracking-[-0.01em]">知林</span>
-        <span className="truncate text-[11.5px] text-muted-foreground">知识库工作台</span>
+    <div className="flex flex-col gap-1.5">
+      <div className="flex min-w-0 items-center gap-2.5 px-2 py-1.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+        <img src="/icon.png" alt="" width={34} height={34} className="size-8.5 shrink-0 rounded-[9px] object-contain shadow-xs group-data-[collapsible=icon]:size-8" draggable={false} />
+        <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
+          <span className="truncate text-sm font-semibold tracking-[-0.01em]">知林</span>
+          <span className="truncate text-[11.5px] text-muted-foreground">知识库工作台</span>
+        </div>
       </div>
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <SidebarMenuButton
+            type="button"
+            aria-label="搜索或命令"
+            tooltip="搜索或命令 (⌘K)"
+            className="llmwiki-sidebar-search-trigger"
+            onClick={onOpenSearch}
+          >
+            <SearchIcon />
+            <span className="min-w-0 flex-1 truncate text-left text-muted-foreground">搜索或命令</span>
+            <Kbd className="group-data-[collapsible=icon]:hidden">⌘K</Kbd>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarMenu>
     </div>
   )
 }
 
-function SpaceMenu() {
-  const { visibleSpaces, activeSpaceId, activeSpace, switchSpace } = useAuth()
+function SpaceMenu({ onSwitchSpace }: { onSwitchSpace: (nextSpaceId: string) => void }) {
+  const { visibleSpaces, activeSpaceId, activeSpace } = useAuth()
   const navigate = useNavigate()
-  const location = useLocation()
   if (visibleSpaces.length === 0) return null
 
   const mountedIds = activeSpace?.mounted_space_ids ?? []
   const activeLabel = activeSpace?.name ?? "选择空间"
   const tooltipLabel = mountedIds.length > 0 ? `${activeLabel}（挂载: ${mountedIds.join(", ")}）` : activeLabel
-
-  const handleSwitchSpace = (nextSpaceId: string) => {
-    if (!nextSpaceId || nextSpaceId === activeSpaceId) return
-    const targetSpace = visibleSpaces.find((space) => space.id === nextSpaceId)
-    const nextTarget = resolveSpaceSwitchTarget(location.pathname, location.search, targetSpace)
-    switchSpace(nextSpaceId)
-    if (nextTarget !== null) {
-      void navigate(nextTarget, { replace: true })
-    }
-  }
 
   return (
     <SidebarMenu>
@@ -143,7 +153,7 @@ function SpaceMenu() {
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start">
-            <DropdownMenuRadioGroup value={activeSpaceId} onValueChange={handleSwitchSpace}>
+            <DropdownMenuRadioGroup value={activeSpaceId} onValueChange={onSwitchSpace}>
               {visibleSpaces.map((space) => (
                 <DropdownMenuRadioItem key={space.id} value={space.id}>
                   <span className="llmwiki-space-option">
@@ -248,10 +258,10 @@ function UserMenu() {
   )
 }
 
-function SidebarSessionFooter() {
+function SidebarSessionFooter({ onSwitchSpace }: { onSwitchSpace: (nextSpaceId: string) => void }) {
   return (
     <div className="llmwiki-sidebar-footer-menus">
-      <SpaceMenu />
+      <SpaceMenu onSwitchSpace={onSwitchSpace} />
       <ThemeMenu />
       <SidebarToggleMenu />
       <UserMenu />
@@ -260,12 +270,71 @@ function SidebarSessionFooter() {
 }
 
 export function Root() {
-  const { isLoading, authRequired, authenticated, activeSpaceId, activeSpace } = useAuth()
+  const { isLoading, authRequired, authenticated, visibleSpaces, activeSpaceId, activeSpace, switchSpace } = useAuth()
   const location = useLocation()
+  const navigate = useNavigate()
+  const [globalSearchOpen, setGlobalSearchOpen] = React.useState(false)
+
+  const urlSpaceId = React.useMemo(
+    () => new URLSearchParams(location.search).get("space")?.trim() ?? "",
+    [location.search],
+  )
+  const urlSpaceValid = Boolean(urlSpaceId && visibleSpaces.some((space) => space.id === urlSpaceId))
+  const pendingUrlSpaceSync =
+    !isLoading &&
+    authenticated &&
+    urlSpaceValid &&
+    urlSpaceId !== activeSpaceId
+
+  // Sync URL `?space=<id>` into active space context (supports shared deep links & browser Back/Forward).
+  React.useEffect(() => {
+    if (!pendingUrlSpaceSync) return
+    switchSpace(urlSpaceId)
+  }, [pendingUrlSpaceSync, urlSpaceId, switchSpace])
+
+  // Stamp `?space=<activeSpaceId>` onto space-scoped routes when missing or invalid so browser history restores spaces cleanly.
+  React.useEffect(() => {
+    if (isLoading || !authenticated || !activeSpaceId) return
+    if (urlSpaceValid) return
+    if (!isSpaceIsolatedRoute(location.pathname)) return
+    const nextUrl = withSpaceQuery(`${location.pathname}${location.search}${location.hash}`, activeSpaceId)
+    const currentUrl = `${location.pathname}${location.search}${location.hash}`
+    if (nextUrl !== currentUrl) {
+      void navigate(nextUrl, { replace: true })
+    }
+  }, [isLoading, authenticated, activeSpaceId, urlSpaceValid, location.pathname, location.search, location.hash, navigate])
+
+  // Global Cmd/Ctrl+K shortcut (with IME composition guard).
+  React.useEffect(() => {
+    if (isLoading || (authRequired && !authenticated)) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposingEvent(event)) return
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        setGlobalSearchOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [isLoading, authRequired, authenticated])
+
+  const handleSwitchSpace = React.useCallback(
+    (nextSpaceId: string) => {
+      if (!nextSpaceId || nextSpaceId === activeSpaceId) return
+      const targetSpace = visibleSpaces.find((space) => space.id === nextSpaceId)
+      const nextTarget = buildSpaceSwitchUrl(location.pathname, location.search, nextSpaceId, targetSpace)
+      switchSpace(nextSpaceId)
+      if (nextTarget !== null) {
+        void navigate(nextTarget, { replace: true })
+      }
+    },
+    [activeSpaceId, visibleSpaces, location.pathname, location.search, switchSpace, navigate],
+  )
+
   const reviewsQuery = useQuery({
     queryKey: ["ingest-reviews", activeSpaceId],
     queryFn: listIngestReviews,
-    enabled: !isLoading && (!authRequired || authenticated) && Boolean(activeSpaceId),
+    enabled: !isLoading && (!authRequired || authenticated) && Boolean(activeSpaceId) && !pendingUrlSpaceSync,
     staleTime: 30_000,
   })
   const pendingReviews = React.useMemo(
@@ -281,8 +350,17 @@ export function Root() {
   if (isLoading) return <RowsSkeleton rows={6} />
   if (authRequired && !authenticated) return <AuthGate />
   return (
-    <AppShell brand={<Brand />} nav={nav} footer={<SidebarSessionFooter />}>
-      <Outlet key={outletKey} />
+    <AppShell
+      brand={<Brand onOpenSearch={() => setGlobalSearchOpen(true)} />}
+      nav={nav}
+      footer={<SidebarSessionFooter onSwitchSpace={handleSwitchSpace} />}
+    >
+      {pendingUrlSpaceSync ? <RowsSkeleton rows={6} /> : <Outlet key={outletKey} />}
+      <GlobalSearchDialog
+        open={globalSearchOpen}
+        onOpenChange={setGlobalSearchOpen}
+        onSwitchSpace={handleSwitchSpace}
+      />
     </AppShell>
   )
 }

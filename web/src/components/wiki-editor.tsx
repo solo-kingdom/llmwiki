@@ -25,7 +25,11 @@ import { ScrollRegion } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { isImeComposingEvent } from "@/lib/global-search-helpers"
-import { detectWikilinkTrigger, prepareWikiMarkdown } from "@/lib/wiki-links"
+import {
+  detectWikilinkTrigger,
+  prepareWikiMarkdown,
+  type BlueprintLinkIndexItem,
+} from "@/lib/wiki-links"
 import type { Document, DocumentListItem } from "@/types"
 
 export type WikiEditorMode = "edit" | "split" | "preview"
@@ -34,6 +38,7 @@ export interface WikiEditorProps {
   doc: Document
   documents: DocumentListItem[]
   linkIndex: ReadonlyMap<string, string>
+  blueprintIndex?: ReadonlyMap<string, BlueprintLinkIndexItem>
   spaceId: string
   saving: boolean
   conflictInfo: { currentVersion?: number; message: string } | null
@@ -81,6 +86,7 @@ export function WikiEditor({
   doc,
   documents,
   linkIndex,
+  blueprintIndex,
   spaceId,
   saving,
   conflictInfo,
@@ -289,8 +295,8 @@ export function WikiEditor({
   }
 
   const previewMarkdown = React.useMemo(
-    () => prepareWikiMarkdown(draft, doc.title || doc.filename, linkIndex, spaceId),
-    [draft, doc.title, doc.filename, linkIndex, spaceId],
+    () => prepareWikiMarkdown(draft, doc.title || doc.filename, linkIndex, spaceId, blueprintIndex),
+    [draft, doc.title, doc.filename, linkIndex, spaceId, blueprintIndex],
   )
 
   return (

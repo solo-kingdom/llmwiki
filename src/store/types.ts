@@ -790,6 +790,8 @@ export interface ArchiveSourceSummary {
   size: number;
   origin: ArchiveFileOrigin;
   relation: string;
+  sync_status?: ArchiveSyncStatus;
+  updated_at?: string;
   created_at: string;
 }
 
@@ -1143,6 +1145,17 @@ export type MirrorCategoryGroupType = "atlas" | "registry";
 export type MirrorItemStatusType = "draft" | "verified" | "deprecated";
 
 export type MirrorLinkTargetType = "mirror_item" | "wiki_document" | "archive_file";
+
+export interface ReverseMirrorLinkSummary {
+  link_id: string;
+  item_id: string;
+  category: MirrorCategoryType;
+  slug: string;
+  title: string;
+  status: MirrorItemStatusType;
+  relation: string;
+  auto_derived: boolean;
+}
 
 export interface MirrorFolder {
   id: string;

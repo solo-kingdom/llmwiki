@@ -32,6 +32,7 @@ export interface PagePlanPage {
   document_id?: string;
   reuse_reason?: string;
   relations: PagePlanRelation[];
+  mirror_refs?: string[];
 }
 
 export interface PagePlanProposedFolder {
@@ -287,6 +288,7 @@ function parsePage(value: unknown, index: number, paths: Set<string>): PagePlanP
   }
 
   const relations = parseRelations(raw.relations, index);
+  const mirrorRefs = parseMirrorRefs(raw.mirror_refs, index);
   return {
     path: relPath,
     action,
@@ -295,7 +297,31 @@ function parsePage(value: unknown, index: number, paths: Set<string>): PagePlanP
     ...(documentID ? { document_id: documentID } : {}),
     ...(reuseReason ? { reuse_reason: reuseReason } : {}),
     relations,
+    ...(mirrorRefs.length > 0 ? { mirror_refs: mirrorRefs } : {}),
   };
+}
+
+function parseMirrorRefs(value: unknown, pageIndex: number): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(`page plan pages[${pageIndex}].mirror_refs must be an array`);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    let clean = entry.trim();
+    if (clean.startsWith("[[") && clean.endsWith("]]")) {
+      clean = clean.slice(2, -2).trim();
+    }
+    const pipeIdx = clean.indexOf("|");
+    if (pipeIdx >= 0) clean = clean.slice(0, pipeIdx).trim();
+    clean = clean.replace(/^(?:blueprint|mirror):/i, "").replace(/^\/+|\/+$/g, "").toLowerCase();
+    if (!clean || !clean.includes("/") || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
 }
 
 function parseRelations(value: unknown, pageIndex: number): PagePlanRelation[] {

@@ -597,7 +597,7 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
       statsCollector: null,
     });
 
-    // Newly created regular space inherits global policies and starts with empty rules
+    // Newly created regular space defaults to enforce structure policy and starts with empty rules
     const createNotes = await app.request("/api/v1/spaces", {
       method: "POST",
       headers: { ...adminHeader, "Content-Type": "application/json" },
@@ -605,7 +605,7 @@ describe("Per-space rules API, permissions, MCP, and LLM propagation", () => {
     });
     expect(createNotes.status).toBe(201);
     const notes = (await createNotes.json()) as Space;
-    expect(notes.structure_policy_mode).toBe("");
+    expect(notes.structure_policy_mode).toBe("enforce");
     expect(notes.archive_default_sync_policy).toBe("");
     expect(notes.ingest_review_mode).toBe("");
     expect(notes.doc_language).toBe("");

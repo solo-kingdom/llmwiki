@@ -13,11 +13,14 @@ import {
   FolderInputIcon,
   FolderPlusIcon,
   InfoIcon,
+  Loader2Icon,
   LocateFixedIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  RefreshCwIcon,
   SaveIcon,
   SearchIcon,
+  SparklesIcon,
   Trash2Icon,
   UnfoldVerticalIcon,
   UploadIcon,
@@ -36,23 +39,33 @@ import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import {
   archiveFileRawUrl,
+  bulkDeleteArchiveFiles,
+  bulkIngestArchiveFiles,
+  bulkMoveArchiveFiles,
   deleteArchiveFile,
   getArchiveFile,
   getArchiveFileText,
   getArchiveTree,
   moveArchiveFolder,
+  triggerArchiveIngest,
   updateArchiveFileContent,
   updateArchiveFileLocation,
   uploadArchiveFiles,
 } from "@/lib/api"
-import { resolveArchiveSyncDot, syncStatusLabel } from "@/lib/archive-sync"
+import {
+  resolveArchiveDropFolder,
+  resolveArchiveSyncBanner,
+  resolveArchiveSyncDot,
+  syncStatusLabel,
+} from "@/lib/archive-sync"
 import { WikiFileIcon, WikiFolderIcon } from "@/lib/file-icons"
 import { folderLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
 import { demoteHeadings, parseMarkdownFrontmatter, stripDuplicateTitle } from "@/lib/markdown-frontmatter"
@@ -788,12 +801,26 @@ function ArchiveFileReader({
 
   const deleteMut = useMutation({
     mutationFn: () => deleteArchiveFile(fileId),
-    onSuccess: async () => {
-      notify.success("文件已删除")
+    onSuccess: async (res) => {
+      if (res.mirror_review_required) {
+        notify.success("文件已软删除保护（有关联蓝图条目需复核）")
+      } else {
+        notify.success("文件已删除")
+      }
       await queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
       navigate("/archives", { replace: true })
     },
     onError: (err: Error) => notify.error(err, "删除文件失败"),
+  })
+
+  const syncMut = useMutation({
+    mutationFn: () => triggerArchiveIngest(fileId),
+    onSuccess: async (res) => {
+      notify.success(`已触发同步到 Wiki（任务 ${res.job.id.slice(0, 8)}）`)
+      await queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
+      await queryClient.invalidateQueries({ queryKey: ["archive-file", fileId] })
+    },
+    onError: (err: Error) => notify.error(err, "同步到 Wiki 失败"),
   })
 
   const updateSyncPolicyMut = useMutation({
@@ -897,6 +924,7 @@ function ArchiveFileReader({
           label: "删除",
           icon: <Trash2Icon />,
           iconOnly: true,
+          destructive: true,
           onSelect: async () => {
             const ok = await confirm({
               title: `删除档案文件「${file.filename}」？`,
@@ -912,34 +940,83 @@ function ArchiveFileReader({
       <ScrollRegion name="main">
         <Body width="full" align="start">
           <Stack gap="md">
-            {(file.sync_status === "failed" || file.sync_status === "review_pending" || viewMode === "edit") && (
-              <Actions align="between">
-                <Actions align="start">
-                  {(file.sync_status === "failed" || file.sync_status === "review_pending") && (
-                    <Badge variant={file.sync_status === "failed" ? "destructive" : "outline"}>
-                      {syncStatusLabel(file.sync_status)}
-                    </Badge>
-                  )}
-                  {file.sync_status === "review_pending" && file.last_review_id && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => navigate(`/reviews?review=${encodeURIComponent(file.last_review_id!)}`)}
-                    >
-                      前往审阅
-                    </Button>
-                  )}
-                </Actions>
-                {viewMode === "edit" && (
-                  <Actions align="end">
-                    <Button size="sm" variant="ghost" onClick={() => setViewMode("preview")}>取消</Button>
-                    <Button size="sm" disabled={saveContentMut.isPending} onClick={() => saveContentMut.mutate()}>
-                      <SaveIcon />保存修改
-                    </Button>
+            {(() => {
+              const syncBanner = resolveArchiveSyncBanner(file.sync_status, Boolean(file.last_review_id))
+              if (!syncBanner && viewMode !== "edit") return null
+              return (
+                <Panel padding="md">
+                  <Actions align="between">
+                    <Inline gap="sm" wrap>
+                      {syncBanner ? (
+                        <>
+                          <Badge variant={syncBanner.tone === "destructive" ? "destructive" : "outline"}>
+                            {syncBanner.badge}
+                          </Badge>
+                          <span className="text-xs text-muted-foreground">{syncBanner.message}</span>
+                        </>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">正在编辑档案内容</span>
+                      )}
+                    </Inline>
+                    <Actions align="end">
+                      {syncBanner?.showReviewAction && file.last_review_id ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => navigate(`/reviews?review=${encodeURIComponent(file.last_review_id!)}`)}
+                        >
+                          前往审阅
+                        </Button>
+                      ) : null}
+                      {syncBanner?.showSyncAction ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={syncMut.isPending}
+                          onClick={() => syncMut.mutate()}
+                        >
+                          {syncMut.isPending ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+                          同步到 Wiki
+                        </Button>
+                      ) : null}
+                      {viewMode === "edit" ? (
+                        <>
+                          <Button size="sm" variant="ghost" onClick={() => setViewMode("preview")}>取消</Button>
+                          <Button size="sm" disabled={saveContentMut.isPending} onClick={() => saveContentMut.mutate()}>
+                            <SaveIcon />保存修改
+                          </Button>
+                        </>
+                      ) : null}
+                    </Actions>
                   </Actions>
-                )}
-              </Actions>
-            )}
+                </Panel>
+              )
+            })()}
+
+            {(file.wiki_documents.length > 0 || (file.mirror_links?.length ?? 0) > 0) ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {file.wiki_documents.map((doc) => (
+                  <AppLink
+                    key={`wiki-${doc.document_id}`}
+                    to={`/wiki/${encodeURIComponent(doc.document_id)}`}
+                    className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-card/70 px-2.5 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/50 hover:text-primary"
+                  >
+                    <ExternalLinkIcon className="size-3 shrink-0 text-muted-foreground" />
+                    <span className="truncate">Wiki：{doc.title || doc.relative_path}</span>
+                  </AppLink>
+                ))}
+                {(file.mirror_links ?? []).map((ml) => (
+                  <AppLink
+                    key={`mirror-${ml.link_id}`}
+                    to={`/mirror/item/${encodeURIComponent(ml.item_id)}`}
+                    className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-card/70 px-2.5 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/50 hover:text-primary"
+                  >
+                    <SparklesIcon className="size-3 shrink-0 llmwiki-tone-violet" />
+                    <span className="truncate">蓝图：{ml.title || `${ml.category}/${ml.slug}`}</span>
+                  </AppLink>
+                ))}
+              </div>
+            ) : null}
 
             {highlightQuery && viewMode !== "edit" && isTextLike ? (
               <SearchHighlightBar
@@ -1089,6 +1166,32 @@ function ArchiveFileReader({
                     </Stack>
                   </Row>
                 )}
+                {(file.mirror_links?.length ?? 0) > 0 && (
+                  <Row>
+                    <span className="shrink-0 text-xs text-muted-foreground">关联蓝图</span>
+                    <Stack gap="xs">
+                      {(file.mirror_links ?? []).map((ml) => (
+                        <button
+                          key={ml.link_id}
+                          type="button"
+                          onClick={() => {
+                            setInfoOpen(false)
+                            navigate(`/mirror/item/${encodeURIComponent(ml.item_id)}`)
+                          }}
+                          className="text-left text-xs text-primary hover:underline"
+                        >
+                          <Inline gap="xs">
+                            <SparklesIcon className="size-3 llmwiki-tone-violet" />
+                            <span>{ml.title || `${ml.category}/${ml.slug}`}</span>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              ({ml.category}/{ml.slug})
+                            </span>
+                          </Inline>
+                        </button>
+                      ))}
+                    </Stack>
+                  </Row>
+                )}
               </Rows>
             </Panel>
             {parsedMarkdown && parsedMarkdown.entries.length > 0 && (
@@ -1127,6 +1230,12 @@ function ArchiveFolderView({
   onTriggerUpload: (folderPath: string) => void
   onOpenDialog: (state: ArchiveDialogState) => void
 }) {
+  const confirm = useConfirm()
+  const queryClient = useQueryClient()
+  const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [bulkMoveOpen, setBulkMoveOpen] = React.useState(false)
+  const [bulkMoveTarget, setBulkMoveTarget] = React.useState("")
+
   const folderMap = React.useMemo(() => new Map(folders.map((f) => [f.path, f])), [folders])
   const folderMeta = folderMap.get(folderPath)
   const segments = React.useMemo(() => folderPath.split("/").filter(Boolean), [folderPath])
@@ -1164,6 +1273,68 @@ function ArchiveFolderView({
         .sort((a, b) => (a.title || a.filename).localeCompare(b.title || b.filename, lang === "en" ? "en" : "zh-Hans-CN")),
     [filteredFiles, folderPath, lang],
   )
+
+  const activeSelectedIds = React.useMemo(
+    () => directFiles.filter((f) => selectedIds.has(f.id)).map((f) => f.id),
+    [directFiles, selectedIds],
+  )
+  const allDirectSelected = directFiles.length > 0 && activeSelectedIds.length === directFiles.length
+
+  const bulkIngestMut = useMutation({
+    mutationFn: (ids: string[]) => bulkIngestArchiveFiles({ ids }),
+    onSuccess: async (res) => {
+      notify.success(`已加入 ${res.queued} 个同步任务${res.skipped.length > 0 ? `（跳过 ${res.skipped.length} 个）` : ""}`)
+      setSelectedIds(new Set())
+      await queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
+    },
+    onError: (err: Error) => notify.error(err, "批量同步到 Wiki 失败"),
+  })
+
+  const bulkMoveMut = useMutation({
+    mutationFn: ({ ids, targetFolder }: { ids: string[]; targetFolder: string }) =>
+      bulkMoveArchiveFiles({ items: ids.map((id) => ({ id, folder_path: targetFolder })) }),
+    onSuccess: async (res) => {
+      notify.success(`已移动 ${res.moved ?? activeSelectedIds.length} 个档案文件`)
+      setBulkMoveOpen(false)
+      setSelectedIds(new Set())
+      await queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
+    },
+    onError: (err: Error) => notify.error(err, "批量移动失败"),
+  })
+
+  const bulkDeleteMut = useMutation({
+    mutationFn: (ids: string[]) => bulkDeleteArchiveFiles({ ids }),
+    onSuccess: async (res) => {
+      notify.success(`已删除 ${res.deleted} 个档案文件`)
+      setSelectedIds(new Set())
+      await queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
+    },
+    onError: (err: Error) => notify.error(err, "批量删除失败"),
+  })
+
+  const toggleSelectFile = (fileId: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(fileId)
+      else next.delete(fileId)
+      return next
+    })
+  }
+
+  const toggleSelectAllDirect = (checked: boolean) => {
+    setSelectedIds(checked ? new Set(directFiles.map((f) => f.id)) : new Set())
+  }
+
+  const handleBulkDelete = async () => {
+    if (activeSelectedIds.length === 0) return
+    const ok = await confirm({
+      title: `批量删除 ${activeSelectedIds.length} 个档案文件？`,
+      description: "将清理所选档案文件；被蓝图或自动同步引用的文件会自动走保护/收敛流程。",
+      confirmLabel: "确认删除",
+      destructive: true,
+    })
+    if (ok) bulkDeleteMut.mutate(activeSelectedIds)
+  }
 
   const subtreeFileCount = React.useMemo(() => {
     const prefix = `${folderPath}/`
@@ -1298,38 +1469,130 @@ function ArchiveFolderView({
                 />
               ) : directFiles.length > 0 ? (
                 <Section title={`文件 (${directFiles.length})`}>
-                  <Rows>
-                    {directFiles.map((file) => (
-                      <Row key={file.id}>
-                        <div className="min-w-0 flex-1">
-                          <Stack gap="xs">
-                            <AppLink to={`/archives/${encodeURIComponent(file.id)}`} className="font-medium hover:underline">
-                              <Inline gap="xs">
-                                <WikiFileIcon doc={file} statusDot={resolveArchiveSyncDot(file.sync_status)} />
-                                <span>{file.title || file.filename}</span>
-                              </Inline>
-                            </AppLink>
-                            <span className="text-xs text-muted-foreground">{file.relative_path}</span>
-                          </Stack>
-                        </div>
+                  <Stack gap="sm">
+                    <Panel padding="md">
+                      <Actions align="between">
                         <Inline gap="sm">
-                          {(file.sync_status === "failed" || file.sync_status === "review_pending") ? (
-                            <Badge variant={file.sync_status === "failed" ? "destructive" : "outline"}>
-                              {syncStatusLabel(file.sync_status)}
-                            </Badge>
-                          ) : null}
-                          <span className="text-xs tabular-nums text-muted-foreground">{formatBytes(file.size)}</span>
-                          <Time value={file.updated_at} />
+                          <Checkbox
+                            id={`archive-select-all-${folderPath}`}
+                            checked={allDirectSelected}
+                            onCheckedChange={(v) => toggleSelectAllDirect(v === true)}
+                            aria-label="全选当前目录文件"
+                          />
+                          <label
+                            htmlFor={`archive-select-all-${folderPath}`}
+                            className="cursor-pointer text-xs text-muted-foreground"
+                          >
+                            {activeSelectedIds.length > 0
+                              ? `已选择 ${activeSelectedIds.length} / ${directFiles.length} 个文件`
+                              : "勾选文件以执行批量操作"}
+                          </label>
                         </Inline>
-                      </Row>
-                    ))}
-                  </Rows>
+                        {activeSelectedIds.length > 0 ? (
+                          <Actions align="end">
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={bulkIngestMut.isPending}
+                              onClick={() => bulkIngestMut.mutate(activeSelectedIds)}
+                            >
+                              {bulkIngestMut.isPending ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+                              同步到 Wiki
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                setBulkMoveTarget(folderPath)
+                                setBulkMoveOpen(true)
+                              }}
+                            >
+                              <FolderInputIcon />移动到目录
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="destructive"
+                              disabled={bulkDeleteMut.isPending}
+                              onClick={() => void handleBulkDelete()}
+                            >
+                              <Trash2Icon />批量删除
+                            </Button>
+                          </Actions>
+                        ) : null}
+                      </Actions>
+                    </Panel>
+                    <Rows>
+                      {directFiles.map((file) => (
+                        <Row key={file.id}>
+                          <Checkbox
+                            checked={selectedIds.has(file.id)}
+                            onCheckedChange={(v) => toggleSelectFile(file.id, v === true)}
+                            aria-label={`选择文件 ${file.filename}`}
+                            className="shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <Stack gap="xs">
+                              <AppLink to={`/archives/${encodeURIComponent(file.id)}`} className="font-medium hover:underline">
+                                <Inline gap="xs">
+                                  <WikiFileIcon doc={file} statusDot={resolveArchiveSyncDot(file.sync_status)} />
+                                  <span>{file.title || file.filename}</span>
+                                </Inline>
+                              </AppLink>
+                              <span className="text-xs text-muted-foreground">{file.relative_path}</span>
+                            </Stack>
+                          </div>
+                          <Inline gap="sm">
+                            {(file.sync_status === "failed" ||
+                              file.sync_status === "review_pending" ||
+                              file.sync_status === "dirty") ? (
+                              <Badge variant={file.sync_status === "failed" ? "destructive" : "outline"}>
+                                {syncStatusLabel(file.sync_status)}
+                              </Badge>
+                            ) : null}
+                            <span className="text-xs tabular-nums text-muted-foreground">{formatBytes(file.size)}</span>
+                            <Time value={file.updated_at} />
+                          </Inline>
+                        </Row>
+                      ))}
+                    </Rows>
+                  </Stack>
                 </Section>
               ) : null}
             </Stack>
           )}
         </Body>
       </ScrollRegion>
+      <Dialog open={bulkMoveOpen} onOpenChange={setBulkMoveOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>批量移动 {activeSelectedIds.length} 个档案文件</DialogTitle>
+            <DialogDescription>选择目标档案目录，移动后将自动刷新关联 Wiki 引用路径。</DialogDescription>
+          </DialogHeader>
+          <Select value={bulkMoveTarget || "__root__"} onValueChange={(v) => setBulkMoveTarget(v === "__root__" ? "" : v)}>
+            <SelectTrigger aria-label="目标目录">
+              <SelectValue placeholder="选择目标目录" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__root__">根目录</SelectItem>
+              {folders.map((f) => (
+                <SelectItem key={f.path} value={f.path}>
+                  {f.display_name ? `${f.display_name} (${f.path})` : f.path}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setBulkMoveOpen(false)}>取消</Button>
+            <Button
+              disabled={bulkMoveMut.isPending}
+              onClick={() => bulkMoveMut.mutate({ ids: activeSelectedIds, targetFolder: bulkMoveTarget })}
+            >
+              {bulkMoveMut.isPending ? <Loader2Icon className="animate-spin" /> : <FolderInputIcon />}
+              确认移动
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Page>
   )
 }
@@ -1348,6 +1611,8 @@ export function ArchivesPage() {
   const [kindFilter, setKindFilter] = React.useState("all")
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [dialogState, setDialogState] = React.useState<ArchiveDialogState>(null)
+  const dragDepthRef = React.useRef(0)
+  const [fileDragActive, setFileDragActive] = React.useState(false)
 
   const treeQuery = useQuery({
     queryKey: ["archive-tree", activeSpaceId],
@@ -1356,6 +1621,16 @@ export function ArchivesPage() {
 
   const folders = React.useMemo(() => treeQuery.data?.folders ?? [], [treeQuery.data])
   const files = React.useMemo(() => treeQuery.data?.files ?? [], [treeQuery.data])
+  const dropTargetFolder = React.useMemo(
+    () => resolveArchiveDropFolder(id, files, folderPath),
+    [id, files, folderPath],
+  )
+  const dropTargetLabel = React.useMemo(() => {
+    if (!dropTargetFolder) return "根目录"
+    const meta = folders.find((f) => f.path === dropTargetFolder)
+    const seg = dropTargetFolder.split("/").pop() ?? dropTargetFolder
+    return `${folderLabel(seg, lang, meta)} (${dropTargetFolder})`
+  }, [dropTargetFolder, folders, lang])
 
   const uploadMut = useMutation({
     mutationFn: ({ picked, folderPath }: { picked: File[]; folderPath: string }) =>
@@ -1401,17 +1676,55 @@ export function ArchivesPage() {
     )
   }
 
+  const hasExternalFiles = (dt: DataTransfer | null): boolean => {
+    if (!dt) return false
+    const types = [...dt.types]
+    return types.includes("Files") && !types.includes("application/x-llmwiki-archive")
+  }
+
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        if (e.dataTransfer.files.length > 0) {
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+      onDragEnter={(e) => {
+        if (!hasExternalFiles(e.dataTransfer)) return
+        e.preventDefault()
+        dragDepthRef.current += 1
+        setFileDragActive(true)
+      }}
+      onDragOver={(e) => {
+        if (hasExternalFiles(e.dataTransfer)) {
           e.preventDefault()
-          uploadMut.mutate({ picked: [...e.dataTransfer.files], folderPath: id ? "" : folderPath })
+          e.dataTransfer.dropEffect = "copy"
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!hasExternalFiles(e.dataTransfer)) return
+        e.preventDefault()
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+        if (dragDepthRef.current === 0) setFileDragActive(false)
+      }}
+      onDrop={(e) => {
+        dragDepthRef.current = 0
+        setFileDragActive(false)
+        if (e.dataTransfer.files.length > 0 && hasExternalFiles(e.dataTransfer)) {
+          e.preventDefault()
+          uploadMut.mutate({ picked: [...e.dataTransfer.files], folderPath: dropTargetFolder })
         }
       }}
     >
+      {fileDragActive ? (
+        <div className="llmwiki-drop-overlay" aria-live="polite">
+          <UploadIcon className="size-8 text-primary" />
+          <div className="text-sm font-semibold">松开鼠标上传档案文件</div>
+          <div className="text-xs text-muted-foreground">目标目录：{dropTargetLabel}</div>
+        </div>
+      ) : null}
+      {uploadMut.isPending ? (
+        <div className="flex items-center justify-center gap-2 border-b border-border bg-muted/60 px-4 py-1.5 text-xs text-muted-foreground">
+          <Loader2Icon className="size-3.5 animate-spin text-primary" />
+          <span>正在上传档案文件…</span>
+        </div>
+      ) : null}
       <input
         ref={fileInputRef}
         type="file"

@@ -133,3 +133,53 @@ export function rewriteWikiPathLinks(
 
   return { content: outLines.join("\n"), changed };
 }
+
+/**
+ * Rewrite moved wiki paths inside a structured `document_reference_entries.raw_text` value.
+ * Handles inline wikilinks/markdown links as well as bare path entries (e.g. `old/page.md`,
+ * `wiki/old/page.md`, `/wiki/old/page.md`, `old/page`).
+ */
+export function rewriteReferenceEntryRawText(
+  rawText: string,
+  rewrites: PathRewrite[],
+  sourceRelPath = "",
+): { rawText: string; changed: boolean } {
+  if (!rawText || rewrites.length === 0) return { rawText, changed: false };
+  const trimmed = rawText.trim();
+  if (!trimmed) return { rawText, changed: false };
+
+  // First try bracketed wikilink / markdown link rewriting
+  const inlineRes = rewriteWikiPathLinks(rawText, rewrites, sourceRelPath);
+  if (inlineRes.changed) {
+    return { rawText: inlineRes.content, changed: true };
+  }
+
+  // Handle bare path references (optionally with trailing annotation or #anchor)
+  const wikiTargetMap = new Map<string, PathRewrite>();
+  for (const rw of rewrites) {
+    const oldSub = stripWikiPrefix(rw.oldRelPath);
+    const oldNoExt = stripMdExt(oldSub);
+    wikiTargetMap.set(oldSub.toLowerCase(), rw);
+    wikiTargetMap.set(oldNoExt.toLowerCase(), rw);
+    wikiTargetMap.set(`wiki/${oldSub}`.toLowerCase(), rw);
+    wikiTargetMap.set(`wiki/${oldNoExt}`.toLowerCase(), rw);
+  }
+
+  const hashIdx = trimmed.indexOf("#");
+  const pathPart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const anchor = hashIdx >= 0 ? trimmed.slice(hashIdx) : "";
+  if (!pathPart.includes("/")) return { rawText, changed: false };
+
+  const hadLeadingSlash = pathPart.startsWith("/");
+  const cleanKey = pathPart.replace(/^\/+/, "").toLowerCase();
+  const rw = wikiTargetMap.get(cleanKey) ?? wikiTargetMap.get(cleanKey.replace(/ /g, "_"));
+  if (!rw) return { rawText, changed: false };
+
+  const newSub = stripWikiPrefix(rw.newRelPath);
+  const hadWikiPrefix = cleanKey.startsWith("wiki/");
+  const hadMdExt = cleanKey.endsWith(".md");
+  let replacement = hadWikiPrefix ? `wiki/${newSub}` : newSub;
+  if (!hadMdExt) replacement = stripMdExt(replacement);
+  if (hadLeadingSlash) replacement = `/${replacement}`;
+  return { rawText: `${replacement}${anchor}`, changed: true };
+}

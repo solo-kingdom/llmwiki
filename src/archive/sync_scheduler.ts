@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { logIngestJob } from "../activity/index.js";
+import { logIngestJob, record } from "../activity/index.js";
 import { SUPPORTED_INGEST_EXTENSIONS } from "../api/ingest_jobs.js";
-import { buildPageChunks } from "../ingest/dbapply.js";
+import { buildPageChunks, rebuildReferences } from "../ingest/dbapply.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import type { Store } from "../store/interfaces.js";
 import { ArchiveValidationError } from "../store/postgres/archives.js";
@@ -22,12 +22,22 @@ const VALID_TRIGGER_MODES = new Set<ArchiveSyncTriggerMode>(["auto", "now", "ski
 
 export type ArchiveSyncEventType = "archive_create" | "archive_update";
 
+export interface LinkedMirrorItemRef {
+  item_id: string;
+  category: string;
+  slug: string;
+  title: string;
+  relation: string;
+}
+
 export interface ScheduleArchiveSyncResult {
   action: "queued" | "coalesced" | "skipped" | "manual" | "ignored" | "unsupported";
   effective_policy: "auto" | "manual" | "ignore";
   sync_status: ArchiveSyncStatus;
   job_id?: string;
   run_after?: string;
+  mirror_review_required?: boolean;
+  linked_mirror_items?: LinkedMirrorItemRef[];
 }
 
 export function parseArchiveSyncTriggerMode(raw: unknown): ArchiveSyncTriggerMode {
@@ -92,6 +102,22 @@ async function setSyncStatus(
     .catch(() => undefined);
 }
 
+async function loadLinkedMirrorItems(db: Store, archiveFileId: string): Promise<LinkedMirrorItemRef[]> {
+  if (typeof db.listMirrorLinksByTarget !== "function") return [];
+  try {
+    const links = await db.listMirrorLinksByTarget("archive_file", archiveFileId);
+    return links.map((l) => ({
+      item_id: l.item_id,
+      category: l.category,
+      slug: l.slug,
+      title: l.title,
+      relation: l.relation,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Evaluate archive sync policy and either skip, mark dirty/ignored, coalesce into a queued job,
  * or enqueue a debounced `archive_create` / `archive_update` ingest job.
@@ -110,39 +136,59 @@ export async function scheduleArchiveSync(
   } = {},
 ): Promise<ScheduleArchiveSyncResult> {
   const syncMode = options.sync ?? "auto";
+  const actor = options.actor ?? "api";
   const effectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, file);
+
+  const linkedMirrorItems =
+    eventType === "archive_update" ? await loadLinkedMirrorItems(db, file.id) : [];
+  const mirrorMeta =
+    linkedMirrorItems.length > 0
+      ? { mirror_review_required: true, linked_mirror_items: linkedMirrorItems }
+      : {};
+  if (linkedMirrorItems.length > 0 && typeof db.createActivityLog === "function") {
+    const labels = linkedMirrorItems.map((m) => `${m.category}/${m.slug}`).join(", ");
+    record(db, {
+      level: "warn",
+      category: "archive",
+      action: "archive_update_mirror_review",
+      message: `档案 ${file.relative_path} 已更新，关联蓝图条目需复核：${labels}`,
+      resourceType: "archive_file",
+      resourceId: file.id,
+      source: actor,
+    });
+  }
 
   if (syncMode === "skip") {
     const nextStatus = dirtyOrCurrentStatus(file);
     if (nextStatus !== (file.sync_status ?? "untracked")) {
       await setSyncStatus(db, file.id, nextStatus);
     }
-    return { action: "skipped", effective_policy: effectivePolicy, sync_status: nextStatus };
+    return { action: "skipped", effective_policy: effectivePolicy, sync_status: nextStatus, ...mirrorMeta };
   }
 
   if (syncMode === "auto") {
     if (effectivePolicy === "ignore") {
       await setSyncStatus(db, file.id, "ignored");
-      return { action: "ignored", effective_policy: effectivePolicy, sync_status: "ignored" };
+      return { action: "ignored", effective_policy: effectivePolicy, sync_status: "ignored", ...mirrorMeta };
     }
     if (effectivePolicy === "manual") {
       const nextStatus = dirtyOrCurrentStatus(file);
       if (nextStatus !== (file.sync_status ?? "untracked")) {
         await setSyncStatus(db, file.id, nextStatus);
       }
-      return { action: "manual", effective_policy: effectivePolicy, sync_status: nextStatus };
+      return { action: "manual", effective_policy: effectivePolicy, sync_status: nextStatus, ...mirrorMeta };
     }
   }
 
   const ext = path.extname(file.filename).toLowerCase();
   if (!SUPPORTED_INGEST_EXTENSIONS.has(ext)) {
     await setSyncStatus(db, file.id, "ignored");
-    return { action: "unsupported", effective_policy: effectivePolicy, sync_status: "ignored" };
+    return { action: "unsupported", effective_policy: effectivePolicy, sync_status: "ignored", ...mirrorMeta };
   }
 
   if (typeof db.createIngestJob !== "function") {
     const nextStatus = dirtyOrCurrentStatus(file);
-    return { action: "skipped", effective_policy: effectivePolicy, sync_status: nextStatus };
+    return { action: "skipped", effective_policy: effectivePolicy, sync_status: nextStatus, ...mirrorMeta };
   }
 
   const debounceSec =
@@ -151,7 +197,6 @@ export async function scheduleArchiveSync(
   const runAfter =
     debounceSec > 0 ? formatUtcTimestamp(new Date(nowDate.getTime() + debounceSec * 1000)) : "";
   const sourceRef = (options.sourceRef ?? "").trim() || `archive:${file.relative_path}`;
-  const actor = options.actor ?? "api";
 
   const existingQueued =
     typeof db.findQueuedArchiveSyncJob === "function"
@@ -175,6 +220,7 @@ export async function scheduleArchiveSync(
       sync_status: "pending",
       job_id: jobId,
       run_after: runAfter,
+      ...mirrorMeta,
     };
   }
 
@@ -213,20 +259,24 @@ export async function scheduleArchiveSync(
     sync_status: "pending",
     job_id: job.id,
     run_after: runAfter,
+    ...mirrorMeta,
   };
 }
 
 export interface ScheduleArchiveDeleteResult {
   deleted: boolean;
-  mode: "hard" | "soft_queued";
+  mode: "hard" | "soft_queued" | "soft_protected";
   job_id?: string;
   linked_documents: number;
+  mirror_review_required?: boolean;
+  linked_mirror_items?: LinkedMirrorItemRef[];
 }
 
 /**
  * Cancel pending sync jobs for a deleted archive file and either hard-delete immediately
- * (when unlinked, `manual`/`ignore` under `sync=auto`, or `sync=skip`) or soft-delete and
- * enqueue an `archive_delete` convergence job.
+ * (when unlinked to Wiki and Blueprint, `manual`/`ignore` under `sync=auto`, or `sync=skip`),
+ * soft-protect when referenced by Blueprint items, or soft-delete and enqueue an
+ * `archive_delete` convergence job.
  */
 export async function scheduleArchiveDelete(
   db: Store,
@@ -237,31 +287,65 @@ export async function scheduleArchiveDelete(
 ): Promise<ScheduleArchiveDeleteResult> {
   const syncMode = options.sync ?? "auto";
   const actor = options.actor ?? "api";
-  const linkedDocs =
+  const [linkedDocs, linkedMirrorItems, effectivePolicy] = await Promise.all([
     typeof db.listArchiveFileDocuments === "function"
-      ? await db.listArchiveFileDocuments(file.id).catch(() => [])
-      : [];
-  const effectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(db, file);
+      ? db.listArchiveFileDocuments(file.id).catch(() => [])
+      : Promise.resolve([]),
+    loadLinkedMirrorItems(db, file.id),
+    resolveArchiveEffectiveSyncPolicyFromStore(db, file),
+  ]);
 
   if (typeof db.cancelQueuedArchiveSyncJobs === "function") {
     await db.cancelQueuedArchiveSyncJobs(file.id).catch(() => 0);
   }
 
-  const shouldHardDeleteImmediately =
-    syncMode === "skip" ||
-    linkedDocs.length === 0 ||
-    (syncMode !== "now" && effectivePolicy !== "auto");
+  const mirrorMeta =
+    linkedMirrorItems.length > 0
+      ? { mirror_review_required: true, linked_mirror_items: linkedMirrorItems }
+      : {};
+  if (linkedMirrorItems.length > 0 && typeof db.createActivityLog === "function") {
+    const labels = linkedMirrorItems.map((m) => `${m.category}/${m.slug}`).join(", ");
+    record(db, {
+      level: "warn",
+      category: "archive",
+      action: "archive_delete_mirror_protected",
+      message: `删除受蓝图引用的档案 ${file.relative_path}，关联蓝图条目需复核：${labels}`,
+      resourceType: "archive_file",
+      resourceId: file.id,
+      source: actor,
+    });
+  }
 
-  if (shouldHardDeleteImmediately || typeof db.softDeleteArchiveFile !== "function") {
+  const shouldQueueWikiConvergence =
+    syncMode !== "skip" &&
+    linkedDocs.length > 0 &&
+    (syncMode === "now" || effectivePolicy === "auto");
+
+  const protectedByMirror = linkedMirrorItems.length > 0 && syncMode !== "skip";
+
+  if (
+    (!shouldQueueWikiConvergence && !protectedByMirror) ||
+    typeof db.softDeleteArchiveFile !== "function"
+  ) {
     await storage.deleteFile(file.id);
     return {
       deleted: true,
       mode: "hard",
       linked_documents: linkedDocs.length,
+      ...mirrorMeta,
     };
   }
 
   await db.softDeleteArchiveFile(file.id);
+  if (!shouldQueueWikiConvergence) {
+    return {
+      deleted: true,
+      mode: "soft_protected",
+      linked_documents: linkedDocs.length,
+      ...mirrorMeta,
+    };
+  }
+
   const job: IngestJob = {
     id: "",
     parent_job_id: "",
@@ -296,6 +380,7 @@ export async function scheduleArchiveDelete(
     mode: "soft_queued",
     job_id: job.id,
     linked_documents: linkedDocs.length,
+    ...mirrorMeta,
   };
 }
 
@@ -325,38 +410,72 @@ export async function handleArchiveMoveOrPolicyChange(
   if (
     beforeFile.relative_path !== afterFile.relative_path &&
     typeof db.listArchiveFileDocuments === "function" &&
-    typeof db.getDocument === "function" &&
-    typeof db.applyChangeSet === "function"
+    typeof db.getDocument === "function"
   ) {
     const linkedDocs = await db.listArchiveFileDocuments(afterFile.id).catch(() => []);
     for (const linked of linkedDocs) {
       const doc = await db.getDocument(linked.document_id).catch(() => null);
       if (!doc || doc.deleted_at || doc.archived_at) continue;
-      if (!doc.content.includes(beforeFile.relative_path)) continue;
 
-      const updatedContent = doc.content.split(beforeFile.relative_path).join(afterFile.relative_path);
-      if (updatedContent === doc.content) continue;
-      const nextDoc = { ...doc, content: updatedContent };
-      await db.applyChangeSet(
-        {
-          id: randomUUID(),
-          kind: "ingest",
-          summary: `archive_move: refresh archive path ${beforeFile.relative_path} -> ${afterFile.relative_path}`,
-          page_count: 1,
-          created_at: "",
-          archive_file_id: afterFile.id,
-        },
-        [
+      const contentChanged = doc.content.includes(beforeFile.relative_path);
+      let entriesChanged = false;
+      if (
+        typeof db.listReferenceEntries === "function" &&
+        typeof db.replaceReferenceEntriesInTx === "function"
+      ) {
+        const entries = await db.listReferenceEntries(doc.id).catch(() => []);
+        const nextEntries = entries.map((entry) => {
+          if (!entry.rawText.includes(beforeFile.relative_path)) {
+            return {
+              kind: entry.kind,
+              rawText: entry.rawText,
+              targetDocumentId: entry.targetDocumentId,
+              annotation: entry.annotation,
+              position: entry.position,
+            };
+          }
+          entriesChanged = true;
+          return {
+            kind: entry.kind,
+            rawText: entry.rawText.split(beforeFile.relative_path).join(afterFile.relative_path),
+            targetDocumentId: entry.targetDocumentId,
+            annotation: entry.annotation,
+            position: entry.position,
+          };
+        });
+        if (entriesChanged) {
+          await db.replaceReferenceEntriesInTx(doc.id, nextEntries).catch(() => undefined);
+        }
+      }
+
+      if (contentChanged && typeof db.applyChangeSet === "function") {
+        const updatedContent = doc.content.split(beforeFile.relative_path).join(afterFile.relative_path);
+        const nextDoc = { ...doc, content: updatedContent };
+        await db.applyChangeSet(
           {
-            relative_path: doc.relative_path,
-            document: nextDoc,
-            operation: "update",
-            chunks: buildPageChunks(nextDoc.id, updatedContent),
-            refs: [],
+            id: randomUUID(),
+            kind: "ingest",
+            summary: `archive_move: refresh archive path ${beforeFile.relative_path} -> ${afterFile.relative_path}`,
+            page_count: 1,
+            created_at: "",
+            archive_file_id: afterFile.id,
           },
-        ],
-      );
-      refreshedDocuments.push(doc.relative_path);
+          [
+            {
+              relative_path: doc.relative_path,
+              document: nextDoc,
+              operation: "update",
+              chunks: buildPageChunks(nextDoc.id, updatedContent),
+              refs: [],
+            },
+          ],
+        );
+      }
+
+      if (contentChanged || entriesChanged) {
+        await rebuildReferences(db, [doc.relative_path]).catch(() => undefined);
+        refreshedDocuments.push(doc.relative_path);
+      }
     }
   }
 

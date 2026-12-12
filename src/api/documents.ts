@@ -275,16 +275,32 @@ export function documentsApi(ctx: ApiContext) {
           doc = await ctx.db.getDocumentByRelativePath(`wiki/${cleanPath}`);
         }
         if (!doc) return writeError(c, 404, "document not found");
-        const [refs, archiveSources] = await Promise.all([
+        const [refs, archiveSources, mirrorLinks] = await Promise.all([
           buildReferencesPayload(ctx.db, doc),
           typeof ctx.db.listDocumentArchiveSources === "function"
             ? ctx.db.listDocumentArchiveSources(doc.id)
             : Promise.resolve([]),
+          typeof ctx.db.listMirrorLinksByTarget === "function"
+            ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
+            : Promise.resolve([]),
         ]);
         const contentLength = [...(doc.content ?? "")].length;
         const payload = includeContent
-          ? { ...doc, ...refs, archive_sources: archiveSources, content_length: contentLength }
-          : { ...doc, content: "", ...refs, archive_sources: archiveSources, content_length: contentLength };
+          ? {
+              ...doc,
+              ...refs,
+              archive_sources: archiveSources,
+              mirror_links: mirrorLinks,
+              content_length: contentLength,
+            }
+          : {
+              ...doc,
+              content: "",
+              ...refs,
+              archive_sources: archiveSources,
+              mirror_links: mirrorLinks,
+              content_length: contentLength,
+            };
         return writeJson(c, 200, payload);
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
@@ -297,13 +313,21 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const doc = await ctx.db.getDocument(id);
         if (!doc) return writeError(c, 404, "document not found");
-        const [refs, archiveSources] = await Promise.all([
+        const [refs, archiveSources, mirrorLinks] = await Promise.all([
           buildReferencesPayload(ctx.db, doc),
           typeof ctx.db.listDocumentArchiveSources === "function"
             ? ctx.db.listDocumentArchiveSources(doc.id)
             : Promise.resolve([]),
+          typeof ctx.db.listMirrorLinksByTarget === "function"
+            ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
+            : Promise.resolve([]),
         ]);
-        return writeJson(c, 200, { ...doc, ...refs, archive_sources: archiveSources });
+        return writeJson(c, 200, {
+          ...doc,
+          ...refs,
+          archive_sources: archiveSources,
+          mirror_links: mirrorLinks,
+        });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }

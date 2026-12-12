@@ -36,6 +36,7 @@ import {
   type MirrorSearchOptions,
   type MirrorTree,
   type MoveMirrorFolderResult,
+  type ReverseMirrorLinkSummary,
 } from "../types.js";
 import { escapeLikePattern, extractSearchSnippet } from "./archives.js";
 import { buildTokenGroupMatchSql, formatVector, tokenizeSearchQuery, vectorDistanceSql } from "./chunks.js";
@@ -1389,8 +1390,8 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
                 af.filename, af.relative_path
          FROM mirror_links l
          LEFT JOIN mirror_items mi ON l.target_type = 'mirror_item' AND mi.id = l.target_id AND mi.deleted_at = ''
-         LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = ''
-         LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND af.deleted_at = ''
+          LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = ''
+          LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND COALESCE(af.deleted_at, '') = ''
          WHERE l.space_id = $1 AND l.source_item_id = $2
          ORDER BY l.auto_derived ASC, l.created_at DESC`,
         [primarySpaceId, itemId],
@@ -1467,6 +1468,42 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       if (input.target_type === "mirror_item" && sourceId === targetId) {
         throw new MirrorValidationError("cannot link an item to itself");
       }
+      const sourceRow = await queryOne<[string]>(
+        pool,
+        `SELECT id FROM mirror_items WHERE id = $1 AND space_id = $2 AND deleted_at = ''`,
+        [sourceId, primarySpaceId],
+      );
+      if (!sourceRow) {
+        throw new MirrorNotFoundError(`source mirror item not found: ${sourceId}`);
+      }
+      if (input.target_type === "mirror_item") {
+        const targetRow = await queryOne<[string]>(
+          pool,
+          `SELECT id FROM mirror_items WHERE id = $1 AND space_id = $2 AND deleted_at = ''`,
+          [targetId, primarySpaceId],
+        );
+        if (!targetRow) {
+          throw new MirrorNotFoundError(`target mirror item not found: ${targetId}`);
+        }
+      } else if (input.target_type === "wiki_document") {
+        const targetRow = await queryOne<[string]>(
+          pool,
+          `SELECT id FROM documents WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = ''`,
+          [targetId, primarySpaceId],
+        );
+        if (!targetRow) {
+          throw new MirrorNotFoundError(`target wiki document not found: ${targetId}`);
+        }
+      } else if (input.target_type === "archive_file") {
+        const targetRow = await queryOne<[string]>(
+          pool,
+          `SELECT id FROM archive_files WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = ''`,
+          [targetId, primarySpaceId],
+        );
+        if (!targetRow) {
+          throw new MirrorNotFoundError(`target archive file not found: ${targetId}`);
+        }
+      }
       const relation = (input.relation ?? "references").trim() || "references";
       const existing = await queryOne<unknown[]>(
         pool,
@@ -1497,6 +1534,117 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       return res > 0;
     },
 
+    async listMirrorLinksByTarget(
+      targetType: MirrorLinkTargetType,
+      targetId: string,
+    ): Promise<ReverseMirrorLinkSummary[]> {
+      const cleanId = targetId.trim();
+      if (!cleanId) return [];
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT l.id, mi.id, mi.category, mi.slug, mi.title, mi.status, l.relation, l.auto_derived
+         FROM mirror_links l
+         JOIN mirror_items mi ON mi.id = l.source_item_id AND mi.space_id = l.space_id AND mi.deleted_at = ''
+         WHERE l.space_id = $1 AND l.target_type = $2 AND l.target_id = $3
+         ORDER BY l.auto_derived ASC, mi.category ASC, mi.title ASC`,
+        [primarySpaceId, targetType, cleanId],
+      );
+      return rows.map((r) => ({
+        link_id: asString(r[0]),
+        item_id: asString(r[1]),
+        category: parseMirrorCategory(asString(r[2])),
+        slug: asString(r[3]),
+        title: asString(r[4]),
+        status: normalizeMirrorStatus(asString(r[5])),
+        relation: asString(r[6]) || "references",
+        auto_derived: Boolean(r[7]),
+      }));
+    },
+
+    async syncWikiDocumentBlueprintLinks(
+      docId: string,
+      sourceItemIds: string[],
+      opts?: { relation?: string; note?: string },
+    ): Promise<{ added: number; removed: number }> {
+      const cleanDocId = docId.trim();
+      if (!cleanDocId) return { added: 0, removed: 0 };
+      const relation = (opts?.relation ?? "documented_by").trim() || "documented_by";
+      const note = (opts?.note ?? "auto:wikilink").trim() || "auto:wikilink";
+      const desiredIds = [...new Set(sourceItemIds.map((s) => s.trim()).filter(Boolean))];
+      const desiredSet = new Set(desiredIds);
+
+      return withTransaction(pool, async (client) => {
+        const existingAutoRows = await queryRows<[string, string]>(
+          client,
+          `SELECT id, source_item_id
+           FROM mirror_links
+           WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2
+             AND auto_derived = TRUE
+             AND (COALESCE(meta_json->>'note', '') = $3 OR COALESCE(meta_json->>'source', '') = 'wikilink')`,
+          [primarySpaceId, cleanDocId, note],
+        );
+
+        const existingAutoBySource = new Map<string, string[]>();
+        for (const [linkId, sourceItemId] of existingAutoRows) {
+          const list = existingAutoBySource.get(sourceItemId) ?? [];
+          list.push(linkId);
+          existingAutoBySource.set(sourceItemId, list);
+        }
+
+        let removed = 0;
+        for (const [sourceItemId, linkIds] of existingAutoBySource) {
+          if (!desiredSet.has(sourceItemId)) {
+            await client.query(
+              `DELETE FROM mirror_links WHERE space_id = $1 AND id = ANY($2::text[])`,
+              [primarySpaceId, linkIds],
+            );
+            removed += linkIds.length;
+          }
+        }
+
+        const existingAnyRows = await queryRows<[string]>(
+          client,
+          `SELECT source_item_id
+           FROM mirror_links
+           WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2 AND relation = $3`,
+          [primarySpaceId, cleanDocId, relation],
+        );
+        const existingAnySources = new Set(existingAnyRows.map(([src]) => src));
+
+        let added = 0;
+        for (const sourceItemId of desiredIds) {
+          if (existingAutoBySource.has(sourceItemId) || existingAnySources.has(sourceItemId)) continue;
+          await client.query(
+            `INSERT INTO mirror_links (id, space_id, source_item_id, target_type, target_id, relation, auto_derived, meta_json, created_at)
+             VALUES ($1, $2, $3, 'wiki_document', $4, $5, TRUE, $6::jsonb, ${NOW_TEXT})`,
+            [
+              randomUUID(),
+              primarySpaceId,
+              sourceItemId,
+              cleanDocId,
+              relation,
+              JSON.stringify({ source: "wikilink", note }),
+            ],
+          );
+          added += 1;
+        }
+        return { added, removed };
+      });
+    },
+
+    async deleteMirrorLinksForTarget(
+      targetType: MirrorLinkTargetType,
+      targetId: string,
+    ): Promise<number> {
+      const cleanId = targetId.trim();
+      if (!cleanId) return 0;
+      return exec(
+        pool,
+        `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = $2 AND target_id = $3`,
+        [primarySpaceId, targetType, cleanId],
+      );
+    },
+
     async syncAutoMirrorLinks(
       sourceItemId: string,
       links: Array<{
@@ -1508,7 +1656,10 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
     ): Promise<void> {
       await withTransaction(pool, async (client) => {
         await client.query(
-          `DELETE FROM mirror_links WHERE space_id = $1 AND source_item_id = $2 AND auto_derived = TRUE`,
+          `DELETE FROM mirror_links
+           WHERE space_id = $1 AND source_item_id = $2 AND auto_derived = TRUE
+             AND COALESCE(meta_json->>'note', '') != 'auto:wikilink'
+             AND COALESCE(meta_json->>'source', '') NOT IN ('wikilink', 'flow_import')`,
           [primarySpaceId, sourceItemId],
         );
         for (const link of links) {
@@ -1549,8 +1700,8 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
          FROM mirror_links l
          JOIN mirror_items s ON s.id = l.source_item_id AND s.deleted_at = ''
          LEFT JOIN mirror_items mi ON l.target_type = 'mirror_item' AND mi.id = l.target_id AND mi.deleted_at = ''
-         LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = ''
-         LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND af.deleted_at = ''
+          LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = ''
+          LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND COALESCE(af.deleted_at, '') = ''
          WHERE l.space_id = $1
            AND (
              (l.target_type = 'mirror_item' AND mi.id IS NULL)

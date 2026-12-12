@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest"
 import {
+  buildBlueprintLinkIndex,
+  buildMirrorItemTargetUrl,
   buildWikiLinkIndex,
   detectWikilinkTrigger,
   linkifyWikilinks,
+  parseBlueprintLinkTarget,
   parseCommaList,
   prepareWikiMarkdown,
+  resolveBlueprintLinkTarget,
   resolveRefToDocId,
   resolveWikiLinkTarget,
 } from "./wiki-links"
@@ -106,5 +110,40 @@ describe("wiki-links helpers", () => {
     expect(detectWikilinkTrigger("已完成 [[混合]] 下一段", 14)).toBeNull()
     expect(detectWikilinkTrigger("跨行 [[混合\n下一行", 11)).toBeNull()
     expect(parseCommaList("架构, 检索，架构, pgvector\n  ")).toEqual(["架构", "检索", "pgvector"])
+  })
+
+  it("parses and linkifies [[blueprint:...]] and [[mirror:...]] links into /mirror/item/:id URLs", () => {
+    expect(parseBlueprintLinkTarget("blueprint:entities/order")).toEqual({
+      category: "entities",
+      slug: "order",
+    })
+    expect(parseBlueprintLinkTarget("mirror:configs/rate-limit#timeout")).toEqual({
+      category: "configs",
+      slug: "rate-limit",
+    })
+    expect(parseBlueprintLinkTarget("engineering/hybrid_search")).toBeNull()
+
+    const bpIndex = buildBlueprintLinkIndex([
+      { id: "item-order", category: "entities", slug: "order", title: "订单主表" },
+      { id: "item-cfg", category: "configs", slug: "rate-limit", title: "限流配置" },
+    ])
+    expect(resolveBlueprintLinkTarget("blueprint:entities/order", bpIndex)?.id).toBe("item-order")
+    expect(buildMirrorItemTargetUrl("item-order", "work")).toBe("/mirror/item/item-order?space=work")
+
+    const md = [
+      "主实体见 [[blueprint:entities/order]] 与 [[mirror:configs/rate-limit|网关限流]]。",
+      "未登记蓝图 [[blueprint:enums/missing-status|缺失状态]]。",
+      "行内代码 `[[blueprint:entities/order]]` 不转换。",
+      "```ts",
+      "const ref = '[[blueprint:entities/order]]'",
+      "```",
+    ].join("\n")
+
+    const out = linkifyWikilinks(md, buildWikiLinkIndex(DOCS), "work", bpIndex)
+    expect(out).toContain("[订单主表](/mirror/item/item-order?space=work)")
+    expect(out).toContain("[网关限流](/mirror/item/item-cfg?space=work)")
+    expect(out).toContain("[缺失状态](blueprint:enums/missing-status)")
+    expect(out).toContain("`[[blueprint:entities/order]]`")
+    expect(out).toContain("```ts\nconst ref = '[[blueprint:entities/order]]'\n```")
   })
 })

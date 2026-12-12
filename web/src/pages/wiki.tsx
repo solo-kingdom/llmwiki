@@ -2,6 +2,7 @@ import * as React from "react"
 import { useLocation, useParams, useSearchParams } from "react-router"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  AlertTriangleIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
   BookOpenIcon,
@@ -24,6 +25,7 @@ import {
   LocateFixedIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
   SaveIcon,
   SearchIcon,
@@ -65,6 +67,7 @@ import {
   getDocument,
   getFolderOverview,
   getForwardReferences,
+  getMirrorTree,
   getRevision,
   getWikiTree,
   listDocuments,
@@ -72,9 +75,11 @@ import {
   moveDocument,
   moveFolder,
   restoreRevision,
+  triggerArchiveIngest,
   updateDocumentContent,
   updateDocumentMetadata,
 } from "@/lib/api"
+import { resolveWikiStaleArchiveSources } from "@/lib/archive-sync"
 import { scrollToSectionSlug } from "@/lib/dom-highlight"
 import { WikiFileIcon, WikiFolderIcon, WikiPageTypeIcon } from "@/lib/file-icons"
 import { folderLabel, formatFolderPathLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
@@ -83,10 +88,14 @@ import { headingSlugify } from "@/lib/search-snippet"
 import { buildSearchHitUrl } from "@/lib/space-route"
 import { ancestorFolderKeys, resolveFolderRowClick } from "@/lib/tree-interaction"
 import {
+  buildBlueprintLinkIndex,
+  buildMirrorItemTargetUrl,
   buildWikiLinkIndex,
   buildWikiTargetUrl,
+  parseBlueprintLinkTarget,
   parseCommaList,
   prepareWikiMarkdown,
+  resolveBlueprintLinkTarget,
   resolveRefToDocId,
   resolveWikiLinkTarget,
 } from "@/lib/wiki-links"
@@ -664,7 +673,7 @@ function useWikiPane({
   const handleDeleteDoc = async (doc: DocumentListItem) => {
     const ok = await confirm({
       title: `删除页面“${doc.title || doc.filename}”？`,
-      description: "页面将移入归档，可在历史中恢复。",
+      description: "页面将移入回收站（软删除），与业务「归档」不同，可在历史记录中恢复。",
       confirmLabel: "删除",
       destructive: true,
     })
@@ -1311,7 +1320,7 @@ function Reader({
   const [searchParams, setSearchParams] = useSearchParams()
   const confirm = useConfirm()
   const { settings } = useApp()
-  const { allowPromote, visibleSpaces, activeSpaceId, activeSpaceRole } = useAuth()
+  const { allowPromote, visibleSpaces, activeSpaceId, activeSpace, activeSpaceRole } = useAuth()
   const lang: UiLang = resolveUiLang(settings?.ui_language)
   const isReadOnly = activeSpaceRole === "r"
 
@@ -1438,6 +1447,12 @@ function Reader({
     queryFn: () => listDocuments({ source_kind: "wiki", archived: "include" }),
     staleTime: 60_000,
   })
+  const mirrorTreeQuery = useQuery({
+    queryKey: ["mirror-tree", activeSpaceId],
+    queryFn: () => getMirrorTree(),
+    enabled: Boolean(activeSpace?.mirror_enabled),
+    staleTime: 60_000,
+  })
   const allSpaceDocs = React.useMemo(() => {
     const byId = new Map<string, DocumentListItem>()
     for (const item of linkDocs.data ?? []) byId.set(item.id, item)
@@ -1449,11 +1464,45 @@ function Reader({
     [allSpaceDocs],
   )
   const linkIndex = React.useMemo(() => buildWikiLinkIndex(allSpaceDocs), [allSpaceDocs])
+  const blueprintIndex = React.useMemo(() => {
+    const items = [
+      ...(mirrorTreeQuery.data?.items ?? []).map((item) => ({
+        id: item.id,
+        category: item.category,
+        slug: item.slug,
+        title: item.title,
+      })),
+      ...(doc?.mirror_links ?? []).map((ml) => ({
+        id: ml.item_id,
+        category: ml.category,
+        slug: ml.slug,
+        title: ml.title,
+      })),
+    ]
+    return buildBlueprintLinkIndex(items)
+  }, [mirrorTreeQuery.data?.items, doc?.mirror_links])
 
   const rendered = React.useMemo(
-    () => prepareWikiMarkdown(doc?.content ?? "", doc?.title || doc?.filename || "", linkIndex, activeSpaceId),
-    [doc?.content, doc?.title, doc?.filename, linkIndex, activeSpaceId],
+    () =>
+      prepareWikiMarkdown(
+        doc?.content ?? "",
+        doc?.title || doc?.filename || "",
+        linkIndex,
+        activeSpaceId,
+        blueprintIndex,
+      ),
+    [doc?.content, doc?.title, doc?.filename, linkIndex, activeSpaceId, blueprintIndex],
   )
+
+  const syncArchiveMut = useMutation({
+    mutationFn: (archiveId: string) => triggerArchiveIngest(archiveId),
+    onSuccess: async (res) => {
+      notify.success(`已触发来源档案增量同步（任务 ${res.job.id.slice(0, 8)}）`)
+      await queryClient.invalidateQueries({ queryKey: ["document", docId] })
+      await queryClient.invalidateQueries({ queryKey: ["archive-tree"] })
+    },
+    onError: (err: Error) => notify.error(err, "触发增量同步失败"),
+  })
 
   const onContentClick = React.useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const anchor = (event.target as HTMLElement).closest("a")
@@ -1472,6 +1521,20 @@ function Reader({
       return
     }
     event.preventDefault()
+    if (/^(?:blueprint|mirror):/i.test(href)) {
+      const bpHit = resolveBlueprintLinkTarget(href, blueprintIndex)
+      if (bpHit) {
+        navigate(buildMirrorItemTargetUrl(bpHit.id, activeSpaceId))
+        return
+      }
+      const parsed = parseBlueprintLinkTarget(href)
+      if (parsed) {
+        notify.info(`当前空间未找到蓝图条目：${parsed.category}/${parsed.slug}`)
+      } else {
+        notify.info(`无效的蓝图链接：${href}`)
+      }
+      return
+    }
     const resolved = resolveWikiLinkTarget(href, linkIndex)
     if (resolved) {
       navigate(
@@ -1483,7 +1546,7 @@ function Reader({
     } else {
       notify.info(`没有找到页面：${href}`)
     }
-  }, [linkIndex, navigate, activeSpaceId])
+  }, [blueprintIndex, linkIndex, navigate, activeSpaceId])
 
   const [outline, setOutline] = React.useState<OutlineEntry[]>([])
   const [activeId, setActiveId] = React.useState("")
@@ -1616,6 +1679,8 @@ function Reader({
 
   const todayIso = new Date().toISOString().slice(0, 10)
   const isOverdue = Boolean(doc?.review_after && !doc?.archived_at && doc.review_after < todayIso)
+  const staleArchiveInfo = resolveWikiStaleArchiveSources(doc)
+  const primaryArchiveSource = staleArchiveInfo.dirtySources[0] ?? doc.archive_sources?.[0]
   const supersededTarget = doc.superseded_by ? resolveWikiLinkTarget(doc.superseded_by, linkIndex) : null
   const docTags = (doc.tags ?? []).filter((tag) => tag.trim().length > 0)
   const backlinkItems = backlinks.data ?? []
@@ -1678,6 +1743,44 @@ function Reader({
             </Actions>
           </Panel>
         ) : null}
+        {staleArchiveInfo.shouldWarn ? (
+          <Panel padding="md">
+            <Actions align="between">
+              <Stack gap="xs">
+                <Inline gap="xs" wrap>
+                  <AlertTriangleIcon className="size-4 shrink-0 llmwiki-tone-amber" />
+                  <span className="text-sm font-medium">来源档案已更新/已变更，建议复核或触发增量同步</span>
+                </Inline>
+                <span className="text-xs text-muted-foreground">
+                  {staleArchiveInfo.dirtySources.length > 0
+                    ? `待同步档案：${staleArchiveInfo.dirtySources.map((s) => s.relative_path).join("、")}`
+                    : doc.stale_since
+                      ? `页面自 ${doc.stale_since} 起标记为内容可能过期。`
+                      : "来源材料存在更新。"}
+                </span>
+              </Stack>
+              <Actions align="end">
+                {primaryArchiveSource ? (
+                  <Button asChild size="xs" variant="outline">
+                    <AppLink to={`/archives/${encodeURIComponent(primaryArchiveSource.id)}`}>
+                      <ExternalLinkIcon />查看源档案
+                    </AppLink>
+                  </Button>
+                ) : null}
+                {!isReadOnly && primaryArchiveSource ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={syncArchiveMut.isPending}
+                    onClick={() => syncArchiveMut.mutate(primaryArchiveSource.id)}
+                  >
+                    <RefreshCwIcon />触发增量同步
+                  </Button>
+                ) : null}
+              </Actions>
+            </Actions>
+          </Panel>
+        ) : null}
         <div ref={articleRef} onClick={onContentClick} className="w-full min-w-0">
           <header className="mb-6 border-b border-border/70 pb-4">
             <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground">
@@ -1713,9 +1816,11 @@ function Reader({
           <ReferencesBlock
             entries={doc.reference_entries ?? []}
             archiveSources={doc.archive_sources ?? []}
+            mirrorLinks={doc.mirror_links ?? []}
             lang={lang}
             onOpen={(id) => navigate(buildWikiTargetUrl(id, { spaceId: activeSpaceId }))}
             onOpenArchive={(archiveId) => navigate(`/archives/${encodeURIComponent(archiveId)}`)}
+            onOpenMirror={(itemId) => navigate(buildMirrorItemTargetUrl(itemId, activeSpaceId))}
           />
           {backlinkItems.length > 0 ? (
             <section className="mt-8 space-y-2.5 border-t border-border/60 pt-4" data-prose-ignore aria-label="反向引用">
@@ -1898,6 +2003,7 @@ function Reader({
             doc={doc}
             documents={allSpaceDocs}
             linkIndex={linkIndex}
+            blueprintIndex={blueprintIndex}
             spaceId={activeSpaceId}
             saving={saveContentMut.isPending}
             conflictInfo={conflictInfo}

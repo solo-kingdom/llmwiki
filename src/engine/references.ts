@@ -18,8 +18,91 @@ export interface LinkResolution {
   candidates: string[];
 }
 
+export interface BlueprintLinkRef {
+  category: string;
+  slug: string;
+  label: string;
+  raw: string;
+}
+
 export const WIKI_DOUBLE_BRACKET_RE = /\[\[([^\]|#]+?)\\?(?:\|[^\]]*)?\]\]/g;
 export const WIKI_LINK_RE = /(!?)\[([^\]]*)\]\(([^)]+)\)/g;
+
+const BLUEPRINT_PREFIX_RE = /^(?:blueprint|mirror):/i;
+const BLUEPRINT_LINK_RE =
+  /\[\[\s*(?:blueprint|mirror):([^\]|#\s]+)(?:#[^\]|]*)?(?:\\?\|([^\]]*))?\]\]/gi;
+
+/** Replace fenced code blocks (``` or ~~~) with empty lines so link scanners skip code examples. */
+export function stripFencedCodeBlocks(content: string): string {
+  if (!content) return "";
+  const lines = content.split(/\r?\n/);
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    if (!inFence) {
+      const open = trimmed.match(/^(`{3,}|~{3,})/);
+      if (open) {
+        inFence = true;
+        fenceChar = open[1]![0]!;
+        fenceLen = open[1]!.length;
+        out.push("");
+        continue;
+      }
+      out.push(line);
+    } else {
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(trimmed)) {
+        inFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      out.push("");
+    }
+  }
+  return out.join("\n");
+}
+
+/** Replace inline code spans (`...`) with whitespace while keeping newlines intact. */
+export function stripInlineCodeSpans(content: string): string {
+  if (!content || !content.includes("`")) return content;
+  return content.replace(/(`+)([^`\r\n]+?)\1/g, (match) => " ".repeat(match.length));
+}
+
+/** True when a [[...]] target uses the blueprint:/mirror: cross-domain prefix. */
+export function isBlueprintLinkTarget(target: string): boolean {
+  return BLUEPRINT_PREFIX_RE.test(target.trim());
+}
+
+/**
+ * Extract [[blueprint:<category>/<slug>]] / [[blueprint:<category>/<slug>|alias]]
+ * (and compatible [[mirror:<category>/<slug>]]) links outside fenced/inline code blocks.
+ */
+export function extractBlueprintLinks(content: string): BlueprintLinkRef[] {
+  if (!content) return [];
+  const cleaned = stripInlineCodeSpans(stripFencedCodeBlocks(content));
+  const results: BlueprintLinkRef[] = [];
+  BLUEPRINT_LINK_RE.lastIndex = 0;
+  for (const match of cleaned.matchAll(BLUEPRINT_LINK_RE)) {
+    const rawTarget = (match[1] ?? "").trim().replace(/^\/+|\/+$/g, "");
+    const slash = rawTarget.indexOf("/");
+    if (slash <= 0) continue;
+    const category = rawTarget.slice(0, slash).trim().toLowerCase();
+    const slug = rawTarget.slice(slash + 1).trim().replace(/^\/+|\/+$/g, "").toLowerCase();
+    if (!category || !slug) continue;
+    const customLabel = (match[2] ?? "").trim();
+    results.push({
+      category,
+      slug,
+      label: customLabel || `${category}/${slug}`,
+      raw: match[0],
+    });
+  }
+  return results;
+}
 
 export class ReferenceParser {
   private docsByFilename = new Map<string, string>();
@@ -163,8 +246,9 @@ export class ReferenceParser {
       wikiRel = index >= 0 ? wikiRel.slice(0, index + 1) : "";
     }
 
+    const cleaned = stripInlineCodeSpans(stripFencedCodeBlocks(content));
     const references: Reference[] = [];
-    for (const match of content.matchAll(WIKI_LINK_RE)) {
+    for (const match of cleaned.matchAll(WIKI_LINK_RE)) {
       const prefix = match[1] ?? "";
       const href = match[3] ?? "";
       if (prefix === "!") continue;
@@ -185,8 +269,9 @@ export class ReferenceParser {
       references.push({ targetPath: resolved, refType: "links_to", page: null });
     }
 
-    for (const match of content.matchAll(WIKI_DOUBLE_BRACKET_RE)) {
+    for (const match of cleaned.matchAll(WIKI_DOUBLE_BRACKET_RE)) {
       const target = (match[1] ?? "").trim();
+      if (!target || isBlueprintLinkTarget(target)) continue;
       const resolved = this.resolveWikiPath(target, wikiRel);
       if (!resolved) continue;
       references.push({ targetPath: resolved, refType: "links_to", page: null });

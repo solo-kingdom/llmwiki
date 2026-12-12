@@ -2166,3 +2166,55 @@ header [data-slot="page-header-toolbar"] [data-slot="tabs-trigger"] {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* ---------- Inline Blueprint (Mirror) capsule links in Wiki prose ---------- */
+[data-prose] a[href^="/mirror/"],
+[data-prose] a[href^="blueprint:"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.5rem;
+  margin-inline: 0.125rem;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in oklch, var(--llmwiki-tone-violet) 32%, var(--border));
+  background: var(--llmwiki-tone-violet-soft);
+  color: var(--llmwiki-tone-violet);
+  font-size: 0.85em;
+  font-weight: 500;
+  line-height: 1.45;
+  text-decoration: none;
+  vertical-align: baseline;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+[data-prose] a[href^="/mirror/"]:hover,
+[data-prose] a[href^="blueprint:"]:hover {
+  border-color: var(--llmwiki-tone-violet);
+  background: color-mix(in oklch, var(--llmwiki-tone-violet) 18%, var(--card));
+  text-decoration: none;
+}
+
+[data-prose] a[href^="/mirror/"]::before,
+[data-prose] a[href^="blueprint:"]::before {
+  content: "◈";
+  font-size: 0.8em;
+  opacity: 0.85;
+}
+
+/* ---------- Archives drag-and-drop highlight overlay ---------- */
+.llmwiki-drop-overlay {
+  position: absolute;
+  inset: 0.75rem;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 0.75rem;
+  border: 2px dashed var(--primary);
+  background: color-mix(in oklch, var(--background) 88%, transparent);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  color: var(--foreground);
+}

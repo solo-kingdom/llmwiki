@@ -9,6 +9,8 @@ import {
 } from "../archive/path_policy.js";
 import { findRedactionTermMatches } from "../promote/sanitize.js";
 import { isMirrorAtlasCategory } from "../mirror/categories.js";
+import { collectFlowSpecRefIds } from "../mirror/flow_hydrator.js";
+import type { FlowAtlasSpec } from "../mirror/payload_schema.js";
 import type { Store } from "../store/interfaces.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import { DEFAULT_SPACE_ID, type ReferenceEntryView, type WikiFolderWithCounts } from "../store/types.js";
@@ -41,10 +43,12 @@ import {
   LINT_CODE_GLOBAL_DUPLICATE_PAGE,
   LINT_CODE_KIND_INVALID,
   LINT_CODE_LEGACY_TYPE_ROOT,
-  LINT_CODE_MIRROR_DEAD_LINK,
+  LINT_CODE_MIRROR_DANGLING_LINK,
+  LINT_CODE_MIRROR_FLOW_DANGLING_REF,
   LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
   LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
   LINT_CODE_MIRROR_ORPHAN_FOLDER,
+  LINT_CODE_MIRROR_VERIFICATION_OVERDUE,
   LINT_CODE_MISPLACED_WIKI_PAGE,
   LINT_CODE_MISSING_FRONTMATTER,
   LINT_CODE_ORPHAN_PAGE,
@@ -69,7 +73,15 @@ import {
   resolveSpaceIngestPolicy,
   type StructurePolicyMode,
 } from "./placement_policy.js";
-import { ReferenceParser, WIKI_DOUBLE_BRACKET_RE, WIKI_LINK_RE } from "./references.js";
+import {
+  extractBlueprintLinks,
+  isBlueprintLinkTarget,
+  ReferenceParser,
+  stripFencedCodeBlocks,
+  stripInlineCodeSpans,
+  WIKI_DOUBLE_BRACKET_RE,
+  WIKI_LINK_RE,
+} from "./references.js";
 import type { EngineStore } from "./store_iface.js";
 import {
   classifyWikiPath,
@@ -111,6 +123,8 @@ export interface LintOptions {
   approvedDeepFolders?: Set<string>;
   minTotalDocsForSmallFanout?: number;
   redactionTerms?: string[];
+  /** Active blueprint items keyed by lowercase `<category>/<slug>` when space has mirror enabled. */
+  mirrorSlugKeys?: Set<string>;
 }
 
 interface ParsedLintPage {
@@ -284,7 +298,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
           severity: LINT_SEVERITY_ERROR,
           code: LINT_CODE_EXPERIENCE_STATUS_INVALID,
           path: page.relPath,
-          message: `experience 的 status 必须是 draft / validated / deprecated，当前为 "${fm.status}"`,
+          message: `experience 的 status 必须是 draft / validated / active / deprecated，当前为 "${fm.status}"`,
         });
       }
 
@@ -484,12 +498,95 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
       }
     }
 
+    if (options.mirrorSlugKeys !== undefined) {
+      const seenBlueprintKeys = new Set<string>();
+      for (const bpRef of extractBlueprintLinks(page.content)) {
+        const bpKey = `${bpRef.category}/${bpRef.slug}`;
+        if (seenBlueprintKeys.has(bpKey)) continue;
+        seenBlueprintKeys.add(bpKey);
+        if (!options.mirrorSlugKeys.has(bpKey)) {
+          issues.push({
+            severity: LINT_SEVERITY_ERROR,
+            code: LINT_CODE_MIRROR_DANGLING_LINK,
+            path: page.relPath,
+            message: `蓝图悬空引用：目标不存在 "${bpRef.raw}"`,
+          });
+        }
+      }
+    }
+
     for (const entry of page.referenceEntries ?? []) {
       const linkText = entry.rawText.trim();
       if (!linkText) continue;
-      const res = refParser.resolveLinkDetailed(linkText, item.dirPath);
+      if (isExternalOrAssetLink(linkText)) continue;
+
+      if (isBlueprintLinkTarget(linkText) || /^\[\[\s*(?:blueprint|mirror):/i.test(linkText)) {
+        if (options.mirrorSlugKeys !== undefined) {
+          const wrapped = linkText.startsWith("[[") ? linkText : `[[${linkText}]]`;
+          for (const bpRef of extractBlueprintLinks(wrapped)) {
+            const bpKey = `${bpRef.category}/${bpRef.slug}`;
+            if (!options.mirrorSlugKeys.has(bpKey)) {
+              issues.push({
+                severity: LINT_SEVERITY_ERROR,
+                code: LINT_CODE_MIRROR_DANGLING_LINK,
+                path: page.relPath,
+                message: `尾部蓝图引用悬空：目标不存在 "${linkText}"`,
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      if (linkText.startsWith("archive:")) {
+        if (archivePaths) {
+          const archiveTarget = linkText.slice("archive:".length).trim();
+          if (!archiveTarget || !matchesArchiveSource(archiveTarget, archivePaths)) {
+            issues.push({
+              severity: LINT_SEVERITY_ERROR,
+              code: LINT_CODE_DEAD_LINK,
+              path: page.relPath,
+              message: `尾部引用死链：档案不存在 "${linkText}"`,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (
+        entry.kind === "source" &&
+        (rawSources.has(linkText) ||
+          rawSources.has(path.posix.basename(linkText)) ||
+          (archivePaths !== undefined && matchesArchiveSource(linkText, archivePaths)))
+      ) {
+        continue;
+      }
+
+      const unwrapped = linkText
+        .replace(/^\[\[/, "")
+        .replace(/\]\]$/, "")
+        .split("|")[0]!
+        .split("#")[0]!
+        .trim();
+      const res = refParser.resolveLinkDetailed(unwrapped || linkText, item.dirPath);
       if (res.targetId) {
-        recordTargetLink(res.targetId, item, byRelPath, archivedRefs, seenIncomingFromThisPage, incoming, issues, `[[${linkText}]]`);
+        recordTargetLink(
+          res.targetId,
+          item,
+          byRelPath,
+          archivedRefs,
+          seenIncomingFromThisPage,
+          incoming,
+          issues,
+          `[[${linkText}]]`,
+        );
+      } else {
+        issues.push({
+          severity: LINT_SEVERITY_ERROR,
+          code: LINT_CODE_DEAD_LINK,
+          path: page.relPath,
+          message: `尾部引用死链：目标不存在 "${linkText}"`,
+        });
       }
     }
   }
@@ -809,6 +906,18 @@ export async function lintDocuments(
     }
   }
 
+  const mirrorEnabled = Boolean(currentSpace?.mirror_enabled);
+  const [mirrorFolders, mirrorItems, deadLinks] = mirrorEnabled
+    ? await Promise.all([
+        typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorDeadLinks === "function" ? store.listMirrorDeadLinks().catch(() => []) : Promise.resolve([]),
+      ])
+    : [[], [], []];
+  const mirrorSlugKeys = mirrorEnabled
+    ? new Set(mirrorItems.map((mi) => `${mi.category.toLowerCase()}/${mi.slug.toLowerCase()}`))
+    : undefined;
+
   const report = lintPages(pages, {
     today: options.today,
     rawSources,
@@ -820,6 +929,7 @@ export async function lintDocuments(
     approvedDeepFolders,
     minTotalDocsForSmallFanout: 20,
     redactionTerms: currentSpace?.redaction_terms ?? [],
+    mirrorSlugKeys,
   });
   if (storedPolicyMode !== "legacy" && archiveFolders.length > 0) {
     for (const af of archiveFolders) {
@@ -843,59 +953,127 @@ export async function lintDocuments(
       }
     }
   }
-  if (storedPolicyMode !== "legacy" && currentSpace?.mirror_enabled) {
-    const [mirrorFolders, mirrorItems, deadLinks] = await Promise.all([
-      typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
-      typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
-      typeof store.listMirrorDeadLinks === "function" ? store.listMirrorDeadLinks().catch(() => []) : Promise.resolve([]),
-    ]);
-    const registeredMirrorFolders = new Set<string>();
-    for (const mf of mirrorFolders) {
-      registeredMirrorFolders.add(`${mf.category}|${mf.path.trim()}`);
-      const segments = mf.path.split("/").filter(Boolean);
-      if (segments.some((seg) => !isCanonicalSlugSegment(seg))) {
-        report.issues.push({
-          severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
-          code: LINT_CODE_FILENAME_NONCANONICAL,
-          path: `mirror/${mf.category}/${mf.path}`,
-          message: "蓝图目录路径每段应使用全英文小写 kebab-case，中文名称请写入 display_name",
-        });
+  if (mirrorEnabled) {
+    if (storedPolicyMode !== "legacy") {
+      const registeredMirrorFolders = new Set<string>();
+      for (const mf of mirrorFolders) {
+        registeredMirrorFolders.add(`${mf.category}|${mf.path.trim()}`);
+        const segments = mf.path.split("/").filter(Boolean);
+        if (segments.some((seg) => !isCanonicalSlugSegment(seg))) {
+          report.issues.push({
+            severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+            code: LINT_CODE_FILENAME_NONCANONICAL,
+            path: `mirror/${mf.category}/${mf.path}`,
+            message: "蓝图目录路径每段应使用全英文小写 kebab-case，中文名称请写入 display_name",
+          });
+        }
+        if (isBareSlugDisplayName(mf.display_name, mf.path) || !mf.description.trim()) {
+          report.issues.push({
+            severity: LINT_SEVERITY_WARNING,
+            code: LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
+            path: `mirror/${mf.category}/${mf.path}`,
+            message: "蓝图目录应填写人类可读简体中文 display_name（勿留空或英文 slug 占位）与边界 description",
+          });
+        }
       }
-      if (isBareSlugDisplayName(mf.display_name, mf.path) || !mf.description.trim()) {
-        report.issues.push({
-          severity: LINT_SEVERITY_WARNING,
-          code: LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
-          path: `mirror/${mf.category}/${mf.path}`,
-          message: "蓝图目录应填写人类可读简体中文 display_name（勿留空或英文 slug 占位）与边界 description",
-        });
-      }
-    }
-    for (const mi of mirrorItems) {
-      if (isMirrorAtlasCategory(mi.category)) continue;
-      const fp = mi.folder_path.trim();
-      if (!fp) {
-        report.issues.push({
-          severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
-          code: LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
-          path: `mirror/${mi.category}/${mi.slug}`,
-          message: `蓝图字典条目「${mi.title}」未归类（folder_path 为空），请移入已注册子目录`,
-        });
-      } else if (!registeredMirrorFolders.has(`${mi.category}|${fp}`)) {
-        report.issues.push({
-          severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
-          code: LINT_CODE_MIRROR_ORPHAN_FOLDER,
-          path: `mirror/${mi.category}/${mi.slug}`,
-          message: `蓝图字典条目「${mi.title}」指向未注册目录 "${mi.category}/${fp}"，请注册该目录或迁移至已有目录`,
-        });
+      for (const mi of mirrorItems) {
+        if (isMirrorAtlasCategory(mi.category)) continue;
+        const fp = mi.folder_path.trim();
+        if (!fp) {
+          report.issues.push({
+            severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+            code: LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
+            path: `mirror/${mi.category}/${mi.slug}`,
+            message: `蓝图字典条目「${mi.title}」未归类（folder_path 为空），请移入已注册子目录`,
+          });
+        } else if (!registeredMirrorFolders.has(`${mi.category}|${fp}`)) {
+          report.issues.push({
+            severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+            code: LINT_CODE_MIRROR_ORPHAN_FOLDER,
+            path: `mirror/${mi.category}/${mi.slug}`,
+            message: `蓝图字典条目「${mi.title}」指向未注册目录 "${mi.category}/${fp}"，请注册该目录或迁移至已有目录`,
+          });
+        }
       }
     }
+
+    // Rule 1: mirror_dangling_link (error) — mirror_links pointing to deleted/archived Wiki or deleted Archive/Mirror item
     for (const dl of deadLinks) {
       report.issues.push({
-        severity: LINT_SEVERITY_WARNING,
-        code: LINT_CODE_MIRROR_DEAD_LINK,
+        severity: LINT_SEVERITY_ERROR,
+        code: LINT_CODE_MIRROR_DANGLING_LINK,
         path: `mirror/${dl.source_category}/${dl.source_slug}`,
-        message: `蓝图条目「${dl.source_title}」存在失效关联（${dl.relation} -> ${dl.target_type}:${dl.target_id}）`,
+        message: `蓝图条目「${dl.source_title}」存在悬空关联（${dl.relation} -> ${dl.target_type}:${dl.target_id}）`,
       });
+    }
+
+    // Rule 2: mirror_verification_overdue (warning) — verified_at > 90 days or draft > 30 days
+    const todayStr = options.today || todayIsoDate();
+    const todayMs = Date.parse(`${todayStr}T00:00:00Z`);
+    const DAY_MS = 86_400_000;
+    if (Number.isFinite(todayMs)) {
+      for (const mi of mirrorItems) {
+        if (mi.status === "deprecated") continue;
+        const verifiedDate = (mi.verified_at ?? "").trim().slice(0, 10);
+        if (verifiedDate && isValidIsoDate(verifiedDate)) {
+          const verifiedMs = Date.parse(`${verifiedDate}T00:00:00Z`);
+          if (Number.isFinite(verifiedMs) && todayMs - verifiedMs > 90 * DAY_MS) {
+            const overdueDays = Math.floor((todayMs - verifiedMs) / DAY_MS);
+            report.issues.push({
+              severity: LINT_SEVERITY_WARNING,
+              code: LINT_CODE_MIRROR_VERIFICATION_OVERDUE,
+              path: `mirror/${mi.category}/${mi.slug}`,
+              message: `蓝图条目「${mi.title}」核验已逾期（verified_at=${verifiedDate}，距今 ${overdueDays} 天，超过 90 天阈值）`,
+            });
+            continue;
+          }
+        }
+        if (mi.status === "draft") {
+          const stamp = (mi.updated_at || mi.created_at || "").trim().slice(0, 10);
+          if (stamp && isValidIsoDate(stamp)) {
+            const stampMs = Date.parse(`${stamp}T00:00:00Z`);
+            if (Number.isFinite(stampMs) && todayMs - stampMs > 30 * DAY_MS) {
+              const draftDays = Math.floor((todayMs - stampMs) / DAY_MS);
+              report.issues.push({
+                severity: LINT_SEVERITY_WARNING,
+                code: LINT_CODE_MIRROR_VERIFICATION_OVERDUE,
+                path: `mirror/${mi.category}/${mi.slug}`,
+                message: `蓝图条目「${mi.title}」长期处于 draft 状态（已 ${draftDays} 天未核验，超过 30 天阈值）`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Rule 3: mirror_flow_dangling_ref (warning) — flow/architecture refItemId / drillDownFlowId pointing to missing item
+    const activeMirrorIds = new Set(mirrorItems.map((mi) => mi.id));
+    const atlasSummaries = mirrorItems.filter((mi) => isMirrorAtlasCategory(mi.category));
+    if (atlasSummaries.length > 0) {
+      let fullAtlasItems: Array<{ id: string; category: string; slug: string; title: string; payload: Record<string, unknown> }> = [];
+      if (typeof store.batchGetMirrorItems === "function") {
+        fullAtlasItems = await store.batchGetMirrorItems(atlasSummaries.map((a) => a.id)).catch(() => []);
+      } else if (typeof store.getMirrorItem === "function") {
+        const fetched = await Promise.all(
+          atlasSummaries.map((a) => store.getMirrorItem!(a.id).catch(() => null)),
+        );
+        fullAtlasItems = fetched.filter((x): x is NonNullable<typeof x> => Boolean(x));
+      }
+      for (const atlas of fullAtlasItems) {
+        const spec = (atlas.payload as { spec?: FlowAtlasSpec } | undefined)?.spec;
+        if (!spec || typeof spec !== "object") continue;
+        const refIds = collectFlowSpecRefIds(spec);
+        for (const refId of refIds) {
+          if (!activeMirrorIds.has(refId)) {
+            report.issues.push({
+              severity: LINT_SEVERITY_WARNING,
+              code: LINT_CODE_MIRROR_FLOW_DANGLING_REF,
+              path: `mirror/${atlas.category}/${atlas.slug}`,
+              message: `蓝图图谱「${atlas.title}」存在悬空引用 refItemId="${refId}"（目标条目不存在或已删除）`,
+            });
+          }
+        }
+      }
     }
   }
   return report;
@@ -1051,6 +1229,7 @@ interface RawLinkTarget {
 }
 
 function extractRawLinkTargets(content: string, sourceRelPath: string): RawLinkTarget[] {
+  const cleaned = stripInlineCodeSpans(stripFencedCodeBlocks(content));
   const targets: RawLinkTarget[] = [];
   const seen = new Set<string>();
   const add = (raw: string, target: string, isDoubleBracket: boolean) => {
@@ -1060,13 +1239,14 @@ function extractRawLinkTargets(content: string, sourceRelPath: string): RawLinkT
     targets.push({ raw, target, isDoubleBracket });
   };
 
-  for (const match of content.matchAll(WIKI_DOUBLE_BRACKET_RE)) {
+  for (const match of cleaned.matchAll(WIKI_DOUBLE_BRACKET_RE)) {
     const raw = (match[1] ?? "").trim();
-    if (raw) add(raw, raw, true);
+    if (!raw || isBlueprintLinkTarget(raw)) continue;
+    add(raw, raw, true);
   }
 
   const wikiRel = wikiRelDir(sourceRelPath);
-  for (const match of content.matchAll(WIKI_LINK_RE)) {
+  for (const match of cleaned.matchAll(WIKI_LINK_RE)) {
     if (match[1] === "!") continue;
     const href = (match[3] ?? "").trim();
     if (!href || isExternalOrAssetLink(href)) continue;

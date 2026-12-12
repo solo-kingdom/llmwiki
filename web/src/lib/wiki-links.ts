@@ -10,6 +10,61 @@ export interface WikiLinkIndexItem {
   aliases?: string[]
 }
 
+export interface BlueprintLinkIndexItem {
+  id: string
+  category: string
+  slug: string
+  title?: string
+}
+
+const BLUEPRINT_TARGET_RE = /^(?:blueprint|mirror):(.+)$/i
+
+/** Parse `blueprint:<category>/<slug>` or `mirror:<category>/<slug>` targets. */
+export function parseBlueprintLinkTarget(
+  rawTarget: string,
+): { category: string; slug: string } | null {
+  const m = BLUEPRINT_TARGET_RE.exec(rawTarget.trim())
+  if (!m) return null
+  const body = (m[1] ?? "").split("#")[0]?.trim().replace(/^\/+|\/+$/g, "") ?? ""
+  const slash = body.indexOf("/")
+  if (slash <= 0) return null
+  const category = body.slice(0, slash).trim().toLowerCase()
+  const slug = body.slice(slash + 1).trim().replace(/^\/+|\/+$/g, "").toLowerCase()
+  if (!category || !slug) return null
+  return { category, slug }
+}
+
+/** Build a lookup map keyed by `<category>/<slug>` for resolving [[blueprint:...]] links. */
+export function buildBlueprintLinkIndex(
+  items: readonly BlueprintLinkIndexItem[],
+): Map<string, BlueprintLinkIndexItem> {
+  const index = new Map<string, BlueprintLinkIndexItem>()
+  for (const item of items) {
+    const cat = item.category.trim().toLowerCase()
+    const slug = item.slug.trim().toLowerCase()
+    if (!cat || !slug || !item.id) continue
+    index.set(`${cat}/${slug}`, { ...item, category: cat, slug })
+  }
+  return index
+}
+
+/** Resolve a raw `blueprint:<cat>/<slug>` target against the blueprint index. */
+export function resolveBlueprintLinkTarget(
+  rawTarget: string,
+  blueprintIndex?: ReadonlyMap<string, BlueprintLinkIndexItem>,
+): BlueprintLinkIndexItem | null {
+  if (!blueprintIndex) return null
+  const parsed = parseBlueprintLinkTarget(rawTarget)
+  if (!parsed) return null
+  return blueprintIndex.get(`${parsed.category}/${parsed.slug}`) ?? null
+}
+
+/** Build an internal `/mirror/item/:id` URL (with optional `?space=`). */
+export function buildMirrorItemTargetUrl(itemId: string, spaceId?: string): string {
+  const base = `/mirror/item/${encodeURIComponent(itemId)}`
+  return spaceId ? withSpaceQuery(base, spaceId) : base
+}
+
 /** Match backend src/engine/references.ts slugify (spaces -> hyphens). */
 export function refSlugify(value: string): string {
   return value
@@ -194,10 +249,23 @@ function replaceWikilinksInPlainSegment(
   segment: string,
   linkIndex?: ReadonlyMap<string, string>,
   spaceId?: string,
+  blueprintIndex?: ReadonlyMap<string, BlueprintLinkIndexItem>,
 ): string {
   return segment.replace(WIKILINK_RE, (_match, rawTarget: string, rawLabel?: string) => {
     const cleanTarget = rawTarget.trim()
     if (!cleanTarget) return _match
+
+    // Cross-domain [[blueprint:<category>/<slug>]] / [[mirror:<category>/<slug>]] links
+    const bpParsed = parseBlueprintLinkTarget(cleanTarget)
+    if (bpParsed) {
+      const bpItem = blueprintIndex?.get(`${bpParsed.category}/${bpParsed.slug}`)
+      const bpLabel = (rawLabel ?? "").trim() || bpItem?.title || `${bpParsed.category}/${bpParsed.slug}`
+      if (bpItem) {
+        return `[${bpLabel}](${buildMirrorItemTargetUrl(bpItem.id, spaceId)})`
+      }
+      return `[${bpLabel}](blueprint:${bpParsed.category}/${bpParsed.slug})`
+    }
+
     const hashIdx = cleanTarget.indexOf("#")
     const pagePart = (hashIdx >= 0 ? cleanTarget.slice(0, hashIdx) : cleanTarget).trim()
     const sectionPart = (hashIdx >= 0 ? cleanTarget.slice(hashIdx + 1) : "").trim()
@@ -226,13 +294,14 @@ function replaceWikilinksInPlainSegment(
 }
 
 /**
- * Convert `[[target]]`, `[[target|label]]`, `[[target#section]]`, and `[[target#section|label]]`
- * into Markdown links while leaving fenced code blocks and inline code spans untouched.
+ * Convert `[[target]]`, `[[target|label]]`, `[[target#section]]`, `[[blueprint:<cat>/<slug>]]`,
+ * and `[[mirror:<cat>/<slug>]]` into Markdown links while leaving fenced code blocks and inline code untouched.
  */
 export function linkifyWikilinks(
   content: string,
   linkIndex?: ReadonlyMap<string, string>,
   spaceId?: string,
+  blueprintIndex?: ReadonlyMap<string, BlueprintLinkIndexItem>,
 ): string {
   let fence = ""
   return content
@@ -250,7 +319,9 @@ export function linkifyWikilinks(
       // Split line by inline code spans so `[[literal]]` stays verbatim.
       const parts = line.split(/(`+[^`]*`+)/g)
       return parts
-        .map((part, idx) => (idx % 2 === 1 ? part : replaceWikilinksInPlainSegment(part, linkIndex, spaceId)))
+        .map((part, idx) =>
+          idx % 2 === 1 ? part : replaceWikilinksInPlainSegment(part, linkIndex, spaceId, blueprintIndex),
+        )
         .join("")
     })
     .join("\n")
@@ -262,10 +333,11 @@ export function prepareWikiMarkdown(
   title: string,
   linkIndex?: ReadonlyMap<string, string>,
   spaceId?: string,
+  blueprintIndex?: ReadonlyMap<string, BlueprintLinkIndexItem>,
 ): string {
   const rawBody = stripFrontmatter(content)
   const body = stripDuplicateTitle(rawBody, title)
-  return linkifyWikilinks(demoteHeadings(body), linkIndex, spaceId)
+  return linkifyWikilinks(demoteHeadings(body), linkIndex, spaceId, blueprintIndex)
 }
 
 /** Resolve a backlink / forward / timeline reference summary to a document id. */

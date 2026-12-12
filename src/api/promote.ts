@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { assertCanonicalWikiWritePath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
+import { ReferenceParser } from "../engine/references.js";
 import { validateWikiWritePath } from "../engine/wiki_org.js";
 import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
 import { loadWorkspaceRules } from "../ingest/prompts.js";
 import {
+  downgradeUnresolvedInternalLinks,
+  findCrossSpaceInternalLinks,
   sanitizeForPromote,
   scanUnredactedForApply,
   stripPrivateSourceReferences,
@@ -70,6 +73,7 @@ export function promoteApi(ctx: ApiContext) {
         target_path?: unknown;
         mode?: unknown;
         use_llm_sanitize?: unknown;
+        downgrade_unresolved_links?: unknown;
         title?: unknown;
         content_override?: unknown;
       }>(c);
@@ -114,6 +118,20 @@ export function promoteApi(ctx: ApiContext) {
         const suggestedPath = normalizePromoteTargetPath(body.target_path, fallbackPath);
 
         const preview = sanitizeForPromote(rawTitle, rawContent, redactionTerms);
+        const targetDb = scopedStore(rootDb, targetSpaceId);
+        const targetDocs =
+          typeof targetDb.listDocumentsFiltered === "function"
+            ? await targetDb.listDocumentsFiltered({ archived: "include" }).catch(() => [])
+            : [];
+        const targetParser = new ReferenceParser(
+          targetDocs.map((d) => ({
+            id: d.id,
+            filename: d.filename,
+            title: d.title,
+            path: d.path,
+            aliases: d.aliases ?? [],
+          })),
+        );
 
         if (mode === "preview") {
           let sanitizedTitle = preview.sanitized_title;
@@ -124,10 +142,9 @@ export function promoteApi(ctx: ApiContext) {
               const instanceId = (await rootDb.getConfig("last_instance_id")).trim();
               const model = (await rootDb.getConfig("last_model")).trim();
               if (instanceId && model) {
-                const targetDbForLang = scopedStore(rootDb, targetSpaceId);
                 const [targetDocLang, targetRules] = await Promise.all([
-                  resolveEffectiveDocLanguage(targetDbForLang).catch(() => "zh" as const),
-                  loadWorkspaceRules(targetDbForLang).catch(() => ({
+                  resolveEffectiveDocLanguage(targetDb).catch(() => "zh" as const),
+                  loadWorkspaceRules(targetDb).catch(() => ({
                     globalRules: "",
                     purpose: "",
                     rules: "",
@@ -170,13 +187,25 @@ export function promoteApi(ctx: ApiContext) {
             }
           }
 
+          const linkWarnings = findCrossSpaceInternalLinks(sanitizedContent, suggestedPath, targetParser);
+          const allFindings = [
+            ...preview.findings,
+            ...linkWarnings.map((w) => ({
+              type: "cross_space_internal_link",
+              severity: "warn" as const,
+              match_masked: w.raw,
+              line: w.line,
+            })),
+          ];
+
           return writeJson(c, 200, {
             mode: "preview",
             target_space_id: targetSpaceId,
             suggested_path: suggestedPath,
             sanitized_title: sanitizedTitle,
             sanitized_content: sanitizedContent,
-            findings: preview.findings,
+            findings: allFindings,
+            link_warnings: linkWarnings,
             blocked_reasons: preview.blocked_reasons,
           });
         }
@@ -199,8 +228,15 @@ export function promoteApi(ctx: ApiContext) {
           });
         }
 
-        const cleanContent = stripPrivateSourceReferences(finalContentRaw);
-        const targetDb = scopedStore(rootDb, targetSpaceId);
+        let cleanContent = stripPrivateSourceReferences(finalContentRaw);
+        let linkWarnings = findCrossSpaceInternalLinks(cleanContent, suggestedPath, targetParser);
+        if (body.downgrade_unresolved_links === true && linkWarnings.length > 0) {
+          cleanContent = downgradeUnresolvedInternalLinks(
+            cleanContent,
+            new Set(linkWarnings.map((w) => w.raw)),
+          );
+          linkWarnings = findCrossSpaceInternalLinks(cleanContent, suggestedPath, targetParser);
+        }
         const existing = await targetDb.getDocumentByRelativePath(suggestedPath);
         try {
           validateWikiWritePath(suggestedPath);
@@ -243,6 +279,8 @@ export function promoteApi(ctx: ApiContext) {
           ...(doc.confidence ? { confidence: doc.confidence } : {}),
           ...(doc.page_status ? { page_status: doc.page_status } : {}),
           ...(doc.experience_kind ? { experience_kind: doc.experience_kind } : {}),
+          ...(doc.last_verified ? { last_verified: doc.last_verified } : {}),
+          ...(doc.review_after ? { review_after: doc.review_after } : {}),
           ...(doc.aliases ? { aliases: [...doc.aliases] } : {}),
           ...(doc.symptoms ? { symptoms: [...doc.symptoms] } : {}),
         };
@@ -264,11 +302,14 @@ export function promoteApi(ctx: ApiContext) {
           mode: "apply",
           target_space_id: targetSpaceId,
           operation: existing ? "update" : "create",
+          link_warnings: linkWarnings,
           document: {
             id: targetDoc.id,
             space_id: targetSpaceId,
             title: targetDoc.title,
             relative_path: targetDoc.relative_path,
+            ...(targetDoc.last_verified ? { last_verified: targetDoc.last_verified } : {}),
+            ...(targetDoc.review_after ? { review_after: targetDoc.review_after } : {}),
           },
         });
       } catch (error) {

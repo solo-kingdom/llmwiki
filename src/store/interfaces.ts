@@ -76,6 +76,7 @@ import type {
   ReferenceSummary,
   ReferenceEntryInput,
   ReferenceEntryView,
+  ReverseMirrorLinkSummary,
   FindSimilarDocumentsOptions,
   SearchChunk,
   SearchOptions,
@@ -748,6 +749,19 @@ export interface MirrorStore {
     meta?: Record<string, unknown>;
   }): Promise<MirrorLink>;
   deleteMirrorLink?(linkId: string): Promise<boolean>;
+  listMirrorLinksByTarget?(
+    targetType: MirrorLinkTargetType,
+    targetId: string,
+  ): Promise<ReverseMirrorLinkSummary[]>;
+  syncWikiDocumentBlueprintLinks?(
+    docId: string,
+    sourceItemIds: string[],
+    opts?: { relation?: string; note?: string },
+  ): Promise<{ added: number; removed: number }>;
+  deleteMirrorLinksForTarget?(
+    targetType: MirrorLinkTargetType,
+    targetId: string,
+  ): Promise<number>;
   syncAutoMirrorLinks?(
     sourceItemId: string,
     links: Array<{

@@ -4,6 +4,7 @@ import { chunkText, defaultChunkConfig, loadChunkConfig, type ChunkConfig } from
 import { getMetadataJSON, parseFrontmatter, titleFromFilename } from "../engine/frontmatter.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { ReferenceParser } from "../engine/references.js";
+import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
 import { experienceShapeScore } from "../engine/lint.js";
 import {
   evaluateWikiPlacement,
@@ -159,6 +160,24 @@ export async function applyBlocksToStore(
     await rebuildReferences(state.db, result.written);
   } catch (error) {
     state.recorder?.record("apply_files", "warn", `rebuild references: ${errorMessage(error)}`, null);
+  }
+  for (const rel of result.written) {
+    try {
+      const savedDoc = await state.db.getDocumentByRelativePath(rel);
+      if (savedDoc) {
+        await syncWikiDocumentBlueprintLinksFromContent(state.db, savedDoc);
+      }
+    } catch {
+      // Best-effort blueprint link sync
+    }
+  }
+  if (result.deleted.length > 0 && typeof state.db.deleteMirrorLinksForTarget === "function") {
+    for (const rel of result.deleted) {
+      const prev = existingByPath.get(rel);
+      if (prev?.id) {
+        await state.db.deleteMirrorLinksForTarget("wiki_document", prev.id).catch(() => undefined);
+      }
+    }
   }
   return { result, changeSetId: changeSet.id };
 }

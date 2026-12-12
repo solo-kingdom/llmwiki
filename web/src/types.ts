@@ -39,6 +39,7 @@ export interface Document {
   reference_entries?: ReferenceEntry[]
   wikilinks?: Wikilink[]
   archive_sources?: ArchiveSourceSummary[]
+  mirror_links?: ReverseMirrorLinkSummary[]
 }
 
 export interface DocumentListItem {
@@ -140,6 +141,7 @@ export interface PublicWikiDocument {
   reference_entries?: ReferenceEntry[]
   wikilinks?: Wikilink[]
   archive_sources?: ArchiveSourceSummary[]
+  mirror_links?: ReverseMirrorLinkSummary[]
 }
 
 export interface OverviewPageItem {
@@ -670,8 +672,20 @@ export interface ArchiveLinkedDocument {
   created_at: string
 }
 
+export interface ReverseMirrorLinkSummary {
+  link_id: string
+  item_id: string
+  category: MirrorCategory
+  slug: string
+  title: string
+  status: MirrorItemStatus
+  relation: string
+  auto_derived: boolean
+}
+
 export interface ArchiveFileDetail extends ArchiveFile {
   wiki_documents: ArchiveLinkedDocument[]
+  mirror_links?: ReverseMirrorLinkSummary[]
 }
 
 export interface ArchiveSourceSummary {
@@ -684,7 +698,89 @@ export interface ArchiveSourceSummary {
   size: number
   origin: ArchiveFileOrigin
   relation: string
+  sync_status?: ArchiveSyncStatus
+  updated_at?: string
   created_at: string
+}
+
+export interface LintIssue {
+  severity: "error" | "warning" | "info" | string
+  code: string
+  path: string
+  message: string
+  line?: number
+}
+
+export interface LintStats {
+  page_count: number
+  source_count: number
+  last_updated?: string
+  active: number
+  archived: number
+  draft: number
+  validated: number
+  deprecated: number
+  review_overdue: number
+}
+
+export interface LintReport {
+  issues: LintIssue[]
+  stats: LintStats
+  checked_at: string
+}
+
+export interface ArchiveReconcilePlanItem {
+  file_id: string
+  from_path: string
+  from_folder: string
+  to_folder: string
+  to_path: string
+  reason: string
+  linked_wiki_paths: string[]
+}
+
+export interface ArchiveReconcileSkippedItem {
+  file_id: string
+  from_path: string
+  reason: string
+}
+
+export interface ArchiveReconcileConflictItem {
+  file_id: string
+  from_path: string
+  to_path: string
+  reason: string
+}
+
+export interface ArchiveReconcilePlanResponse {
+  dry_run: boolean
+  total_scanned: number
+  planned_count: number
+  moved_count: number
+  items: ArchiveReconcilePlanItem[]
+  skipped: ArchiveReconcileSkippedItem[]
+  conflicts: ArchiveReconcileConflictItem[]
+  refreshed_documents?: string[]
+}
+
+export interface BulkArchiveMoveResponse {
+  ok: boolean
+  dry_run?: boolean
+  moved?: number
+  count?: number
+  files?: ArchiveFile[]
+}
+
+export interface BulkArchiveDeleteResponse {
+  deleted: number
+  deleted_ids: string[]
+  not_found: string[]
+}
+
+export interface BulkArchiveIngestResponse {
+  queued: number
+  jobs: IngestJob[]
+  skipped: Array<{ target: string; reason: string }>
 }
 
 export interface ArchiveTreeResponse {

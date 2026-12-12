@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildArchivedDocument, buildReopenedDocument } from "./archive.js";
+import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
 import { loadChunkConfig } from "./chunker.js";
 import { CanonicalPageConflictError, findCanonicalPageConflict } from "./canonical.js";
 import { isOverviewPseudoPath } from "./folder_overview.js";
@@ -733,6 +734,16 @@ export async function executeWikiBatch(
   }
   if (rebuildPaths.size > 0) {
     await rebuildReferences(db, [...rebuildPaths]).catch(() => undefined);
+  }
+  for (const entry of staged.values()) {
+    if (entry.doc) {
+      await syncWikiDocumentBlueprintLinksFromContent(db, entry.doc).catch(() => undefined);
+    }
+  }
+  if (deletedIds.size > 0 && typeof db.deleteMirrorLinksForTarget === "function") {
+    for (const delId of deletedIds) {
+      await db.deleteMirrorLinksForTarget("wiki_document", delId).catch(() => undefined);
+    }
   }
   void affectedFolders;
 

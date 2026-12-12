@@ -483,7 +483,8 @@ export function FlowAtlasViewer({
   const dragMovedRef = React.useRef(false)
 
   const [showServices, setShowServices] = React.useState(true)
-  const [showFeedbackEdges, setShowFeedbackEdges] = React.useState(true)
+  const [showFeedbackEdges, setShowFeedbackEdges] = React.useState(false)
+  const [hoveredNodeId, setHoveredNodeId] = React.useState<string | null>(null)
   const [showQuickIcons, setShowQuickIcons] = React.useState(false)
   const [mainlineOnly, setMainlineOnly] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
@@ -500,6 +501,23 @@ export function FlowAtlasViewer({
   const [modalStack, setModalStack] = React.useState<SelectionTarget[]>([])
   const [logicOpen, setLogicOpen] = React.useState(false)
   const [logicTabId, setLogicTabId] = React.useState<string>("")
+
+  const focusedNodeId = React.useMemo(() => {
+    if (highlightedNodeIds !== null) return null
+    if (hoveredNodeId) return hoveredNodeId
+    if (miniTarget?.type === "node") return miniTarget.id
+    return null
+  }, [highlightedNodeIds, hoveredNodeId, miniTarget])
+
+  const focusedPeerIds = React.useMemo(() => {
+    if (!focusedNodeId) return null
+    const peers = new Set<string>([focusedNodeId])
+    for (const e of spec.edges ?? []) {
+      if (e.from === focusedNodeId) peers.add(e.to)
+      else if (e.to === focusedNodeId) peers.add(e.from)
+    }
+    return peers
+  }, [focusedNodeId, spec.edges])
 
   const canvasW = spec.meta?.width || 1680
   const canvasH = spec.meta?.height || 720
@@ -2021,6 +2039,7 @@ export function FlowAtlasViewer({
           if (dragMovedRef.current) return
           if (!(e.target as HTMLElement).closest("[data-fa-interactive='1']")) {
             setSearchOpen(false)
+            setMiniTarget(null)
           }
         }}
       >
@@ -2272,6 +2291,13 @@ export function FlowAtlasViewer({
                 highlightedNodeIds !== null &&
                 !highlightedNodeIds.has(edge.from) &&
                 !highlightedNodeIds.has(edge.to)
+              const isFocusConnected =
+                focusedNodeId !== null && (edge.from === focusedNodeId || edge.to === focusedNodeId)
+              const isFocusMuted = focusedNodeId !== null && !isFocusConnected
+              const isSecondaryArchEdge =
+                isArchDiagram &&
+                !isFocusConnected &&
+                (edge.edgeKind === "async" || edge.edgeKind === "control" || edge.edgeKind === "feedback")
               const isActive = miniTarget?.type === "edge" && miniTarget.id === edge.id
               const isEdgeMainline = mainlineNodeIds.has(edge.from) && mainlineNodeIds.has(edge.to)
               const markerId = resolveEdgeMarkerId(edge.color)
@@ -2281,7 +2307,17 @@ export function FlowAtlasViewer({
                   key={edge.id}
                   data-fa-interactive="1"
                   style={cssVars({ "--fa-spec-color": edge.color })}
-                  className={`fa-edge-group ${isDimmed ? "fa-dimmed" : ""} ${isActive ? "fa-edge-active" : ""} ${isEdgeMainline ? "fa-is-mainline" : ""}`}
+                  className={[
+                    "fa-edge-group",
+                    isDimmed ? "fa-dimmed" : "",
+                    isActive ? "fa-edge-active" : "",
+                    isEdgeMainline ? "fa-is-mainline" : "",
+                    isFocusConnected ? "fa-edge-focus" : "",
+                    isFocusMuted ? "fa-edge-muted" : "",
+                    isSecondaryArchEdge ? "fa-edge-secondary" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   onClick={() => {
                     if (dragMovedRef.current) return
                     setMiniTarget({ type: "edge", id: edge.id })
@@ -2302,7 +2338,9 @@ export function FlowAtlasViewer({
 
             {/* 4. Nodes (containers first, leaf nodes on top) */}
             {orderedNodes.map((node) => {
-              const isDimmed = highlightedNodeIds !== null && !highlightedNodeIds.has(node.id)
+              const isDimmed =
+                (highlightedNodeIds !== null && !highlightedNodeIds.has(node.id)) ||
+                (focusedPeerIds !== null && !focusedPeerIds.has(node.id))
               const isHit = highlightedNodeIds !== null && highlightedNodeIds.has(node.id)
               const isSelected = miniTarget?.type === "node" && miniTarget.id === node.id
               const kind = node.kind || "process"
@@ -2363,6 +2401,8 @@ export function FlowAtlasViewer({
                   ]
                     .filter(Boolean)
                     .join(" ")}
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onMouseLeave={() => setHoveredNodeId((cur) => (cur === node.id ? null : cur))}
                   onClick={() => {
                     if (dragMovedRef.current) return
                     setMiniTarget({ type: "node", id: node.id })
@@ -2507,6 +2547,13 @@ export function FlowAtlasViewer({
                 highlightedNodeIds !== null &&
                 !highlightedNodeIds.has(edge.from) &&
                 !highlightedNodeIds.has(edge.to)
+              const isFocusConnected =
+                focusedNodeId !== null && (edge.from === focusedNodeId || edge.to === focusedNodeId)
+              const isFocusMuted = focusedNodeId !== null && !isFocusConnected
+              const isSecondaryArchEdge =
+                isArchDiagram &&
+                !isFocusConnected &&
+                (edge.edgeKind === "async" || edge.edgeKind === "control" || edge.edgeKind === "feedback")
               const isEdgeMainline = mainlineNodeIds.has(edge.from) && mainlineNodeIds.has(edge.to)
               const labelW = Math.max(52, Math.ceil(estTextWidth(edge.label, 10.5) + 18))
               return (
@@ -2514,7 +2561,16 @@ export function FlowAtlasViewer({
                   key={`lbl-${edge.id}`}
                   data-fa-interactive="1"
                   style={cssVars({ "--fa-spec-color": edge.color })}
-                  className={`fa-edge-label-group ${isDimmed ? "fa-dimmed" : ""} ${isEdgeMainline ? "fa-is-mainline" : ""}`}
+                  className={[
+                    "fa-edge-label-group",
+                    isDimmed ? "fa-dimmed" : "",
+                    isEdgeMainline ? "fa-is-mainline" : "",
+                    isFocusConnected ? "fa-edge-label-focus" : "",
+                    isFocusMuted ? "fa-edge-muted" : "",
+                    isSecondaryArchEdge ? "fa-edge-secondary" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   onClick={() => {
                     if (dragMovedRef.current) return
                     setMiniTarget({ type: "edge", id: edge.id })

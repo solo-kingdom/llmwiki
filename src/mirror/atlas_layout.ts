@@ -44,16 +44,16 @@ const ARCH_ZONE_HEADER_H = 44;
 const ARCH_INFRA_HEADER_H = 44;
 const ARCH_ZONE_PAD_X = 28;
 const ARCH_ZONE_PAD_BOT = 24;
-const ARCH_NODE_HGAP = 52;
-const ARCH_NODE_VGAP = 46;
+const ARCH_NODE_HGAP = 58;
+const ARCH_NODE_VGAP = 52;
 const ARCH_SVC_EXTRA_X = 18;
 const ARCH_SVC_EXTRA_TOP = 28;
 const ARCH_SVC_EXTRA_BOT = 16;
-const ARCH_ZONE_HGAP = 46;
-const ARCH_ZONE_VGAP = 36;
-const ARCH_BAND_GAP = 64;
-const ARCH_BAND_COL_GAP = 56;
-const ARCH_TRACK_SPACING = 11;
+const ARCH_ZONE_HGAP = 50;
+const ARCH_ZONE_VGAP = 40;
+const ARCH_BAND_GAP = 80;
+const ARCH_BAND_COL_GAP = 68;
+const ARCH_TRACK_SPACING = 18;
 
 export function estTextWidth(text: string, fontSize: number): number {
   let total = 0;
@@ -436,6 +436,16 @@ function placeEdgeLabels(
   });
 
   const placedLabels: Rect[] = [];
+  const allEdgeSegments: Array<{ edgeId: string; p0: [number, number]; p1: [number, number] }> = [];
+  for (const ed of edges) {
+    const src = nodesById.get(ed.from);
+    const dst = nodesById.get(ed.to);
+    if (!src || !dst) continue;
+    const pts = ed.points && ed.points.length >= 2 ? ed.points : autoEdgePoints(src, dst);
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      allEdgeSegments.push({ edgeId: ed.id, p0: pts[i]!, p1: pts[i + 1]! });
+    }
+  }
 
   for (const e of edges) {
     if (!e.label) continue;
@@ -464,24 +474,35 @@ function placeEdgeLabels(
     let chosen = bestLabelPos(pts);
     let found = false;
     const tCandidates = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74];
-    for (const seg of segs) {
-      for (const t of tCandidates) {
-        const cx = seg.p0[0] + (seg.p1[0] - seg.p0[0]) * t;
-        const cy = seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t;
-        const offsets: Array<[number, number]> = seg.isH
-          ? [[0, 0], [0, -14], [0, 14]]
-          : [[0, 0], [0, -16], [0, 16]];
-        for (const [ox, oy] of offsets) {
-          const cand: [number, number] = [round1(cx + ox), round1(cy + oy)];
-          const lrect = edgeLabelRect(e.label, cand);
-          if (badgeRects.some((r) => rectsOverlap(lrect, r, 0))) continue;
-          if (leafRects.some((r) => rectsOverlap(lrect, r, 1))) continue;
-          if (placedLabels.some((r) => rectsOverlap(lrect, r, 0))) continue;
-          const host = hostSegmentForLabel(pts, cand);
-          if (host.isH && host.segLen > 0 && lrect.w > host.segLen - 12 && seg.prio < 2) continue;
-          chosen = cand;
-          found = true;
-          break;
+    for (const avoidForeignEdges of [true, false]) {
+      for (const seg of segs) {
+        for (const t of tCandidates) {
+          const cx = seg.p0[0] + (seg.p1[0] - seg.p0[0]) * t;
+          const cy = seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t;
+          const offsets: Array<[number, number]> = seg.isH
+            ? [[0, 0], [0, -14], [0, 14]]
+            : [[0, 0], [0, -16], [0, 16]];
+          for (const [ox, oy] of offsets) {
+            const cand: [number, number] = [round1(cx + ox), round1(cy + oy)];
+            const lrect = edgeLabelRect(e.label, cand);
+            if (badgeRects.some((r) => rectsOverlap(lrect, r, 0))) continue;
+            if (leafRects.some((r) => rectsOverlap(lrect, r, 1))) continue;
+            if (placedLabels.some((r) => rectsOverlap(lrect, r, 0))) continue;
+            if (
+              avoidForeignEdges &&
+              allEdgeSegments.some(
+                (s) => s.edgeId !== e.id && segCrossesRect(s.p0, s.p1, lrect, 1),
+              )
+            ) {
+              continue;
+            }
+            const host = hostSegmentForLabel(pts, cand);
+            if (host.isH && host.segLen > 0 && lrect.w > host.segLen - 12 && seg.prio < 2) continue;
+            chosen = cand;
+            found = true;
+            break;
+          }
+          if (found) break;
         }
         if (found) break;
       }
@@ -1329,16 +1350,17 @@ function routeArchEdges(
 
     let srcSide: Side;
     let dstSide: Side;
+    const diffLane = src.lane !== dst.lane;
     if (isFeedback && vertDist > 240) {
       // Long upward feedback routes via nearest outer/inter-column corridor
       const midX = outerBounds.x + outerBounds.w * 0.5;
       const useRight = scx > midX && dcx >= outerBounds.x + outerBounds.w * 0.35;
       srcSide = useRight ? "right" : "left";
       dstSide = useRight ? "right" : "left";
-    } else if (dst.y >= src.y + src.h + 12 && Math.abs(dy) >= Math.abs(dx) * 0.55) {
+    } else if (dst.y >= src.y + src.h + 24 && (diffLane || Math.abs(dy) >= Math.abs(dx) * 0.35)) {
       srcSide = "bottom";
       dstSide = "top";
-    } else if (src.y >= dst.y + dst.h + 12 && Math.abs(dy) >= Math.abs(dx) * 0.55) {
+    } else if (src.y >= dst.y + dst.h + 24 && (diffLane || Math.abs(dy) >= Math.abs(dx) * 0.35)) {
       srcSide = "top";
       dstSide = "bottom";
     } else if (dst.x >= src.x + src.w - 4) {
@@ -1449,6 +1471,55 @@ function routeArchEdges(
     return total + pts.length * 14;
   };
 
+  interface RoutedSeg {
+    p0: [number, number];
+    p1: [number, number];
+    isH: boolean;
+  }
+  const routedSegments: RoutedSeg[] = [];
+
+  const scoreCandidate = (pts: Array<[number, number]>): number => {
+    let total = pts.length * 26;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a0 = pts[i]!;
+      const a1 = pts[i + 1]!;
+      total += Math.hypot(a1[0] - a0[0], a1[1] - a0[1]);
+      const aIsH = Math.abs(a1[1] - a0[1]) <= Math.abs(a1[0] - a0[0]);
+      const aMinX = Math.min(a0[0], a1[0]);
+      const aMaxX = Math.max(a0[0], a1[0]);
+      const aMinY = Math.min(a0[1], a1[1]);
+      const aMaxY = Math.max(a0[1], a1[1]);
+      for (const b of routedSegments) {
+        const bMinX = Math.min(b.p0[0], b.p1[0]);
+        const bMaxX = Math.max(b.p0[0], b.p1[0]);
+        const bMinY = Math.min(b.p0[1], b.p1[1]);
+        const bMaxY = Math.max(b.p0[1], b.p1[1]);
+        if (aIsH && b.isH) {
+          if (Math.abs(aMinY - bMinY) < 6) {
+            const ov = Math.min(aMaxX, bMaxX) - Math.max(aMinX, bMinX);
+            if (ov > 4) total += 6000 + ov * 25;
+          }
+        } else if (!aIsH && !b.isH) {
+          if (Math.abs(aMinX - bMinX) < 6) {
+            const ov = Math.min(aMaxY, bMaxY) - Math.max(aMinY, bMinY);
+            if (ov > 4) total += 6000 + ov * 25;
+          }
+        } else {
+          const hx1 = aIsH ? aMinX : bMinX;
+          const hx2 = aIsH ? aMaxX : bMaxX;
+          const hy = aIsH ? aMinY : bMinY;
+          const vx = aIsH ? bMinX : aMinX;
+          const vy1 = aIsH ? bMinY : aMinY;
+          const vy2 = aIsH ? bMaxY : aMaxY;
+          if (vx > hx1 + 2 && vx < hx2 - 2 && hy > vy1 + 2 && hy < vy2 - 2) {
+            total += 420;
+          }
+        }
+      }
+    }
+    return total;
+  };
+
   for (const e of edges) {
     const src = nodesById.get(e.from);
     const dst = nodesById.get(e.to);
@@ -1462,6 +1533,10 @@ function routeArchEdges(
     const dstLane = laneById.get(dst.lane);
     const p0 = portPointMap.get(`${e.id}:${src.id}:${info.srcSide}`) ?? [src.x + src.w / 2, src.y + src.h / 2];
     const pEnd = portPointMap.get(`${e.id}:${dst.id}:${info.dstSide}`) ?? [dst.x + dst.w / 2, dst.y + dst.h / 2];
+    const srcTopAnchor = portPointMap.get(`${e.id}:${src.id}:top`)?.[0] ?? src.x + src.w / 2;
+    const srcBotAnchor = portPointMap.get(`${e.id}:${src.id}:bottom`)?.[0] ?? src.x + src.w / 2;
+    const dstTopAnchor = portPointMap.get(`${e.id}:${dst.id}:top`)?.[0] ?? dst.x + dst.w / 2;
+    const dstBotAnchor = portPointMap.get(`${e.id}:${dst.id}:bottom`)?.[0] ?? dst.x + dst.w / 2;
 
     const candidates: CandidateRoute[] = [];
     const addCand = (pts: Array<[number, number]>, commit: () => void = () => {}) => {
@@ -1548,7 +1623,7 @@ function routeArchEdges(
             );
           }
           // Also direct vertical corridor up from src (when src is directly below a clean gap)
-          const srcTop: [number, number] = [src.x + src.w * 0.5, src.y];
+          const srcTop: [number, number] = [srcTopAnchor, src.y];
           addCand(
             [srcTop, [srcTop[0], hSlot.y], [vSlot.x, hSlot.y], [vSlot.x, enterPt[1]], enterPt],
             () => {
@@ -1633,53 +1708,47 @@ function routeArchEdges(
 
     for (const iv of sortedH.slice(0, 3)) {
       const hSlot = peekHOffset(iv);
-      const sy = hSlot.y;
-      const pSrcVert: [number, number] =
-        sy >= src.y + src.h ? [src.x + src.w / 2, src.y + src.h] : [src.x + src.w / 2, src.y];
-      const pDstVert: [number, number] =
-        sy >= dst.y + dst.h ? [dst.x + dst.w / 2, dst.y + dst.h] : [dst.x + dst.w / 2, dst.y];
+      const syCandidates = [
+        { y: hSlot.y, commit: hSlot.commit },
+        { y: clamp(iv.center - ARCH_TRACK_SPACING, iv.min, iv.max), commit: () => {} },
+        { y: clamp(iv.center + ARCH_TRACK_SPACING, iv.min, iv.max), commit: () => {} },
+      ];
+      for (const syOpt of syCandidates) {
+        const sy = syOpt.y;
+        const pSrcVert: [number, number] =
+          sy >= src.y + src.h ? [srcBotAnchor, src.y + src.h] : [srcTopAnchor, src.y];
+        const pDstVert: [number, number] =
+          sy >= dst.y + dst.h ? [dstBotAnchor, dst.y + dst.h] : [dstTopAnchor, dst.y];
 
-      // Pure vertical exit & entry into horizontal bus
-      addCand([pSrcVert, [pSrcVert[0], sy], [pDstVert[0], sy], pDstVert], hSlot.commit);
+        // Pure vertical exit & entry into horizontal bus
+        addCand([pSrcVert, [pSrcVert[0], sy], [pDstVert[0], sy], pDstVert], syOpt.commit);
 
-      // Horizontal exit to clean zone gap -> horizontal bus -> vertical or horizontal entry
-      for (const exBase of srcExitXs.slice(1, 4)) {
-        const exSlot = peekVOffset(exBase, 14);
-        const pSrcH: [number, number] =
-          exSlot.x >= src.x + src.w ? [src.x + src.w, src.y + src.h / 2] : [src.x, src.y + src.h / 2];
-        addCand(
-          [pSrcH, [exSlot.x, pSrcH[1]], [exSlot.x, sy], [pDstVert[0], sy], pDstVert],
-          () => {
-            hSlot.commit();
-            exSlot.commit();
-          },
-        );
-        for (const ixBase of dstEnterXs.slice(1, 3)) {
-          const ixSlot = peekVOffset(ixBase, 14);
+        // Horizontal exit to clean zone gap -> horizontal bus -> vertical or horizontal entry
+        for (const exBase of srcExitXs.slice(1, 4)) {
+          const exSlot = peekVOffset(exBase, 18);
+          const pSrcH: [number, number] =
+            exSlot.x >= src.x + src.w ? [src.x + src.w, src.y + src.h / 2] : [src.x, src.y + src.h / 2];
+          addCand(
+            [pSrcH, [exSlot.x, pSrcH[1]], [exSlot.x, sy], [pDstVert[0], sy], pDstVert],
+            () => {
+              syOpt.commit();
+              exSlot.commit();
+            },
+          );
+        }
+        // Vertical exit -> horizontal bus -> clean zone gap entry
+        for (const ixBase of dstEnterXs.slice(1, 4)) {
+          const ixSlot = peekVOffset(ixBase, 18);
           const pDstH: [number, number] =
             ixSlot.x >= dst.x + dst.w ? [dst.x + dst.w, dst.y + dst.h / 2] : [dst.x, dst.y + dst.h / 2];
           addCand(
-            [pSrcH, [exSlot.x, pSrcH[1]], [exSlot.x, sy], [ixSlot.x, sy], [ixSlot.x, pDstH[1]], pDstH],
+            [pSrcVert, [pSrcVert[0], sy], [ixSlot.x, sy], [ixSlot.x, pDstH[1]], pDstH],
             () => {
-              hSlot.commit();
-              exSlot.commit();
+              syOpt.commit();
               ixSlot.commit();
             },
           );
         }
-      }
-      // Vertical exit -> horizontal bus -> clean zone gap entry
-      for (const ixBase of dstEnterXs.slice(1, 4)) {
-        const ixSlot = peekVOffset(ixBase, 14);
-        const pDstH: [number, number] =
-          ixSlot.x >= dst.x + dst.w ? [dst.x + dst.w, dst.y + dst.h / 2] : [dst.x, dst.y + dst.h / 2];
-        addCand(
-          [pSrcVert, [pSrcVert[0], sy], [ixSlot.x, sy], [ixSlot.x, pDstH[1]], pDstH],
-          () => {
-            hSlot.commit();
-            ixSlot.commit();
-          },
-        );
       }
     }
 
@@ -1688,7 +1757,7 @@ function routeArchEdges(
       (a, b) => Math.abs(a - (p0[0] + pEnd[0]) / 2) - Math.abs(b - (p0[0] + pEnd[0]) / 2),
     );
     for (const cx of corridorXs.slice(0, 4)) {
-      const vSlot = peekVOffset(cx, 16);
+      const vSlot = peekVOffset(cx, 18);
       const pSrcH: [number, number] =
         vSlot.x >= src.x + src.w ? [src.x + src.w, src.y + src.h / 2] : [src.x, src.y + src.h / 2];
       const pDstH: [number, number] =
@@ -1696,16 +1765,12 @@ function routeArchEdges(
       addCand([pSrcH, [vSlot.x, pSrcH[1]], [vSlot.x, pDstH[1]], pDstH], vSlot.commit);
     }
 
-    // Pick shortest obstacle-free route (preferring first valid feedback route when isLongFeedback)
+    // Pick lowest-cost obstacle-free route (penalizes collinear overlap & crossings heavily!)
     const validCandidates = candidates.filter((c) => !pathCrossesAny(c.pts, obstacles, ignore, 2));
     let chosen: CandidateRoute | undefined;
     if (validCandidates.length > 0) {
-      if (info.isLongFeedback) {
-        chosen = validCandidates[0];
-      } else {
-        validCandidates.sort((a, b) => routeLength(a.pts) - routeLength(b.pts));
-        chosen = validCandidates[0];
-      }
+      validCandidates.sort((a, b) => scoreCandidate(a.pts) - scoreCandidate(b.pts));
+      chosen = validCandidates[0];
     }
 
     if (chosen) {
@@ -1734,6 +1799,16 @@ function routeArchEdges(
         [enterX, dst.y + dst.h / 2],
         [dst.x, dst.y + dst.h / 2],
       ]);
+    }
+
+    for (let i = 0; i < e.points.length - 1; i += 1) {
+      const s0 = e.points[i]!;
+      const s1 = e.points[i + 1]!;
+      routedSegments.push({
+        p0: s0,
+        p1: s1,
+        isH: Math.abs(s1[1] - s0[1]) <= Math.abs(s1[0] - s0[0]),
+      });
     }
   }
 

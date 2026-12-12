@@ -99,6 +99,8 @@ export interface LintPageInput extends WikiPage {
   referenceEntries?: ReferenceEntryView[];
   /** True when at least one active Mirror item links to this wiki document. */
   linkedToMirror?: boolean;
+  /** Number of archive files bound via document_archive_sources. */
+  archiveSourceCount?: number;
 }
 
 export interface LintOptions {
@@ -378,6 +380,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
 
       const dbSourceEntries = (page.referenceEntries ?? []).filter((e) => e.kind === "source");
       const fmSources = fm.sources ?? [];
+      const hasArchiveSource = (page.archiveSourceCount ?? 0) > 0;
       const originIsConversation =
         fm.origin === "user-input" || fm.origin === "conversation";
       const synthesisLinkedToMirror = fm.type === "synthesis" && Boolean(page.linkedToMirror);
@@ -386,6 +389,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
         !isOverview &&
         !originIsConversation &&
         !synthesisLinkedToMirror &&
+        !hasArchiveSource &&
         fmSources.length === 0 &&
         dbSourceEntries.length === 0
       ) {
@@ -835,10 +839,14 @@ export async function lintDocuments(
     const relPath = doc.relative_path;
     if (!relPath) continue;
     const kind = classifyWikiPath(relPath);
-    const referenceEntries =
+    const [referenceEntries, archiveSources] = await Promise.all([
       typeof store.listReferenceEntries === "function"
-        ? await store.listReferenceEntries(doc.id).catch(() => [])
-        : [];
+        ? store.listReferenceEntries(doc.id).catch(() => [])
+        : Promise.resolve([]),
+      typeof store.listDocumentArchiveSources === "function"
+        ? store.listDocumentArchiveSources(doc.id).catch(() => [])
+        : Promise.resolve([]),
+    ]);
     pages.push({
       relPath,
       absPath: options.workspace ? path.join(options.workspace, relPath) : relPath,
@@ -849,6 +857,7 @@ export async function lintDocuments(
       content: doc.content ?? "",
       referenceEntries,
       linkedToMirror: linkedDocIdSet.has(doc.id),
+      archiveSourceCount: archiveSources.length,
     });
   }
 

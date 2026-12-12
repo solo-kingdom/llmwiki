@@ -609,4 +609,86 @@ describe("lintPages pyramid structure", () => {
     expect(mirrorDead.some((i) => i.message.includes("missing-uuid"))).toBe(true);
     expect(mirrorDead.some((i) => i.message.includes("非图谱条目"))).toBe(true);
   });
+
+  it("treats document_archive_sources bindings as valid sources and avoids false sources_missing", async () => {
+    const mockStore = {
+      spaceId: "default",
+      getConfig: async () => "",
+      getSpace: async () => ({
+        id: "default",
+        structure_policy_mode: "enforce",
+        mirror_enabled: false,
+        redaction_terms: [],
+      }),
+      listDocumentsWithContent: async () => [
+        {
+          id: "d-bound",
+          source_kind: "wiki",
+          relative_path: "wiki/orders/checkout/bound-page.md",
+          filename: "bound-page.md",
+          content: [
+            "---",
+            "title: Bound Archive Page",
+            "type: synthesis",
+            "date: 2026-12-10",
+            "confidence: high",
+            "last_verified: 2026-12-10",
+            "description: Page linked to an archive via document_archive_sources",
+            "---",
+            "# Bound Archive Page",
+          ].join("\n"),
+        },
+        {
+          id: "d-unbound",
+          source_kind: "wiki",
+          relative_path: "wiki/orders/checkout/unbound-page.md",
+          filename: "unbound-page.md",
+          content: [
+            "---",
+            "title: Unbound Page",
+            "type: synthesis",
+            "date: 2026-12-10",
+            "confidence: high",
+            "last_verified: 2026-12-10",
+            "description: Page with no frontmatter sources and no archive links",
+            "---",
+            "# Unbound Page",
+          ].join("\n"),
+        },
+      ],
+      listFolders: async () => [
+        { path: "orders", display_name: "订单", description: "收订单", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 2 },
+        { path: "orders/checkout", display_name: "结账", description: "收结账", sort_order: 0, created_at: "", updated_at: "", direct_count: 2, total_count: 2 },
+      ],
+      listArchiveFolders: async () => [],
+      listArchiveFiles: async () => [],
+      listReferenceEntries: async () => [],
+      listDocumentArchiveSources: async (docId: string) =>
+        docId === "d-bound"
+          ? [
+              {
+                id: "af-1",
+                filename: "checkout-spec.md",
+                folder_path: "orders/checkout",
+                relative_path: "orders/checkout/checkout-spec.md",
+                kind: "document",
+                media_type: "text/markdown",
+                size: 128,
+                origin: "upload",
+                relation: "source",
+                created_at: "2026-12-10T00:00:00Z",
+              },
+            ]
+          : [],
+      listSourceBlobs: async () => [],
+    };
+
+    const report = await lintDocuments(mockStore as never, { today: "2026-12-10" });
+    expect(
+      report.issues.some((i) => i.code === "sources_missing" && i.path === "wiki/orders/checkout/bound-page.md"),
+    ).toBe(false);
+    expect(
+      report.issues.some((i) => i.code === "sources_missing" && i.path === "wiki/orders/checkout/unbound-page.md"),
+    ).toBe(true);
+  });
 });

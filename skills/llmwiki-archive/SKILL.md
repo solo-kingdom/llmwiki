@@ -96,3 +96,31 @@ curl -sS -X POST "$LLMWIKI_URL/api/v1/archives/files/<archive_id>/ingest" \
   -H "Authorization: Bearer $LLMWIKI_TOKEN" \
   -H "Content-Type: application/json" -d '{}'
 ```
+
+### Minimal JSON Payloads (Archive Upload & Wiki Source Binding)
+
+- **`POST /api/v1/archives/files`** (JSON upload; read the created ID from `archive_file.id` or top-level `id`):
+
+```json
+{
+  "folder_path": "orders/checkout",
+  "filename": "checkout-spec-2026-01-15.md",
+  "title": "Checkout Original Spec",
+  "content": "# Raw Spec\n...",
+  "media_type": "text/markdown",
+  "source_ref": "manual-archive",
+  "sync": "skip",
+  "sync_policy": "ignore",
+  "tags": ["orders", "spec"],
+  "overwrite": true
+}
+```
+
+- **`POST /api/v1/documents/:id/archive-sources`** (bind an archive file as a formal source of a Wiki page; recognized by `GET /api/v1/lint`):
+
+```json
+{
+  "archive_file_id": "<archive_file_id>",
+  "relation": "source"
+}
+```

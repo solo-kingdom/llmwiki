@@ -148,7 +148,7 @@ export async function applyPageWrite(
   summary: string,
   doc: Document,
   operation: RevisionOperation,
-): Promise<void> {
+): Promise<string> {
   if (!doc) throw new Error("nil document");
   // Trailing reference sections never persist in content; they are extracted
   // into document_reference_entries at every write path.
@@ -177,6 +177,7 @@ export async function applyPageWrite(
   await storeReferenceEntries(ctx.db, extracted);
   await rebuildReferences(ctx.db, [doc.relative_path]);
   ctx.wakeEmbeddingWorker?.();
+  return changeSet.id;
 }
 
 export async function applyPageDelete(ctx: ApiContext, kind: string, summary: string, relPath: string): Promise<void> {

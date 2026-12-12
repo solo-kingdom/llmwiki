@@ -392,13 +392,13 @@ export function documentsApi(ctx: ApiContext) {
       };
 
       try {
-        await withPageLock(ctx, doc.relative_path, () =>
+        const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
           applyPageWrite(ctx, "manual", "create page", doc, "create"),
         );
         const saved = await ctx.db.getDocument(doc.id);
         if (saved) Object.assign(doc, saved);
         logDocument(ctx.db, "created", doc.id, doc.relative_path, "api");
-        return writeJson(c, 201, doc);
+        return writeJson(c, 201, { ...doc, change_set_id: changeSetId });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
@@ -424,12 +424,12 @@ export function documentsApi(ctx: ApiContext) {
             doc.page_type = resolvePageType(fm.type, doc.page_type ?? "", doc.relative_path);
           }
         }
-        await withPageLock(ctx, doc.relative_path, () =>
+        const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
           applyPageWrite(ctx, "manual", "update page content", doc, "update"),
         );
         const updated = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, doc.relative_path, "api");
-        return writeJson(c, 200, updated);
+        return writeJson(c, 200, { ...(updated ?? doc), change_set_id: changeSetId });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
@@ -524,7 +524,7 @@ export function documentsApi(ctx: ApiContext) {
           }
           syncDocumentMetaFromContent(doc);
         }
-        await withPageLock(ctx, doc.relative_path, () =>
+        const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
           applyPageWrite(ctx, "manual", "patch page content", doc, "update"),
         );
         const updated = await ctx.db.getDocument(id);
@@ -534,6 +534,7 @@ export function documentsApi(ctx: ApiContext) {
           applied_edits: patched.applied_edits,
           changed: finalChanged,
           line_delta: finalLineDelta,
+          change_set_id: changeSetId,
         });
       } catch (error) {
         if (error instanceof TextPatchError) {
@@ -639,12 +640,12 @@ export function documentsApi(ctx: ApiContext) {
           existing.content = upsertFrontmatterFields(existing.content ?? "", fmUpdates);
           syncDocumentMetaFromContent(existing);
         }
-        await withPageLock(ctx, existing.relative_path, () =>
+        const changeSetId = await withPageLock(ctx, existing.relative_path, () =>
           applyPageWrite(ctx, "manual", "update page metadata", existing, "update"),
         );
         const doc = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, existing.relative_path, "api");
-        return writeJson(c, 200, doc);
+        return writeJson(c, 200, { ...(doc ?? existing), change_set_id: changeSetId });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
@@ -673,12 +674,12 @@ export function documentsApi(ctx: ApiContext) {
           supersededBy: req.superseded_by,
           date: req.date,
         });
-        await withPageLock(ctx, existing.relative_path, () =>
+        const changeSetId = await withPageLock(ctx, existing.relative_path, () =>
           applyPageWrite(ctx, "manual", `archive page: ${archived.archive_reason}`, archived, "archive"),
         );
         const doc = await ctx.db.getDocument(id);
         logDocument(ctx.db, "archived", id, existing.relative_path, "api");
-        return writeJson(c, 200, doc);
+        return writeJson(c, 200, { ...(doc ?? archived), change_set_id: changeSetId });
       } catch (error) {
         if (error instanceof ArchiveValidationError) return writeError(c, 400, error.message);
         return writeError(c, 500, errorMessage(error));
@@ -706,12 +707,12 @@ export function documentsApi(ctx: ApiContext) {
           reviewAfter: req.review_after,
           date: req.date,
         });
-        await withPageLock(ctx, existing.relative_path, () =>
+        const changeSetId = await withPageLock(ctx, existing.relative_path, () =>
           applyPageWrite(ctx, "manual", "reopen page", reopened, "reopen"),
         );
         const doc = await ctx.db.getDocument(id);
         logDocument(ctx.db, "reopened", id, existing.relative_path, "api");
-        return writeJson(c, 200, doc);
+        return writeJson(c, 200, { ...(doc ?? reopened), change_set_id: changeSetId });
       } catch (error) {
         if (error instanceof ArchiveValidationError) return writeError(c, 400, error.message);
         return writeError(c, 500, errorMessage(error));

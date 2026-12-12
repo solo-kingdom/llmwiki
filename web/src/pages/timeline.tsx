@@ -16,10 +16,10 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 import { DataTable } from "@/components/blocks/data-table"
+import { DiffViewer } from "@/components/blocks/diff-viewer"
 import { Id, Num, Time } from "@/components/blocks/format"
-import { useAppNavigate } from "@/components/blocks/router"
+import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { StatusBadge } from "@/components/blocks/status-badge"
-import { CodeBlock } from "@/components/blocks/code-block"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -33,11 +33,13 @@ import { useAuth } from "@/context/auth-context"
 import {
   getHistory,
   getHistoryDiff,
+  listDocuments,
   listHistory,
   rollbackHistory,
 } from "@/lib/api"
 import { resolveTimelineRange, type TimeRangePreset } from "@/lib/timeline-range"
 import { statusEntry } from "@/lib/vocab"
+import { buildWikiLinkIndex, buildWikiTargetUrl, resolveRefToDocId } from "@/lib/wiki-links"
 import type { ChangeSet, ChangeSetKindCounts } from "@/types"
 
 const DEFAULT_PAGE_SIZE = 20
@@ -134,8 +136,19 @@ const columns: ColumnDef<ChangeSet, unknown>[] = [
 function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: boolean; onOpenChange: (open: boolean) => void }) {
   const queryClient = useQueryClient()
   const confirm = useConfirm()
+  const { activeSpaceId } = useAuth()
   const detail = useQuery({ queryKey: ["history", id], queryFn: () => getHistory(id ?? ""), enabled: id !== null })
   const diff = useQuery({ queryKey: ["history-diff", id], queryFn: () => getHistoryDiff(id ?? ""), enabled: id !== null })
+  const docsQuery = useQuery({
+    queryKey: ["wiki-link-documents", activeSpaceId],
+    queryFn: () => listDocuments({ source_kind: "wiki", archived: "include" }),
+    enabled: open,
+    staleTime: 60_000,
+  })
+  const linkIndex = React.useMemo(
+    () => buildWikiLinkIndex(docsQuery.data ?? []),
+    [docsQuery.data],
+  )
   const rollback = useMutation({
     mutationFn: (changeSetId: string) => rollbackHistory(changeSetId),
     onSuccess: async () => {
@@ -152,7 +165,7 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-2xl">
+      <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-3xl">
         <SheetHeader>
           <SheetTitle>{detail.data?.change_set.summary || "变更详情"}</SheetTitle>
           <SheetDescription>
@@ -182,13 +195,39 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
                 <Panel padding="none">
                   {detail.data.pages.length === 0 ? <EmptyState title="没有页面变更" /> : (
                     <Rows label="页面变更">
-                      {detail.data.pages.map((page) => (
-                        <Row key={page.id}>
-                          <StatusBadge status={page.operation} />
-                          <span className="min-w-0 flex-1 truncate font-mono text-xs">{page.relative_path}</span>
-                          <span className="text-xs text-muted-foreground">#{page.revision_no}</span>
-                        </Row>
-                      ))}
+                      {detail.data.pages.map((page) => {
+                        const targetDocId =
+                          page.operation === "delete"
+                            ? null
+                            : resolveRefToDocId(
+                                {
+                                  document_id: page.document_id,
+                                  relative_path: page.relative_path,
+                                  title: page.title,
+                                },
+                                linkIndex,
+                              )
+                        return (
+                          <Row key={page.id}>
+                            <StatusBadge status={page.operation} />
+                            {targetDocId ? (
+                              <AppLink
+                                to={buildWikiTargetUrl(targetDocId, { spaceId: activeSpaceId })}
+                                onClick={() => onOpenChange(false)}
+                                className="min-w-0 flex-1 truncate font-mono text-xs text-primary hover:underline"
+                                title={page.title || page.relative_path}
+                              >
+                                {page.relative_path}
+                              </AppLink>
+                            ) : (
+                              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                                {page.relative_path}
+                              </span>
+                            )}
+                            <span className="text-xs tabular-nums text-muted-foreground">#{page.revision_no}</span>
+                          </Row>
+                        )
+                      })}
                     </Rows>
                   )}
                 </Panel>
@@ -197,7 +236,11 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
                 {diff.isLoading ? <RowsSkeleton rows={4} /> : null}
                 {diff.isError ? <ErrorState error={diff.error} onRetry={() => void diff.refetch()} /> : null}
                 {diff.data ? (
-                  diff.data.diff.trim() === "" ? <EmptyState title="没有差异" /> : <CodeBlock code={diff.data.diff} language="diff" maxHeight="28rem" />
+                  diff.data.diff.trim() === "" ? (
+                    <EmptyState title="没有差异" />
+                  ) : (
+                    <DiffViewer unifiedDiff={diff.data.diff} maxHeight="30rem" />
+                  )
                 ) : null}
               </Section>
               <Inline>

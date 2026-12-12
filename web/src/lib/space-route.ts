@@ -95,3 +95,70 @@ export function isSpaceIsolatedRoute(pathname: string): boolean {
     (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
   )
 }
+
+/** Attach or update `?space=<spaceId>` on an internal URL while preserving other query params and hash. */
+export function withSpaceQuery(to: string, spaceId: string | undefined): string {
+  const cleanSpace = (spaceId ?? "").trim()
+  if (!cleanSpace) return to
+  const hashIdx = to.indexOf("#")
+  const hash = hashIdx >= 0 ? to.slice(hashIdx) : ""
+  const withoutHash = hashIdx >= 0 ? to.slice(0, hashIdx) : to
+  const qIdx = withoutHash.indexOf("?")
+  const pathname = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash
+  const params = new URLSearchParams(qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "")
+  params.set("space", cleanSpace)
+  const qs = params.toString()
+  return `${pathname}${qs ? `?${qs}` : ""}${hash}`
+}
+
+/** Compute the destination URL when switching space, keeping `?space=` synchronized on space-scoped routes. */
+export function buildSpaceSwitchUrl(
+  pathname: string,
+  search: string,
+  targetSpaceId: string,
+  targetSpace?: Pick<SpaceSummary, "mirror_enabled">,
+): string | null {
+  const fallback = resolveSpaceSwitchTarget(pathname, search, targetSpace)
+  const base = fallback ?? (search ? `${pathname}${search}` : pathname)
+  const basePath = base.split("?")[0] ?? pathname
+  const hasExistingSpaceParam = new URLSearchParams(search).has("space")
+  if (isSpaceIsolatedRoute(basePath)) {
+    const next = withSpaceQuery(base, targetSpaceId)
+    return next === `${pathname}${search}` ? null : next
+  }
+  if (fallback !== null) return fallback
+  if (hasExistingSpaceParam && normalizePathname(pathname) !== "/space/settings") {
+    return withSpaceQuery(base, targetSpaceId)
+  }
+  return null
+}
+
+/** Build a deep link to a Wiki / Archive / Mirror search hit with space, query highlight, and optional section. */
+export function buildSearchHitUrl(opts: {
+  domain: "wiki" | "archives" | "mirror"
+  id: string
+  spaceId?: string | undefined
+  query?: string | undefined
+  section?: string | undefined
+}): string {
+  const encodedId = encodeURIComponent(opts.id)
+  const basePath =
+    opts.domain === "wiki"
+      ? `/wiki/${encodedId}`
+      : opts.domain === "archives"
+        ? `/archives/${encodedId}`
+        : `/mirror/item/${encodedId}`
+  const params = new URLSearchParams()
+  const space = (opts.spaceId ?? "").trim()
+  if (space) params.set("space", space)
+  const q = (opts.query ?? "").trim()
+  if (q && (opts.domain === "wiki" || opts.domain === "archives")) {
+    params.set("q", q)
+  }
+  const section = (opts.section ?? "").trim()
+  if (section && opts.domain === "wiki") {
+    params.set("section", section)
+  }
+  const qs = params.toString()
+  return qs ? `${basePath}?${qs}` : basePath
+}

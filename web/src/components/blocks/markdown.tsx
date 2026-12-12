@@ -1,8 +1,11 @@
 /** Markdown — editorial reading typography (GFM tables, lists, task lists, links). Raw HTML is not rendered. */
+import * as React from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
+import { useInRouterContext } from "react-router"
 import remarkGfm from "remark-gfm"
 import { cn } from "cn"
 import { CodeBlock } from "@/components/blocks/code-block"
+import { AppLink } from "@/components/blocks/router"
 
 /** react-markdown passes the hast `node`; it must not reach the DOM. */
 function withoutNode<P extends { node?: unknown }>(props: P): Omit<P, "node"> {
@@ -12,6 +15,7 @@ function withoutNode<P extends { node?: unknown }>(props: P): Omit<P, "node"> {
 }
 
 const ISO_DATE_CELL_RE = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/
+const EXTERNAL_HREF_RE = /^(?:https?:|mailto:|tel:)/i
 
 function plainTextOf(node: unknown): string {
   if (typeof node === "string" || typeof node === "number") return String(node)
@@ -19,15 +23,31 @@ function plainTextOf(node: unknown): string {
   return ""
 }
 
+const LINK_CLASS =
+  "text-primary underline decoration-primary/40 underline-offset-3 transition-colors hover:text-primary/80 hover:decoration-primary/80"
+
+function MarkdownLink(raw: React.ComponentProps<"a"> & { node?: unknown }) {
+  const { href, className, ...rest } = withoutNode(raw)
+  const inRouter = useInRouterContext()
+  const mergedClass = cn(LINK_CLASS, className)
+
+  if (!href) {
+    return <a {...rest} className={mergedClass} />
+  }
+  if (EXTERNAL_HREF_RE.test(href)) {
+    return <a {...rest} href={href} target="_blank" rel="noreferrer" className={mergedClass} />
+  }
+  if (href.startsWith("#")) {
+    return <a {...rest} href={href} className={mergedClass} />
+  }
+  if (href.startsWith("/") && inRouter) {
+    return <AppLink {...rest} to={href} className={mergedClass} />
+  }
+  return <a {...rest} href={href} className={mergedClass} />
+}
+
 const components: Components = {
-  a: (props) => (
-    <a
-      {...withoutNode(props)}
-      target="_blank"
-      rel="noreferrer"
-      className="text-primary underline decoration-primary/40 underline-offset-3 transition-colors hover:text-primary/80 hover:decoration-primary/80"
-    />
-  ),
+  a: MarkdownLink,
   code: (raw) => {
     const { className, children, ...props } = withoutNode(raw)
     const language = /language-(\S+)/.exec(className ?? "")?.[1]

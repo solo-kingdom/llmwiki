@@ -1,15 +1,22 @@
-import { useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useParams } from "react-router"
+import { useLocation, useNavigate, useParams } from "react-router"
 import {
   ArchiveIcon,
+  BookOpenIcon,
+  BookPlusIcon,
   BotIcon,
   BrainIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
+  CheckIcon,
   CircleIcon,
+  ClipboardCheckIcon,
   Clock3Icon,
+  CompassIcon,
+  CopyIcon,
   CpuIcon,
+  EyeOffIcon,
   ListTodoIcon,
   Loader2Icon,
   MessageSquareIcon,
@@ -25,6 +32,7 @@ import {
   Trash2Icon,
   UserIcon,
   WrenchIcon,
+  XIcon,
 } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
@@ -43,8 +51,10 @@ import { Time } from "@/components/blocks/format"
 import { ListDetailLayout, ListPaneCloseButton, ListPaneTrigger, PaneHeader, PaneSection } from "@/components/blocks/list-detail"
 import { Markdown } from "@/components/blocks/markdown"
 import { AppLink } from "@/components/blocks/router"
-import { Body, Inline, Page, ScrollRegion, Stack } from "@/components/blocks/surfaces"
-import { EmptyState } from "@/components/blocks/state-boundary"
+import { StatusBadge } from "@/components/blocks/status-badge"
+import { Actions, Body, Inline, Page, Panel, ScrollRegion, Stack } from "@/components/blocks/surfaces"
+import { ChatDistillDialog } from "@/components/chat-distill-dialog"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -52,6 +62,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupTextarea } from
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import {
@@ -59,15 +70,39 @@ import {
   createIngestSession,
   deleteIngestSession,
   getIngestSession,
+  listDocuments,
   listIngestSessionMessages,
+  listIngestSessionReferences,
   listIngestSessions,
   listProviderModels,
+  patchIngestSessionMessage,
   streamIngestSessionMessage,
   streamRetryIngestSessionMessage,
   updateIngestSession,
+  updateSessionMode,
   uploadIngestSessionAttachment,
 } from "@/lib/api"
-import type { ACPPlanEntry, AgentKind, IngestSession, IngestSessionMessage, SessionListItem } from "@/types"
+import {
+  CHAT_MODE_OPTIONS,
+  CHAT_STARTER_PROMPTS,
+  deriveSessionTitleFromPrompt,
+  isAbortError,
+  normalizeChatMode,
+  resolveMessageCitations,
+  type ChatCitationChip,
+  type ChatSessionMode,
+} from "@/lib/chat-helpers"
+import { isImeComposingEvent } from "@/lib/global-search-helpers"
+import { buildWikiLinkIndex, buildWikiTargetUrl, linkifyWikilinks } from "@/lib/wiki-links"
+import type {
+  ACPPlanEntry,
+  ActiveReviewSummary,
+  AgentKind,
+  IngestSession,
+  IngestSessionMessage,
+  SessionListItem,
+  SessionWikiReference,
+} from "@/types"
 
 function payloadString(data: unknown, key: string): string {
   if (typeof data !== "object" || data === null) return ""
@@ -163,7 +198,7 @@ function ChatPane({ sessionId, onCreate, creating }: { sessionId: string | undef
       ) : null}
       <PaneSection grow>
         {sessions.length === 0 ? (
-          <p className="text-sm text-muted-foreground">还没有会话，点“新对话”开始。</p>
+          <p className="text-sm text-muted-foreground">还没有会话，可直接输入提问开启新对话。</p>
         ) : filtered.length === 0 ? (
           <p className="text-sm text-muted-foreground">没有匹配“{filter}”的会话。</p>
         ) : (
@@ -211,6 +246,62 @@ function ChatPane({ sessionId, onCreate, creating }: { sessionId: string | undef
         )}
       </PaneSection>
     </>
+  )
+}
+
+function ModePicker({ session }: { session: IngestSession }) {
+  const queryClient = useQueryClient()
+  const currentMode = normalizeChatMode(session.mode)
+  const currentOption = CHAT_MODE_OPTIONS.find((opt) => opt.value === currentMode) ?? CHAT_MODE_OPTIONS[1]!
+  const archived = session.status === "archived"
+
+  const update = useMutation({
+    mutationFn: (mode: ChatSessionMode) => updateSessionMode(session.id, mode),
+    onSuccess: (_res, mode) => {
+      const label = CHAT_MODE_OPTIONS.find((opt) => opt.value === mode)?.label ?? mode
+      void queryClient.invalidateQueries({ queryKey: ["ingest-session", session.id] })
+      void queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
+      notify.success(`已切换为「${label}」模式`)
+    },
+    onError: (error: Error) => notify.error(error, "切换模式失败"),
+  })
+
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label="会话模式"
+          title={`模式：${currentOption.label}（${currentOption.description}）`}
+          disabled={archived || update.isPending}
+          className="text-xs text-muted-foreground hover:text-foreground"
+        >
+          <CompassIcon className="llmwiki-tone-teal" />
+          <span>{currentOption.label}</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" side="top" className="w-64">
+        <Stack gap="sm">
+          <span className="text-xs text-muted-foreground">对话模式</span>
+          <Select
+            value={currentMode}
+            disabled={archived || update.isPending}
+            onValueChange={(value) => update.mutate(value as ChatSessionMode)}
+          >
+            <SelectTrigger aria-label="选择对话模式" size="sm" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {CHAT_MODE_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label} ({opt.value})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">{currentOption.description}</p>
+        </Stack>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -398,9 +489,50 @@ function PlanStatusIcon({ status }: { status: string }) {
   return <CircleIcon className="llmwiki-plan-icon text-muted-foreground" aria-hidden="true" />
 }
 
-function MessageView({ message, onRetry }: { message: IngestSessionMessage; onRetry: () => void }) {
+function MessageView({
+  message,
+  spaceId,
+  linkIndex,
+  citations,
+  togglingExclude,
+  onRetry,
+  onToggleExclude,
+  onDistill,
+}: {
+  message: IngestSessionMessage
+  spaceId: string
+  linkIndex: ReadonlyMap<string, string>
+  citations: readonly ChatCitationChip[]
+  togglingExclude: boolean
+  onRetry: () => void
+  onToggleExclude: () => void
+  onDistill: () => void
+}) {
   const isUser = message.role === "user"
   const isSystem = message.role === "system"
+  const isStreaming = message.stream_status === "streaming"
+  const [copied, setCopied] = useState(false)
+
+  const renderedAssistant = useMemo(
+    () => (isUser ? "" : linkifyWikilinks(message.content, linkIndex, spaceId)),
+    [isUser, message.content, linkIndex, spaceId],
+  )
+
+  const handleCopy = async () => {
+    if (!message.content) return
+    try {
+      await navigator.clipboard.writeText(message.content)
+      setCopied(true)
+      notify.success("已复制到剪贴板")
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      notify.error("复制失败，请手动选中复制")
+    }
+  }
+
+  const showActions = !isStreaming && message.content.trim().length > 0 && message.id !== ""
+  const hasFooter = citations.length > 0 || showActions || (!isUser && (message.stream_status === "failed" || message.stream_status === "incomplete"))
+
   return (
     <Turn>
       <Message
@@ -422,7 +554,76 @@ function MessageView({ message, onRetry }: { message: IngestSessionMessage; onRe
               {isUser ? "你" : isSystem ? "系统" : "助手"}
             </span>
             {message.created_at !== "" ? <> · <Time value={message.created_at} /></> : null}
+            {message.exclude_from_archive ? (
+              <Badge variant="outline" className="h-4 px-1.5 text-[10px]">已排除归档</Badge>
+            ) : null}
           </>
+        }
+        footer={
+          hasFooter ? (
+            <div className="llmwiki-chat-msg-footer">
+              {citations.length > 0 ? (
+                <div className="llmwiki-chat-citations" aria-label="引用来源">
+                  {citations.map((chip) => (
+                    <AppLink
+                      key={chip.documentId}
+                      to={buildWikiTargetUrl(chip.documentId, { spaceId })}
+                      className="llmwiki-chat-citation-chip"
+                      title={chip.relativePath || chip.title}
+                    >
+                      <BookOpenIcon className="size-3 shrink-0 llmwiki-tone-indigo" />
+                      <span className="truncate">{chip.title}</span>
+                    </AppLink>
+                  ))}
+                </div>
+              ) : null}
+              <div className="llmwiki-chat-msg-actions">
+                {showActions ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => void handleCopy()}
+                    >
+                      {copied ? <CheckIcon className="llmwiki-tone-emerald" /> : <CopyIcon />}
+                      <span>{copied ? "已复制" : "复制"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={message.exclude_from_archive ? "secondary" : "ghost"}
+                      className={message.exclude_from_archive ? undefined : "text-muted-foreground hover:text-foreground"}
+                      disabled={togglingExclude}
+                      onClick={onToggleExclude}
+                    >
+                      <EyeOffIcon />
+                      <span>{message.exclude_from_archive ? "已排除" : "排除归档"}</span>
+                    </Button>
+                    {!isUser ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="text-muted-foreground hover:text-primary"
+                        onClick={onDistill}
+                      >
+                        <BookPlusIcon />
+                        <span>沉淀到 Wiki</span>
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null}
+                {!isUser && (message.stream_status === "failed" || message.stream_status === "incomplete") ? (
+                  <Button type="button" size="xs" variant="ghost" onClick={onRetry}>
+                    <RotateCcwIcon />
+                    <span>重试</span>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : undefined
         }
       >
         {message.tool_status != null ? (
@@ -466,35 +667,77 @@ function MessageView({ message, onRetry }: { message: IngestSessionMessage; onRe
             ))}
           </Steps>
         ) : null}
-        {message.content === "" && message.stream_status === "streaming"
+        {message.content === "" && isStreaming
           ? <StreamingCursor />
-          : isUser ? <p className="whitespace-pre-wrap">{message.content}</p> : <Markdown>{message.content}</Markdown>}
+          : isUser
+            ? <p className="whitespace-pre-wrap">{message.content}</p>
+            : <Markdown>{renderedAssistant}</Markdown>}
         {message.warning_message !== undefined ? <p className="text-xs text-warning">{message.warning_message}</p> : null}
         {message.error_message !== undefined ? <p className="text-xs text-destructive">{message.error_message}</p> : null}
       </Message>
-      {!isUser && (message.stream_status === "failed" || message.stream_status === "incomplete") ? (
-        <Button size="sm" variant="ghost" onClick={onRetry}><RotateCcwIcon />重试</Button>
-      ) : null}
     </Turn>
   )
 }
 
-function Conversation({ session }: { session: IngestSession }) {
+function Conversation({
+  session,
+  activeReview,
+}: {
+  session: IngestSession
+  activeReview?: ActiveReviewSummary | null | undefined
+}) {
   const { settings } = useApp()
+  const { activeSpaceId } = useAuth()
   const queryClient = useQueryClient()
   const sessionKind: AgentKind = session.agent_kind ?? settings?.harnix_settings?.defaultKind ?? "native"
   const navigate = useNavigate()
+  const location = useLocation()
   const confirm = useConfirm()
+
   const messagesQuery = useQuery({
     queryKey: ["session-messages", session.id],
     queryFn: () => listIngestSessionMessages(session.id),
   })
+  const refsQuery = useQuery({
+    queryKey: ["session-references", session.id],
+    queryFn: () => listIngestSessionReferences(session.id),
+  })
+  const docsQuery = useQuery({
+    queryKey: ["wiki-link-documents", activeSpaceId],
+    queryFn: () => listDocuments({ source_kind: "wiki", archived: "include" }),
+    staleTime: 60_000,
+  })
+
+  const linkIndex = useMemo(() => buildWikiLinkIndex(docsQuery.data ?? []), [docsQuery.data])
+  const docTitleById = useMemo(
+    () => new Map((docsQuery.data ?? []).map((doc) => [doc.id, doc.title || doc.filename])),
+    [docsQuery.data],
+  )
+  const sessionRefs: readonly SessionWikiReference[] = useMemo(
+    () => refsQuery.data?.references ?? [],
+    [refsQuery.data],
+  )
+
   const [live, setLive] = useState<IngestSessionMessage[]>([])
   const [input, setInput] = useState("")
   const [sending, setSending] = useState(false)
   const [attachmentName, setAttachmentName] = useState("")
+  const [archiveDialog, setArchiveDialog] = useState<{ title: string; deepOrganize: boolean } | null>(null)
+  const [distillTarget, setDistillTarget] = useState<{
+    messageId: string
+    content: string
+    citations: ChatCitationChip[]
+  } | null>(null)
+
   const fileRef = useRef<HTMLInputElement>(null)
   const assistantIdRef = useRef("")
+  const abortControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort()
+    }
+  }, [])
 
   const messages = useMemo(() => {
     const byId = new Map<string, IngestSessionMessage>()
@@ -503,7 +746,14 @@ function Conversation({ session }: { session: IngestSession }) {
     return [...byId.values()]
   }, [messagesQuery.data, live])
 
-  const handleEvent = (event: string, data: unknown) => {
+  const lastAssistantId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "assistant") return messages[i]!.id
+    }
+    return ""
+  }, [messages])
+
+  const handleEvent = useCallback((event: string, data: unknown) => {
     if (event === "user_message") {
       setLive((prev) => upsertMessage(prev, data as IngestSessionMessage))
       return
@@ -568,53 +818,126 @@ function Conversation({ session }: { session: IngestSession }) {
     if (event === "done") {
       const done = data as IngestSessionMessage
       setLive((prev) => upsertMessage(prev, done))
-      void queryClient.invalidateQueries({ queryKey: ["session-messages", session.id] })
       void queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
+      void queryClient.invalidateQueries({ queryKey: ["session-references", session.id] })
     }
-  }
+  }, [session.id, queryClient])
 
-  const send = async () => {
-    const text = input.trim()
+  const sendText = useCallback(async (rawText: string) => {
+    const text = rawText.trim()
     if (text === "" || sending) return
     setInput("")
+    setAttachmentName("")
     setSending(true)
     setLive([])
     assistantIdRef.current = ""
+    const controller = new AbortController()
+    abortControllerRef.current = controller
     try {
-      await streamIngestSessionMessage(session.id, text, handleEvent)
+      await streamIngestSessionMessage(session.id, text, handleEvent, undefined, controller.signal)
     } catch (error) {
-      notify.error(error)
+      if (isAbortError(error)) {
+        const currentAssistantId = assistantIdRef.current
+        if (currentAssistantId) {
+          setLive((prev) =>
+            patchMessage(prev, currentAssistantId, (item) => ({
+              ...item,
+              stream_status: "incomplete",
+              tool_status: null,
+            })),
+          )
+        }
+        notify.info("已停止生成")
+      } else {
+        notify.error(error)
+      }
     } finally {
+      abortControllerRef.current = null
       setSending(false)
+      // Wait for persisted messages to refresh before dropping live buffer to eliminate flicker.
+      await queryClient.refetchQueries({ queryKey: ["session-messages", session.id] })
       setLive([])
-      void queryClient.invalidateQueries({ queryKey: ["session-messages", session.id] })
       void queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
+      void queryClient.invalidateQueries({ queryKey: ["session-references", session.id] })
     }
-  }
+  }, [sending, session.id, handleEvent, queryClient])
+
+  const stop = useCallback(() => {
+    abortControllerRef.current?.abort()
+  }, [])
+
+  // Auto-send initial prompt passed from empty-state quick start (/chat -> /chat/:id).
+  const autoSentSessionRef = useRef<string>("")
+  useEffect(() => {
+    const state = location.state as { initialMessage?: string } | null
+    const initial = state?.initialMessage?.trim()
+    if (!initial || autoSentSessionRef.current === session.id) return
+    autoSentSessionRef.current = session.id
+    void navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
+    void sendText(initial)
+  }, [location.state, location.pathname, location.search, navigate, session.id, sendText])
 
   const retry = async (message: IngestSessionMessage) => {
     if (sending) return
     setSending(true)
     setLive([])
     assistantIdRef.current = message.id
+    const controller = new AbortController()
+    abortControllerRef.current = controller
     try {
-      await streamRetryIngestSessionMessage(session.id, message.id, handleEvent)
+      await streamRetryIngestSessionMessage(session.id, message.id, handleEvent, controller.signal)
     } catch (error) {
-      notify.error(error)
+      if (isAbortError(error)) {
+        setLive((prev) =>
+          patchMessage(prev, message.id, (item) => ({
+            ...item,
+            stream_status: "incomplete",
+            tool_status: null,
+          })),
+        )
+        notify.info("已停止生成")
+      } else {
+        notify.error(error)
+      }
     } finally {
+      abortControllerRef.current = null
       setSending(false)
-      void queryClient.invalidateQueries({ queryKey: ["session-messages", session.id] })
+      await queryClient.refetchQueries({ queryKey: ["session-messages", session.id] })
+      setLive([])
+      void queryClient.invalidateQueries({ queryKey: ["session-references", session.id] })
     }
   }
 
-  const archive = useMutation({
-    mutationFn: () => archiveIngestSession(session.id, session.title),
-    onSuccess: (result) => {
-      notify.success(`已归档：${result.review_id}`)
-      void queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
+  const toggleExclude = useMutation({
+    mutationFn: ({ messageId, exclude }: { messageId: string; exclude: boolean }) =>
+      patchIngestSessionMessage(session.id, messageId, { exclude_from_archive: exclude }),
+    onSuccess: (_res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["session-messages", session.id] })
+      notify.success(vars.exclude ? "已将该消息排除出归档" : "已恢复纳入归档")
     },
-    onError: (error: Error) => notify.error(error),
+    onError: (error: Error) => notify.error(error, "更新消息归档状态失败"),
   })
+
+  const archive = useMutation({
+    mutationFn: ({ title, deepOrganize }: { title: string; deepOrganize: boolean }) =>
+      archiveIngestSession(session.id, title, deepOrganize),
+    onSuccess: (result) => {
+      setArchiveDialog(null)
+      void queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
+      void queryClient.invalidateQueries({ queryKey: ["ingest-session", session.id] })
+      void queryClient.invalidateQueries({ queryKey: ["ingest-reviews"] })
+      const reviewUrl = `/reviews/${encodeURIComponent(result.review_id)}`
+      notify.success("已归档并创建评审计划", {
+        action: {
+          label: "前往评审",
+          onClick: () => void navigate(reviewUrl),
+        },
+        duration: 8000,
+      })
+    },
+    onError: (error: Error) => notify.error(error, "归档对话失败"),
+  })
+
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null)
   const rename = useMutation({
     mutationFn: (value: { id: string; title: string }) => updateIngestSession(value.id, { title: value.title }),
@@ -626,22 +949,23 @@ function Conversation({ session }: { session: IngestSession }) {
     },
     onError: (error: Error) => notify.error(error),
   })
+
   const remove = useMutation({
     mutationFn: () => deleteIngestSession(session.id),
     onSuccess: async () => {
       notify.success("会话已删除")
       await queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
-      navigate("/chat")
+      void navigate("/chat")
     },
     onError: (error: Error) => notify.error(error),
   })
 
   const upload = useMutation({
     mutationFn: (file: File) => uploadIngestSessionAttachment(session.id, file),
-    onSuccess: (result) => {
-      setAttachmentName(result.message.attachment_id !== "" ? result.message.attachment_id : "已上传附件")
+    onSuccess: (_result, file) => {
+      setAttachmentName(file.name || "已上传附件")
       void queryClient.invalidateQueries({ queryKey: ["session-messages", session.id] })
-      notify.success("附件已上传")
+      notify.success(`附件「${file.name}」已上传`)
     },
     onError: (error: Error) => notify.error(error),
   })
@@ -655,7 +979,13 @@ function Conversation({ session }: { session: IngestSession }) {
       inlineMax={3}
       actions={[
         { label: "重命名", icon: <PencilIcon />, iconOnly: true, onSelect: () => setRenaming({ id: session.id, title: session.title || "" }) },
-        { label: "归档", icon: <ArchiveIcon />, iconOnly: true, onSelect: () => archive.mutate() },
+        {
+          label: "归档",
+          icon: <ArchiveIcon />,
+          iconOnly: true,
+          disabled: archive.isPending,
+          onSelect: () => setArchiveDialog({ title: session.title || "", deepOrganize: false }),
+        },
         { label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => { void messagesQuery.refetch() } },
         {
           label: "删除会话",
@@ -674,6 +1004,28 @@ function Conversation({ session }: { session: IngestSession }) {
         },
       ]}
     >
+      {activeReview ? (
+        <div className="llmwiki-chat-review-banner">
+          <div className="llmwiki-chat-review-banner-inner">
+            <Inline gap="sm">
+              <ClipboardCheckIcon className="size-4 shrink-0 llmwiki-tone-amber" aria-hidden="true" />
+              <span className="text-xs font-medium text-foreground">已关联归档评审</span>
+              <StatusBadge status={activeReview.status} />
+              {activeReview.current_plan_version > 0 ? (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  方案 v{activeReview.current_plan_version}
+                </span>
+              ) : null}
+            </Inline>
+            <Button size="xs" variant="outline" asChild>
+              <AppLink to={`/reviews/${encodeURIComponent(activeReview.review_id)}`}>
+                前往评审
+              </AppLink>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <ScrollRegion name="conversation" follow={sending}>
         <Body width="reading">
           <div className="pb-6">
@@ -681,14 +1033,45 @@ function Conversation({ session }: { session: IngestSession }) {
               <Transcript label="对话"><TranscriptEmpty>发一条消息开始整理你的知识库。</TranscriptEmpty></Transcript>
             ) : (
               <Transcript label="对话">
-                {messages.map((message) => (
-                  <MessageView key={message.id} message={message} onRetry={() => { void retry(message) }} />
-                ))}
+                {messages.map((message) => {
+                  const citations = resolveMessageCitations(
+                    message,
+                    linkIndex,
+                    docTitleById,
+                    sessionRefs,
+                    message.id === lastAssistantId,
+                  )
+                  return (
+                    <MessageView
+                      key={message.id}
+                      message={message}
+                      spaceId={activeSpaceId}
+                      linkIndex={linkIndex}
+                      citations={citations}
+                      togglingExclude={toggleExclude.isPending}
+                      onRetry={() => { void retry(message) }}
+                      onToggleExclude={() =>
+                        toggleExclude.mutate({
+                          messageId: message.id,
+                          exclude: !message.exclude_from_archive,
+                        })
+                      }
+                      onDistill={() =>
+                        setDistillTarget({
+                          messageId: message.id,
+                          content: message.content,
+                          citations,
+                        })
+                      }
+                    />
+                  )
+                })}
               </Transcript>
             )}
           </div>
         </Body>
       </ScrollRegion>
+
       <ComposerDock>
         <InputGroup>
           <InputGroupTextarea
@@ -697,22 +1080,44 @@ function Conversation({ session }: { session: IngestSession }) {
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
+              if (isImeComposingEvent(event.nativeEvent)) return
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault()
-                void send()
+                void sendText(input)
               }
             }}
           />
           <InputGroupAddon align="block-end">
+            <ModePicker session={session} />
             <HarnessPicker session={session} />
             {sessionKind !== "acp" ? <ModelPicker session={session} /> : null}
             <Stack direction="row" gap="xs" grow justify="end">
-              <Button size="icon-sm" variant="ghost" aria-label="上传附件" title="上传附件" disabled={upload.isPending} onClick={() => fileRef.current?.click()}>
+              <Button size="icon-sm" variant="ghost" aria-label="上传附件" title="上传附件" disabled={upload.isPending || sending} onClick={() => fileRef.current?.click()}>
                 <PaperclipIcon />
               </Button>
-              <Button size="icon-sm" aria-label="发送" title="发送" disabled={sending || input.trim() === ""} onClick={() => { void send() }}>
-                {sending ? <SquareIcon /> : <SendIcon />}
-              </Button>
+              {sending ? (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="destructive"
+                  aria-label="停止生成"
+                  title="停止生成"
+                  onClick={stop}
+                >
+                  <SquareIcon />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  aria-label="发送"
+                  title="发送"
+                  disabled={input.trim() === ""}
+                  onClick={() => { void sendText(input) }}
+                >
+                  <SendIcon />
+                </Button>
+              )}
             </Stack>
             <input
               ref={fileRef}
@@ -727,11 +1132,22 @@ function Conversation({ session }: { session: IngestSession }) {
           </InputGroupAddon>
         </InputGroup>
         {attachmentName !== "" ? (
-          <Stack gap="sm" align="center">
-            <AttachmentChip icon={<PaperclipIcon />} name={attachmentName} meta="附件" />
-          </Stack>
+          <div className="mt-2 flex items-center gap-2">
+            <AttachmentChip icon={<PaperclipIcon />} name={attachmentName} meta="已上传附件" />
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="清除附件提示"
+              onClick={() => setAttachmentName("")}
+            >
+              <XIcon />
+            </Button>
+          </div>
         ) : null}
       </ComposerDock>
+
+      {/* Rename session dialog */}
       <Dialog open={renaming !== null} onOpenChange={(open) => { if (!open) setRenaming(null) }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
@@ -759,6 +1175,194 @@ function Conversation({ session }: { session: IngestSession }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Archive session dialog with deep_organize option */}
+      <Dialog open={archiveDialog !== null} onOpenChange={(open) => { if (!open) setArchiveDialog(null) }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>归档对话并生成评审计划</DialogTitle>
+            <DialogDescription>
+              将未被排除的消息保存至档案并触发知识摄入评审（可在评审页预览并批准写入 Wiki）。
+            </DialogDescription>
+          </DialogHeader>
+          <Stack gap="md">
+            <Stack gap="xs">
+              <Label htmlFor="archive-session-title">归档标题</Label>
+              <Input
+                id="archive-session-title"
+                placeholder="输入归档标题"
+                value={archiveDialog?.title ?? ""}
+                onChange={(event) =>
+                  setArchiveDialog((cur) => (cur ? { ...cur, title: event.target.value } : cur))
+                }
+              />
+            </Stack>
+            <Panel padding="md">
+              <Actions align="between">
+                <Stack gap="xs">
+                  <Label htmlFor="archive-deep-organize" className="text-sm font-medium">深度整理（deep_organize）</Label>
+                  <span className="text-xs text-muted-foreground">
+                    归档评审时同时检查相关页面的合并、目录归类与索引更新。
+                  </span>
+                </Stack>
+                <Switch
+                  id="archive-deep-organize"
+                  checked={archiveDialog?.deepOrganize ?? false}
+                  onCheckedChange={(checked) =>
+                    setArchiveDialog((cur) => (cur ? { ...cur, deepOrganize: checked } : cur))
+                  }
+                />
+              </Actions>
+            </Panel>
+          </Stack>
+          <DialogFooter>
+            <Button variant="outline" disabled={archive.isPending} onClick={() => setArchiveDialog(null)}>
+              取消
+            </Button>
+            <Button
+              disabled={archive.isPending || archiveDialog === null}
+              onClick={() => {
+                if (archiveDialog) {
+                  archive.mutate({
+                    title: archiveDialog.title.trim() || session.title || "未命名对话",
+                    deepOrganize: archiveDialog.deepOrganize,
+                  })
+                }
+              }}
+            >
+              {archive.isPending ? <Loader2Icon className="animate-spin" /> : <ArchiveIcon />}
+              <span>开始归档</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Distill single assistant answer directly into Wiki */}
+      {distillTarget ? (
+        <ChatDistillDialog
+          sessionId={session.id}
+          messageId={distillTarget.messageId}
+          content={distillTarget.content}
+          citations={distillTarget.citations}
+          onClose={() => setDistillTarget(null)}
+        />
+      ) : null}
+    </Page>
+  )
+}
+
+function EmptyChatStarter({
+  creating,
+  onStartWithMessage,
+}: {
+  creating: boolean
+  onStartWithMessage: (payload: { prompt: string; mode: ChatSessionMode }) => void
+}) {
+  const [mode, setMode] = useState<ChatSessionMode>("qa")
+  const [draft, setDraft] = useState("")
+
+  const submit = () => {
+    const clean = draft.trim()
+    if (!clean || creating) return
+    setDraft("")
+    onStartWithMessage({ prompt: clean, mode })
+  }
+
+  return (
+    <Page
+      title="对话"
+      icon={<MessageSquareIcon className="llmwiki-tone-sky" aria-hidden="true" />}
+      leading={<ListPaneTrigger />}
+      layout="fill"
+    >
+      <ScrollRegion name="conversation">
+        <Body width="reading">
+          <div className="llmwiki-chat-empty-starter">
+            <Stack gap="sm" align="center">
+              <span className="llmwiki-chat-starter-badge">
+                <SparklesIcon className="size-4 llmwiki-tone-indigo" />
+              </span>
+              <h2 className="text-lg font-semibold tracking-[-0.015em] text-foreground">
+                与你的知识库直接对话
+              </h2>
+              <p className="max-w-md text-center text-xs text-muted-foreground">
+                选择下方场景直接发起会话，或在输入框键入问题自动新建对话并回答。
+              </p>
+            </Stack>
+
+            <div className="llmwiki-chat-starter-grid" role="list" aria-label="快捷场景提示词">
+              {CHAT_STARTER_PROMPTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="listitem"
+                  disabled={creating}
+                  className="llmwiki-chat-starter-card"
+                  onClick={() => onStartWithMessage({ prompt: item.prompt, mode: item.mode })}
+                >
+                  <div className="llmwiki-chat-starter-card-head">
+                    <Badge variant="secondary" className="text-[11px]">{item.category}</Badge>
+                    <span className="text-[11px] text-muted-foreground">
+                      {CHAT_MODE_OPTIONS.find((m) => m.value === item.mode)?.label}
+                    </span>
+                  </div>
+                  <div className="text-sm font-medium text-foreground">{item.title}</div>
+                  <div className="llmwiki-chat-starter-prompt">{item.prompt}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </Body>
+      </ScrollRegion>
+
+      <ComposerDock>
+        <InputGroup>
+          <InputGroupTextarea
+            aria-label="开始新对话"
+            placeholder="输入问题或要整理的素材，Enter 直接新建会话并发送，Shift+Enter 换行…"
+            value={draft}
+            disabled={creating}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeComposingEvent(event.nativeEvent)) return
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault()
+                submit()
+              }
+            }}
+          />
+          <InputGroupAddon align="block-end">
+            <div className="llmwiki-diff-mode-group" role="radiogroup" aria-label="初始会话模式">
+              {CHAT_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === opt.value}
+                  className="llmwiki-diff-mode-btn"
+                  data-active={mode === opt.value ? "true" : "false"}
+                  title={opt.description}
+                  onClick={() => setMode(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <Stack direction="row" gap="xs" grow justify="end">
+              <Button
+                type="button"
+                size="icon-sm"
+                aria-label="创建并发送"
+                title="创建并发送"
+                disabled={creating || draft.trim() === ""}
+                onClick={submit}
+              >
+                {creating ? <Loader2Icon className="animate-spin" /> : <SendIcon />}
+              </Button>
+            </Stack>
+          </InputGroupAddon>
+        </InputGroup>
+      </ComposerDock>
     </Page>
   )
 }
@@ -774,43 +1378,47 @@ export function ChatPage() {
     enabled: id !== undefined,
   })
   const create = useMutation({
-    mutationFn: () => createIngestSession("新对话"),
-    onSuccess: (result) => {
+    mutationFn: (opts?: { title?: string; mode?: ChatSessionMode; initialMessage?: string }) =>
+      createIngestSession(opts?.title ?? "新对话", opts?.mode),
+    onSuccess: (result, vars) => {
       void queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
-      navigate(`/chat/${result.session.id}`)
+      void navigate(`/chat/${result.session.id}`, {
+        ...(vars?.initialMessage ? { state: { initialMessage: vars.initialMessage } } : {}),
+      })
     },
     onError: (error: Error) => notify.error(error),
   })
 
   const session = sessionQuery.data?.session
+  const activeReview = sessionQuery.data?.active_review
   return (
     <ListDetailLayout
       label="会话列表"
       detailScroll={false}
-      pane={<ChatPane sessionId={id} creating={create.isPending} onCreate={() => create.mutate()} />}
+      pane={<ChatPane sessionId={id} creating={create.isPending} onCreate={() => create.mutate({})} />}
     >
       {session !== undefined ? (
-        <Conversation session={session} />
+        <Conversation key={session.id} session={session} activeReview={activeReview} />
+      ) : id === undefined ? (
+        <EmptyChatStarter
+          creating={create.isPending}
+          onStartWithMessage={({ prompt, mode }) =>
+            create.mutate({
+              title: deriveSessionTitleFromPrompt(prompt),
+              mode,
+              initialMessage: prompt,
+            })
+          }
+        />
       ) : (
         <Page
-          title={id === undefined ? "对话" : "加载中…"}
+          title="加载中…"
           icon={<MessageSquareIcon className="llmwiki-tone-sky" aria-hidden="true" />}
           leading={<ListPaneTrigger />}
           width="reading"
         >
           {sessionQuery.error !== null ? (
             <p className="text-sm text-destructive">{sessionQuery.error.message}</p>
-          ) : id === undefined ? (
-            <EmptyState
-              title="开始一次对话"
-              description="选择一个会话，或新建一个来整理知识库。"
-              action={
-                <Inline gap="sm">
-                  <Button onClick={() => create.mutate()} disabled={create.isPending}><PlusIcon />新对话</Button>
-                  <Button variant="outline" asChild><AppLink to="/jobs">查看任务</AppLink></Button>
-                </Inline>
-              }
-            />
           ) : (
             <p className="text-sm text-muted-foreground">正在加载会话…</p>
           )}

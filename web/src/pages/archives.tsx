@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useParams } from "react-router"
+import { useParams, useSearchParams } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronDownIcon,
@@ -29,7 +29,9 @@ import { notify } from "@/components/blocks/notify"
 import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, ScrollRegion, Section, Split, SplitSideTrigger, Stack } from "@/components/blocks/surfaces"
-import { ArchiveSearchDialog, useSearchShortcut } from "@/components/search-modal"
+import { SearchHighlightBar } from "@/components/search-highlight-bar"
+import { ArchiveSearchDialog } from "@/components/search-modal"
+import { buildSearchHitUrl } from "@/lib/space-route"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import { Badge } from "@/components/ui/badge"
@@ -730,9 +732,18 @@ function ArchiveFileReader({
   const navigate = useAppNavigate()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const highlightQuery = searchParams.get("q")?.trim() ?? ""
+  const readerContentRef = React.useRef<HTMLDivElement>(null)
   const [viewMode, setViewMode] = React.useState<"preview" | "source" | "edit">("preview")
   const [draft, setDraft] = React.useState<string | null>(null)
   const [infoOpen, setInfoOpen] = React.useState(false)
+
+  const clearHighlight = React.useCallback(() => {
+    const next = new URLSearchParams(searchParams)
+    next.delete("q")
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
 
   const detailQuery = useQuery({
     queryKey: ["archive-file", fileId],
@@ -930,6 +941,15 @@ function ArchiveFileReader({
               </Actions>
             )}
 
+            {highlightQuery && viewMode !== "edit" && isTextLike ? (
+              <SearchHighlightBar
+                containerRef={readerContentRef}
+                query={highlightQuery}
+                contentKey={`${file.id}:${viewMode}:${textQuery.data?.length ?? 0}`}
+                onClear={clearHighlight}
+              />
+            ) : null}
+
             {viewMode === "edit" && isTextLike ? (
               <Textarea
                 rows={22}
@@ -938,7 +958,7 @@ function ArchiveFileReader({
                 onChange={(e) => setDraft(e.target.value)}
               />
             ) : file.kind === "markdown" && viewMode === "preview" ? (
-              <div className="w-full min-w-0">
+              <div ref={readerContentRef} className="w-full min-w-0">
                 <header className="mb-6 border-b border-border/70 pb-4">
                   <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground">{displayTitle}</h1>
                   <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
@@ -960,11 +980,13 @@ function ArchiveFileReader({
                 />
               </Panel>
             ) : (file.kind === "markdown" || file.kind === "html" || file.kind === "text") ? (
-              <Panel padding="md">
-                <pre className="overflow-auto whitespace-pre-wrap break-words font-mono text-xs">
-                  {textQuery.isLoading ? "加载中…" : (textQuery.data ?? "")}
-                </pre>
-              </Panel>
+              <div ref={readerContentRef} className="w-full min-w-0">
+                <Panel padding="md">
+                  <pre className="overflow-auto whitespace-pre-wrap break-words font-mono text-xs">
+                    {textQuery.isLoading ? "加载中…" : (textQuery.data ?? "")}
+                  </pre>
+                </Panel>
+              </div>
             ) : file.kind === "image" ? (
               <Panel padding="md">
                 <img src={rawUrl} alt={file.filename} className="max-h-[75vh] max-w-full object-contain" />
@@ -1326,7 +1348,6 @@ export function ArchivesPage() {
   const [kindFilter, setKindFilter] = React.useState("all")
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [dialogState, setDialogState] = React.useState<ArchiveDialogState>(null)
-  useSearchShortcut(() => setSearchOpen(true))
 
   const treeQuery = useQuery({
     queryKey: ["archive-tree", activeSpaceId],
@@ -1470,7 +1491,9 @@ export function ArchivesPage() {
         onOpenChange={setSearchOpen}
         kindFilter={kindFilter}
         onClearKindFilter={() => setKindFilter("all")}
-        onSelectFile={(fileId) => navigate(`/archives/${encodeURIComponent(fileId)}`)}
+        onSelectFile={(fileId, query) =>
+          navigate(buildSearchHitUrl({ domain: "archives", id: fileId, spaceId: activeSpaceId, query }))
+        }
       />
     </div>
   )

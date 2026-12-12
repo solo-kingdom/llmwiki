@@ -48,6 +48,15 @@ export interface AuthContextValue {
 
 const AuthContext = React.createContext<AuthContextValue | null>(null)
 
+function readUrlSpaceId(): string {
+  try {
+    if (typeof window === "undefined") return ""
+    return new URLSearchParams(window.location.search).get("space")?.trim() ?? ""
+  } catch {
+    return ""
+  }
+}
+
 function readStoredSpaceId(): string {
   try {
     return window.localStorage.getItem(SPACE_STORAGE_KEY) ?? ""
@@ -67,7 +76,9 @@ function writeStoredSpaceId(spaceId: string): void {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient()
-  const [selectedSpaceId, setSelectedSpaceId] = React.useState<string>(() => readStoredSpaceId())
+  const [selectedSpaceId, setSelectedSpaceId] = React.useState<string>(
+    () => readUrlSpaceId() || readStoredSpaceId(),
+  )
 
   const meQuery = useQuery({
     queryKey: ["auth-me"],

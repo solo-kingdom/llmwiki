@@ -12,6 +12,7 @@ import {
   type HarnessManager,
   type Runtime,
 } from "../harness/index.js";
+import { loadChunkConfig } from "../engine/chunker.js";
 import { buildPageChunks, rebuildReferences, storeReferenceEntries } from "../ingest/dbapply.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { ReferenceParser, WIKI_DOUBLE_BRACKET_RE } from "../engine/references.js";
@@ -165,11 +166,12 @@ export async function applyPageWrite(
     page_count: 1,
     created_at: "",
   };
+  const chunkConfig = await loadChunkConfig(ctx.db);
   const write: PageWrite = {
     relative_path: doc.relative_path,
     document: doc,
     operation,
-    chunks: buildPageChunks(doc.id, doc.content),
+    chunks: buildPageChunks(doc.id, doc.content, chunkConfig),
     refs: [],
   };
   await ctx.db.applyChangeSet(changeSet, [write]);

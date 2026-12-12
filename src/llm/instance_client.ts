@@ -2,10 +2,15 @@ import type { Store } from "../store/interfaces.js";
 import { Client, DEFAULT_STREAM_IDLE_TIMEOUT_MS, DEFAULT_TIMEOUT_MS } from "./client.js";
 import type { LLMConfig } from "./types.js";
 
+export type ClientInstanceOverrides = Partial<
+  Pick<LLMConfig, "timeoutMs" | "streamIdleTimeoutMs" | "maxRetries" | "maxRateLimitRetries">
+>;
+
 export async function clientFromInstance(
   db: Store,
   instanceId: string,
   model: string,
+  overrides: ClientInstanceOverrides = {},
 ): Promise<Client> {
   const instance = instanceId.trim();
   const modelId = model.trim();
@@ -39,8 +44,12 @@ export async function clientFromInstance(
     baseUrl,
     apiKey: providerInstance.api_key,
     model: modelId,
-    timeoutMs: DEFAULT_TIMEOUT_MS,
-    streamIdleTimeoutMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    timeoutMs: overrides.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    streamIdleTimeoutMs: overrides.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    ...(overrides.maxRetries !== undefined ? { maxRetries: overrides.maxRetries } : {}),
+    ...(overrides.maxRateLimitRetries !== undefined
+      ? { maxRateLimitRetries: overrides.maxRateLimitRetries }
+      : {}),
   });
 }
 

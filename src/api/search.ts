@@ -1,10 +1,11 @@
 import type { Context } from "hono";
+import { stripYamlFrontmatter } from "../engine/chunker.js";
 import {
   DEFAULT_EMBEDDING_MIN_COSINE,
   embeddingClient,
   parseEmbeddingMinCosine,
 } from "../llm/embeddings.js";
-import type { Client } from "../llm/client.js";
+import { DEFAULT_QUERY_EMBEDDING_TIMEOUT_MS, type Client } from "../llm/client.js";
 import type { EmbeddingSettings } from "../llm/types.js";
 import { getAuthContext, hasSpaceRole } from "../server/auth.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
@@ -56,8 +57,92 @@ export const DEFAULT_KEYWORD_WEIGHT = 1.0;
 export const DEFAULT_SEMANTIC_WEIGHT = 1.3;
 export const DEFAULT_IDENTIFIER_SEMANTIC_WEIGHT = 0.8;
 export const DEFAULT_EXACT_TITLE_BOOST = 0.5;
+export const DEFAULT_DEPRECATED_DECAY = 0.75;
 export const DEFAULT_SEMANTIC_ONLY_MIN_COSINE_FLOOR = 0.56;
 export const DEFAULT_SEMANTIC_ONLY_MIN_COSINE_DELTA = 0.08;
+export const DEFAULT_SEARCH_EMBEDDING_TIMEOUT_MS = DEFAULT_QUERY_EMBEDDING_TIMEOUT_MS;
+
+export function hybridCandidateLimit(limit: number): number {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+  return Math.min(200, Math.max(safeLimit * 3, 40));
+}
+
+export type PrecomputedQueryEmbedding =
+  | { ok: true; vector: number[]; model: string; minCosine: number }
+  | { ok: false; reason: string };
+
+export interface HybridSearchExtras {
+  precomputedEmbedding?: PrecomputedQueryEmbedding | Promise<PrecomputedQueryEmbedding>;
+  embeddingTimeoutMs?: number;
+}
+
+export interface UnifiedSearchResult {
+  domain: "wiki" | "archives" | "mirror";
+  id: string;
+  title: string;
+  path: string;
+  space_id: string;
+  space_name?: string;
+  snippet: string;
+  score: number;
+  domain_score: number;
+  match_type: string;
+  updated_at?: string;
+  item: SearchChunk | ArchiveSearchHit | MirrorSearchHit;
+}
+
+export async function computeQueryEmbedding(
+  db: Store,
+  query: string,
+  options: {
+    resolveEmbeddingClient?: EmbeddingClientResolver;
+    timeoutMs?: number;
+    minCosineOverride?: number;
+  } = {},
+): Promise<PrecomputedQueryEmbedding> {
+  const resolveClient = options.resolveEmbeddingClient ?? embeddingClient;
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_SEARCH_EMBEDDING_TIMEOUT_MS;
+
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort(new Error(`embedding timeout after ${timeoutMs}ms`));
+      reject(new Error(`embedding timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+
+  try {
+    const run = (async (): Promise<PrecomputedQueryEmbedding> => {
+      const { client, settings } = await resolveClient(db);
+      const minCosine =
+        options.minCosineOverride !== undefined
+          ? options.minCosineOverride
+          : (settings.minCosine ?? DEFAULT_EMBEDDING_MIN_COSINE);
+      const vectors = await client.embeddings(settings.model, [query], controller.signal, {
+        timeoutMs,
+        maxRetries: 0,
+      });
+      const vector = vectors[0];
+      if (!vector || vector.length === 0) {
+        return { ok: false, reason: "embedding returned empty vectors" };
+      }
+      return { ok: true, vector, model: settings.model, minCosine };
+    })();
+    return await Promise.race([run, timeoutPromise]);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `embedding unavailable: ${errorMessage(error)}`,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export interface FuseSearchOptions {
   query?: string;
@@ -112,15 +197,32 @@ export function fuseSearch(
     result: SearchChunk;
     score: number;
     order: number;
+    hasKeyword: boolean;
+    hasSemantic: boolean;
   }
   const merged = new Map<string, Entry>();
 
+  const matchesExactField = (values: string[] | undefined): boolean => {
+    if (!queryLower || !values?.length) return false;
+    return values.some((v) => {
+      const lower = v.trim().toLowerCase();
+      return lower.length > 0 && (lower === queryLower || lower.includes(queryLower));
+    });
+  };
+
   keyword.forEach((result, rank) => {
-    const tagged = { ...result, match_type: "keyword" };
     let entry = merged.get(result.document_id);
     if (!entry) {
-      entry = { result: tagged, score: 0, order: merged.size };
+      entry = {
+        result: { ...result, match_type: "keyword" },
+        score: 0,
+        order: merged.size,
+        hasKeyword: true,
+        hasSemantic: false,
+      };
       merged.set(result.document_id, entry);
+    } else {
+      entry.hasKeyword = true;
     }
     let delta = wKw / (k + rank + 1);
     if (exactBoost > 0 && queryLower) {
@@ -128,7 +230,9 @@ export function fuseSearch(
       const pathLower = (result.relative_path || result.path || "").trim().toLowerCase();
       const exactTitle = titleLower === queryLower || titleLower.includes(queryLower);
       const exactPath = isIdentifier && pathLower.includes(queryLower);
-      if (exactTitle || exactPath) {
+      const exactAliasOrSymptom =
+        matchesExactField(result.aliases) || matchesExactField(result.symptoms);
+      if (exactTitle || exactPath || exactAliasOrSymptom) {
         delta += exactBoost / (k + 1);
       }
     }
@@ -136,19 +240,36 @@ export function fuseSearch(
   });
 
   filteredSemantic.forEach((result, rank) => {
-    const tagged = { ...result, match_type: "semantic" };
     let entry = merged.get(result.document_id);
     if (!entry) {
-      entry = { result: tagged, score: 0, order: merged.size };
+      entry = {
+        result: { ...result, match_type: "semantic" },
+        score: 0,
+        order: merged.size,
+        hasKeyword: false,
+        hasSemantic: true,
+      };
       merged.set(result.document_id, entry);
+    } else {
+      entry.hasSemantic = true;
     }
     entry.score += wSem / (k + rank + 1);
   });
 
+  for (const entry of merged.values()) {
+    if ((entry.result.page_status ?? "").trim().toLowerCase() === "deprecated") {
+      entry.score *= DEFAULT_DEPRECATED_DECAY;
+    }
+  }
+
   const entries = [...merged.values()].sort((a, b) =>
     a.score === b.score ? a.order - b.order : b.score - a.score,
   );
-  return entries.slice(0, limit).map((entry) => ({ ...entry.result, score: entry.score }));
+  return entries.slice(0, limit).map((entry) => ({
+    ...entry.result,
+    match_type: entry.hasKeyword && entry.hasSemantic ? "hybrid" : entry.hasKeyword ? "keyword" : "semantic",
+    score: entry.score,
+  }));
 }
 
 export interface SearchReaderPort {
@@ -199,21 +320,34 @@ export function fuseMirrorSearch(
     result: MirrorSearchHit;
     score: number;
     order: number;
+    hasKeyword: boolean;
+    hasSemantic: boolean;
   }
   const merged = new Map<string, Entry>();
 
   keyword.forEach((result, rank) => {
-    const tagged: MirrorSearchHit = { ...result, match_type: "keyword" };
     let entry = merged.get(result.item_id);
     if (!entry) {
-      entry = { result: tagged, score: 0, order: merged.size };
+      entry = {
+        result: { ...result, match_type: "keyword" },
+        score: 0,
+        order: merged.size,
+        hasKeyword: true,
+        hasSemantic: false,
+      };
       merged.set(result.item_id, entry);
+    } else {
+      entry.hasKeyword = true;
     }
     let delta = wKw / (k + rank + 1);
     if (exactBoost > 0 && queryLower) {
       const titleLower = result.title.trim().toLowerCase();
       const slugLower = result.slug.trim().toLowerCase();
-      if (titleLower === queryLower || titleLower.includes(queryLower) || slugLower === queryLower) {
+      const aliasHit = (result.aliases ?? []).some((a) => {
+        const lower = a.trim().toLowerCase();
+        return lower.length > 0 && (lower === queryLower || lower.includes(queryLower));
+      });
+      if (titleLower === queryLower || titleLower.includes(queryLower) || slugLower === queryLower || aliasHit) {
         delta += exactBoost / (k + 1);
       }
     }
@@ -221,19 +355,36 @@ export function fuseMirrorSearch(
   });
 
   filteredSemantic.forEach((result, rank) => {
-    const tagged: MirrorSearchHit = { ...result, match_type: "semantic" };
     let entry = merged.get(result.item_id);
     if (!entry) {
-      entry = { result: tagged, score: 0, order: merged.size };
+      entry = {
+        result: { ...result, match_type: "semantic" },
+        score: 0,
+        order: merged.size,
+        hasKeyword: false,
+        hasSemantic: true,
+      };
       merged.set(result.item_id, entry);
+    } else {
+      entry.hasSemantic = true;
     }
     entry.score += wSem / (k + rank + 1);
   });
 
+  for (const entry of merged.values()) {
+    if (entry.result.status === "deprecated") {
+      entry.score *= DEFAULT_DEPRECATED_DECAY;
+    }
+  }
+
   const entries = [...merged.values()].sort((a, b) =>
     a.score === b.score ? a.order - b.order : b.score - a.score,
   );
-  return entries.slice(0, limit).map((entry) => ({ ...entry.result, score: entry.score }));
+  return entries.slice(0, limit).map((entry) => ({
+    ...entry.result,
+    match_type: entry.hasKeyword && entry.hasSemantic ? "hybrid" : entry.hasKeyword ? "keyword" : "semantic",
+    score: entry.score,
+  }));
 }
 
 export async function hybridMirrorSearchDetailed(
@@ -244,6 +395,7 @@ export async function hybridMirrorSearchDetailed(
   mode = "hybrid",
   mirrorReader?: MirrorSearchReaderPort,
   resolveEmbeddingClient: EmbeddingClientResolver = embeddingClient,
+  extras?: HybridSearchExtras,
 ): Promise<HybridMirrorSearchResult> {
   const reader: MirrorSearchReaderPort = mirrorReader ?? ctx.db;
   const cleanQuery = query.trim();
@@ -260,35 +412,31 @@ export async function hybridMirrorSearchDetailed(
     };
   }
 
-  let minCosine = options.min_cosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
-  try {
-    if (options.min_cosine === undefined) {
-      const rawMin = await (ctx.globalDb ?? ctx.db).getConfig("embedding_min_cosine").catch(() => "");
-      minCosine = parseEmbeddingMinCosine(rawMin);
-    }
-  } catch {
-    minCosine = DEFAULT_EMBEDDING_MIN_COSINE;
-  }
-
-  let vecResult: { ok: true; results: MirrorSearchHit[] } | { ok: false; reason: string };
-  try {
-    const { client, settings } = await resolveEmbeddingClient(ctx.globalDb ?? ctx.db);
-    const vectors = await client.embeddings(settings.model, [cleanQuery]);
-    const vector = vectors[0];
-    if (!vector || vector.length === 0) {
-      vecResult = { ok: false, reason: "embedding provider returned empty vector" };
-    } else {
-      const vecHits = await reader.searchMirrorVector(vector, settings.model, limit * 2, {
+  const runVectorSide = async (
+    vecLimit: number,
+  ): Promise<{ ok: true; results: MirrorSearchHit[]; minCosine: number } | { ok: false; reason: string }> => {
+    const embedded = extras?.precomputedEmbedding
+      ? await extras.precomputedEmbedding
+      : await computeQueryEmbedding(ctx.globalDb ?? ctx.db, cleanQuery, {
+          resolveEmbeddingClient,
+          timeoutMs: extras?.embeddingTimeoutMs,
+          minCosineOverride: options.min_cosine,
+        });
+    if (!embedded.ok) return embedded;
+    const minCosine = options.min_cosine ?? embedded.minCosine;
+    try {
+      const vecHits = await reader.searchMirrorVector!(embedded.vector, embedded.model, vecLimit, {
         ...options,
         min_cosine: minCosine,
       });
-      vecResult = { ok: true, results: vecHits };
+      return { ok: true, results: vecHits, minCosine };
+    } catch (err) {
+      return { ok: false, reason: `mirror vector search failed: ${errorMessage(err)}` };
     }
-  } catch (err) {
-    vecResult = { ok: false, reason: err instanceof Error ? err.message : String(err) };
-  }
+  };
 
   if (mode === "semantic") {
+    const vecResult = await runVectorSide(limit);
     if (vecResult.ok) {
       return {
         results: vecResult.results.slice(0, limit).map((hit) => ({ ...hit, match_type: "semantic" })),
@@ -303,8 +451,12 @@ export async function hybridMirrorSearchDetailed(
     };
   }
 
-  // hybrid / auto
-  const keyword = await keywordRun(limit * 2);
+  // hybrid / auto: oversample candidate pool and run keyword + vector concurrently
+  const candidateLimit = hybridCandidateLimit(limit);
+  const [keyword, vecResult] = await Promise.all([
+    keywordRun(candidateLimit),
+    runVectorSide(candidateLimit),
+  ]);
   if (!vecResult.ok) {
     return {
       results: keyword.slice(0, limit).map((hit) => ({ ...hit, match_type: "keyword" })),
@@ -314,7 +466,7 @@ export async function hybridMirrorSearchDetailed(
   }
   const fused = fuseMirrorSearch(keyword, vecResult.results, limit, {
     query: cleanQuery,
-    minCosine,
+    minCosine: vecResult.minCosine,
   });
   return {
     results: fused,
@@ -345,6 +497,7 @@ export async function hybridSearchDetailed(
   mode: string,
   searchReader?: SearchReaderPort,
   resolveEmbeddingClient: EmbeddingClientResolver = embeddingClient,
+  extras?: HybridSearchExtras,
 ): Promise<HybridSearchResult> {
   const reader = searchReader ?? ctx.db;
   if (mode === "keyword") {
@@ -362,36 +515,31 @@ export async function hybridSearchDetailed(
     };
   }
 
-  const runVectorSide = async (): Promise<
+  const runVectorSide = async (
+    vecLimit: number,
+  ): Promise<
     | { ok: true; results: SearchChunk[]; minCosine: number }
     | { ok: false; reason: string }
   > => {
-    let vectors: number[][] = [];
-    let model = "";
-    let effectiveMinCosine = searchOpts?.min_cosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
-    try {
-      const { client, settings } = await resolveEmbeddingClient(ctx.globalDb ?? ctx.db);
-      model = settings.model;
-      if (searchOpts?.min_cosine === undefined) {
-        effectiveMinCosine = settings.minCosine ?? DEFAULT_EMBEDDING_MIN_COSINE;
-      }
-      vectors = await client.embeddings(settings.model, [query]);
-    } catch (error) {
-      return {
-        ok: false,
-        reason: `embedding unavailable: ${errorMessage(error)}`,
-      };
-    }
-    if (!vectors.length) {
-      return {
-        ok: false,
-        reason: "embedding returned empty vectors",
-      };
-    }
+    const embedded = extras?.precomputedEmbedding
+      ? await extras.precomputedEmbedding
+      : await computeQueryEmbedding(ctx.globalDb ?? ctx.db, query, {
+          resolveEmbeddingClient,
+          timeoutMs: extras?.embeddingTimeoutMs,
+          minCosineOverride: searchOpts?.min_cosine,
+        });
+    if (!embedded.ok) return embedded;
+    const effectiveMinCosine = searchOpts?.min_cosine ?? embedded.minCosine;
 
     try {
       const vectorOpts = withMinCosineOption(options, effectiveMinCosine);
-      const semantic = await reader.searchVector(vectors[0] ?? [], model, limit, pathFilter, vectorOpts);
+      const semantic = await reader.searchVector(
+        embedded.vector,
+        embedded.model,
+        vecLimit,
+        pathFilter,
+        vectorOpts,
+      );
       return { ok: true, results: semantic, minCosine: effectiveMinCosine };
     } catch (error) {
       return {
@@ -402,7 +550,7 @@ export async function hybridSearchDetailed(
   };
 
   if (mode === "semantic") {
-    const vec = await runVectorSide();
+    const vec = await runVectorSide(limit);
     if (vec.ok) {
       return { results: markMatchType(vec.results, "semantic"), effectiveMode: "semantic" };
     }
@@ -414,13 +562,14 @@ export async function hybridSearchDetailed(
     };
   }
 
+  const candidateLimit = hybridCandidateLimit(limit);
   const [keyword, vec] = await Promise.all([
-    reader.searchChunks(query, limit, pathFilter, options),
-    runVectorSide(),
+    reader.searchChunks(query, candidateLimit, pathFilter, options),
+    runVectorSide(candidateLimit),
   ]);
   if (!vec.ok) {
     return {
-      results: keyword,
+      results: keyword.slice(0, limit),
       effectiveMode: "keyword",
       degradedReason: vec.reason,
     };
@@ -450,7 +599,8 @@ export function buildSearchSnippet(
   query: string,
   maxLen = DEFAULT_SNIPPET_LENGTH,
 ): string {
-  const normalized = content.replace(/\s+/g, " ").trim();
+  const { body } = stripYamlFrontmatter(content);
+  const normalized = body.replace(/\s+/g, " ").trim();
   if (!normalized) return "";
   if (normalized.length <= maxLen) return normalized;
 
@@ -501,6 +651,113 @@ export function attachSearchSnippets(results: SearchChunk[], query: string): Sea
     relative_path: computeRelativePath(item),
     snippet: item.snippet?.trim() ? item.snippet : buildSearchSnippet(item.content, query),
   }));
+}
+
+export function buildUnifiedSearchResults(
+  wikiItems: SearchChunk[],
+  archiveItems: ArchiveSearchHit[],
+  mirrorItems: Array<MirrorSearchHit & { space_name?: string }>,
+  sort: SearchSortMode = "relevance",
+): UnifiedSearchResult[] {
+  const out: UnifiedSearchResult[] = [];
+
+  const wikiMax = wikiItems.reduce((m, r) => Math.max(m, Number.isFinite(r.score) ? r.score : 0), 0);
+  wikiItems.forEach((item, rank) => {
+    const domainScore = Number.isFinite(item.score) ? item.score : 0;
+    const norm = wikiMax > 0 ? Math.max(0, domainScore) / wikiMax : 0;
+    const score = (1 / (DEFAULT_FUSE_K + rank + 1)) * (0.65 + 0.35 * norm);
+    out.push({
+      domain: "wiki",
+      id: item.document_id,
+      title: item.title || item.filename,
+      path: item.relative_path || computeRelativePath(item),
+      space_id: item.space_id || DEFAULT_SPACE_ID,
+      ...(item.space_name ? { space_name: item.space_name } : {}),
+      snippet: item.snippet ?? "",
+      score,
+      domain_score: domainScore,
+      match_type: item.match_type ?? "keyword",
+      updated_at: item.updated_at,
+      item,
+    });
+  });
+
+  const mirrorMax = mirrorItems.reduce((m, r) => Math.max(m, Number.isFinite(r.score) ? r.score : 0), 0);
+  mirrorItems.forEach((item, rank) => {
+    const domainScore = Number.isFinite(item.score) ? item.score : 0;
+    const norm = mirrorMax > 0 ? Math.max(0, domainScore) / mirrorMax : 0;
+    const score = (1 / (DEFAULT_FUSE_K + rank + 1)) * (0.65 + 0.35 * norm);
+    out.push({
+      domain: "mirror",
+      id: item.item_id,
+      title: item.title || item.slug,
+      path: `${item.category}/${item.slug}`,
+      space_id: item.space_id || DEFAULT_SPACE_ID,
+      ...(item.space_name ? { space_name: item.space_name } : {}),
+      snippet: item.plain || item.snippet || "",
+      score,
+      domain_score: domainScore,
+      match_type: item.match_type ?? "keyword",
+      updated_at: item.updated_at,
+      item,
+    });
+  });
+
+  const archiveMax = archiveItems.reduce((m, r) => Math.max(m, Number.isFinite(r.score) ? r.score : 0), 0);
+  archiveItems.forEach((item, rank) => {
+    const domainScore = Number.isFinite(item.score) ? item.score : 0;
+    const norm = archiveMax > 0 ? Math.max(0, domainScore) / archiveMax : 0;
+    const score = (1 / (DEFAULT_FUSE_K + rank + 1)) * (0.65 + 0.35 * norm);
+    out.push({
+      domain: "archives",
+      id: item.file.id,
+      title: item.file.title || item.file.filename,
+      path: item.file.relative_path,
+      space_id: item.space_id || item.file.space_id || DEFAULT_SPACE_ID,
+      ...(item.space_name ? { space_name: item.space_name } : {}),
+      snippet: item.snippet ?? "",
+      score,
+      domain_score: domainScore,
+      match_type: item.match_type,
+      updated_at: item.file.updated_at,
+      item,
+    });
+  });
+
+  const domainPriority: Record<UnifiedSearchResult["domain"], number> = {
+    wiki: 0,
+    mirror: 1,
+    archives: 2,
+  };
+  if (sort === "updated_desc") {
+    out.sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? "") || b.score - a.score);
+  } else if (sort === "updated_asc") {
+    out.sort((a, b) => (a.updated_at ?? "").localeCompare(b.updated_at ?? "") || b.score - a.score);
+  } else {
+    out.sort((a, b) =>
+      b.score !== a.score ? b.score - a.score : domainPriority[a.domain] - domainPriority[b.domain],
+    );
+  }
+  return out;
+}
+
+const VALID_MIRROR_STATUSES = new Set(["draft", "verified", "deprecated"]);
+
+export function inferMirrorStatusFilter(
+  explicitMirrorStatus: string | undefined,
+  statuses: string[] | undefined,
+): "draft" | "verified" | "deprecated" | undefined {
+  const cleanExplicit = (explicitMirrorStatus ?? "").trim().toLowerCase();
+  if (cleanExplicit && VALID_MIRROR_STATUSES.has(cleanExplicit)) {
+    return cleanExplicit as "draft" | "verified" | "deprecated";
+  }
+  if (statuses && statuses.length === 1) {
+    const single = statuses[0]!.trim().toLowerCase();
+    if (VALID_MIRROR_STATUSES.has(single)) {
+      return single as "draft" | "verified" | "deprecated";
+    }
+  }
+  return undefined;
 }
 
 function parseListParams(c: Context, ...keys: string[]): string[] {
@@ -610,6 +867,7 @@ export function searchApi(ctx: ApiContext) {
         unlinked_only: c.req.query("unlinked_only") === "true" || c.req.query("unlinked_only") === "1",
         updated_after: updatedAfter,
         updated_before: updatedBefore,
+        ...(tags.length ? { tags, tag_mode: tagMode } : {}),
         match: rawMatch,
         case_sensitive: caseSensitive,
         limit: Math.min(500, Math.max(offset + limit + 1, 100)),
@@ -708,10 +966,32 @@ export function searchApi(ctx: ApiContext) {
       };
 
       try {
+        const shouldShareEmbedding =
+          scope === "all" &&
+          mode !== "keyword" &&
+          rawMatch !== "phrase" &&
+          rawMatch !== "regex" &&
+          typeof rootDb.getConfig === "function" &&
+          (typeof searchReader.searchVector === "function" ||
+            typeof mirrorSearchReader.searchMirrorVector === "function");
+        const sharedEmbedding = shouldShareEmbedding
+          ? computeQueryEmbedding(rootDb, query.trim(), { minCosineOverride })
+          : undefined;
+
         const wikiPromise =
           scope === "archives" || scope === "mirror"
             ? Promise.resolve<HybridSearchResult>({ results: [], effectiveMode: mode })
-            : hybridSearchDetailed(ctx, query, fetchLimit, filter, searchOptions, mode, searchReader);
+            : hybridSearchDetailed(
+                ctx,
+                query,
+                fetchLimit,
+                filter,
+                searchOptions,
+                mode,
+                searchReader,
+                embeddingClient,
+                sharedEmbedding ? { precomputedEmbedding: sharedEmbedding } : undefined,
+              );
 
         const archivePromise =
           scope === "wiki" || scope === "mirror" || typeof archiveSearchReader.searchArchiveFiles !== "function"
@@ -719,6 +999,7 @@ export function searchApi(ctx: ApiContext) {
             : archiveSearchReader.searchArchiveFiles(query.trim(), archiveOpts);
 
         const mirrorCategoryRaw = (c.req.query("mirror_category") ?? c.req.query("category") ?? "").trim() || undefined;
+        const mirrorStatus = inferMirrorStatusFilter(c.req.query("mirror_status"), statuses);
         const mirrorPromise =
           (scope !== "mirror" && scope !== "all") || typeof mirrorSearchReader.searchMirrorItems !== "function"
             ? Promise.resolve<HybridMirrorSearchResult>({ results: [], effectiveMode: mode })
@@ -728,11 +1009,15 @@ export function searchApi(ctx: ApiContext) {
                 fetchLimit,
                 {
                   category: mirrorCategoryRaw as MirrorCategoryType | undefined,
+                  status: mirrorStatus,
                   folder: folder || undefined,
                   tags: tags.length ? tags : undefined,
+                  ...(minCosineOverride !== undefined ? { min_cosine: minCosineOverride } : {}),
                 },
                 mode,
                 mirrorSearchReader,
+                embeddingClient,
+                sharedEmbedding ? { precomputedEmbedding: sharedEmbedding } : undefined,
               );
 
         const [wikiRes, allArchives, mirrorRes] = await Promise.all([wikiPromise, archivePromise, mirrorPromise]);
@@ -789,6 +1074,12 @@ export function searchApi(ctx: ApiContext) {
           });
         }
 
+        const unifiedAll =
+          scope === "all"
+            ? buildUnifiedSearchResults(wikiItems, annotatedArchives, annotatedMirror, rawSort)
+            : [];
+        const unifiedPage = scope === "all" ? unifiedAll.slice(offset, offset + limit) : [];
+
         const payload: Record<string, unknown> = {
           query,
           scope,
@@ -813,6 +1104,8 @@ export function searchApi(ctx: ApiContext) {
           payload["archive_total"] = archiveTotal;
           payload["mirror_results"] = mirrorPage;
           payload["mirror_total"] = mirrorTotal;
+          payload["unified_results"] = unifiedPage;
+          payload["unified_total"] = unifiedAll.length;
         }
         return writeJson(c, 200, payload);
       } catch (error) {

@@ -71,25 +71,76 @@ describe("extractMetadataDescription & scanSearchChunk", () => {
 });
 
 describe("chunksRepo.searchVector min_cosine filter", () => {
-  it("adds cosine similarity threshold predicate when min_cosine > 0", async () => {
+  it("adds HNSW-compatible distance threshold predicate (<= 1 - min_cosine) when min_cosine > 0", async () => {
     const query = vi.fn(async () => ({ rows: [] }));
     const repo = chunksRepo({ query } as unknown as Pool, "default");
     await repo.searchVector([0.1, 0.2], "qwen3-embedding:8b", 10, "wiki", { min_cosine: 0.48 });
 
     expect(query).toHaveBeenCalledTimes(1);
     const [config] = query.mock.calls[0] as unknown as [{ text: string; values: unknown[] }];
-    expect(config.text).toContain("(1 - (ce.embedding <=> $1::vector)) >=");
-    expect(config.values).toContain(0.48);
+    expect(config.text).toContain("(ce.embedding <=> $1::vector) <=");
+    expect(config.text).toContain("ce.space_id = ANY(");
+    expect(config.text).toContain("ce.dim = 2");
+    expect(config.values).toContain(0.52);
   });
 
-  it("omits cosine threshold predicate when min_cosine is 0 or undefined", async () => {
+  it("casts embedding expression to fixed vector(N) for HNSW-indexed dimensions (768/1024/1536)", async () => {
+    const query = vi.fn(async () => ({ rows: [] }));
+    const repo = chunksRepo({ query } as unknown as Pool, "default");
+    const vec1024 = Array.from({ length: 1024 }, () => 0.01);
+    await repo.searchVector(vec1024, "bge-m3", 10, "wiki", { min_cosine: 0.5 });
+
+    const [config] = query.mock.calls[0] as unknown as [{ text: string; values: unknown[] }];
+    expect(config.text).toContain("(ce.embedding::vector(1024) <=> $1::vector(1024))");
+    expect(config.text).toContain("ce.dim = 1024");
+    expect(config.values).toContain(0.5);
+  });
+
+  it("omits distance threshold predicate when min_cosine is 0 or undefined", async () => {
     const query = vi.fn(async () => ({ rows: [] }));
     const repo = chunksRepo({ query } as unknown as Pool, "default");
     await repo.searchVector([0.1, 0.2], "qwen3-embedding:8b", 10, "wiki", { min_cosine: 0 });
 
     const [sql] = query.mock.calls[0] as unknown as [{ text: string } | string];
     const sqlText = typeof sql === "string" ? sql : sql.text;
-    expect(sqlText).not.toContain("(1 - (ce.embedding <=> $1::vector)) >=");
+    expect(sqlText).not.toContain("(ce.embedding <=> $1::vector) <=");
+  });
+});
+
+describe("chunksRepo searchChunks & chunksMissingEmbedding", () => {
+  it("runs FTS and metadata in parallel and only falls back to LIKE when FTS errors (without rerunning metadata)", async () => {
+    let callCount = 0;
+    const query = vi.fn(async (cfg: { text: string }) => {
+      callCount += 1;
+      if (callCount === 1) {
+        expect(cfg.text).toContain("dc.content_tsv");
+        throw new Error("simulated fts error");
+      }
+      if (callCount === 2) {
+        // Metadata query uses bare d.aliases and d.symptoms columns for pg_trgm index matching
+        expect(cfg.text).toContain("d.aliases ILIKE");
+        expect(cfg.text).toContain("d.symptoms ILIKE");
+        return { rows: [] };
+      }
+      // 3rd call is searchLIKE fallback
+      expect(cfg.text).toContain("dc.content ILIKE");
+      return { rows: [] };
+    });
+    const repo = chunksRepo({ query } as unknown as Pool, "default");
+    await repo.searchChunks("redis cluster", 10, "wiki");
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+
+  it("filters out embed_error chunks and detects dimension mismatch in chunksMissingEmbedding", async () => {
+    const query = vi.fn(async () => ({ rows: [] }));
+    const repo = chunksRepo({ query } as unknown as Pool, "default");
+    await repo.chunksMissingEmbedding("bge-m3", 16, 1024);
+
+    expect(query).toHaveBeenCalledTimes(1);
+    const [config] = query.mock.calls[0] as unknown as [{ text: string; values: unknown[] }];
+    expect(config.text).toContain("COALESCE(dc.embed_error, '') = ''");
+    expect(config.text).toContain("OR ce.dim != $4");
+    expect(config.values).toEqual(["bge-m3", 16, "default", 1024]);
   });
 });
 

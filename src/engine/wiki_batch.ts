@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildArchivedDocument, buildReopenedDocument } from "./archive.js";
+import { loadChunkConfig } from "./chunker.js";
 import { CanonicalPageConflictError, findCanonicalPageConflict } from "./canonical.js";
 import { isOverviewPseudoPath } from "./folder_overview.js";
 import { assertCanonicalWikiWritePath, resolveSpaceIngestPolicy } from "./placement_policy.js";
@@ -681,6 +682,7 @@ export async function executeWikiBatch(
   }
 
   // Phase 2: single atomic change_set write
+  const chunkConfig = await loadChunkConfig(db);
   const writes: PageWrite[] = [];
   const extracted = new Map<string, ExtractedReferenceEntry[]>();
   const replaceExistingEntries = new Set<string>();
@@ -704,7 +706,7 @@ export async function executeWikiBatch(
       relative_path: entry.relPath,
       document: entry.doc,
       operation: entry.operation,
-      chunks: buildPageChunks(entry.doc.id, norm.content),
+      chunks: buildPageChunks(entry.doc.id, norm.content, chunkConfig),
       refs: [],
     });
     extracted.set(entry.relPath, norm.entries);

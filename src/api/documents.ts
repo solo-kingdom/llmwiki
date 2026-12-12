@@ -748,6 +748,9 @@ export function documentsApi(ctx: ApiContext) {
         if (toRebuild.length > 0) {
           await rebuildReferences(ctx.db, [...new Set(toRebuild)]).catch(() => undefined);
         }
+        if (result.updated_link_paths.length > 0) {
+          ctx.wakeEmbeddingWorker?.();
+        }
         logDocument(ctx.db, "moved", id, result.document.relative_path, "api");
         return writeJson(c, 200, {
           document: result.document,
@@ -827,6 +830,9 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const result = await executeWikiBatch(ctx.db, req, "api");
         if (!result.dry_run) {
+          if (result.affected_pages > 0) {
+            ctx.wakeEmbeddingWorker?.();
+          }
           record(ctx.db, {
             level: "info",
             category: "document",

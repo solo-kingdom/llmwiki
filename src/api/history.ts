@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import { logIngestJob, record } from "../activity/index.js";
-import { rebuildDerived } from "../ingest/rebuild.js";
+import { rebuildReferencesForChangeSet } from "../ingest/rebuild.js";
 import {
   HISTORY_LIST_DEFAULT_LIMIT,
   clampHistoryListLimit,
@@ -167,7 +167,8 @@ export function historyApi(ctx: ApiContext) {
     async restoreRevision(c: Context): Promise<Response> {
       try {
         const changeSet = await ctx.db.restoreRevision(getID(c), "api");
-        await rebuildDerived(ctx.db);
+        await rebuildReferencesForChangeSet(ctx.db, changeSet.id);
+        ctx.wakeEmbeddingWorker?.();
         record(ctx.db, {
           level: "info",
           category: "revision",

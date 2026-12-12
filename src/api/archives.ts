@@ -208,6 +208,17 @@ export function archivesApi(ctx: ApiContext) {
         c.req.query("unlinked_only") === "true" || c.req.query("unlinked_only") === "1";
       const updatedAfter = (c.req.query("updated_after") ?? "").trim();
       const updatedBefore = (c.req.query("updated_before") ?? "").trim();
+      const rawTags = [...(c.req.queries("tags") ?? []), ...(c.req.queries("tag") ?? [])];
+      const tags = [
+        ...new Set(
+          rawTags
+            .flatMap((v) => v.split(","))
+            .map((v) => v.trim())
+            .filter(Boolean),
+        ),
+      ];
+      const tagMode: "any" | "all" =
+        (c.req.query("tag_mode") ?? "").trim().toLowerCase() === "all" ? "all" : "any";
       const rawMatch = (c.req.query("match") ?? "fuzzy").trim().toLowerCase() as SearchMatchMode;
       if (rawMatch !== "fuzzy" && rawMatch !== "all_terms" && rawMatch !== "phrase" && rawMatch !== "regex") {
         return writeError(c, 400, "match must be fuzzy, all_terms, phrase, or regex");
@@ -236,6 +247,8 @@ export function archivesApi(ctx: ApiContext) {
           unlinked_only: unlinkedOnly || undefined,
           updated_after: updatedAfter || undefined,
           updated_before: updatedBefore || undefined,
+          tags: tags.length > 0 ? tags : undefined,
+          tag_mode: tags.length > 0 ? tagMode : undefined,
           match: rawMatch,
           case_sensitive: caseSensitive,
           limit: Math.min(500, Math.max(offset + limit + 1, 100)),

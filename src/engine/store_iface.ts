@@ -90,4 +90,5 @@ export interface EngineStore {
   deleteChunks(docID: string): Promise<void>;
   archiveDocument(docID: string): Promise<void>;
   ensureFolders?(folderPaths: string[]): Promise<void>;
+  getConfig?(key: string): Promise<string>;
 }

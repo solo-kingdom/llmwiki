@@ -148,6 +148,8 @@ export function registerArchiveTools(
           case_sensitive: { type: "boolean", default: false },
           origin: { type: "string" },
           media_type: { type: "string" },
+          tags: { type: "array", items: { type: "string" }, description: "Filter by archive tags" },
+          tag_mode: { type: "string", enum: ["any", "all"], default: "any" },
           unlinked_only: { type: "boolean", default: false },
           limit: { type: "integer", default: 20 },
         },
@@ -172,6 +174,10 @@ export function registerArchiveTools(
         typeof args["limit"] === "number" && Number.isFinite(args["limit"]) && args["limit"] > 0
           ? Math.min(100, Math.floor(args["limit"]))
           : 20;
+      const tags = Array.isArray(args["tags"])
+        ? (args["tags"] as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+        : [];
+      const tagMode: "any" | "all" = args["tag_mode"] === "all" ? "all" : "any";
       const hits = await db.searchArchiveFiles(query, {
         kind: typeof args["kind"] === "string" ? args["kind"] : undefined,
         folder_path: typeof args["folder"] === "string" ? args["folder"] : undefined,
@@ -179,6 +185,8 @@ export function registerArchiveTools(
         case_sensitive: args["case_sensitive"] === true,
         origin: typeof args["origin"] === "string" ? args["origin"] : undefined,
         media_type: typeof args["media_type"] === "string" ? args["media_type"] : undefined,
+        tags: tags.length > 0 ? tags : undefined,
+        tag_mode: tags.length > 0 ? tagMode : undefined,
         unlinked_only: args["unlinked_only"] === true,
         limit,
       });

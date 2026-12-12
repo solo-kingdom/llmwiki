@@ -29,6 +29,11 @@ import {
   tokenizeSearchQuery,
   validateSearchRegex,
 } from "./chunks.js";
+import {
+  buildCoverageTermTsqueries,
+  buildSearchTsvectorText,
+  buildTsqueryFromGroups,
+} from "./fts_text.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
 
 export class ArchiveValidationError extends Error {
@@ -202,6 +207,26 @@ function parseMetadataJson(raw: string): ArchiveNodeMetadata {
     // ignore malformed json
   }
   return {};
+}
+
+function buildArchiveSearchTsvInput(input: {
+  filename?: string;
+  title?: string;
+  relative_path?: string;
+  tags?: string[];
+  searchable_text?: string;
+}): string {
+  return buildSearchTsvectorText(
+    [
+      input.filename ?? "",
+      input.title ?? "",
+      input.relative_path ?? "",
+      ...(input.tags ?? []),
+      input.searchable_text ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
 }
 
 function scanFolder(row: unknown[]): ArchiveFolder {
@@ -401,9 +426,9 @@ export function archivesRepo(
           [spaceId, fromPath, `${fromPath}/%`],
         );
 
-        const files = await queryRows<[string, string, string]>(
+        const files = await queryRows<[string, string, string, string, string, string]>(
           client,
-          `SELECT id, folder_path, filename FROM archive_files
+          `SELECT id, folder_path, filename, COALESCE(title, ''), COALESCE(tags_json, '[]'), COALESCE(searchable_text, '') FROM archive_files
            WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
           [spaceId, fromPath, `${fromPath}/%`],
         );
@@ -438,16 +463,23 @@ export function archivesRepo(
           );
         }
 
-        for (const [fileId, oldFolder, filename] of files) {
+        for (const [fileId, oldFolder, filename, title, tagsJson, searchableText] of files) {
           const suffix = oldFolder.slice(fromPath.length);
           const nextFolder = `${toPath}${suffix}`;
           const nextRel = buildArchiveRelativePath(nextFolder, filename);
+          const tsvInput = buildArchiveSearchTsvInput({
+            filename,
+            title,
+            relative_path: nextRel,
+            tags: parseTagsJson(tagsJson),
+            searchable_text: searchableText,
+          });
           try {
             await client.query(
               `UPDATE archive_files
-               SET folder_path = $2, relative_path = $3, updated_at = ${NOW_TEXT}
-               WHERE id = $1 AND space_id = $4`,
-              [fileId, nextFolder, nextRel, spaceId],
+               SET folder_path = $2, relative_path = $3, search_tsv = to_tsvector('simple', $4), updated_at = ${NOW_TEXT}
+               WHERE id = $1 AND space_id = $5`,
+              [fileId, nextFolder, nextRel, tsvInput, spaceId],
             );
           } catch (error) {
             if (isPgUniqueViolation(error)) {
@@ -494,9 +526,9 @@ export function archivesRepo(
           `SELECT path FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
           [spaceId, folderPath, `${folderPath}/%`],
         );
-        const files = await queryRows<[string, string, string, string, string]>(
+        const files = await queryRows<[string, string, string, string, string, string, string, string]>(
           client,
-          `SELECT id, folder_path, filename, storage_backend, storage_key FROM archive_files
+          `SELECT id, folder_path, filename, storage_backend, storage_key, COALESCE(title, ''), COALESCE(tags_json, '[]'), COALESCE(searchable_text, '') FROM archive_files
            WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3) AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
           [spaceId, folderPath, `${folderPath}/%`],
         );
@@ -526,12 +558,24 @@ export function archivesRepo(
           if (targetFolder) await ensureArchiveFoldersTx(client, [targetFolder], spaceId);
 
           // Pre-check all target file paths before mutating
-          const nextMoves: Array<{ fileId: string; nextFolder: string; nextRel: string }> = [];
-          for (const [fileId, oldFolder, filename] of files) {
+          const nextMoves: Array<{
+            fileId: string;
+            nextFolder: string;
+            nextRel: string;
+            tsvInput: string;
+          }> = [];
+          for (const [fileId, oldFolder, filename, , , title, tagsJson, searchableText] of files) {
             const subTail = oldFolder === folderPath ? "" : oldFolder.slice(folderPath.length + 1);
             const nextFolder = subTail ? (targetFolder ? `${targetFolder}/${subTail}` : subTail) : targetFolder;
             const nextRel = buildArchiveRelativePath(nextFolder, filename);
-            nextMoves.push({ fileId, nextFolder, nextRel });
+            const tsvInput = buildArchiveSearchTsvInput({
+              filename,
+              title,
+              relative_path: nextRel,
+              tags: parseTagsJson(tagsJson),
+              searchable_text: searchableText,
+            });
+            nextMoves.push({ fileId, nextFolder, nextRel, tsvInput });
           }
           if (nextMoves.length > 0) {
             const conflictRows = await queryRows<[string]>(
@@ -580,9 +624,9 @@ export function archivesRepo(
           for (const m of nextMoves) {
             await client.query(
               `UPDATE archive_files
-               SET folder_path = $2, relative_path = $3, updated_at = ${NOW_TEXT}
-               WHERE id = $1 AND space_id = $4`,
-              [m.fileId, m.nextFolder, m.nextRel, spaceId],
+               SET folder_path = $2, relative_path = $3, search_tsv = to_tsvector('simple', $4), updated_at = ${NOW_TEXT}
+               WHERE id = $1 AND space_id = $5`,
+              [m.fileId, m.nextFolder, m.nextRel, m.tsvInput, spaceId],
             );
           }
           const deletedFolders = await exec(
@@ -722,6 +766,14 @@ export function archivesRepo(
       const id = file.id || randomUUID();
       const targetSpace = file.space_id || spaceId;
 
+      const tsvInput = buildArchiveSearchTsvInput({
+        filename,
+        title: file.title ?? "",
+        relative_path: relPath,
+        tags: file.tags ?? [],
+        searchable_text: searchableText,
+      });
+
       return withTransaction(pool, async (client) => {
         if (folderPath) await ensureArchiveFoldersTx(client, [folderPath], targetSpace);
         try {
@@ -731,8 +783,8 @@ export function archivesRepo(
               id, space_id, folder_path, filename, title, relative_path, media_type, kind, size, sha256,
               storage_backend, storage_key, inline_bytes, searchable_text, origin, source_ref, ingest_job_id,
               tags_json, metadata_json, sync_policy, sync_status, ingested_sha256, last_synced_at, last_review_id, deleted_at,
-              created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,${NOW_TEXT},${NOW_TEXT})
+              search_tsv, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,to_tsvector('simple', $26),${NOW_TEXT},${NOW_TEXT})
             RETURNING ${ARCHIVE_FILE_COLUMNS}`,
             [
               id,
@@ -760,6 +812,7 @@ export function archivesRepo(
               file.last_synced_at ?? "",
               file.last_review_id ?? "",
               file.deleted_at ?? "",
+              tsvInput,
             ],
           );
           if (!row) throw new Error("create archive file failed");
@@ -779,21 +832,29 @@ export function archivesRepo(
       const relPath = buildArchiveRelativePath(folderPath, filename);
 
       return withTransaction(pool, async (client) => {
-        const existing = await queryOne(
+        const existing = await queryOne<[string, string, string, string]>(
           client,
-          `SELECT id FROM archive_files WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
+          `SELECT id, COALESCE(title, ''), COALESCE(tags_json, '[]'), COALESCE(searchable_text, '')
+           FROM archive_files WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = '' FOR UPDATE`,
           [id, spaceId],
         );
         if (!existing) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
         if (folderPath) await ensureArchiveFoldersTx(client, [folderPath], spaceId);
+        const tsvInput = buildArchiveSearchTsvInput({
+          filename,
+          title: asString(existing[1]),
+          relative_path: relPath,
+          tags: parseTagsJson(asString(existing[2])),
+          searchable_text: asString(existing[3]),
+        });
         try {
           const row = await queryOne(
             client,
             `UPDATE archive_files
-             SET folder_path = $2, filename = $3, relative_path = $4, updated_at = ${NOW_TEXT}
-             WHERE id = $1 AND space_id = $5
+             SET folder_path = $2, filename = $3, relative_path = $4, search_tsv = to_tsvector('simple', $5), updated_at = ${NOW_TEXT}
+             WHERE id = $1 AND space_id = $6
              RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-            [id, folderPath, filename, relPath, spaceId],
+            [id, folderPath, filename, relPath, tsvInput, spaceId],
           );
           if (!row) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
           return scanArchiveFile(row);
@@ -816,10 +877,25 @@ export function archivesRepo(
     },
 
     async updateArchiveFileTitle(id: string, title: string): Promise<ArchiveFile | null> {
+      const cleanTitle = title.trim();
+      const existing = await queryOne<[string, string, string, string]>(
+        pool,
+        `SELECT filename, relative_path, COALESCE(tags_json, '[]'), COALESCE(searchable_text, '')
+         FROM archive_files WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
+      );
+      if (!existing) return null;
+      const tsvInput = buildArchiveSearchTsvInput({
+        filename: asString(existing[0]),
+        title: cleanTitle,
+        relative_path: asString(existing[1]),
+        tags: parseTagsJson(asString(existing[2])),
+        searchable_text: asString(existing[3]),
+      });
       const row = await queryOne(
         pool,
-        `UPDATE archive_files SET title = $2, updated_at = ${NOW_TEXT} WHERE id = $1 AND space_id = $3 RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-        [id, title.trim(), spaceId],
+        `UPDATE archive_files SET title = $2, search_tsv = to_tsvector('simple', $3), updated_at = ${NOW_TEXT} WHERE id = $1 AND space_id = $4 RETURNING ${ARCHIVE_FILE_COLUMNS}`,
+        [id, cleanTitle, tsvInput, spaceId],
       );
       return row ? scanArchiveFile(row) : null;
     },
@@ -834,8 +910,14 @@ export function archivesRepo(
         sync_policy?: ArchiveNodeSyncPolicy;
       },
     ): Promise<ArchiveFile | null> {
-      const existing = await this.getArchiveFile(id);
-      if (!existing) return null;
+      const existingRow = await queryOne(
+        pool,
+        `SELECT ${ARCHIVE_FILE_COLUMNS}, COALESCE(searchable_text, '') FROM archive_files WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
+      );
+      if (!existingRow) return null;
+      const existing = scanArchiveFile(existingRow);
+      const searchableText = asString(existingRow[25]);
       const nextTitle = patch.title !== undefined ? patch.title.trim() : (existing.title ?? "");
       const nextSourceRef =
         patch.source_ref !== undefined ? patch.source_ref.trim() : (existing.source_ref ?? "");
@@ -843,11 +925,19 @@ export function archivesRepo(
       const nextMetadata = patch.metadata !== undefined ? patch.metadata : (existing.metadata ?? {});
       const nextSyncPolicy =
         patch.sync_policy !== undefined ? patch.sync_policy : (existing.sync_policy ?? "inherit");
+      const tsvInput = buildArchiveSearchTsvInput({
+        filename: existing.filename,
+        title: nextTitle,
+        relative_path: existing.relative_path,
+        tags: nextTags,
+        searchable_text: searchableText,
+      });
       const row = await queryOne(
         pool,
         `UPDATE archive_files
-         SET title = $2, source_ref = $3, tags_json = $4, metadata_json = $5, sync_policy = $6, updated_at = ${NOW_TEXT}
-         WHERE id = $1 AND space_id = $7
+         SET title = $2, source_ref = $3, tags_json = $4, metadata_json = $5, sync_policy = $6,
+             search_tsv = to_tsvector('simple', $7), updated_at = ${NOW_TEXT}
+         WHERE id = $1 AND space_id = $8
          RETURNING ${ARCHIVE_FILE_COLUMNS}`,
         [
           id,
@@ -856,6 +946,7 @@ export function archivesRepo(
           JSON.stringify(nextTags),
           JSON.stringify(nextMetadata),
           nextSyncPolicy,
+          tsvInput,
           spaceId,
         ],
       );
@@ -907,11 +998,12 @@ export function archivesRepo(
       return withTransaction(pool, async (client) => {
         const keeperRow = await queryOne(
           client,
-          `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files WHERE id = $1 AND space_id = $2 FOR UPDATE`,
+          `SELECT ${ARCHIVE_FILE_COLUMNS}, COALESCE(searchable_text, '') FROM archive_files WHERE id = $1 AND space_id = $2 FOR UPDATE`,
           [keepId, spaceId],
         );
         if (!keeperRow) throw new ArchiveNotFoundError(`archive file not found: ${keepId}`);
         let keeper = scanArchiveFile(keeperRow);
+        const keeperSearchable = asString(keeperRow[25]);
 
         for (const dropId of cleanDrops) {
           await client.query(
@@ -943,14 +1035,22 @@ export function archivesRepo(
         const nextTitle = patch?.title !== undefined ? patch.title.trim() : (keeper.title ?? "");
         const nextRel = buildArchiveRelativePath(nextFolder, nextFilename);
         if (nextFolder) await ensureArchiveFoldersTx(client, [nextFolder], spaceId);
+        const tsvInput = buildArchiveSearchTsvInput({
+          filename: nextFilename,
+          title: nextTitle,
+          relative_path: nextRel,
+          tags: keeper.tags ?? [],
+          searchable_text: keeperSearchable,
+        });
 
         const updatedRow = await queryOne(
           client,
           `UPDATE archive_files
-           SET folder_path = $2, filename = $3, relative_path = $4, title = $5, updated_at = ${NOW_TEXT}
-           WHERE id = $1 AND space_id = $6
+           SET folder_path = $2, filename = $3, relative_path = $4, title = $5,
+               search_tsv = to_tsvector('simple', $6), updated_at = ${NOW_TEXT}
+           WHERE id = $1 AND space_id = $7
            RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-          [keepId, nextFolder, nextFilename, nextRel, nextTitle, spaceId],
+          [keepId, nextFolder, nextFilename, nextRel, nextTitle, tsvInput, spaceId],
         );
         if (updatedRow) keeper = scanArchiveFile(updatedRow);
         return keeper;
@@ -958,8 +1058,21 @@ export function archivesRepo(
     },
 
     async updateArchiveFileContentMeta(id, patch): Promise<ArchiveFile> {
-      const existing = await this.getArchiveFile(id);
-      if (!existing) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
+      const existingRow = await queryOne(
+        pool,
+        `SELECT ${ARCHIVE_FILE_COLUMNS}, COALESCE(searchable_text, '') FROM archive_files WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
+      );
+      if (!existingRow) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
+      const existing = scanArchiveFile(existingRow);
+      const nextSearchable = patch.searchable_text ?? asString(existingRow[25]);
+      const tsvInput = buildArchiveSearchTsvInput({
+        filename: existing.filename,
+        title: existing.title ?? "",
+        relative_path: existing.relative_path,
+        tags: existing.tags ?? [],
+        searchable_text: nextSearchable,
+      });
       const row = await queryOne(
         pool,
         `UPDATE archive_files
@@ -971,8 +1084,9 @@ export function archivesRepo(
              media_type = COALESCE($7, media_type),
              kind = COALESCE($8, kind),
              searchable_text = COALESCE($9, searchable_text),
+             search_tsv = to_tsvector('simple', $10),
              updated_at = ${NOW_TEXT}
-         WHERE id = $1 AND space_id = $10
+         WHERE id = $1 AND space_id = $11
          RETURNING ${ARCHIVE_FILE_COLUMNS}`,
         [
           id,
@@ -984,6 +1098,7 @@ export function archivesRepo(
           patch.media_type ?? null,
           patch.kind ?? null,
           patch.searchable_text ?? null,
+          tsvInput,
           spaceId,
         ],
       );
@@ -1005,10 +1120,23 @@ export function archivesRepo(
     },
 
     async updateArchiveFileSearchableText(id: string, searchableText: string): Promise<void> {
+      const existing = await queryOne<[string, string, string, string]>(
+        pool,
+        `SELECT filename, COALESCE(title, ''), relative_path, COALESCE(tags_json, '[]')
+         FROM archive_files WHERE id = $1 AND space_id = $2`,
+        [id, spaceId],
+      );
+      const tsvInput = buildArchiveSearchTsvInput({
+        filename: asString(existing?.[0]),
+        title: asString(existing?.[1]),
+        relative_path: asString(existing?.[2]),
+        tags: parseTagsJson(asString(existing?.[3])),
+        searchable_text: searchableText,
+      });
       await exec(
         pool,
-        `UPDATE archive_files SET searchable_text = $2 WHERE id = $1 AND space_id = $3`,
-        [id, searchableText, spaceId],
+        `UPDATE archive_files SET searchable_text = $2, search_tsv = to_tsvector('simple', $3) WHERE id = $1 AND space_id = $4`,
+        [id, searchableText, tsvInput, spaceId],
       );
     },
 
@@ -1058,9 +1186,17 @@ export function archivesRepo(
         baseArgs.push(options.updated_before.trim());
         clauses.push(`updated_at <= $${baseArgs.length}`);
       }
+      const cleanTags = [...new Set((options.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean))];
+      if (cleanTags.length > 0) {
+        const tagConds = cleanTags.map((tag) => {
+          baseArgs.push(tag);
+          return `EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(NULLIF(tags_json, ''), '[]')::jsonb) AS t WHERE lower(t) = $${baseArgs.length})`;
+        });
+        clauses.push(`(${tagConds.join(options.tag_mode === "all" ? " AND " : " OR ")})`);
+      }
 
       const buildQueryRows = async (): Promise<unknown[][]> => {
-        const metaHitExpr = `(filename ILIKE $2 ESCAPE '\\' OR COALESCE(title, '') ILIKE $2 ESCAPE '\\' OR relative_path ILIKE $2 ESCAPE '\\')`;
+        const metaHitExpr = `(filename ILIKE $2 ESCAPE '\\' OR COALESCE(title, '') ILIKE $2 ESCAPE '\\' OR relative_path ILIKE $2 ESCAPE '\\' OR COALESCE(tags_json, '[]') ILIKE $2 ESCAPE '\\')`;
 
         if (matchMode === "phrase" || matchMode === "regex") {
           const op =
@@ -1071,14 +1207,9 @@ export function archivesRepo(
               : caseSensitive
                 ? "LIKE"
                 : "ILIKE";
-          const patternArg = matchMode === "regex" ? trimmed : likePattern;
           const esc = matchMode === "phrase" ? " ESCAPE '\\'" : "";
-          const exactArgs: unknown[] = [patternArg, ...baseArgs.slice(2)];
-          // Re-index clauses? Wait: baseArgs had [trimmed, likePattern, ...filters]
-          // Simpler: keep baseArgs = [trimmed, likePattern, ...filters] and use $1 for regex or $2 for phrase!
-          void exactArgs;
           const patParam = matchMode === "regex" ? "$1" : "$2";
-          const exactWhere = `(filename ${op} ${patParam}${esc} OR COALESCE(title, '') ${op} ${patParam}${esc} OR relative_path ${op} ${patParam}${esc} OR COALESCE(searchable_text, '') ${op} ${patParam}${esc})`;
+          const exactWhere = `(filename ${op} ${patParam}${esc} OR COALESCE(title, '') ${op} ${patParam}${esc} OR relative_path ${op} ${patParam}${esc} OR COALESCE(tags_json, '[]') ${op} ${patParam}${esc} OR COALESCE(searchable_text, '') ${op} ${patParam}${esc})`;
           const filterSql = clauses.length > 0 ? `AND ${clauses.join(" AND ")}` : "";
           const limitParam = `$${baseArgs.length + 1}`;
           const sql = `
@@ -1086,12 +1217,13 @@ export function archivesRepo(
               COALESCE(searchable_text, ''),
               (CASE WHEN filename ${op} ${patParam}${esc} THEN 2.0
                     WHEN COALESCE(title, '') ${op} ${patParam}${esc} THEN 1.5
+                    WHEN COALESCE(tags_json, '[]') ${op} ${patParam}${esc} THEN 1.25
                     WHEN relative_path ${op} ${patParam}${esc} THEN 1.0
                     ELSE 0.5 END) AS score,
               (CASE
-                 WHEN (filename ${op} ${patParam}${esc} OR COALESCE(title, '') ${op} ${patParam}${esc} OR relative_path ${op} ${patParam}${esc})
+                 WHEN (filename ${op} ${patParam}${esc} OR COALESCE(title, '') ${op} ${patParam}${esc} OR relative_path ${op} ${patParam}${esc} OR COALESCE(tags_json, '[]') ${op} ${patParam}${esc})
                   AND COALESCE(searchable_text, '') ${op} ${patParam}${esc} THEN 3
-                 WHEN (filename ${op} ${patParam}${esc} OR COALESCE(title, '') ${op} ${patParam}${esc} OR relative_path ${op} ${patParam}${esc}) THEN 2
+                 WHEN (filename ${op} ${patParam}${esc} OR COALESCE(title, '') ${op} ${patParam}${esc} OR relative_path ${op} ${patParam}${esc} OR COALESCE(tags_json, '[]') ${op} ${patParam}${esc}) THEN 2
                  ELSE 1
                END) AS tier
             FROM archive_files
@@ -1102,41 +1234,76 @@ export function archivesRepo(
           return queryRows(pool, sql, [...baseArgs, safeLimit]);
         }
 
-        const tokenCols = ["filename", "COALESCE(title, '')", "relative_path", "COALESCE(searchable_text, '')"];
+        const tokenCols = [
+          "filename",
+          "COALESCE(title, '')",
+          "relative_path",
+          "COALESCE(tags_json, '[]')",
+          "COALESCE(searchable_text, '')",
+        ];
         const tokens = tokenizeSearchQuery(trimmed);
         const requireAll = matchMode === "all_terms";
         const tokenArgs = [...baseArgs];
         const tokenMatch = buildTokenGroupMatchSql(tokens.groups, tokenCols, tokenArgs, requireAll);
+        const tsq = buildTsqueryFromGroups(tokens.groups, requireAll);
+        const coverageQueries = buildCoverageTermTsqueries(tokens.flatTerms);
         const filterSql = clauses.length > 0 ? `AND ${clauses.join(" AND ")}` : "";
-        const limitParam = `$${tokenArgs.length + 1}`;
-        const args = [...tokenArgs, safeLimit];
+
+        const ftsArgs = [...tokenArgs];
+        let tsqIdx = 0;
+        let coverageExpr = "1.0";
+        if (tsq) {
+          ftsArgs.push(tsq);
+          tsqIdx = ftsArgs.length;
+          if (coverageQueries.length > 1) {
+            const covParts = coverageQueries.map((q) => {
+              ftsArgs.push(q);
+              return `CASE WHEN search_tsv @@ to_tsquery('simple', $${ftsArgs.length}) THEN 1.0 ELSE 0.0 END`;
+            });
+            coverageExpr = `(0.25 + 0.75 * (${covParts.join(" + ")}) / ${coverageQueries.length}.0)`;
+          }
+        }
+        const ftsLimitParam = `$${ftsArgs.length + 1}`;
+        const ftsFinalArgs = [...ftsArgs, safeLimit];
 
         const groupScore = tokenMatch.whereSql ? `(${tokenMatch.groupHitExpr}) * 0.25 + ` : "";
-        const ftsWhere =
-          requireAll && tokenMatch.whereSql
-            ? tokenMatch.whereSql
-            : `(
-                filename ILIKE $2 ESCAPE '\\'
-                OR COALESCE(title, '') ILIKE $2 ESCAPE '\\'
-                OR relative_path ILIKE $2 ESCAPE '\\'
-                OR to_tsvector('simple', COALESCE(searchable_text, '')) @@ websearch_to_tsquery('simple', $1)
-                OR COALESCE(searchable_text, '') ILIKE $2 ESCAPE '\\'
-                ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""}
-              )`;
+        const tsvMatchSql = tsqIdx > 0 ? `(search_tsv IS NOT NULL AND search_tsv @@ to_tsquery('simple', $${tsqIdx}))` : "";
+        const legacyFtsSql = `(search_tsv IS NULL AND (to_tsvector('simple', COALESCE(searchable_text, '')) @@ websearch_to_tsquery('simple', $1) OR COALESCE(searchable_text, '') ILIKE $2 ESCAPE '\\' ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""}))`;
+        const legacyAllTermsSql = tokenMatch.whereSql ? `(search_tsv IS NULL AND (${tokenMatch.whereSql}))` : legacyFtsSql;
+
+        const ftsWhere = requireAll
+          ? tsvMatchSql
+            ? `(${tsvMatchSql} OR ${legacyAllTermsSql})`
+            : tokenMatch.whereSql || legacyFtsSql
+          : `(
+              ${tsvMatchSql ? `${tsvMatchSql} OR ` : ""}${legacyFtsSql}
+              OR filename ILIKE $2 ESCAPE '\\'
+              OR COALESCE(title, '') ILIKE $2 ESCAPE '\\'
+              OR relative_path ILIKE $2 ESCAPE '\\'
+              OR COALESCE(tags_json, '[]') ILIKE $2 ESCAPE '\\'
+            )`;
+
+        const rankExpr =
+          tsqIdx > 0
+            ? `CASE WHEN search_tsv IS NOT NULL THEN COALESCE(ts_rank_cd(search_tsv, to_tsquery('simple', $${tsqIdx})), 0.0) * ${coverageExpr} ELSE ts_rank_cd(to_tsvector('simple', COALESCE(searchable_text, '')), websearch_to_tsquery('simple', $1)) END`
+            : `ts_rank_cd(to_tsvector('simple', COALESCE(searchable_text, '')), websearch_to_tsquery('simple', $1))`;
+
+        const contentHitTierExpr =
+          tsqIdx > 0
+            ? `((search_tsv IS NOT NULL AND search_tsv @@ to_tsquery('simple', $${tsqIdx})) OR COALESCE(searchable_text, '') ILIKE $2 ESCAPE '\\')`
+            : `(to_tsvector('simple', COALESCE(searchable_text, '')) @@ websearch_to_tsquery('simple', $1) OR COALESCE(searchable_text, '') ILIKE $2 ESCAPE '\\')`;
 
         const ftsSql = `
           SELECT ${ARCHIVE_FILE_COLUMNS},
             COALESCE(searchable_text, ''),
-            (${groupScore}ts_rank_cd(to_tsvector('simple', COALESCE(searchable_text, '')), websearch_to_tsquery('simple', $1))
-             + similarity(COALESCE(searchable_text, ''), $1)
+            (${groupScore}${rankExpr}
              + CASE WHEN filename ILIKE $2 ESCAPE '\\' THEN 2.0
                     WHEN COALESCE(title, '') ILIKE $2 ESCAPE '\\' THEN 1.5
+                    WHEN COALESCE(tags_json, '[]') ILIKE $2 ESCAPE '\\' THEN 1.25
                     WHEN relative_path ILIKE $2 ESCAPE '\\' THEN 1.0
                     ELSE 0.0 END) AS score,
             (CASE
-               WHEN ${metaHitExpr}
-                AND (to_tsvector('simple', COALESCE(searchable_text, '')) @@ websearch_to_tsquery('simple', $1)
-                     OR COALESCE(searchable_text, '') ILIKE $2 ESCAPE '\\') THEN 3
+               WHEN ${metaHitExpr} AND ${contentHitTierExpr} THEN 3
                WHEN ${metaHitExpr} THEN 2
                ELSE 1
              END) AS tier
@@ -1144,8 +1311,10 @@ export function archivesRepo(
           WHERE ${ftsWhere}
           ${filterSql}
           ORDER BY tier DESC, score DESC, updated_at DESC
-          LIMIT ${limitParam}`;
+          LIMIT ${ftsLimitParam}`;
 
+        const likeLimitParam = `$${tokenArgs.length + 1}`;
+        const likeArgs = [...tokenArgs, safeLimit];
         const likeWhere =
           requireAll && tokenMatch.whereSql
             ? tokenMatch.whereSql
@@ -1153,6 +1322,7 @@ export function archivesRepo(
                 filename ILIKE $2 ESCAPE '\\'
                 OR COALESCE(title, '') ILIKE $2 ESCAPE '\\'
                 OR relative_path ILIKE $2 ESCAPE '\\'
+                OR COALESCE(tags_json, '[]') ILIKE $2 ESCAPE '\\'
                 OR COALESCE(searchable_text, '') ILIKE $2 ESCAPE '\\'
                 ${tokenMatch.whereSql ? `OR ${tokenMatch.whereSql}` : ""}
               )`;
@@ -1162,6 +1332,7 @@ export function archivesRepo(
             COALESCE(searchable_text, ''),
             (${groupScore}CASE WHEN filename ILIKE $2 ESCAPE '\\' THEN 2.0
                   WHEN COALESCE(title, '') ILIKE $2 ESCAPE '\\' THEN 1.5
+                  WHEN COALESCE(tags_json, '[]') ILIKE $2 ESCAPE '\\' THEN 1.25
                   WHEN relative_path ILIKE $2 ESCAPE '\\' THEN 1.0
                   ELSE 0.5 END) AS score,
             (CASE
@@ -1174,12 +1345,12 @@ export function archivesRepo(
           WHERE ${likeWhere}
           ${filterSql}
           ORDER BY tier DESC, score DESC, updated_at DESC
-          LIMIT ${limitParam}`;
+          LIMIT ${likeLimitParam}`;
 
         try {
-          return await queryRows(pool, ftsSql, args);
+          return await queryRows(pool, ftsSql, ftsFinalArgs);
         } catch {
-          return await queryRows(pool, likeSql, args);
+          return await queryRows(pool, likeSql, likeArgs);
         }
       };
 
@@ -1298,6 +1469,27 @@ export function archivesRepo(
         relation: asString(row[8]),
         created_at: asUtcTimestamp(row[9]),
       }));
+    },
+
+    async listUnlinkedArchiveFiles(): Promise<ArchiveFile[]> {
+      const rows = await queryRows(
+        pool,
+        `SELECT ${ARCHIVE_FILE_COLUMNS}
+         FROM archive_files af
+         WHERE af.space_id = $1
+           AND COALESCE(af.deleted_at, '') = ''
+           AND COALESCE(af.sync_policy, 'inherit') != 'ignore'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM document_archive_sources das
+             JOIN documents d ON d.id = das.document_id
+             WHERE das.archive_file_id = af.id
+               AND COALESCE(d.deleted_at, '') = ''
+           )
+         ORDER BY af.updated_at DESC, af.relative_path ASC`,
+        [spaceId],
+      );
+      return rows.map(scanArchiveFile);
     },
 
     async listArchiveFileDocuments(archiveFileId: string): Promise<ArchiveLinkedDocument[]> {

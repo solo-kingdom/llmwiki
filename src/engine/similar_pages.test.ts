@@ -126,4 +126,54 @@ describe("findSimilarWikiPairs", () => {
     });
     expect(db.findSimilarDocumentsByVector).not.toHaveBeenCalled();
   });
+
+  it("loads full content via listDocumentsWithContent and resolves directory path + filename on keyword fallback", async () => {
+    const docA = makeDoc(
+      "d1",
+      "wiki/infra/a.md",
+      "Doc A",
+      "---\ntitle: Doc A\n---\n\nDetailed redis cluster failover guide",
+    );
+    const docB = makeDoc("d2", "wiki/infra/b.md", "Doc B", "Detailed redis cluster failover guide");
+    const searchChunks = vi.fn(async (query: string): Promise<SearchChunk[]> => {
+      // Frontmatter should be stripped before building keyword query
+      expect(query).not.toContain("title: Doc A");
+      return [
+        {
+          document_id: "d2",
+          content: docB.content,
+          page: 1,
+          header_breadcrumb: "",
+          chunk_index: 0,
+          filename: "b.md",
+          title: "Doc B",
+          path: "/wiki/infra/",
+          relative_path: "wiki/infra/b.md",
+          file_type: "md",
+          score: 0.72,
+        },
+      ];
+    });
+    const listDocuments = vi.fn(async () => [
+      { ...docA, content: "" },
+      { ...docB, content: "" },
+    ]);
+    const listDocumentsWithContent = vi.fn(async () => [docA, docB]);
+    const db = {
+      getConfig: vi.fn(async () => ""),
+      searchChunks,
+      listDocuments,
+      listDocumentsWithContent,
+    } as unknown as Store;
+
+    const pairs = await findSimilarWikiPairs(db);
+    expect(listDocumentsWithContent).toHaveBeenCalledTimes(1);
+    expect(listDocuments).not.toHaveBeenCalled();
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]).toMatchObject({
+      pathA: "wiki/infra/a.md",
+      pathB: "wiki/infra/b.md",
+      method: "keyword",
+    });
+  });
 });

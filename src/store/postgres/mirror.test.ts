@@ -108,6 +108,21 @@ describe.skipIf(!databaseUrl)("postgres mirror integration (migration v23)", () 
     // Search & overview & tree
     const hits = await db.searchMirrorItems!("OrderDraft");
     expect(hits.some((h) => h.item_id === entity.id)).toBe(true);
+    // Exact title match receives +10 boost and preserves fractional score without integer truncation
+    const exactHit = hits.find((h) => h.item_id === entity.id)!;
+    expect(exactHit.score).toBeGreaterThanOrEqual(15);
+    expect(exactHit.aliases).toEqual(["t_order"]);
+
+    // Fractional score preservation on alias-only match (+3.5)
+    const aliasHits = await db.searchMirrorItems!("t_order");
+    const aliasHit = aliasHits.find((h) => h.item_id === entity.id)!;
+    expect(aliasHit).toBeDefined();
+    expect(aliasHit.score).toBeGreaterThan(3);
+    expect(Number.isInteger(aliasHit.score)).toBe(false);
+
+    // Chinese query hits materialized search_tsv
+    const cjkHits = await db.searchMirrorItems!("更新后的大白话");
+    expect(cjkHits.some((h) => h.item_id === entity.id)).toBe(true);
 
     // Hierarchical architecture Flow Atlas + breadcrumbs + cross-category parent rejection
     const archL0 = await db.createMirrorItem!({
@@ -144,8 +159,12 @@ describe.skipIf(!databaseUrl)("postgres mirror integration (migration v23)", () 
         embedding: m.item_id === archL0.id ? [1, 0, 0] : m.item_id === entity.id ? [0, 1, 0] : [0, 0, 1],
       })),
     );
-    const missingAfter = await db.mirrorItemsMissingEmbedding!("test-embed-v1", 20);
+    const missingAfter = await db.mirrorItemsMissingEmbedding!("test-embed-v1", 20, 3);
     expect(missingAfter).toHaveLength(0);
+
+    // Dimension mismatch detection surfaces all 5 items when expectedDim changes (3 -> 4)
+    const missingDimMismatch = await db.mirrorItemsMissingEmbedding!("test-embed-v1", 20, 4);
+    expect(missingDimMismatch).toHaveLength(5);
 
     const vecHits = await db.searchMirrorVector!([0.98, 0.1, 0], "test-embed-v1", 5, { min_cosine: 0.7 });
     expect(vecHits[0]?.item_id).toBe(archL0.id);

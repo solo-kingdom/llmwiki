@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildArchivedDocument, buildReopenedDocument } from "../engine/archive.js";
+import { loadChunkConfig } from "../engine/chunker.js";
 import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
@@ -346,7 +347,7 @@ export function registerTools(
     async (args, callCtx) => {
       const resolved = resolveMcpSpace(db, args, callCtx, "rw");
       if (resolved.error) return resolved.error;
-      return writeToolHandler(workspace, resolved.db, args, activity);
+      return writeToolHandler(workspace, resolved.db, args, activity, options?.wakeEmbeddingWorker);
     },
   );
 
@@ -390,7 +391,7 @@ export function registerTools(
     async (args, callCtx) => {
       const resolved = resolveMcpSpace(db, args, callCtx, "rw");
       if (resolved.error) return resolved.error;
-      return moveToolHandler(resolved.db, args, activity);
+      return moveToolHandler(resolved.db, args, activity, options?.wakeEmbeddingWorker);
     },
   );
 
@@ -425,7 +426,7 @@ export function registerTools(
       const role: SpaceRole = args["action"] === "list" ? "r" : "rw";
       const resolved = resolveMcpSpace(db, args, callCtx, role);
       if (resolved.error) return resolved.error;
-      return folderToolHandler(resolved.db, args, activity);
+      return folderToolHandler(resolved.db, args, activity, options?.wakeEmbeddingWorker);
     },
   );
 
@@ -448,7 +449,7 @@ export function registerTools(
     async (args, callCtx) => {
       const resolved = resolveMcpSpace(db, args, callCtx, "rw");
       if (resolved.error) return resolved.error;
-      return archiveToolHandler(resolved.db, args, activity);
+      return archiveToolHandler(resolved.db, args, activity, options?.wakeEmbeddingWorker);
     },
   );
 
@@ -473,7 +474,7 @@ export function registerTools(
     async (args, callCtx) => {
       const resolved = resolveMcpSpace(db, args, callCtx, "rw");
       if (resolved.error) return resolved.error;
-      return reopenToolHandler(resolved.db, args, activity);
+      return reopenToolHandler(resolved.db, args, activity, options?.wakeEmbeddingWorker);
     },
   );
 
@@ -519,7 +520,7 @@ export function registerTools(
     async (args, callCtx) => {
       const resolved = resolveMcpSpace(db, args, callCtx, "rw");
       if (resolved.error) return resolved.error;
-      return batchWriteToolHandler(resolved.db, args);
+      return batchWriteToolHandler(resolved.db, args, options?.wakeEmbeddingWorker);
     },
   );
 
@@ -542,7 +543,7 @@ export function registerTools(
         required: ["id", "target_space_id"],
       },
     },
-    async (args, callCtx) => promoteToolHandler(db, args, callCtx, activity),
+    async (args, callCtx) => promoteToolHandler(db, args, callCtx, activity, options?.wakeEmbeddingWorker),
   );
 
   registerArchiveTools(register, workspace, db);
@@ -650,6 +651,7 @@ export function registerTools(
           lockMgr: null,
           harnessMgr: null,
           flagToken: "",
+          wakeEmbeddingWorker: options?.wakeEmbeddingWorker ?? null,
         },
         {
           content: typeof args["content"] === "string" ? args["content"] : "",
@@ -875,6 +877,7 @@ async function promoteToolHandler(
   args: Record<string, unknown>,
   callCtx?: McpCallContext,
   activity?: McpActivity,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
 ): Promise<string> {
   if (!rootDb) return "Error: database not connected";
   const auth = callCtx?.auth;
@@ -996,6 +999,7 @@ async function promoteToolHandler(
     updated_at: "",
   };
 
+  const chunkConfig = await loadChunkConfig(targetDb);
   await targetDb.applyChangeSet(
     {
       id: randomUUID(),
@@ -1009,7 +1013,7 @@ async function promoteToolHandler(
         relative_path: suggestedPath,
         document: targetDoc,
         operation: existing ? "update" : "create",
-        chunks: buildPageChunks(targetDoc.id, norm.content),
+        chunks: buildPageChunks(targetDoc.id, norm.content, chunkConfig),
         refs: [],
       },
     ],
@@ -1017,6 +1021,7 @@ async function promoteToolHandler(
   const extracted = new Map<string, ExtractedReferenceEntry[]>([[suggestedPath, norm.entries]]);
   await storeReferenceEntries(targetDb, extracted, new Set(existing ? [suggestedPath] : [])).catch(() => {});
   await rebuildReferences(targetDb, [suggestedPath]).catch(() => {});
+  wakeEmbeddingWorker?.();
   await activity?.logDocument(targetDb, existing ? "updated" : "created", targetDoc.id, suggestedPath, "mcp");
 
   return `Promoted to ${targetSpaceId}: ${targetDoc.title} (ID: ${targetDoc.id}, path: ${suggestedPath}, operation=${existing ? "update" : "create"})`;
@@ -1037,6 +1042,7 @@ async function writeToolHandler(
   db: Store,
   args: Record<string, unknown>,
   activity?: McpActivity,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
 ): Promise<string> {
   if (!db) return "Error: database not connected";
   const idOrPath = typeof args["id"] === "string" ? args["id"].trim() : "";
@@ -1083,6 +1089,7 @@ async function writeToolHandler(
     const doc = await pageDocument(db, existing.relative_path, Buffer.from(norm.content, "utf8"));
     doc.id = existing.id;
     doc.version = existing.version;
+    const chunkConfig = await loadChunkConfig(db);
     await db.applyChangeSet(
       {
         id: randomUUID(),
@@ -1096,7 +1103,7 @@ async function writeToolHandler(
           relative_path: existing.relative_path,
           document: doc,
           operation: "update",
-          chunks: buildPageChunks(doc.id, norm.content),
+          chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
           refs: [],
         },
       ],
@@ -1104,6 +1111,7 @@ async function writeToolHandler(
     const extracted = new Map<string, ExtractedReferenceEntry[]>([[existing.relative_path, norm.entries]]);
     await storeReferenceEntries(db, extracted, new Set([existing.relative_path])).catch(() => {});
     await rebuildReferences(db, [existing.relative_path]).catch(() => {});
+    wakeEmbeddingWorker?.();
     await activity?.logDocument(db, "updated", doc.id, existing.relative_path, "mcp");
     return `Patched: ${doc.title || doc.filename} (ID: ${doc.id}, path: ${existing.relative_path}, applied_edits=${patched.applied_edits}, line_delta=${patched.line_delta})`;
   }
@@ -1181,6 +1189,7 @@ async function writeToolHandler(
   if (!doc.id) doc.id = existing?.id || randomUUID();
 
   const operation = existing ? "update" : "create";
+  const chunkConfig = await loadChunkConfig(db);
   await db.applyChangeSet(
     {
       id: randomUUID(),
@@ -1194,7 +1203,7 @@ async function writeToolHandler(
         relative_path: relPath,
         document: doc,
         operation,
-        chunks: buildPageChunks(doc.id, norm.content),
+        chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
         refs: [],
       },
     ],
@@ -1202,6 +1211,7 @@ async function writeToolHandler(
   const extracted = new Map<string, ExtractedReferenceEntry[]>([[relPath, norm.entries]]);
   await storeReferenceEntries(db, extracted, new Set(existing ? [relPath] : [])).catch(() => {});
   await rebuildReferences(db, [relPath]).catch(() => {});
+  wakeEmbeddingWorker?.();
   await activity?.logDocument(db, existing ? "updated" : "created", doc.id, relPath, "mcp");
   return existing
     ? `Updated: ${doc.title} (ID: ${doc.id}, path: ${relPath})`
@@ -1243,6 +1253,7 @@ async function moveToolHandler(
   db: Store,
   args: Record<string, unknown>,
   activity?: McpActivity,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
 ): Promise<string> {
   if (!db) return "Error: database not connected";
   const idOrPath = typeof args["id"] === "string" ? args["id"].trim() : "";
@@ -1272,6 +1283,9 @@ async function moveToolHandler(
     if (toRebuild.length > 0) {
       await rebuildReferences(db, toRebuild).catch(() => undefined);
     }
+    if (result.updated_link_paths.length > 0) {
+      wakeEmbeddingWorker?.();
+    }
     await activity?.logDocument(db, "moved", doc.id, result.document.relative_path, "mcp");
     return `Moved: ${result.old_relative_path} -> ${result.document.relative_path} (updated ${result.updated_link_paths.length} backlink(s))`;
   } catch (error) {
@@ -1283,6 +1297,7 @@ async function folderToolHandler(
   db: Store,
   args: Record<string, unknown>,
   activity?: McpActivity,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
 ): Promise<string> {
   if (!db) return "Error: database not connected";
   const action = typeof args["action"] === "string" ? args["action"].trim() : "";
@@ -1344,6 +1359,9 @@ async function folderToolHandler(
         if (toRebuild.length > 0) {
           await rebuildReferences(db, toRebuild).catch(() => undefined);
         }
+        if (result.updated_link_paths.length > 0) {
+          wakeEmbeddingWorker?.();
+        }
         return `Moved folder: ${result.from_path} -> ${result.to_path} (${result.moved_folders} folders, ${result.moved_documents} docs)`;
       }
       case "delete": {
@@ -1360,6 +1378,9 @@ async function folderToolHandler(
           targetFolder: canonicalTarget,
         });
         const result = await db.deleteFolder(folderPath, mode, canonicalTarget, "mcp");
+        if (mode === "move_to_parent" && result.moved_documents > 0) {
+          wakeEmbeddingWorker?.();
+        }
         await activity?.logDocument(db, "folder_deleted", folderPath, `wiki/${result.path}`, "mcp");
         return `Deleted folder: ${result.path} (mode=${result.mode}, moved=${result.moved_documents}, deleted=${result.deleted_documents})`;
       }
@@ -1382,6 +1403,7 @@ async function archiveToolHandler(
   db: Store,
   args: Record<string, unknown>,
   activity?: McpActivity,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
 ): Promise<string> {
   if (!db) return "Error: database not connected";
   const idOrPath = typeof args["id"] === "string" ? args["id"].trim() : "";
@@ -1392,10 +1414,12 @@ async function archiveToolHandler(
   if (!doc) return `Document not found: ${idOrPath}`;
   try {
     const archived = buildArchivedDocument(doc, { reason, supersededBy });
+    const chunkConfig = await loadChunkConfig(db);
     await db.applyChangeSet(
       { id: randomUUID(), kind: "manual", summary: `archive page: ${reason}`, page_count: 1, created_at: "" },
-      [{ relative_path: archived.relative_path, document: archived, operation: "archive", chunks: buildPageChunks(archived.id, archived.content), refs: [] }],
+      [{ relative_path: archived.relative_path, document: archived, operation: "archive", chunks: buildPageChunks(archived.id, archived.content, chunkConfig), refs: [] }],
     );
+    wakeEmbeddingWorker?.();
     await activity?.logDocument(db, "archived", archived.id, archived.relative_path, "mcp");
     return `Archived: ${archived.relative_path} (archived_at=${archived.archived_at})`;
   } catch (error) {
@@ -1407,6 +1431,7 @@ async function reopenToolHandler(
   db: Store,
   args: Record<string, unknown>,
   activity?: McpActivity,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
 ): Promise<string> {
   if (!db) return "Error: database not connected";
   const idOrPath = typeof args["id"] === "string" ? args["id"].trim() : "";
@@ -1420,10 +1445,12 @@ async function reopenToolHandler(
       lastVerified: typeof args["last_verified"] === "string" ? args["last_verified"] : undefined,
       reviewAfter: typeof args["review_after"] === "string" ? args["review_after"] : undefined,
     });
+    const chunkConfig = await loadChunkConfig(db);
     await db.applyChangeSet(
       { id: randomUUID(), kind: "manual", summary: "reopen page", page_count: 1, created_at: "" },
-      [{ relative_path: reopened.relative_path, document: reopened, operation: "reopen", chunks: buildPageChunks(reopened.id, reopened.content), refs: [] }],
+      [{ relative_path: reopened.relative_path, document: reopened, operation: "reopen", chunks: buildPageChunks(reopened.id, reopened.content, chunkConfig), refs: [] }],
     );
+    wakeEmbeddingWorker?.();
     await activity?.logDocument(db, "reopened", reopened.id, reopened.relative_path, "mcp");
     return `Reopened: ${reopened.relative_path}`;
   } catch (error) {
@@ -1477,7 +1504,11 @@ async function batchReadToolHandler(db: Store, args: Record<string, unknown>): P
   ].join("\n");
 }
 
-async function batchWriteToolHandler(db: Store, args: Record<string, unknown>): Promise<string> {
+async function batchWriteToolHandler(
+  db: Store,
+  args: Record<string, unknown>,
+  wakeEmbeddingWorker?: ((options?: { resetBackoff?: boolean }) => void) | null,
+): Promise<string> {
   if (!db) return "Error: database not connected";
   const ops = Array.isArray(args["ops"]) ? (args["ops"] as BatchDocOp[]) : [];
   const summary = typeof args["summary"] === "string" ? args["summary"] : undefined;
@@ -1486,6 +1517,9 @@ async function batchWriteToolHandler(db: Store, args: Record<string, unknown>): 
     const res = await executeWikiBatch(db, { ops, summary, dry_run: dryRun }, "mcp");
     if (res.dry_run) {
       return `Dry-run OK: ${res.op_count} op(s), ${res.affected_pages} affected page(s), rewritten_links=${res.rewritten_link_pages.length}`;
+    }
+    if (res.affected_pages > 0) {
+      wakeEmbeddingWorker?.();
     }
     return `Batch applied: change_set=${res.change_set_id}, ops=${res.op_count}, affected=${res.affected_pages}, rewritten_links=${res.rewritten_link_pages.length}`;
   } catch (error) {

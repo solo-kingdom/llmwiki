@@ -1,5 +1,11 @@
 import type { ApiContext } from "../api/context.js";
-import { hybridMirrorSearchDetailed, hybridSearchDetailed } from "../api/search.js";
+import {
+  computeQueryEmbedding,
+  hybridMirrorSearchDetailed,
+  hybridSearchDetailed,
+  inferMirrorStatusFilter,
+} from "../api/search.js";
+import { embeddingClient } from "../llm/embeddings.js";
 import {
   MIRROR_CATEGORY_KEYS,
   collectFlowSpecRefIds,
@@ -385,10 +391,6 @@ export async function executeLocalSearch(
         }
       }
 
-      let results: SearchChunk[] = [];
-      let effectiveMode = "keyword";
-      let degradedReason: string | undefined;
-
       const currentSpaceId = db.spaceId ?? "default";
       const mountedIds = options?.mountedSpaceIds?.filter((id) => id && id !== currentSpaceId) ?? [];
       const rootDb = options?.rootDb ?? db;
@@ -396,16 +398,39 @@ export async function executeLocalSearch(
         mountedIds.length > 0 && typeof rootDb.forSpaces === "function"
           ? rootDb.forSpaces([currentSpaceId, ...mountedIds])
           : undefined;
+      const wikiReader = multiReader ?? db;
+      const archiveReader = multiReader ?? db;
+      const mirrorReader = multiReader ?? db;
 
-      if (scope === "wiki" || scope === "all") {
-        const canHybrid =
-          searchMode !== "keyword" &&
-          matchMode !== "phrase" &&
-          matchMode !== "regex" &&
-          typeof (multiReader ?? db).searchVector === "function" &&
-          typeof db.getConfig === "function";
-        if (canHybrid) {
-          const detailed = await hybridSearchDetailed(
+      const canWikiHybrid =
+        (scope === "wiki" || scope === "all") &&
+        searchMode !== "keyword" &&
+        matchMode !== "phrase" &&
+        matchMode !== "regex" &&
+        typeof wikiReader.searchVector === "function" &&
+        typeof rootDb.getConfig === "function";
+      const canMirrorHybrid =
+        (scope === "mirror" || scope === "all") &&
+        searchMode !== "keyword" &&
+        matchMode !== "phrase" &&
+        matchMode !== "regex" &&
+        typeof mirrorReader.searchMirrorVector === "function" &&
+        typeof rootDb.getConfig === "function";
+      const sharedEmbedding =
+        scope === "all" && (canWikiHybrid || canMirrorHybrid)
+          ? computeQueryEmbedding(rootDb, query.trim())
+          : undefined;
+
+      const wikiPromise = (async (): Promise<{
+        results: SearchChunk[];
+        effectiveMode: string;
+        degradedReason?: string;
+      }> => {
+        if (scope !== "wiki" && scope !== "all") {
+          return { results: [], effectiveMode: "keyword" };
+        }
+        if (canWikiHybrid) {
+          return hybridSearchDetailed(
             { db, globalDb: rootDb, workspace } as ApiContext,
             query,
             limit,
@@ -413,47 +438,60 @@ export async function executeLocalSearch(
             searchOptions,
             searchMode,
             multiReader,
+            embeddingClient,
+            sharedEmbedding ? { precomputedEmbedding: sharedEmbedding } : undefined,
           );
-          results = detailed.results;
-          effectiveMode = detailed.effectiveMode;
-          degradedReason = detailed.degradedReason;
-        } else {
-          results = await (multiReader ?? db).searchChunks(query, limit, pathFilter, searchOptions);
         }
-      }
+        const kw = await wikiReader.searchChunks(query, limit, pathFilter, searchOptions);
+        return { results: kw, effectiveMode: "keyword" };
+      })();
 
-      let archiveHits: ArchiveSearchHit[] = [];
-      const archiveReader = multiReader ?? db;
-      if ((scope === "archives" || scope === "all") && typeof archiveReader.searchArchiveFiles === "function") {
-        archiveHits = await archiveReader.searchArchiveFiles(query.trim(), {
-          folder_path: folder || undefined,
-          match: matchMode,
-          case_sensitive: caseSensitive,
-          limit,
-        });
-      }
+      const archivePromise: Promise<ArchiveSearchHit[]> =
+        (scope === "archives" || scope === "all") && typeof archiveReader.searchArchiveFiles === "function"
+          ? archiveReader.searchArchiveFiles(query.trim(), {
+              folder_path: folder || undefined,
+              ...(searchOptions.tags?.length ? { tags: searchOptions.tags, tag_mode: tagMode } : {}),
+              match: matchMode,
+              case_sensitive: caseSensitive,
+              limit,
+            })
+          : Promise.resolve([]);
 
-      let mirrorHits: MirrorSearchHit[] = [];
-      const mirrorReader = multiReader ?? db;
-      if ((scope === "mirror" || scope === "all") && typeof mirrorReader.searchMirrorItems === "function") {
-        const detailedMirror = await hybridMirrorSearchDetailed(
-          { db, globalDb: rootDb, workspace } as ApiContext,
-          query.trim(),
-          limit,
-          {
-            category: mirrorCategory,
-            folder: folder || undefined,
-            tags: searchOptions.tags?.length ? searchOptions.tags : undefined,
-          },
-          searchMode,
-          mirrorReader,
-        );
-        mirrorHits = detailedMirror.results;
-        if (scope === "mirror") {
-          effectiveMode = detailedMirror.effectiveMode;
-          degradedReason = detailedMirror.degradedReason;
-        }
-      }
+      const mirrorStatus = inferMirrorStatusFilter(
+        typeof args["mirror_status"] === "string" ? args["mirror_status"] : undefined,
+        searchOptions.statuses,
+      );
+      const mirrorPromise =
+        (scope === "mirror" || scope === "all") && typeof mirrorReader.searchMirrorItems === "function"
+          ? hybridMirrorSearchDetailed(
+              { db, globalDb: rootDb, workspace } as ApiContext,
+              query.trim(),
+              limit,
+              {
+                category: mirrorCategory,
+                status: mirrorStatus,
+                folder: folder || undefined,
+                tags: searchOptions.tags?.length ? searchOptions.tags : undefined,
+              },
+              searchMode,
+              mirrorReader,
+              embeddingClient,
+              sharedEmbedding ? { precomputedEmbedding: sharedEmbedding } : undefined,
+            )
+          : Promise.resolve<{ results: MirrorSearchHit[]; effectiveMode: string; degradedReason?: string }>({
+              results: [],
+              effectiveMode: "keyword",
+            });
+
+      const [wikiOutcome, archiveHits, mirrorOutcome] = await Promise.all([
+        wikiPromise,
+        archivePromise,
+        mirrorPromise,
+      ]);
+      const results = wikiOutcome.results;
+      const mirrorHits = mirrorOutcome.results;
+      const effectiveMode = scope === "mirror" ? mirrorOutcome.effectiveMode : wikiOutcome.effectiveMode;
+      const degradedReason = scope === "mirror" ? mirrorOutcome.degradedReason : wikiOutcome.degradedReason;
 
       if (results.length === 0 && archiveHits.length === 0 && mirrorHits.length === 0) {
         return `No results found for: ${query}`;

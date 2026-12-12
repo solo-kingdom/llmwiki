@@ -7,6 +7,7 @@ import {
   canonicalPathLockKey,
   findCanonicalPageConflict,
 } from "../../engine/canonical.js";
+import { chunkText, type ChunkConfig } from "../../engine/chunker.js";
 import { folderPathFromWikiRelPath, resolvePageType } from "../../engine/wiki_org.js";
 import type { RevisionStore } from "../interfaces.js";
 import {
@@ -28,6 +29,7 @@ import {
   type RefEdge,
   type RevisionOperation,
 } from "../types.js";
+import { loadChunkConfigTx, replaceChunksInTx } from "./chunks.js";
 import { parseStringArrayJson, stringArrayJson, syncDocumentMetaFromContent } from "./doc_meta.js";
 import { ensureFolderAncestorsTx, releaseSoftDeletedPath } from "./folders.js";
 import {
@@ -315,24 +317,18 @@ async function insertRevision(
   );
 }
 
-async function replaceChunks(client: PoolClient, docID: string, chunks: Chunk[]): Promise<void> {
-  await client.query("DELETE FROM document_chunks WHERE document_id=$1", [docID]);
-  for (const chunk of chunks) {
-    await client.query(
-      `INSERT INTO document_chunks (id, document_id, chunk_index, content, page, start_char, token_count, header_breadcrumb)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [
-        randomUUID(),
-        docID,
-        chunk.chunk_index,
-        chunk.content,
-        chunk.page,
-        chunk.start_char,
-        chunk.token_count,
-        chunk.header_breadcrumb,
-      ],
-    );
-  }
+function buildRestoreChunks(doc: Document, config: ChunkConfig): Chunk[] {
+  if (!doc.content.trim()) return [];
+  return chunkText(doc.content, 1, config).map((chunk) => ({
+    id: "",
+    document_id: doc.id,
+    chunk_index: chunk.index,
+    content: chunk.content,
+    page: chunk.page,
+    start_char: chunk.startChar,
+    token_count: chunk.tokenCount,
+    header_breadcrumb: chunk.headerBreadcrumb,
+  }));
 }
 
 async function replaceRefs(client: PoolClient, sourceID: string, refs: RefEdge[]): Promise<void> {
@@ -511,7 +507,7 @@ async function applyPageWrite(
   const operation: RevisionOperation =
     write.operation || (existing ? "update" : "create");
   await insertRevision(client, spaceId, changeSetID, kind, doc.id, relPath, operation, doc);
-  await replaceChunks(client, doc.id, write.chunks);
+  await replaceChunksInTx(client, doc.id, write.chunks, doc.title || doc.filename);
   await replaceRefs(client, doc.id, write.refs);
 }
 
@@ -717,6 +713,8 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
         };
         await insertChangeSet(client, spaceId, newChangeSet);
 
+        const chunkConfig = await loadChunkConfigTx(client);
+
         for (const revision of ordered) {
           let write: PageWrite;
           if (revision.operation === "create" || !revision.parent_revision_id) {
@@ -735,11 +733,12 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
             );
             if (parentRow) {
               const parentRev = scanRevision(parentRow);
+              const restoredDoc = documentFromRevision(parentRev);
               write = {
                 relative_path: parentRev.relative_path,
-                document: documentFromRevision(parentRev),
+                document: restoredDoc,
                 operation: "restore",
-                chunks: [],
+                chunks: buildRestoreChunks(restoredDoc, chunkConfig),
                 refs: [],
               };
             } else {
@@ -781,22 +780,26 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
           created_at: "",
         };
         await insertChangeSet(client, spaceId, newChangeSet);
-        const write: PageWrite =
-          revision.operation === "delete"
-            ? {
-                relative_path: revision.relative_path,
-                document: null,
-                operation: "delete",
-                chunks: [],
-                refs: [],
-              }
-            : {
-                relative_path: revision.relative_path,
-                document: documentFromRevision(revision),
-                operation: "restore",
-                chunks: [],
-                refs: [],
-              };
+        const chunkConfig = await loadChunkConfigTx(client);
+        let write: PageWrite;
+        if (revision.operation === "delete") {
+          write = {
+            relative_path: revision.relative_path,
+            document: null,
+            operation: "delete",
+            chunks: [],
+            refs: [],
+          };
+        } else {
+          const restoredDoc = documentFromRevision(revision);
+          write = {
+            relative_path: revision.relative_path,
+            document: restoredDoc,
+            operation: "restore",
+            chunks: buildRestoreChunks(restoredDoc, chunkConfig),
+            refs: [],
+          };
+        }
         await applyPageWrite(client, spaceId, newChangeSet.id, newChangeSet.kind, write);
         newChangeSet.created_at = nowString();
         return newChangeSet;

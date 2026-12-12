@@ -7,6 +7,7 @@ import type {
   DashboardJobItem,
   DashboardPageItem,
   DashboardSpaceOverview,
+  DashboardSummary,
   SpaceSummary,
 } from "@/types"
 
@@ -201,7 +202,7 @@ export function buildHealthIndicators(health: DashboardHealthSummary | undefined
       key: "overdue",
       label: "逾期复审",
       valueText: `${health.overdue_count}`,
-      to: "/lint",
+      to: "/lint?code=review_overdue",
       tone: health.overdue_count === 0 ? "ok" : "danger",
     },
     {
@@ -219,4 +220,78 @@ export function buildHealthIndicators(health: DashboardHealthSummary | undefined
       tone: health.untracked_archive_count === 0 ? "ok" : "neutral",
     },
   ]
+}
+
+export type DashboardOpsTab = "jobs" | "reviews" | "archives" | "overdue"
+
+export function resolveDefaultOpsTab(reviewsPending: number): DashboardOpsTab {
+  return reviewsPending > 0 ? "reviews" : "jobs"
+}
+
+export function resolveOpsTabAction(tab: DashboardOpsTab): { label: string; to: string } {
+  switch (tab) {
+    case "jobs":
+      return { label: "查看任务", to: "/jobs" }
+    case "reviews":
+      return { label: "查看评审", to: "/reviews" }
+    case "archives":
+      return { label: "查看档案", to: "/archives" }
+    case "overdue":
+      return { label: "查看逾期", to: "/lint?code=review_overdue" }
+  }
+}
+
+export interface DashboardAttentionItem {
+  key: "reviews" | "failed_jobs" | "overdue" | "dirty_archives"
+  label: string
+  count: number
+  to: string
+  tone: "warning" | "danger" | "primary"
+}
+
+export function buildDashboardAttentionItems(
+  summary: Pick<DashboardSummary, "reviews_pending" | "jobs_failed" | "review_overdue"> | undefined,
+  health: Pick<DashboardHealthSummary, "overdue_count" | "dirty_archive_count"> | undefined,
+): DashboardAttentionItem[] {
+  if (!summary) return []
+  const items: DashboardAttentionItem[] = []
+  if (summary.reviews_pending > 0) {
+    items.push({
+      key: "reviews",
+      label: `待评审 ${summary.reviews_pending} 项`,
+      count: summary.reviews_pending,
+      to: "/reviews",
+      tone: "warning",
+    })
+  }
+  if (summary.jobs_failed > 0) {
+    items.push({
+      key: "failed_jobs",
+      label: `失败任务 ${summary.jobs_failed} 项`,
+      count: summary.jobs_failed,
+      to: "/jobs?status=failed",
+      tone: "danger",
+    })
+  }
+  const overdue = Math.max(summary.review_overdue, health?.overdue_count ?? 0)
+  if (overdue > 0) {
+    items.push({
+      key: "overdue",
+      label: `逾期复核 ${overdue} 页`,
+      count: overdue,
+      to: "/lint?code=review_overdue",
+      tone: "warning",
+    })
+  }
+  const dirtyArchives = health?.dirty_archive_count ?? 0
+  if (dirtyArchives > 0) {
+    items.push({
+      key: "dirty_archives",
+      label: `待同步档案 ${dirtyArchives} 份`,
+      count: dirtyArchives,
+      to: "/archives",
+      tone: "primary",
+    })
+  }
+  return items
 }

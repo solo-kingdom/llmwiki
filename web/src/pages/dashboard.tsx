@@ -2,6 +2,8 @@ import * as React from "react"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import {
   ActivityIcon,
+  AlertCircleIcon,
+  ArrowRightIcon,
   BookOpenIcon,
   ClipboardCheckIcon,
   FolderArchiveIcon,
@@ -11,6 +13,7 @@ import {
   ListChecksIcon,
   MessageSquarePlusIcon,
   RefreshCwIcon,
+  SearchIcon,
   SparklesIcon,
 } from "lucide-react"
 import { Num, Time, formatBytes } from "@/components/blocks/format"
@@ -26,6 +29,7 @@ import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import { getDashboard, listIngestReviews } from "@/lib/api"
 import {
+  buildDashboardAttentionItems,
   buildHealthIndicators,
   buildHeatmapWeeks,
   dashboardChangeTitle,
@@ -37,10 +41,14 @@ import {
   formatActivityDateLabel,
   nonZeroPageTypes,
   resolveDashboardSpaces,
+  resolveDefaultOpsTab,
+  resolveOpsTabAction,
+  type DashboardOpsTab,
   type HeatmapCell,
 } from "@/lib/dashboard"
 import { WikiFileIcon } from "@/lib/file-icons"
 import { isPendingReview, reviewDisplayTitle } from "@/lib/reviews"
+import { openGlobalSearch } from "@/lib/shortcuts"
 import { statusEntry } from "@/lib/vocab"
 import "@/styles/dashboard-spaces.css"
 import type {
@@ -300,6 +308,27 @@ function SpaceOverviewSection({
   isGlobalAdmin: boolean
   onSelectSpace: (spaceId: string) => void
 }) {
+  const stripRef = React.useRef<HTMLDivElement | null>(null)
+  const [overflow, setOverflow] = React.useState<{ left: boolean; right: boolean }>({ left: false, right: false })
+
+  React.useEffect(() => {
+    const el = stripRef.current
+    if (!el) return
+    const update = () => {
+      const left = el.scrollLeft > 4
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+      setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+    }
+    update()
+    el.addEventListener("scroll", update, { passive: true })
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null
+    ro?.observe(el)
+    return () => {
+      el.removeEventListener("scroll", update)
+      ro?.disconnect()
+    }
+  }, [spaces.length])
+
   if (spaces.length === 0) return null
 
   return (
@@ -319,48 +348,60 @@ function SpaceOverviewSection({
         ) : null}
       </div>
 
-      <div className="llmwiki-dash-space-grid">
-        {spaces.map((space) => {
-          const isActive = space.id === activeSpaceId
-          const recentLabel = dashboardSpaceRecentLabel(space, windowDays)
-          const alerts = dashboardSpaceAlerts(space)
-          return (
-            <button
-              key={space.id}
-              type="button"
-              className="llmwiki-dash-space-card"
-              data-space-id={space.id}
-              data-active={isActive ? "true" : "false"}
-              aria-pressed={isActive}
-              title={[space.name, recentLabel, space.description].filter(Boolean).join(" · ")}
-              onClick={() => onSelectSpace(space.id)}
-            >
-              <div className="llmwiki-dash-space-top">
-                <span className="llmwiki-dash-space-name">{space.name}</span>
-                <span className="llmwiki-dash-space-tags">
-                  {isActive ? <span className="size-2 rounded-full bg-primary" aria-label="当前空间" /> : null}
-                  {space.kind === "shared" ? <Badge variant="secondary" className="h-4 px-1.5 text-[10.5px]">共享</Badge> : null}
-                  {space.role === "r" ? <Badge variant="outline" className="h-4 px-1.5 text-[10.5px]">只读</Badge> : null}
-                </span>
-              </div>
-
-              <div className="llmwiki-dash-space-metrics">
-                <span><Num value={space.wiki_active} unit="页" /></span>
-                <span>·</span>
-                <span><Num value={space.archive_files} unit="档案" /></span>
-                {alerts.length > 0 ? (
-                  <span className="llmwiki-dash-space-alerts">
-                    {alerts.map((alert) => (
-                      <span key={alert.key} className="llmwiki-dash-space-alert" data-tone={alert.tone}>
-                        {alert.label}
-                      </span>
-                    ))}
+      <div
+        className="llmwiki-dash-space-strip"
+        data-overflow-left={overflow.left ? "true" : "false"}
+        data-overflow-right={overflow.right ? "true" : "false"}
+      >
+        <div ref={stripRef} className="llmwiki-dash-space-grid">
+          {spaces.map((space) => {
+            const isActive = space.id === activeSpaceId
+            const recentLabel = dashboardSpaceRecentLabel(space, windowDays)
+            const alerts = dashboardSpaceAlerts(space)
+            return (
+              <button
+                key={space.id}
+                type="button"
+                className="llmwiki-dash-space-card"
+                data-space-id={space.id}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isActive}
+                title={[space.name, recentLabel, space.description].filter(Boolean).join(" · ")}
+                onClick={() => onSelectSpace(space.id)}
+              >
+                <div className="llmwiki-dash-space-top">
+                  <span className="llmwiki-dash-space-name">{space.name}</span>
+                  <span className="llmwiki-dash-space-tags">
+                    {isActive ? <span className="size-2 rounded-full bg-primary" aria-label="当前空间" /> : null}
+                    {space.kind === "shared" ? <Badge variant="secondary" className="h-4 px-1.5 text-[10.5px]">共享</Badge> : null}
+                    {space.role === "r" ? <Badge variant="outline" className="h-4 px-1.5 text-[10.5px]">只读</Badge> : null}
                   </span>
-                ) : null}
-              </div>
-            </button>
-          )
-        })}
+                </div>
+
+                <div className="llmwiki-dash-space-metrics">
+                  <span><Num value={space.wiki_active} unit="页" /></span>
+                  <span>·</span>
+                  <span><Num value={space.archive_files} unit="档案" /></span>
+                </div>
+
+                <div className="llmwiki-dash-space-foot">
+                  <span className="llmwiki-dash-space-recent">
+                    {recentLabel || `近 ${windowDays} 天无变更`}
+                  </span>
+                  {alerts.length > 0 ? (
+                    <span className="llmwiki-dash-space-alerts">
+                      {alerts.map((alert) => (
+                        <span key={alert.key} className="llmwiki-dash-space-alert" data-tone={alert.tone}>
+                          {alert.label}
+                        </span>
+                      ))}
+                    </span>
+                  ) : null}
+                </div>
+              </button>
+            )
+          })}
+        </div>
       </div>
     </section>
   )
@@ -372,17 +413,24 @@ export function DashboardPage() {
   const { visibleSpaces, activeSpace, activeSpaceId, isGlobalAdmin, switchSpace } = useAuth()
   const [days, setDays] = React.useState<7 | 30 | 90>(7)
   const [activityChart, setActivityChart] = React.useState<"heatmap" | "bars">("heatmap")
-  const [opsTab, setOpsTab] = React.useState<"jobs" | "reviews" | "archives" | "overdue">("jobs")
+  const [pickedOpsTab, setPickedOpsTab] = React.useState<{ spaceId: string; tab: DashboardOpsTab } | null>(null)
 
   const dashboardQuery = useQuery({
     queryKey: ["dashboard", activeSpaceId, days],
     queryFn: () => getDashboard({ limit: 8, days, ...(activeSpaceId ? { spaceId: activeSpaceId } : {}) }),
     placeholderData: keepPreviousData,
   })
+  const data = dashboardQuery.data
+  const opsTab: DashboardOpsTab =
+    pickedOpsTab && pickedOpsTab.spaceId === activeSpaceId
+      ? pickedOpsTab.tab
+      : resolveDefaultOpsTab(data?.summary.reviews_pending ?? 0)
+  const opsTabAction = resolveOpsTabAction(opsTab)
+
   const reviewsQuery = useQuery({
     queryKey: ["ingest-reviews", activeSpaceId],
     queryFn: listIngestReviews,
-    enabled: Boolean(activeSpaceId) && (opsTab === "reviews" || (dashboardQuery.data?.summary.reviews_pending ?? 0) > 0),
+    enabled: Boolean(activeSpaceId) && (opsTab === "reviews" || (data?.summary.reviews_pending ?? 0) > 0),
     staleTime: 30_000,
   })
   const pendingReviews = React.useMemo(
@@ -390,7 +438,6 @@ export function DashboardPage() {
     [reviewsQuery.data],
   )
 
-  const data = dashboardQuery.data
   const uiLanguage = settings?.ui_language
   const typeEntries = React.useMemo(() => nonZeroPageTypes(data?.page_types), [data?.page_types])
   const spaces = React.useMemo(
@@ -398,6 +445,10 @@ export function DashboardPage() {
     [data?.spaces, visibleSpaces],
   )
   const healthIndicators = React.useMemo(() => buildHealthIndicators(data?.health), [data?.health])
+  const attentionItems = React.useMemo(
+    () => buildDashboardAttentionItems(data?.summary, data?.health),
+    [data?.summary, data?.health],
+  )
   const showMirrorCard = Boolean(data?.mirror_summary?.enabled || activeSpace?.mirror_enabled)
 
   const wikiVerifiedPct = data && data.summary.wiki_active > 0
@@ -438,17 +489,23 @@ export function DashboardPage() {
           </AppLink>
         </Button>
       }
+      inlineMax={3}
       actions={[
+        {
+          label: "搜索",
+          icon: <SearchIcon />,
+          onSelect: () => openGlobalSearch(),
+        },
+        {
+          label: "前往知识库",
+          icon: <BookOpenIcon />,
+          onSelect: () => navigate("/wiki"),
+        },
         {
           label: "刷新",
           icon: <RefreshCwIcon />,
           iconOnly: true,
           onSelect: () => void dashboardQuery.refetch(),
-        },
-        {
-          label: "浏览 Wiki",
-          icon: <BookOpenIcon />,
-          onSelect: () => navigate("/wiki"),
         },
       ]}
       toolbar={
@@ -494,6 +551,28 @@ export function DashboardPage() {
             isGlobalAdmin={isGlobalAdmin}
             onSelectSpace={switchSpace}
           />
+
+          {attentionItems.length > 0 ? (
+            <section className="llmwiki-dash-attention-bar" aria-label="待处理事项">
+              <div className="llmwiki-dash-attention-lead">
+                <AlertCircleIcon className="size-4 shrink-0 llmwiki-tone-amber" aria-hidden="true" />
+                <span className="text-xs font-semibold text-foreground">待处理</span>
+              </div>
+              <div className="llmwiki-dash-attention-items">
+                {attentionItems.map((item) => (
+                  <AppLink
+                    key={item.key}
+                    to={item.to}
+                    className="llmwiki-dash-attention-chip"
+                    data-tone={item.tone}
+                  >
+                    <span>{item.label}</span>
+                    <ArrowRightIcon className="size-3 shrink-0" aria-hidden="true" />
+                  </AppLink>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           {/* Three-Domain Coverage Overview (Mirror card shown only when enabled for the space) */}
           <Grid columns={showMirrorCard ? 3 : 2} gap="md">
@@ -632,7 +711,9 @@ export function DashboardPage() {
                     </AppLink>
                   ) : null}
                   {data.summary.jobs_failed > 0 ? (
-                    <StatusBadge status="failed" />
+                    <AppLink to="/jobs?status=failed" aria-label={`查看 ${data.summary.jobs_failed} 项失败任务`}>
+                      <StatusBadge status="failed" />
+                    </AppLink>
                   ) : null}
                 </Inline>
               </Stack>
@@ -771,7 +852,7 @@ export function DashboardPage() {
                     const title = dashboardChangeTitle(change)
                     return (
                       <li key={change.id} className="llmwiki-dash-row">
-                        <RowLink to="/timeline" label={title} />
+                        <RowLink to={`/timeline?change=${encodeURIComponent(change.id)}`} label={title} />
                         <HistoryIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <div className="llmwiki-dash-row-main">
                           <span className="llmwiki-dash-row-title" title={title}>{title}</span>
@@ -796,14 +877,15 @@ export function DashboardPage() {
               description="近期摄入任务、待评审计划、最新档案与待复核页面"
               padding="none"
               actions={
-                opsTab === "reviews" ? (
-                  <Button variant="ghost" size="sm" asChild><AppLink to="/reviews">查看评审</AppLink></Button>
-                ) : (
-                  <Button variant="ghost" size="sm" asChild><AppLink to="/jobs">查看任务</AppLink></Button>
-                )
+                <Button variant="ghost" size="sm" asChild>
+                  <AppLink to={opsTabAction.to}>{opsTabAction.label}</AppLink>
+                </Button>
               }
             >
-              <Tabs value={opsTab} onValueChange={(v) => setOpsTab(v as "jobs" | "reviews" | "archives" | "overdue")}>
+              <Tabs
+                value={opsTab}
+                onValueChange={(v) => setPickedOpsTab({ spaceId: activeSpaceId, tab: v as DashboardOpsTab })}
+              >
                 <div className="llmwiki-dash-tabs-bar">
                   <TabsList>
                     <TabsTrigger value="jobs">摄入任务</TabsTrigger>
@@ -830,7 +912,7 @@ export function DashboardPage() {
                         const title = dashboardJobTitle(job)
                         return (
                           <li key={job.id} className="llmwiki-dash-row">
-                            <RowLink to="/jobs" label={title} />
+                            <RowLink to={`/jobs?job=${encodeURIComponent(job.id)}`} label={title} />
                             <ListChecksIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                             <div className="llmwiki-dash-row-main">
                               <span className="llmwiki-dash-row-title" title={title}>{title}</span>

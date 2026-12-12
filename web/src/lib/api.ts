@@ -688,6 +688,22 @@ export function dismissIngestJob(
   )
 }
 
+export function dismissIngestJobsBatch(
+  payload: {
+    job_ids?: string[]
+    status?: "dismissed" | "superseded"
+    reason?: string
+    older_than?: string
+    error_codes?: string[]
+    all_failed?: boolean
+  },
+): Promise<{ updated: number; job_ids: string[] }> {
+  return request<{ updated: number; job_ids: string[] }>(
+    "/api/v1/ingest/jobs/dismiss",
+    { method: "POST", body: JSON.stringify(payload) },
+  )
+}
+
 export interface SourceContentResponse {
   content: string
   filename: string

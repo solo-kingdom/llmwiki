@@ -14,7 +14,7 @@ Mirror is llmwiki's **As-Is system blueprint & structured spec registry** workbe
 ## Hard Boundary with Wiki
 
 - **Mirror**: As-Is interactive Flow Atlas diagrams (`architecture`, `flows`) and machine-addressable structured registries (`entities`, `enums`, `configs`, `data`, `interfaces`) that live-hydrate into atlases. Keep `markdown_body` brief.
-- **Wiki**: Narrative knowledge, terminology/ID conventions, long-form business rule explanations, architecture design docs / ADRs, single-service profiles, troubleshooting, pitfalls, and comparisons. Cross-link via `mirror_links` (`target_type: "wiki_document"`).
+- **Wiki**: Narrative knowledge, terminology/ID conventions, long-form business rule explanations, architecture design docs / ADRs, single-service profiles, troubleshooting, pitfalls, and comparisons. Reference registered Blueprint items directly in Wiki prose using `[[blueprint:<category>/<slug>]]` (or `[[blueprint:<category>/<slug>|alias]]`) instead of copying full field/enum/config tables into Wiki. On Wiki create/update/batch writes, inline `[[blueprint:...]]` links auto-sync into `mirror_links` (`target_type: "wiki_document"`, `meta.note: "auto:wikilink"`) while preserving manual links, expose reverse `mirror_links[]` on Wiki reads, and cascade-prune on link removal or page deletion.
 - Mirror items are embedded asynchronously (`mirror_embeddings`) and surfaced in unified hybrid search (`scope=mirror|all`) and Chat (`ContextResolver` + `mirror_read`), so never duplicate content into Wiki for searchability.
 
 ## Semantic Admission Gate for `architecture`
@@ -77,7 +77,7 @@ Always pass `X-LLMWiki-Space: <space_id>` (or `?space=<space_id>`), and read `GE
 - `POST /api/v1/mirror/items/batch-get`, `POST /api/v1/mirror/items/batch` (`dry_run: true` supported)
 - `GET /api/v1/mirror/items/:id/references`, `POST /api/v1/mirror/items/:id/links`, `DELETE /api/v1/mirror/items/:id/links/:linkId`
 - `POST /api/v1/mirror/flows/validate` — validate a coordinate-materialized `flow-spec.json` payload (includes secret leak check & `meta.mode`-aware `flow-atlas` quality warnings)
-- `POST /api/v1/mirror/flows/import-spec` — validate (including folder placement), deduplicate & extract configs/entities/enums/data/interfaces, bind `refItemId`, and persist the laid-out spec into `target_category` (`flows` or `architecture`; supports `folder_path`, `asset_folder_path`, `asset_folders`, `dry_run`, `conflict_strategy: reuse|update|skip`)
+- `POST /api/v1/mirror/flows/import-spec` — validate (including folder placement), deduplicate & extract configs/entities/enums/data/interfaces, bind `refItemId`, and persist the laid-out spec into `target_category` (`flows` or `architecture`; supports `folder_path`, `asset_folder_path`, `asset_folders`, `dry_run`, `conflict_strategy: reuse|update|skip`, plus provenance binding via `archive_file_id` to link an existing archive file or `auto_archive: true` to store the spec JSON in Archives and create a `sourced_from` link)
 
 ## MCP Tools
 

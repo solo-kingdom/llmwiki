@@ -5,6 +5,7 @@ import {
   createFolder,
   createTextIngestJob,
   deleteFolder,
+  dismissIngestJobsBatch,
   getArchiveFileText,
   getDashboard,
   getDocument,
@@ -380,5 +381,17 @@ describe("api client", () => {
         err.code === "VERSION_CONFLICT" &&
         err.details?.current_version === 5,
     );
+  });
+
+  it("posts batch failed-job dismissal to /api/v1/ingest/jobs/dismiss", async () => {
+    setActiveSpaceId("work");
+    const fetchMock = mockFetch({ updated: 3, job_ids: ["j1", "j2", "j3"] });
+    const res = await dismissIngestJobsBatch({ all_failed: true, status: "dismissed" });
+    expect(res).toEqual({ updated: 3, job_ids: ["j1", "j2", "j3"] });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/ingest/jobs/dismiss");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-LLMWiki-Space")).toBe("work");
+    expect(JSON.parse(String(init.body))).toEqual({ all_failed: true, status: "dismissed" });
   });
 });

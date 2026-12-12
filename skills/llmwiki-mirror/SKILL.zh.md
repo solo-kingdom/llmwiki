@@ -14,7 +14,7 @@ metadata:
 ## 与知识库（Wiki）的硬边界
 
 - **蓝图**：只存**现行态系统图谱与强结构化字典**——交互式 Flow Atlas 图谱（`architecture` 整体/局部架构、`flows` 业务流程）以及可被画布实时水合、机器查表的结构化字典（`entities`/`enums`/`configs`/`data`/`interfaces`）。`markdown_body` 仅写简短备注，不堆砌长文。
-- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、架构设计方案/ADR、单服务介绍、排障复盘、踩坑经验与调研对比；通过 `POST /api/v1/mirror/items/:id/links`（`target_type: "wiki_document"`）与蓝图图谱/字典双向互链。
+- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、架构设计方案/ADR、单服务介绍、排障复盘、踩坑经验与调研对比。已在蓝图登记的实体字段、枚举、配置、数据与接口**严禁整表抄录进 Wiki**，请直接在 Wiki 正文写 `[[blueprint:<category>/<slug>]]`（或 `[[blueprint:<category>/<slug>|别名]]`）引用：Wiki 创建/更新/批量写入时会自动同步 `mirror_links`（保留人工关联，移除链接或删页自动级联清理），读取 Wiki 页面时同时返回反向 `mirror_links[]`。
 - 蓝图资产已自动接入后台向量补算（`mirror_embeddings`）、全站混合检索（`GET /api/v1/search?scope=mirror|all`）与 `Chat` 对话上下文（自动预召回 + `mirror_read` 只读工具），无需为检索/问答把内容双写进 Wiki。
 
 ## 写入 `architecture` 前的语义准入判断门
@@ -69,6 +69,7 @@ metadata:
    - `import-spec` 中，`folder_path` / `asset_folder_path` 作为拆解资产的默认归属目录；若单次导入包含跨子域共享资产（如 `shared-common`），可通过顶层 `asset_folders`（按 slug / config key / concept id 映射）或在单条 `configs[k].folder_path` / `concepts[i].folder_path` 上按资产粒度覆盖。
 3. **生成图谱并导入**：先按上节 `flow-atlas` 流程产出并验收布局后的 `.tmp/<slug>.layout.spec.json`（含物化坐标 `x`/`y`/`w`/`h`、`points`、`labelPos`、`meta.width`/`height`，并保留 `meta.mode` 与 `col`/`tier`/`order`/`parent`），再调用 `POST /api/v1/mirror/flows/import-spec`（或 MCP `mirror_import_flow_spec`，先传 `dry_run: true` 预览校验结果与每条资产目标目录）：
    - 传 `target_category: "architecture"` 导入整体/局部架构图谱，传 `"flows"`（默认）导入业务流程图谱；
+   - 支持来源留档与溯源绑定：传 `archive_file_id` 绑定已有档案文件，或传 `auto_archive: true` 自动将导入的 `flow-spec.json` 存入档案库并建立 `sourced_from` 关联（关联蓝图的档案在更新时受同步调度保护，不误覆盖 Wiki）；
    - 自动校验（含明文凭据拦截、目录合规校验与按 `meta.mode` 分级的 `flow-atlas` 质量告警）、去重拆解 `configs`/`entities`/`enums`/`data`/`interfaces` 字典并回填 `refItemId`（`services[]` 与 `id`/`transform` 概念保留在图谱内，不生成碎片文档）。
 4. **层级下钻与水合读取**：层级架构与层级流程均通过 `parent_flow_id` 组织 L0 → L1 → L2 树，并在节点填写 `drillDownFlowId` 实现画布内点击下钻（支持架构→局部架构、架构→业务流程、流程→子流程）；读取图谱带 `?resolve=1` 可一次获得最新水合资产、祖先面包屑、子图谱列表与双向引用。
-5. **检索与巡检**：语义/混合检索走 `GET /api/v1/mirror/search?q=...&mode=hybrid` 或 `GET /api/v1/search?scope=mirror|all&mode=hybrid`；批改后可跑 `GET /api/v1/lint` 核查是否存在未归类字典条目（`mirror_item_uncategorized`）或缺失中文名的目录（`mirror_folder_metadata_missing`）。
+5. **检索与巡检**：语义/混合检索走 `GET /api/v1/mirror/search?q=...&mode=hybrid` 或 `GET /api/v1/search?scope=mirror|all&mode=hybrid`；批改后可跑 `GET /api/v1/lint`（或在 Web UI `/lint` 体检工作台）核查是否存在悬空关联（`mirror_dangling_link`）、图谱悬空引用（`mirror_flow_dangling_ref`）、核验逾期（`mirror_verification_overdue`）、未归类字典条目（`mirror_item_uncategorized`）或缺失中文名的目录（`mirror_folder_metadata_missing`）。

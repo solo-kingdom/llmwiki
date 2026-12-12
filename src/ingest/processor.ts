@@ -628,6 +628,7 @@ export class JobProcessor {
         structurePolicyMode: resolved.policies.structure_policy_mode,
         ingestReviewMode: resolved.policies.effective_ingest_review_mode,
         redactionTermsCount: resolved.policies.redaction_terms_count,
+        mirrorEnabled: resolved.policies.mirror_enabled,
       });
     }
     return true;
@@ -658,6 +659,7 @@ export class JobProcessor {
         structurePolicyMode: resolved.policies.structure_policy_mode,
         ingestReviewMode: resolved.policies.effective_ingest_review_mode,
         redactionTermsCount: resolved.policies.redaction_terms_count,
+        mirrorEnabled: resolved.policies.mirror_enabled,
       });
     }
     return true;

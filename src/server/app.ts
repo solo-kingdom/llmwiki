@@ -353,6 +353,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/archives/files/bulk-delete", api.bulkDeleteArchiveFiles);
   app.post("/api/v1/archives/files/bulk-ingest", api.bulkIngestArchiveFiles);
   app.post("/api/v1/archives/files/bulk-link", api.bulkLinkArchiveFiles);
+  app.post("/api/v1/archives/reconcile-plan", api.reconcileArchivesPlan);
   app.get("/api/v1/archives/files/by-path", api.getArchiveFileByPath);
   app.get("/api/v1/archives/files/by-path/raw", api.getArchiveFileRawByPath);
   app.get("/api/v1/archives/files/:id", api.getArchiveFile);

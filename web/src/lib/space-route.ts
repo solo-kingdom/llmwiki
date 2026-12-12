@@ -78,6 +78,7 @@ const SPACE_ISOLATED_PREFIXES = [
   "/mirror",
   "/wiki",
   "/archives",
+  "/lint",
   "/chat",
   "/jobs",
   "/reviews",

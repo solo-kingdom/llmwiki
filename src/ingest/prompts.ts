@@ -3,6 +3,7 @@ import {
   MAX_GLOBAL_RULES_LEN,
   MAX_SPACE_PURPOSE_LEN,
   MAX_SPACE_RULES_LEN,
+  blueprintAntiDoubleWriteBlock,
   fidelityBlock,
   pageSchemaBlock,
   securityBlock,
@@ -97,6 +98,9 @@ export function composeSystemPrompt(step: PromptStep, context: PromptContext): s
 
   if (STRUCTURE_STEPS.has(step)) {
     parts.push(structureBlock(context.docLang, structureMode));
+    if (context.policies?.mirrorEnabled) {
+      parts.push(blueprintAntiDoubleWriteBlock(context.docLang));
+    }
   }
   if (step === "analysis") {
     parts.push(pageSchemaBlock(context.docLang, { detailedTemplates: false, reviewMode }));
@@ -169,7 +173,7 @@ type: experience
       case "analysis":
         return `[Format Contract — Non-negotiable]
 - Output a brief analysis followed by one valid RFC 8259 fenced \`\`\`json block as the page plan, without FILE blocks; the first line inside the fence MUST start directly with \`{\`
-- JSON schema: {"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"Covers ... / excludes ..."}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"Page Title","document_id":"required for update","reuse_reason":"required for create (<=60 chars); omit for update","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
+- JSON schema: {"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"Covers ... / excludes ..."}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"Page Title","document_id":"required for update","reuse_reason":"required for create (<=60 chars); omit for update","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}],"mirror_refs":["entities/order"]}]}
 - Keep summary <=120 chars; emit only the schema fields above without extra frontmatter fields; escape any literal ASCII double quotes inside JSON strings as \\"
 - Include at least one entry in pages; fill proposed_folders only when no existing folder fits (including any missing ancestors top-down)`;
       case "plan":
@@ -210,7 +214,7 @@ type: experience
     case "analysis":
       return `【格式契约 — 不可违反】
 - 输出简短分析说明 + 一个围栏 \`\`\`json 代码块作为 page plan，不要输出 FILE 块；围栏内第一行直接以 \`{\` 开头（禁止写 \`page plan\` 等标题行）
-- JSON 格式：{"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"收什么/不收什么/相邻边界"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"中文标题","document_id":"update 时必填","reuse_reason":"create 必填（<=60字）；update 省略","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}]}]}
+- JSON 格式：{"summary":"...","proposed_folders":[{"path":"products/my-tool","display_name":"MyTool","description":"收什么/不收什么/相邻边界"}],"pages":[{"path":"wiki/domain/group/page-slug.md","action":"create|update","type":"experience|entity|concept|synthesis|comparison|query|ledger","title":"中文标题","document_id":"update 时必填","reuse_reason":"create 必填（<=60字）；update 省略","relations":[{"target":"wiki/domain/group/related-page.md","kind":"involves"}],"mirror_refs":["entities/order"]}]}
 - summary 保持 1–2 句、不超过 120 字；只输出上述 schema 字段，不要附加 frontmatter 字段；JSON 字符串值内勿含未转义半角双引号（中文请用「」或“”，必须出现半角引号时严格写成 \\"），确保围栏块为合法 RFC 8259 JSON
 - pages 至少一项；proposed_folders 仅在已有目录确实不匹配时填写（缺失祖先层须自顶向下同列）`;
     case "plan":

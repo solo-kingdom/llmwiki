@@ -191,7 +191,7 @@ export function spacesApi(ctx: ApiContext) {
         return writeError(c, 400, "redaction_terms must be a string array");
       }
 
-      let structurePolicyMode = "";
+      let structurePolicyMode = "enforce";
       if (body.structure_policy_mode !== undefined) {
         if (typeof body.structure_policy_mode !== "string") {
           return writeError(c, 400, "structure_policy_mode must be a string");
@@ -199,6 +199,8 @@ export function spacesApi(ctx: ApiContext) {
         const trimmed = body.structure_policy_mode.trim();
         if (!trimmed) {
           structurePolicyMode = "";
+        } else if (trimmed.toLowerCase() === "off") {
+          structurePolicyMode = "legacy";
         } else {
           try {
             structurePolicyMode = parseStructurePolicyMode(trimmed);
@@ -402,6 +404,8 @@ export function spacesApi(ctx: ApiContext) {
         const trimmed = body.structure_policy_mode.trim();
         if (!trimmed) {
           patch.structure_policy_mode = "";
+        } else if (trimmed.toLowerCase() === "off") {
+          patch.structure_policy_mode = "legacy";
         } else {
           try {
             patch.structure_policy_mode = parseStructurePolicyMode(trimmed);

@@ -15,7 +15,8 @@ import {
 import { loadChunkConfig } from "../engine/chunker.js";
 import { buildPageChunks, rebuildReferences, storeReferenceEntries } from "../ingest/dbapply.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
-import { ReferenceParser, WIKI_DOUBLE_BRACKET_RE } from "../engine/references.js";
+import { isBlueprintLinkTarget, ReferenceParser, WIKI_DOUBLE_BRACKET_RE } from "../engine/references.js";
+import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
 import type { PageLockManager } from "../ingest/lock.js";
 import { engineStoreFromStore } from "../engine/adapter.js";
 import { logDocument, logMcpRemoteToolCall, logMcpTool } from "../activity/index.js";
@@ -175,9 +176,14 @@ export async function applyPageWrite(
     refs: [],
   };
   await ctx.db.applyChangeSet(changeSet, [write]);
+  if (!doc.id && doc.relative_path) {
+    const persisted = await ctx.db.getDocumentByRelativePath(doc.relative_path).catch(() => null);
+    if (persisted?.id) doc.id = persisted.id;
+  }
   const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, norm.entries]]);
   await storeReferenceEntries(ctx.db, extracted);
   await rebuildReferences(ctx.db, [doc.relative_path]);
+  await syncWikiDocumentBlueprintLinksFromContent(ctx.db, doc, ctx.globalDb).catch(() => undefined);
   ctx.wakeEmbeddingWorker?.();
 }
 
@@ -192,8 +198,13 @@ export async function applyPageDeletes(
   relPaths: string[],
 ): Promise<void> {
   const writes: PageWrite[] = [];
+  const docIdsToClean: string[] = [];
   for (const relPath of relPaths) {
     if (!relPath) continue;
+    if (typeof ctx.db.deleteMirrorLinksForTarget === "function") {
+      const existing = await ctx.db.getDocumentByRelativePath(relPath).catch(() => null);
+      if (existing?.id) docIdsToClean.push(existing.id);
+    }
     writes.push({
       relative_path: relPath,
       document: null,
@@ -207,6 +218,11 @@ export async function applyPageDeletes(
     { id: randomUUID(), kind, summary, page_count: writes.length, created_at: "" },
     writes,
   );
+  if (docIdsToClean.length > 0 && typeof ctx.db.deleteMirrorLinksForTarget === "function") {
+    for (const docId of docIdsToClean) {
+      await ctx.db.deleteMirrorLinksForTarget("wiki_document", docId).catch(() => undefined);
+    }
+  }
 }
 
 export async function sessionAgentRuntime(ctx: ApiContext, session: IngestSession | null): Promise<Runtime> {
@@ -276,7 +292,7 @@ export async function buildReferencesPayload(
   const byText = new Map<string, WikilinkPayload>();
   for (const match of doc.content?.matchAll(WIKI_DOUBLE_BRACKET_RE) ?? []) {
     const text = (match[1] ?? "").trim();
-    if (!text || byText.has(text)) continue;
+    if (!text || isBlueprintLinkTarget(text) || byText.has(text)) continue;
     const docId = parser.resolveLink(text, docPath);
     const target = docId ? docs.find((d) => d.id === docId) : undefined;
     byText.set(text, {

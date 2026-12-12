@@ -292,6 +292,12 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
              AND source_document_id IN (SELECT id FROM documents WHERE space_id = $2)`,
           [ids, spaceId],
         );
+        await exec(
+          client,
+          `DELETE FROM mirror_links
+           WHERE space_id = $2 AND target_type = 'wiki_document' AND target_id = ANY($1::text[])`,
+          [ids, spaceId],
+        );
         return archived;
       });
     },

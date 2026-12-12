@@ -1,3 +1,12 @@
+import {
+  isBlueprintLinkTarget,
+  ReferenceParser,
+  stripFencedCodeBlocks,
+  stripInlineCodeSpans,
+  WIKI_DOUBLE_BRACKET_RE,
+  WIKI_LINK_RE,
+} from "../engine/references.js";
+
 export type SanitizeFindingSeverity = "block" | "warn";
 
 export interface SanitizeFinding {
@@ -189,6 +198,129 @@ export function sanitizeForPromote(
     findings,
     blocked_reasons,
   };
+}
+
+export interface CrossSpaceLinkWarning {
+  raw: string;
+  target: string;
+  line: number;
+  reason: string;
+}
+
+function isExternalPromoteHref(href: string): boolean {
+  const lower = href.trim().toLowerCase();
+  return (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("mailto:") ||
+    lower.startsWith("#") ||
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"].some((ext) => lower.endsWith(ext))
+  );
+}
+
+/**
+ * Detect internal [[wikilink]] / markdown wiki links that do not exist in the target space
+ * (so cross-space promote can warn users and optionally downgrade them to plain text).
+ */
+export function findCrossSpaceInternalLinks(
+  content: string,
+  sourceRelPath: string,
+  targetParser: ReferenceParser | null,
+): CrossSpaceLinkWarning[] {
+  if (!content) return [];
+  const docDir = (() => {
+    const clean = sourceRelPath.replace(/^\/+/, "");
+    const slash = clean.lastIndexOf("/");
+    return slash >= 0 ? `/${clean.slice(0, slash)}/` : "/wiki/";
+  })();
+
+  const cleaned = stripInlineCodeSpans(stripFencedCodeBlocks(content));
+  const lines = cleaned.split(/\r?\n/);
+  const warnings: CrossSpaceLinkWarning[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineText = lines[i] ?? "";
+    const lineNo = i + 1;
+
+    for (const match of lineText.matchAll(WIKI_DOUBLE_BRACKET_RE)) {
+      const raw = match[0];
+      const target = (match[1] ?? "").trim();
+      if (!target) continue;
+      const isBlueprint = isBlueprintLinkTarget(target);
+      const existsInTarget = !isBlueprint && Boolean(targetParser?.resolveLink(target, docDir));
+      if (existsInTarget) continue;
+      const key = `${lineNo}|${raw}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      warnings.push({
+        raw,
+        target,
+        line: lineNo,
+        reason: isBlueprint ? "source_space_blueprint_link" : "source_space_only_link",
+      });
+    }
+
+    for (const match of lineText.matchAll(WIKI_LINK_RE)) {
+      if (match[1] === "!") continue;
+      const raw = match[0];
+      const href = (match[3] ?? "").trim();
+      if (!href || isExternalPromoteHref(href)) continue;
+      const existsInTarget = Boolean(targetParser?.resolveLink(href, docDir));
+      if (existsInTarget) continue;
+      const key = `${lineNo}|${raw}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      warnings.push({
+        raw,
+        target: href,
+        line: lineNo,
+        reason: "source_space_only_link",
+      });
+    }
+  }
+  return warnings;
+}
+
+/**
+ * Downgrade unresolved cross-space internal links to plain text outside fenced code blocks,
+ * preserving display labels (`[[target|Label]]` -> `Label`, `[Label](href)` -> `Label`).
+ */
+export function downgradeUnresolvedInternalLinks(
+  content: string,
+  unresolvedRaws: ReadonlySet<string>,
+): string {
+  if (!content || unresolvedRaws.size === 0) return content;
+  const lines = content.split("\n");
+  let fence = "";
+  const out = lines.map((line) => {
+    const fm = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fm) {
+      const ch = fm[1]![0]!;
+      if (!fence) fence = ch;
+      else if (fence === ch) fence = "";
+      return line;
+    }
+    if (fence) return line;
+
+    let next = line.replace(
+      /\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\\?\|([^\]]*))?\]\]/g,
+      (full, rawTarget: string, rawAlias: string | undefined) => {
+        if (!unresolvedRaws.has(full)) return full;
+        const alias = (rawAlias ?? "").trim();
+        if (alias) return alias;
+        const cleanTarget = rawTarget.trim().replace(/^(?:blueprint|mirror):/i, "");
+        return cleanTarget.includes("/") ? cleanTarget.slice(cleanTarget.lastIndexOf("/") + 1) : cleanTarget;
+      },
+    );
+
+    next = next.replace(/(!?)\[([^\]]*)\]\(([^)]+)\)/g, (full, prefix: string, label: string) => {
+      if (prefix === "!" || !unresolvedRaws.has(full)) return full;
+      return label.trim() || full;
+    });
+    return next;
+  });
+  return out.join("\n");
 }
 
 export function scanUnredactedForApply(

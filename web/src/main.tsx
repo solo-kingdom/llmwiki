@@ -15,6 +15,7 @@ import { DashboardPage } from "./pages/dashboard"
 import { GraphPage } from "./pages/graph"
 import { HelpLayout, HelpSection } from "./pages/help"
 import { JobsPage } from "./pages/jobs"
+import { LintPage } from "./pages/lint"
 import { LogsPage } from "./pages/logs"
 import { MirrorPage } from "./pages/mirror"
 import { ReviewsPage } from "./pages/reviews"
@@ -59,6 +60,7 @@ const router = createBrowserRouter([{
     { path: "wiki/graph", element: <GraphPage /> },
     { path: "wiki/folder/*", element: <WikiReaderPage /> },
     { path: "wiki/:id", element: <WikiReaderPage /> },
+    { path: "lint", element: <LintPage /> },
     { path: "space/settings", element: <SpaceSettingsPage /> },
     { path: "mirror", element: <MirrorPage /> },
     { path: "mirror/item/:id", element: <MirrorPage /> },

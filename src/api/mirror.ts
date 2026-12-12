@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { record } from "../activity/index.js";
+import { ArchiveStorageService } from "../archive/storage.js";
 import {
   MIRROR_CATEGORIES,
   MIRROR_DISABLED_MESSAGE,
@@ -777,7 +778,32 @@ export function mirrorApi(ctx: ApiContext) {
         if (!VALID_LINK_TARGETS.has(targetType)) {
           throw new MirrorValidationError("target_type must be mirror_item, wiki_document, or archive_file");
         }
-        const targetId = typeof body.target_id === "string" ? body.target_id : "";
+        const targetId = typeof body.target_id === "string" ? body.target_id.trim() : "";
+        if (!targetId) {
+          throw new MirrorValidationError("target_id is required");
+        }
+        if (typeof ctx.db.getMirrorItem === "function") {
+          const src = await ctx.db.getMirrorItem(sourceId);
+          if (!src || src.deleted_at) {
+            return writeError(c, 404, `source mirror item not found: ${sourceId}`);
+          }
+        }
+        if (targetType === "mirror_item" && typeof ctx.db.getMirrorItem === "function") {
+          const target = await ctx.db.getMirrorItem(targetId);
+          if (!target || target.deleted_at) {
+            return writeError(c, 404, `target mirror item not found: ${targetId}`);
+          }
+        } else if (targetType === "wiki_document" && typeof ctx.db.getDocument === "function") {
+          const target = await ctx.db.getDocument(targetId);
+          if (!target || target.deleted_at) {
+            return writeError(c, 404, `target wiki document not found: ${targetId}`);
+          }
+        } else if (targetType === "archive_file" && typeof ctx.db.getArchiveFile === "function") {
+          const target = await ctx.db.getArchiveFile(targetId);
+          if (!target || target.deleted_at) {
+            return writeError(c, 404, `target archive file not found: ${targetId}`);
+          }
+        }
         const relation = typeof body.relation === "string" ? body.relation : "references";
         const meta =
           body.meta && typeof body.meta === "object" && !Array.isArray(body.meta)
@@ -857,6 +883,15 @@ export function mirrorApi(ctx: ApiContext) {
           throw new MirrorValidationError('target_category must be "flows" or "architecture"');
         }
         const targetCategory: MirrorAtlasCategory = rawTargetCategory;
+        const rawArchiveFileId =
+          typeof body.archive_file_id === "string" ? body.archive_file_id.trim() : "";
+        const autoArchive = body.auto_archive === true;
+        if (rawArchiveFileId && typeof ctx.db.getArchiveFile === "function") {
+          const existingArchive = await ctx.db.getArchiveFile(rawArchiveFileId);
+          if (!existingArchive || existingArchive.deleted_at) {
+            return writeError(c, 404, `archive file not found: ${rawArchiveFileId}`);
+          }
+        }
         const result = await importFlowAtlasSpec(
           {
             spaceId: ctx.db.spaceId,
@@ -869,6 +904,8 @@ export function mirrorApi(ctx: ApiContext) {
             updateMirrorItem: ctx.db.updateMirrorItem.bind(ctx.db),
             syncAutoMirrorLinks: ctx.db.syncAutoMirrorLinks.bind(ctx.db),
             createMirrorFolder: ctx.db.createMirrorFolder.bind(ctx.db),
+            createMirrorLink:
+              typeof ctx.db.createMirrorLink === "function" ? ctx.db.createMirrorLink.bind(ctx.db) : undefined,
           },
           {
             spec: body.spec,
@@ -891,12 +928,69 @@ export function mirrorApi(ctx: ApiContext) {
             extract_assets: body.extract_assets !== false,
             conflict_strategy: rawStrategy,
             dry_run: body.dry_run === true,
+            archive_file_id: rawArchiveFileId || undefined,
           },
         );
         if (!result.validation.valid) {
           return writeJson(c, 400, result);
         }
+        let resolvedArchiveFileId = result.archive_file_id ?? (rawArchiveFileId || undefined);
         if (!result.dry_run) {
+          if (
+            !resolvedArchiveFileId &&
+            autoArchive &&
+            result.flow_item &&
+            typeof ctx.db.createArchiveFile === "function"
+          ) {
+            const folderPath = `blueprint/${targetCategory}`;
+            const specFilename = `${result.flow_item.slug}.spec.json`;
+            if (typeof ctx.db.createArchiveFolder === "function") {
+              await ctx.db
+                .createArchiveFolder({
+                  path: "blueprint",
+                  display_name: "系统蓝图",
+                  description: "系统蓝图导入留档（架构图谱与流程图谱原始规格文件）",
+                  sync_policy: "ignore",
+                })
+                .catch(() => undefined);
+              await ctx.db
+                .createArchiveFolder({
+                  path: folderPath,
+                  display_name: targetCategory === "architecture" ? "架构图谱规格" : "流程图谱规格",
+                  description:
+                    targetCategory === "architecture"
+                      ? "导入的架构图谱 spec.json 原始规格留档"
+                      : "导入的流程图谱 flow-spec.json 原始规格留档",
+                  sync_policy: "ignore",
+                })
+                .catch(() => undefined);
+            }
+            const archiveSvc = new ArchiveStorageService(ctx.db, ctx.workspace);
+            const specBytes = new Uint8Array(Buffer.from(JSON.stringify(body.spec, null, 2), "utf8"));
+            const archived = await archiveSvc.storeNewFile({
+              folderPath,
+              filename: specFilename,
+              title: `${result.flow_item.title} (${targetCategory} spec)`,
+              bytes: specBytes,
+              mediaType: "application/json",
+              origin: "upload",
+              sourceRef: `mirror:${targetCategory}/${result.flow_item.slug}`,
+              tags: ["blueprint", targetCategory],
+              syncPolicy: "ignore",
+              overwrite: true,
+              autoRename: false,
+            });
+            resolvedArchiveFileId = archived.id;
+            if (typeof ctx.db.createMirrorLink === "function") {
+              await ctx.db.createMirrorLink({
+                source_item_id: result.flow_item.id,
+                target_type: "archive_file",
+                target_id: archived.id,
+                relation: "sourced_from",
+                meta: { source: "flow_import", auto_archived: true },
+              });
+            }
+          }
           ctx.wakeEmbeddingWorker?.();
           if (result.flow_item) {
             record(ctx.db, {
@@ -910,7 +1004,10 @@ export function mirrorApi(ctx: ApiContext) {
             });
           }
         }
-        return writeJson(c, result.dry_run ? 200 : 201, result);
+        return writeJson(c, result.dry_run ? 200 : 201, {
+          ...result,
+          ...(resolvedArchiveFileId ? { archive_file_id: resolvedArchiveFileId } : {}),
+        });
       } catch (err) {
         return handleMirrorError(c, err);
       }

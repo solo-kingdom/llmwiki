@@ -651,6 +651,13 @@ export function archivesRepo(
             removedRefs.push({ storage_backend: backend as ArchiveStorageBackend, storage_key: key });
           }
         }
+        const cascadeFileIds = files.map(([id]) => id);
+        if (cascadeFileIds.length > 0) {
+          await client.query(
+            `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = 'archive_file' AND target_id = ANY($2::text[])`,
+            [spaceId, cascadeFileIds],
+          );
+        }
         const deletedFiles = await exec(
           client,
           `DELETE FROM archive_files WHERE space_id = $1 AND (folder_path = $2 OR folder_path LIKE $3)`,
@@ -1025,6 +1032,22 @@ export function archivesRepo(
           );
           await client.query(
             `UPDATE ingest_reviews SET archive_file_id = $2 WHERE archive_file_id = $1 AND space_id = $3`,
+            [dropId, keepId, spaceId],
+          );
+          await client.query(
+            `DELETE FROM mirror_links d
+             USING mirror_links k
+             WHERE d.space_id = $3 AND k.space_id = $3
+               AND d.target_type = 'archive_file' AND d.target_id = $1
+               AND k.target_type = 'archive_file' AND k.target_id = $2
+               AND d.source_item_id = k.source_item_id
+               AND d.relation = k.relation`,
+            [dropId, keepId, spaceId],
+          );
+          await client.query(
+            `UPDATE mirror_links
+             SET target_id = $2
+             WHERE space_id = $3 AND target_type = 'archive_file' AND target_id = $1`,
             [dropId, keepId, spaceId],
           );
           await client.query(`DELETE FROM archive_files WHERE id = $1 AND space_id = $2`, [dropId, spaceId]);
@@ -1404,7 +1427,13 @@ export function archivesRepo(
     async deleteArchiveFile(id: string): Promise<ArchiveFile | null> {
       const existing = await this.getArchiveFile(id);
       if (!existing) return null;
-      await exec(pool, `DELETE FROM archive_files WHERE id = $1 AND space_id = $2`, [id, spaceId]);
+      await withTransaction(pool, async (client) => {
+        await client.query(
+          `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = 'archive_file' AND target_id = $2`,
+          [spaceId, id],
+        );
+        await client.query(`DELETE FROM archive_files WHERE id = $1 AND space_id = $2`, [id, spaceId]);
+      });
       return existing;
     },
 
@@ -1449,7 +1478,8 @@ export function archivesRepo(
       const rows = await queryRows(
         pool,
         `SELECT af.id, af.filename, af.folder_path, af.relative_path, af.kind, af.media_type,
-                af.size, af.origin, das.relation, das.created_at
+                af.size, af.origin, das.relation, das.created_at,
+                COALESCE(af.sync_status, 'untracked'), af.updated_at
          FROM document_archive_sources das
          JOIN documents d ON d.id = das.document_id AND d.space_id = $2
          JOIN archive_files af ON af.id = das.archive_file_id AND af.space_id = $2
@@ -1468,6 +1498,8 @@ export function archivesRepo(
         origin: asString(row[7]) as ArchiveFileOrigin,
         relation: asString(row[8]),
         created_at: asUtcTimestamp(row[9]),
+        sync_status: (asString(row[10]) || "untracked") as ArchiveSyncStatus,
+        updated_at: asUtcTimestamp(row[11]),
       }));
     },
 

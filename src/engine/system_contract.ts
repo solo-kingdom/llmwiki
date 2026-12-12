@@ -46,6 +46,7 @@ export interface PromptPolicyHints {
   structurePolicyMode?: string;
   ingestReviewMode?: string;
   redactionTermsCount?: number;
+  mirrorEnabled?: boolean;
 }
 
 export async function resolveEffectiveSpacePolicies(
@@ -248,6 +249,20 @@ export function securityBlock(docLang: string, redactionTermsCount = 0): string 
 - 严禁明文写入密码、Token、API Key、私钥、个人联系方式或内部凭据，统一脱敏为 \`<REDACTED>\`（不要为脱敏占位符建独立页面）。${extra}`;
 }
 
+/** L0 Block 6: Three-domain Wiki <-> Blueprint anti-double-write contract. */
+export function blueprintAntiDoubleWriteBlock(docLang: string): string {
+  if (docLang === "en") {
+    return `[Three-Domain Anti-Double-Write Contract — Wiki vs Blueprint (Mirror)]
+- Raw materials belong in \`archives/\`; structured system registries (entities, enums, configs, data lineage, interfaces) and architecture/flow atlases belong in **Blueprint (Mirror)**; **Wiki** carries narrative understanding, architecture decisions (ADRs), root-cause investigations, pitfalls, and practices.
+- If an entity's field table, enum values, config table, data schema, or interface contract is already registered in Blueprint, DO NOT copy full field/config/enum tables into Wiki prose. Reference it via \`[[blueprint:<category>/<slug>]]\` (or \`[[blueprint:<category>/<slug>|display name]]\`) and record only the rationale, trade-offs, caveats, or usage guidance in Wiki.
+- When planning pages that reference existing Blueprint assets, list their \`<category>/<slug>\` identifiers in the optional \`mirror_refs\` array.`;
+  }
+  return `【三域防双写契约 — Wiki 与系统蓝图（Mirror）分工】
+- 原始材料归**档案库（\`archives/\`）**；结构化系统事实（实体字段字典、枚举值、配置项表、数据血缘、接口定义）与架构/流程图谱归**蓝图（Mirror）**；**Wiki** 仅承载叙事解读、架构决策（ADR）、根因排查与踩坑/实践经验。
+- 若某实体字段、枚举值、配置项、数据表结构或接口契约已在蓝图登记，**严禁将完整字段表/配置表/枚举表重复抄录进 Wiki 正文**；请使用 \`[[blueprint:<category>/<slug>]]\`（或 \`[[blueprint:<category>/<slug>|别名]]\`）直接引用蓝图条目，Wiki 只写设计背景、边界取舍、排障经验与串联解读。
+- 规划页面若引用已有蓝图资产，可在可选字段 \`mirror_refs\` 中列出对应的 \`<category>/<slug>\`。`;
+}
+
 /**
  * Concise read-only summary of L0 built-in contract for Space Settings UI,
  * `GET /api/v1/spaces/:id/rules`, and MCP `space_rules` / `guide`.
@@ -267,9 +282,14 @@ export function systemContractSummaryMarkdown(
       isLegacy
         ? "- **Directory Policy (`legacy`)**: Keep business pages inside topic folders under `wiki/` (not top-level `wiki/*.md`); raw sources stay in `archives/`; never create `overview.md` / `_overview.md`."
         : `- **Dual-Tree Pyramid (\`${policies.structure_policy_mode}\`)**: Organize \`wiki/\` and \`archives/\` symmetrically into 2–4 level lowercase English kebab-case knowledge-domain paths; set human-readable noun \`display_name\` + boundary \`description\` on every folder (create missing ancestors top-down); forbid legacy roots (\`concepts/\`, \`entities/\`, \`devices/\`, \`queries/\`, \`wiki/sources/\`) and archive type roots (\`experience/\`, \`knowledge/\`); never create \`overview.md\` / \`_overview.md\`.`,
-      ...(policies.mirror_enabled && !isLegacy
+      ...(policies.mirror_enabled
         ? [
-            `- **Blueprint Registry Folders (\`${policies.structure_policy_mode}\`)**: Before creating/importing Mirror registry items (\`entities\`/\`enums\`/\`configs\`/\`data\`/\`interfaces\`), inspect existing folders via \`GET /api/v1/mirror/tree\` (or MCP \`mirror_tree\`) and pass a registered kebab-case \`folder_path\` (or \`asset_folder_path\` / \`asset_folders\` on \`import-spec\`). Under \`enforce\`, empty or unregistered \`folder_path\` is rejected; create new folders top-down with human-readable \`display_name\` and \`description\` first.`,
+            ...(isLegacy
+              ? []
+              : [
+                  `- **Blueprint Registry Folders (\`${policies.structure_policy_mode}\`)**: Before creating/importing Mirror registry items (\`entities\`/\`enums\`/\`configs\`/\`data\`/\`interfaces\`), inspect existing folders via \`GET /api/v1/mirror/tree\` (or MCP \`mirror_tree\`) and pass a registered kebab-case \`folder_path\` (or \`asset_folder_path\` / \`asset_folders\` on \`import-spec\`). Under \`enforce\`, empty or unregistered \`folder_path\` is rejected; create new folders top-down with human-readable \`display_name\` and \`description\` first.`,
+                ]),
+            `- **Three-Domain Anti-Double-Write**: Keep structured entity/enum/config/data/interface dictionaries in Blueprint and reference them from Wiki via \`[[blueprint:<category>/<slug>]]\`; do not duplicate full Blueprint tables inside Wiki prose.`,
           ]
         : []),
       `- **Page Schema & Writing**: 7 business types (\`entity\` / \`concept\` / \`synthesis\` / \`comparison\` / \`query\` / \`experience\` / \`ledger\`); atomic single proper-noun \`entity\` titles; pyramid writing (conclusion → key points → evidence); required frontmatter (\`title\`, \`type\`, \`date\`, \`confidence\`, \`description\`, \`tags\`, \`sources\`, plus \`experience\`/\`ledger\`/\`last_verified\`/\`review_after\` rules) and H1 \`# <title>\`${
@@ -289,9 +309,14 @@ export function systemContractSummaryMarkdown(
     isLegacy
       ? "- **目录规范（`legacy` 模式）**：业务页归入 `wiki/` 下主题目录（不写顶层）；原始来源归 `archives/`；禁止创建 `overview.md` / `_overview.md`。"
       : `- **双树对称金字塔（\`${policies.structure_policy_mode}\` 模式）**：\`wiki/\` 与 \`archives/\` 对称采用 2–4 级小写英文 kebab-case 知识域路径；每级目录必填简体中文名词 \`display_name\` 与边界 \`description\`（先自顶向下建目录再写页）；禁止 \`concepts/\`、\`entities/\`、\`devices/\`、\`queries/\`、\`wiki/sources/\` 及档案 \`experience/\`、\`knowledge/\` 类型根；禁止建 \`overview.md\` / \`_overview.md\`。`,
-    ...(policies.mirror_enabled && !isLegacy
+    ...(policies.mirror_enabled
       ? [
-          `- **蓝图字典目录规范（\`${policies.structure_policy_mode}\` 模式）**：向蓝图 5 类字典（\`entities\`/\`enums\`/\`configs\`/\`data\`/\`interfaces\`）写条目或 \`import-spec\` 自动拆解资产前，须先查 \`GET /api/v1/mirror/tree\`（或 MCP \`mirror_tree\`）并显式传入已注册的小写英文 kebab-case \`folder_path\`（导入图谱支持 \`asset_folder_path\` 与按资产 \`asset_folders\` 覆盖）；\`enforce\` 模式下空目录或未注册目录一律拦截，需先自顶向下建目录并填简体中文 \`display_name\` 与边界 \`description\`。`,
+          ...(isLegacy
+            ? []
+            : [
+                `- **蓝图字典目录规范（\`${policies.structure_policy_mode}\` 模式）**：向蓝图 5 类字典（\`entities\`/\`enums\`/\`configs\`/\`data\`/\`interfaces\`）写条目或 \`import-spec\` 自动拆解资产前，须先查 \`GET /api/v1/mirror/tree\`（或 MCP \`mirror_tree\`）并显式传入已注册的小写英文 kebab-case \`folder_path\`（导入图谱支持 \`asset_folder_path\` 与按资产 \`asset_folders\` 覆盖）；\`enforce\` 模式下空目录或未注册目录一律拦截，需先自顶向下建目录并填简体中文 \`display_name\` 与边界 \`description\`。`,
+              ]),
+          `- **三域防双写原则**：已在蓝图登记的实体字段、枚举值、配置项、数据血缘与接口定义，Wiki 仅通过 \`[[blueprint:<category>/<slug>]]\` 引用并承载叙事/ADR/踩坑经验，严禁整表抄录进 Wiki 正文。`,
         ]
       : []),
     `- **页面模型与金字塔写法**：7 类业务页（\`entity\` / \`concept\` / \`synthesis\` / \`comparison\` / \`query\` / \`experience\` / \`ledger\`），\`page_type\` 与 \`tags\` 不决定目录；实体标题须为单个具象专名；正文先结论与适用范围、再要点、最后证据；必填 frontmatter 与 \`# <title>\` 首行${

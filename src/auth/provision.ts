@@ -87,7 +87,7 @@ export async function ensurePersonalSpaceForUser(db: Store, user: UserRecord): P
       visibility: "private",
       allow_public: false,
       owner_user_id: user.id,
-      structure_policy_mode: "",
+      structure_policy_mode: "enforce",
       archive_default_sync_policy: "",
       rules: "",
     });

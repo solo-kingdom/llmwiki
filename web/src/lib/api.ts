@@ -24,6 +24,7 @@ import type {
   ReferenceSummary,
   StalePage,
   KnowledgeGraphResponse,
+  LintReport,
   IngestJob,
   IngestJobList,
   IngestJobResponse,
@@ -81,8 +82,12 @@ import type {
   ArchiveFolder,
   ArchiveFile,
   ArchiveFileDetail,
+  ArchiveReconcilePlanResponse,
   ArchiveSearchResponse,
   ArchiveStorageCheckResult,
+  BulkArchiveDeleteResponse,
+  BulkArchiveIngestResponse,
+  BulkArchiveMoveResponse,
   HelaNotifyTestResult,
   ApiStatsQuery,
   ApiStatsRouteSort,
@@ -1420,8 +1425,72 @@ export function updateArchiveFileContent(
   })
 }
 
-export function deleteArchiveFile(id: string): Promise<{ deleted: boolean; id: string }> {
+export function deleteArchiveFile(id: string): Promise<{
+  deleted: boolean
+  id: string
+  mode?: string
+  linked_documents?: number
+  job_id?: string
+  mirror_review_required?: boolean
+  linked_mirror_items?: Array<{ item_id: string; category: string; slug: string; title: string; relation: string }>
+}> {
   return request(`/api/v1/archives/files/${encodeURIComponent(id)}`, { method: "DELETE" })
+}
+
+export function triggerArchiveIngest(
+  id: string,
+  sourceRef?: string,
+): Promise<{ job: IngestJob; archive_file: ArchiveFile }> {
+  return request(`/api/v1/archives/files/${encodeURIComponent(id)}/ingest`, {
+    method: "POST",
+    body: JSON.stringify(sourceRef ? { source_ref: sourceRef } : {}),
+  })
+}
+
+export function bulkMoveArchiveFiles(payload: {
+  items: Array<{ id?: string; path?: string; folder_path?: string; filename?: string }>
+  dry_run?: boolean
+}): Promise<BulkArchiveMoveResponse> {
+  return request("/api/v1/archives/files/bulk-move", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function bulkDeleteArchiveFiles(payload: {
+  ids?: string[]
+  paths?: string[]
+  sync?: string
+}): Promise<BulkArchiveDeleteResponse> {
+  return request("/api/v1/archives/files/bulk-delete", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function bulkIngestArchiveFiles(payload: {
+  ids?: string[]
+  paths?: string[]
+  source_ref_prefix?: string
+}): Promise<BulkArchiveIngestResponse> {
+  return request("/api/v1/archives/files/bulk-ingest", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function reconcileArchivesPlan(payload?: {
+  dry_run?: boolean
+  source_prefixes?: string[]
+}): Promise<ArchiveReconcilePlanResponse> {
+  return request("/api/v1/archives/reconcile-plan", {
+    method: "POST",
+    body: JSON.stringify(payload ?? { dry_run: true }),
+  })
+}
+
+export function getLintReport(): Promise<LintReport> {
+  return request<LintReport>("/api/v1/lint")
 }
 
 export function checkArchiveStorage(body?: Record<string, unknown>): Promise<ArchiveStorageCheckResult> {

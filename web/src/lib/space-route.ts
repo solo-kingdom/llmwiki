@@ -6,9 +6,9 @@ function normalizePathname(pathname: string): string {
   return trimmed || "/"
 }
 
-function stripSearchParam(pathname: string, search: string, key: string): string {
+function stripSearchParams(pathname: string, search: string, keys: readonly string[]): string {
   const params = new URLSearchParams(search)
-  params.delete(key)
+  for (const key of keys) params.delete(key)
   const qs = params.toString()
   return qs ? `${pathname}?${qs}` : pathname
 }
@@ -50,15 +50,23 @@ export function resolveSpaceSwitchTarget(
   if (normalized === "/reviews" || normalized.startsWith("/reviews/")) {
     const params = new URLSearchParams(search)
     if (normalized !== "/reviews" || params.has("review")) {
-      return stripSearchParam("/reviews", search, "review")
+      return stripSearchParams("/reviews", search, ["review"])
+    }
+    return null
+  }
+
+  if (normalized === "/jobs") {
+    const params = new URLSearchParams(search)
+    if (params.has("job")) {
+      return stripSearchParams("/jobs", search, ["job"])
     }
     return null
   }
 
   if (normalized === "/timeline") {
     const params = new URLSearchParams(search)
-    if (params.has("review")) {
-      return stripSearchParam("/timeline", search, "review")
+    if (params.has("review") || params.has("change")) {
+      return stripSearchParams("/timeline", search, ["review", "change"])
     }
     return null
   }
@@ -66,7 +74,7 @@ export function resolveSpaceSwitchTarget(
   if (normalized === "/space/settings") {
     const params = new URLSearchParams(search)
     if (params.has("space")) {
-      return stripSearchParam("/space/settings", search, "space")
+      return stripSearchParams("/space/settings", search, ["space"])
     }
     return null
   }

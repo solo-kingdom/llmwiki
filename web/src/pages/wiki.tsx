@@ -1973,6 +1973,7 @@ function Reader({
   return (
     <Page
       title={doc.title || doc.filename}
+      headingAs={editing ? "h1" : "span"}
       layout="fill"
       leading={<SplitSideTrigger />}
       breadcrumbs={breadcrumbs}

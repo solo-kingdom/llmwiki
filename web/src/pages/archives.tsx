@@ -872,6 +872,7 @@ function ArchiveFileReader({
   return (
     <Page
       title={displayTitle}
+      headingAs={file.kind === "markdown" && viewMode === "preview" ? "span" : "h1"}
       breadcrumbs={breadcrumbs}
       leading={<SplitSideTrigger />}
       layout="fill"

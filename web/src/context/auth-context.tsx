@@ -82,7 +82,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const meQuery = useQuery({
     queryKey: ["auth-me"],
-    queryFn: getAuthMe,
+    queryFn: async () => {
+      const result = await getAuthMe()
+      if (result.authenticated) {
+        const preferred = readUrlSpaceId() || readStoredSpaceId()
+        const spaces = result.visible_spaces ?? []
+        const resolved =
+          (preferred && spaces.some((s) => s.id === preferred) ? preferred : "") ||
+          (result.default_space_id && spaces.some((s) => s.id === result.default_space_id)
+            ? result.default_space_id
+            : "") ||
+          spaces[0]?.id ||
+          result.default_space_id ||
+          "default"
+        setActiveSpaceId(resolved)
+      } else {
+        setActiveSpaceId("")
+      }
+      return result
+    },
     retry: false,
     staleTime: 60_000,
   })
@@ -104,7 +122,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return visibleSpaces[0]?.id ?? defaultSpaceId ?? "default"
   }, [authenticated, selectedSpaceId, visibleSpaces, defaultSpaceId])
 
-  setActiveSpaceId(effectiveSpaceId)
+  React.useLayoutEffect(() => {
+    setActiveSpaceId(effectiveSpaceId)
+  }, [effectiveSpaceId])
 
   React.useEffect(() => {
     setUnauthorizedHandler(() => {

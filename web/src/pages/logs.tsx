@@ -4,7 +4,7 @@ import { ChevronsDownIcon, DownloadIcon, RefreshCwIcon, Trash2Icon } from "lucid
 import { LogView, type LogLine } from "@/components/blocks/log-view"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
-import { Toolbar, Page } from "@/components/blocks/surfaces"
+import { Body, Page, ScrollRegion, Toolbar } from "@/components/blocks/surfaces"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useAuth } from "@/context/auth-context"
@@ -76,6 +76,7 @@ export function LogsPage() {
   return (
     <Page
       title="活动日志"
+      layout="fill"
       toolbar={
         <Toolbar>
           <Select value={category} onValueChange={setCategory}>
@@ -114,19 +115,33 @@ export function LogsPage() {
       inlineMax={3}
     >
       {logs.isError ? (
-        <ErrorState error={logs.error} onRetry={() => void logs.refetch()} />
+        <ScrollRegion name="logs" label="活动日志">
+          <Body>
+            <ErrorState error={logs.error} onRetry={() => void logs.refetch()} />
+          </Body>
+        </ScrollRegion>
       ) : logs.isLoading ? (
-        <RowsSkeleton rows={6} />
+        <ScrollRegion name="logs" label="活动日志">
+          <Body>
+            <RowsSkeleton rows={6} />
+          </Body>
+        </ScrollRegion>
       ) : lines.length === 0 ? (
-        <EmptyState title="暂无活动日志" description="系统操作与摄入任务会记录在这里。" />
+        <ScrollRegion name="logs" label="活动日志">
+          <Body>
+            <EmptyState title="暂无活动日志" description="系统操作与摄入任务会记录在这里。" />
+          </Body>
+        </ScrollRegion>
       ) : (
-        <LogView
-          lines={lines}
-          height="calc(100vh - 10rem)"
-          follow={false}
-          filterPlaceholder="过滤日志"
-          className="bg-card llmwiki-logs [&_input]:max-sm:max-w-40"
-        />
+        <div className="llmwiki-jobs-shell">
+          <LogView
+            lines={lines}
+            height="fill"
+            follow={false}
+            filterPlaceholder="过滤日志"
+            className="bg-card llmwiki-logs [&_input]:max-sm:max-w-40"
+          />
+        </div>
       )}
     </Page>
   )

@@ -237,12 +237,18 @@ function ProviderDialogForm({
     staleTime: 5 * 60_000,
   })
 
-  const catalogModelList = catalogModelsQuery.data ?? []
+  const catalogModelList = React.useMemo(
+    () => catalogModelsQuery.data ?? [],
+    [catalogModelsQuery.data],
+  )
   const catalogById = React.useMemo(
     () => new Map(catalogModelList.map((m) => [m.model_id, m])),
     [catalogModelList],
   )
-  const liveModels = liveModelsQuery.data?.models ?? []
+  const liveModels = React.useMemo(
+    () => liveModelsQuery.data?.models ?? [],
+    [liveModelsQuery.data?.models],
+  )
   const allCandidates = React.useMemo(
     () =>
       mergeModelCandidates(

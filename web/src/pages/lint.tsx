@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useNavigate } from "react-router"
+import { useNavigate, useSearchParams } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   AlertCircleIcon,
@@ -256,16 +256,31 @@ export function LintPage() {
   const { activeSpaceId, activeSpace, activeSpaceRole } = useAuth()
   const isReadOnly = activeSpaceRole === "r"
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
+  const urlCode = searchParams.get("code")?.trim() || "all"
 
-  const [filters, setFilters] = React.useState<LintFilterState>({
+  const [localFilters, setLocalFilters] = React.useState<Omit<LintFilterState, "code">>({
     severity: "all",
     domain: "all",
-    code: "all",
     query: "",
   })
+  const filters: LintFilterState = React.useMemo(
+    () => ({ ...localFilters, code: urlCode }),
+    [localFilters, urlCode],
+  )
   const [selectedKeys, setSelectedKeys] = React.useState<ReadonlySet<string>>(() => new Set())
   const [reconcileOpen, setReconcileOpen] = React.useState(false)
+
+  const setCodeFilter = React.useCallback(
+    (nextCode: string) => {
+      const next = new URLSearchParams(searchParams)
+      if (nextCode === "all") next.delete("code")
+      else next.set("code", nextCode)
+      setSearchParams(next, { replace: true })
+    },
+    [searchParams, setSearchParams],
+  )
 
   const lintQuery = useQuery({
     queryKey: ["lint-report", activeSpaceId],
@@ -382,8 +397,14 @@ export function LintPage() {
     filters.code !== "all" ||
     filters.query.trim() !== ""
 
-  const clearFilters = () =>
-    setFilters({ severity: "all", domain: "all", code: "all", query: "" })
+  const clearFilters = () => {
+    setLocalFilters({ severity: "all", domain: "all", query: "" })
+    if (searchParams.has("code")) {
+      const next = new URLSearchParams(searchParams)
+      next.delete("code")
+      setSearchParams(next, { replace: true })
+    }
+  }
 
   return (
     <Page
@@ -428,7 +449,7 @@ export function LintPage() {
                     type="button"
                     className="w-full text-left"
                     onClick={() =>
-                      setFilters((f) => ({
+                      setLocalFilters((f) => ({
                         ...f,
                         severity: f.severity === "error" ? "all" : "error",
                       }))
@@ -448,7 +469,7 @@ export function LintPage() {
                     type="button"
                     className="w-full text-left"
                     onClick={() =>
-                      setFilters((f) => ({
+                      setLocalFilters((f) => ({
                         ...f,
                         severity: f.severity === "warning" ? "all" : "warning",
                       }))
@@ -467,7 +488,7 @@ export function LintPage() {
                       type="button"
                       className="w-full text-left"
                       onClick={() =>
-                        setFilters((f) => ({
+                        setLocalFilters((f) => ({
                           ...f,
                           domain: f.domain === domain ? "all" : domain,
                         }))
@@ -503,7 +524,7 @@ export function LintPage() {
                   <Select
                     value={filters.severity}
                     onValueChange={(v) =>
-                      setFilters((f) => ({ ...f, severity: v as LintFilterState["severity"] }))
+                      setLocalFilters((f) => ({ ...f, severity: v as LintFilterState["severity"] }))
                     }
                   >
                     <SelectTrigger aria-label="按严重度筛选" className="w-34">
@@ -519,7 +540,7 @@ export function LintPage() {
                   <Select
                     value={filters.domain}
                     onValueChange={(v) =>
-                      setFilters((f) => ({ ...f, domain: v as LintFilterState["domain"] }))
+                      setLocalFilters((f) => ({ ...f, domain: v as LintFilterState["domain"] }))
                     }
                   >
                     <SelectTrigger aria-label="按域筛选" className="w-28">
@@ -535,13 +556,18 @@ export function LintPage() {
 
                   <Select
                     value={filters.code}
-                    onValueChange={(v) => setFilters((f) => ({ ...f, code: v }))}
+                    onValueChange={setCodeFilter}
                   >
                     <SelectTrigger aria-label="按问题码筛选" className="w-48">
                       <SelectValue placeholder="全部问题类型" />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">全部问题类型</SelectItem>
+                      {filters.code !== "all" && !distinctCodes.some(([code]) => code === filters.code) ? (
+                        <SelectItem value={filters.code}>
+                          {lintCodeLabel(filters.code)} (0)
+                        </SelectItem>
+                      ) : null}
                       {distinctCodes.map(([code, count]) => (
                         <SelectItem key={code} value={code}>
                           {lintCodeLabel(code)} ({count})
@@ -554,7 +580,7 @@ export function LintPage() {
                     <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
                       value={filters.query}
-                      onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))}
+                      onChange={(e) => setLocalFilters((f) => ({ ...f, query: e.target.value }))}
                       placeholder="按路径、错误码或说明筛选…"
                       aria-label="筛选体检问题"
                       className="pl-8"

@@ -31,8 +31,11 @@ metadata:
 ## 常用 HTTP 接口
 
 - 目录树与目录：`GET /api/v1/archives/tree`、`GET /api/v1/archives/search`、`POST/PATCH/DELETE /api/v1/archives/folders`、`POST /api/v1/archives/folders/move`
-- 文件操作：`POST /api/v1/archives/files`、`GET /api/v1/archives/files/:id`、`GET /api/v1/archives/files/by-path`、`GET /api/v1/archives/files/:id/raw`、`PATCH /api/v1/archives/files/:id`、`PUT/PATCH /api/v1/archives/files/:id/content`、`DELETE /api/v1/archives/files/:id`
-- 批量与 Wiki 联动：`POST /api/v1/archives/files/batch-get`、`bulk-move`、`bulk-delete`、`bulk-ingest`、`bulk-link`、`POST /api/v1/archives/files/:id/ingest`、`POST/DELETE /api/v1/documents/:id/archive-sources`
+- 文件操作：`POST /api/v1/archives/files`、`GET /api/v1/archives/files/:id`（返回 `wiki_documents` 与反向 `mirror_links`）、`GET /api/v1/archives/files/by-path`、`GET /api/v1/archives/files/:id/raw`、`PATCH /api/v1/archives/files/:id`、`PUT/PATCH /api/v1/archives/files/:id/content`、`DELETE /api/v1/archives/files/:id`
+- 批量、重同步与目录对称整理：
+  - `POST /api/v1/archives/files/:id/ingest` 与 `POST /api/v1/archives/files/bulk-ingest`：手动触发 Wiki 摄入/重同步；对已同步或已关联 Wiki 的档案自动生成 `input_type: "archive_update"` 增量更新任务（注入关联 Wiki 页面与目录提示，避免重复造页），未关联的新档案走 `upload`。
+  - `POST /api/v1/archives/reconcile-plan`（`{ dry_run?: boolean, source_prefixes?: string[] }`）：预演（`dry_run: true`）或执行（`dry_run: false`）历史档案目录对称整理，将分散在 `inbox/` 等旧桶中的档案迁移至所关联 Wiki 的主题目录，并原子同步改写 Wiki 正文引用与 `document_reference_entries`（亦可在 Web UI `/lint` 体检页操作）。
+  - `POST /api/v1/archives/files/batch-get`、`bulk-move`、`bulk-delete`、`bulk-link`、`POST/DELETE /api/v1/documents/:id/archive-sources`。
 
 ## MCP 工具
 

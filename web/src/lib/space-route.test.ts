@@ -62,14 +62,17 @@ describe("resolveSpaceSwitchTarget", () => {
     expect(resolveSpaceSwitchTarget("/chat")).toBeNull()
   })
 
-  it("strips space-scoped review IDs from /reviews and /timeline while preserving filters", () => {
+  it("strips space-scoped IDs from /reviews, /jobs, and /timeline while preserving filters", () => {
     expect(resolveSpaceSwitchTarget("/reviews/rev-123")).toBe("/reviews")
     expect(resolveSpaceSwitchTarget("/reviews/rev-123", "?status=all&review=rev-123")).toBe("/reviews?status=all")
     expect(resolveSpaceSwitchTarget("/reviews", "?review=rev-123")).toBe("/reviews")
     expect(resolveSpaceSwitchTarget("/reviews", "?review=rev-123&status=pending")).toBe("/reviews?status=pending")
     expect(resolveSpaceSwitchTarget("/reviews", "?status=pending")).toBeNull()
     expect(resolveSpaceSwitchTarget("/reviews")).toBeNull()
+    expect(resolveSpaceSwitchTarget("/jobs", "?job=job-123&status=failed")).toBe("/jobs?status=failed")
+    expect(resolveSpaceSwitchTarget("/jobs", "?status=failed")).toBeNull()
     expect(resolveSpaceSwitchTarget("/timeline", "?review=rev-123")).toBe("/timeline")
+    expect(resolveSpaceSwitchTarget("/timeline", "?change=cs-9&date=2026-12-12")).toBe("/timeline?date=2026-12-12")
     expect(resolveSpaceSwitchTarget("/timeline")).toBeNull()
   })
 

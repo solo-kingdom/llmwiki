@@ -1,11 +1,12 @@
 import * as React from "react"
 import { Navigate, Outlet, useParams } from "react-router"
-import { BookOpenIcon, CircleHelpIcon, FolderTreeIcon, HeartPulseIcon, LayersIcon, LightbulbIcon, MessageSquareIcon, MonitorIcon, PlugIcon, TerminalIcon, WorkflowIcon, ZapIcon, type LucideIcon } from "lucide-react"
+import { BookOpenIcon, CircleHelpIcon, FolderTreeIcon, HeartPulseIcon, KeyboardIcon, LayersIcon, LightbulbIcon, MessageSquareIcon, MonitorIcon, PlugIcon, TerminalIcon, WorkflowIcon, ZapIcon, type LucideIcon } from "lucide-react"
 import { Markdown } from "@/components/blocks/markdown"
 import { useUrlState } from "@/components/blocks/router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { helpChapterTitle, helpChapters } from "@/content/help/chapters"
+import { openShortcutsDialog } from "@/lib/shortcuts"
 
 const CHAPTER_META: Record<string, { icon: LucideIcon; tone: string }> = {
   start: { icon: ZapIcon, tone: "llmwiki-tone-amber" },
@@ -64,6 +65,13 @@ export function HelpLayout() {
       label="帮助章节"
       width="full"
       keepSearch
+      pageActions={[
+        {
+          label: "快捷键 (?)",
+          icon: <KeyboardIcon />,
+          onSelect: () => openShortcutsDialog(),
+        },
+      ]}
       pagePrimary={
         <Tabs value={activeLang} onValueChange={setLang}>
           <TabsList>

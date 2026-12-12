@@ -67,7 +67,7 @@ function AgentApiKeysSection() {
     queryKey: ["spaces"],
     queryFn: () => listSpaces(false),
   })
-  const spaces = spacesQuery.data ?? []
+  const spaces = React.useMemo(() => spacesQuery.data ?? [], [spacesQuery.data])
 
   const create = useMutation({
     mutationFn: () => {

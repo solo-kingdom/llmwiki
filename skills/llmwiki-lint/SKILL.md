@@ -27,7 +27,7 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 }
 ```
 
-Severities: `error` (breaks navigation, indexing or the page contract), `warning` (structure drift that a human may accept), `info` (advisory). Start a sweep with `python3 -c` / `jq` to group by `code` — fixing twenty of one code is usually one cause.
+Severities: `error` (breaks navigation, indexing or the page contract), `warning` (structure drift that a human may accept), `info` (advisory). Start a sweep with `python3 -c` / `jq` to group by `code` — fixing twenty of one code is usually one cause. In the Web UI, operators can also triage all three domains interactively at `/lint` (supports `?code=<rule>` deep links, batch AI organize sessions, and archive folder reconciliation).
 
 ## Codes and repairs
 
@@ -55,6 +55,10 @@ Severities: `error` (breaks navigation, indexing or the page contract), `warning
 | `ambiguous_link` | error | short link matches multiple pages | use path-qualified `[[folder/slug]]` |
 | `symptoms_missing` / `pattern_instances_insufficient` | warning | `pitfall`/`pattern` missing `symptoms`, or `pattern` has `< 2` active pitfalls | add `symptoms` or link instances |
 | `review_overdue` / `archived_reference` | warning | past `review_after` / active page links to archived page | re-verify or update link |
+| `mirror_dangling_link` | error | Wiki `[[blueprint:...]]` link or `mirror_links` record points to a deleted/archived/missing Wiki, Archive, or Mirror item | fix or remove the broken `[[blueprint:...]]` reference, or clean up the stale `mirror_links` entry via `DELETE /api/v1/mirror/items/:id/links/:linkId` |
+| `mirror_verification_overdue` | warning | verified Blueprint item exceeds 90 days since `verified_at`, or `draft` item stays unverified > 30 days | re-verify against current system state and update `status` / `verified_at` via `PATCH /api/v1/mirror/items/:id` |
+| `mirror_flow_dangling_ref` | warning | Flow Atlas node/config `refItemId` points to a deleted or missing Blueprint registry item | re-bind `refItemId` to the active registry item or re-import the updated flow spec |
+| `mirror_item_uncategorized` / `mirror_folder_metadata_missing` / `mirror_orphan_folder` | warning / error | Blueprint registry item lacks a registered `folder_path`, or a Blueprint folder lacks `display_name`/`description` or points to an unregistered folder | register missing folders with `POST /api/v1/mirror/folders` and update `folder_path` / metadata |
 
 A freshly initialized PostgreSQL workspace lints clean.
 

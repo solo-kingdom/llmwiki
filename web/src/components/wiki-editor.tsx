@@ -591,9 +591,9 @@ export function WikiEditor({
             <ScrollRegion name="editor-preview" label="实时预览">
               <div className="llmwiki-editor-preview-inner">
                 <header className="mb-5 border-b border-border/70 pb-3">
-                  <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
+                  <div className="text-xl font-semibold tracking-[-0.02em] text-foreground">
                     {doc.title || doc.filename}
-                  </h1>
+                  </div>
                 </header>
                 <Markdown
                   linkPreviewResolver={linkPreviewResolver}

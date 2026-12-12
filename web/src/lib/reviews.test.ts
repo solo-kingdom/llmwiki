@@ -3,9 +3,12 @@ import type { IngestReview } from "@/types"
 import {
   countReviewsByFilter,
   filterReviews,
+  normalizeReviewPlanAction,
   parseReviewFilterParam,
+  parseReviewPlanJson,
   resolveInitialReviewFilter,
   reviewDisplayTitle,
+  runBatchReviewAction,
 } from "./reviews"
 
 function makeReview(overrides: Partial<IngestReview> & { id: string; status: IngestReview["status"] }): IngestReview {
@@ -76,5 +79,73 @@ describe("reviews helpers", () => {
   it("falls back to id when archive_source_path is empty", () => {
     expect(reviewDisplayTitle({ archive_source_path: "  ", id: "rev-1" })).toBe("rev-1")
     expect(reviewDisplayTitle({ archive_source_path: "docs/a.md", id: "rev-1" })).toBe("docs/a.md")
+  })
+
+  it("normalizes review plan actions and parses structured plan_json payloads", () => {
+    expect(normalizeReviewPlanAction("create")).toBe("create")
+    expect(normalizeReviewPlanAction("ADD")).toBe("create")
+    expect(normalizeReviewPlanAction("update")).toBe("update")
+    expect(normalizeReviewPlanAction("modify")).toBe("update")
+    expect(normalizeReviewPlanAction("delete")).toBe("delete")
+    expect(normalizeReviewPlanAction("move")).toBe("move")
+    expect(normalizeReviewPlanAction("custom")).toBe("other")
+
+    expect(parseReviewPlanJson("")).toBeNull()
+    expect(parseReviewPlanJson("{not-json")).toBeNull()
+    expect(parseReviewPlanJson("{}")).toBeNull()
+
+    const parsed = parseReviewPlanJson(
+      JSON.stringify({
+        summary: "整理网络与代理排障文档",
+        changes: [
+          { path: "wiki/net/dns.md", action: "create", rationale: "新建 DNS 排障页", type: "experience" },
+          { path: "wiki/net/proxy.md", action: "update", rationale: "补充超时说明" },
+          { path: "wiki/net/old.md", action: "delete", reason: "已合并到新页" },
+        ],
+        proposed_folders: [
+          { path: "net/dns", display_name: "DNS 与解析", description: "域名解析排障与规则" },
+        ],
+      }),
+    )
+    expect(parsed).toEqual({
+      summary: "整理网络与代理排障文档",
+      changes: [
+        { path: "wiki/net/dns.md", action: "create", rawAction: "create", summary: "新建 DNS 排障页", pageType: "experience" },
+        { path: "wiki/net/proxy.md", action: "update", rawAction: "update", summary: "补充超时说明" },
+        { path: "wiki/net/old.md", action: "delete", rawAction: "delete", summary: "已合并到新页" },
+      ],
+      proposedFolders: [
+        { path: "net/dns", displayName: "DNS 与解析", description: "域名解析排障与规则" },
+      ],
+      counts: { create: 1, update: 1, delete: 1, move: 0, other: 0 },
+    })
+
+    // Also supports pages[] shape produced by AnalysisPagePlan
+    const fromPages = parseReviewPlanJson(
+      JSON.stringify({
+        summary: "按页面规划",
+        pages: [{ path: "wiki/db/pg.md", action: "create", type: "concept", title: "PG 索引" }],
+      }),
+    )
+    expect(fromPages?.changes).toEqual([
+      {
+        path: "wiki/db/pg.md",
+        action: "create",
+        rawAction: "create",
+        summary: "concept: PG 索引",
+        title: "PG 索引",
+        pageType: "concept",
+      },
+    ])
+  })
+
+  it("runs batch review actions and aggregates successes and failures", async () => {
+    const result = await runBatchReviewAction(["rev-1", "rev-2", "rev-3"], async (id) => {
+      if (id === "rev-2") throw new Error("conflict")
+    })
+    expect(result).toEqual({
+      succeeded: ["rev-1", "rev-3"],
+      failed: [{ id: "rev-2", error: "conflict" }],
+    })
   })
 })

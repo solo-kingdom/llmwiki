@@ -51,6 +51,7 @@ import { Time } from "@/components/blocks/format"
 import { ListDetailLayout, ListPaneCloseButton, ListPaneTrigger, PaneHeader, PaneSection } from "@/components/blocks/list-detail"
 import { Markdown, type MarkdownPreviewResolver } from "@/components/blocks/markdown"
 import { AppLink } from "@/components/blocks/router"
+import { ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { Actions, Body, Inline, Page, Panel, ScrollRegion, Stack } from "@/components/blocks/surfaces"
 import { ChatDistillDialog } from "@/components/chat-distill-dialog"
@@ -205,7 +206,11 @@ function ChatPane({ sessionId, onCreate, creating }: { sessionId: string | undef
         </PaneSection>
       ) : null}
       <PaneSection grow>
-        {sessions.length === 0 ? (
+        {sessionsQuery.isLoading ? (
+          <RowsSkeleton rows={5} />
+        ) : sessionsQuery.isError ? (
+          <ErrorState error={sessionsQuery.error} onRetry={() => void sessionsQuery.refetch()} />
+        ) : sessions.length === 0 ? (
           <p className="text-sm text-muted-foreground">还没有会话，可直接输入提问开启新对话。</p>
         ) : filtered.length === 0 ? (
           <p className="text-sm text-muted-foreground">没有匹配“{filter}”的会话。</p>
@@ -1462,15 +1467,15 @@ export function ChatPage() {
         />
       ) : (
         <Page
-          title="加载中…"
+          title={sessionQuery.isError ? "加载失败" : "加载中…"}
           icon={<MessageSquareIcon className="llmwiki-tone-sky" aria-hidden="true" />}
           leading={<ListPaneTrigger />}
           width="reading"
         >
-          {sessionQuery.error !== null ? (
-            <p className="text-sm text-destructive">{sessionQuery.error.message}</p>
+          {sessionQuery.isError ? (
+            <ErrorState error={sessionQuery.error} onRetry={() => void sessionQuery.refetch()} />
           ) : (
-            <p className="text-sm text-muted-foreground">正在加载会话…</p>
+            <RowsSkeleton rows={5} />
           )}
         </Page>
       )}

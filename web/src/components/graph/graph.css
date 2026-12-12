@@ -4,9 +4,27 @@
   --graph-label: var(--foreground);
   --graph-label-background: var(--card);
   --graph-selection: var(--brand);
-  --graph-page: var(--warning);
-  --graph-entity: oklch(0.55 0.14 195);
-  --graph-concept: var(--chart-1);
+  --graph-orphan: oklch(0.64 0.16 68);
+  --graph-search: oklch(0.56 0.19 262);
+  --graph-concept: oklch(0.54 0.17 268);
+  --graph-entity: oklch(0.54 0.14 196);
+  --graph-experience: oklch(0.57 0.16 152);
+  --graph-ledger: oklch(0.59 0.16 74);
+  --graph-synthesis: oklch(0.55 0.17 302);
+  --graph-comparison: oklch(0.58 0.17 36);
+  --graph-query: oklch(0.55 0.15 232);
+  --graph-page: oklch(0.56 0.04 256);
+  --graph-domain-wiki: oklch(0.54 0.17 268);
+  --graph-domain-mirror: oklch(0.55 0.18 302);
+  --graph-domain-archive: oklch(0.53 0.14 176);
+  --graph-folder-0: oklch(0.54 0.17 268);
+  --graph-folder-1: oklch(0.53 0.14 196);
+  --graph-folder-2: oklch(0.56 0.15 150);
+  --graph-folder-3: oklch(0.59 0.16 68);
+  --graph-folder-4: oklch(0.55 0.17 304);
+  --graph-folder-5: oklch(0.57 0.18 16);
+  --graph-folder-6: oklch(0.55 0.15 232);
+  --graph-folder-7: oklch(0.58 0.16 38);
   position: relative;
   display: flex;
   flex: 1 1 0%;
@@ -17,7 +35,27 @@
 
 .dark .graph-stage {
   --graph-star: var(--faint-foreground);
-  --graph-entity: oklch(0.74 0.13 195);
+  --graph-orphan: oklch(0.79 0.14 74);
+  --graph-search: oklch(0.76 0.15 262);
+  --graph-concept: oklch(0.75 0.15 268);
+  --graph-entity: oklch(0.74 0.13 196);
+  --graph-experience: oklch(0.76 0.14 152);
+  --graph-ledger: oklch(0.79 0.14 74);
+  --graph-synthesis: oklch(0.76 0.15 302);
+  --graph-comparison: oklch(0.78 0.15 38);
+  --graph-query: oklch(0.76 0.14 232);
+  --graph-page: oklch(0.72 0.03 256);
+  --graph-domain-wiki: oklch(0.75 0.15 268);
+  --graph-domain-mirror: oklch(0.76 0.16 302);
+  --graph-domain-archive: oklch(0.75 0.13 176);
+  --graph-folder-0: oklch(0.75 0.15 268);
+  --graph-folder-1: oklch(0.74 0.13 196);
+  --graph-folder-2: oklch(0.76 0.14 150);
+  --graph-folder-3: oklch(0.79 0.14 74);
+  --graph-folder-4: oklch(0.76 0.15 304);
+  --graph-folder-5: oklch(0.75 0.16 16);
+  --graph-folder-6: oklch(0.76 0.14 232);
+  --graph-folder-7: oklch(0.78 0.15 40);
 }
 
 .graph-canvas-host {
@@ -51,7 +89,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  max-width: 240px;
+  max-width: 260px;
   padding: 9px 11px;
   pointer-events: none;
   color: var(--card-foreground);
@@ -85,8 +123,8 @@
   align-items: center;
   color: var(--muted-foreground);
   font-size: 12px;
-  background: color-mix(in srgb, var(--card) 82%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  background: color-mix(in srgb, var(--card) 84%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
   box-shadow: var(--surface-shadow);
   backdrop-filter: blur(12px);
 }
@@ -112,12 +150,42 @@
   gap: 4px;
   padding: 3px;
   border-radius: var(--radius-md);
+  flex-wrap: wrap;
+}
+
+.graph-hop-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+
+.graph-hop-btn {
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.graph-hop-btn.is-active {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
 }
 
 .graph-legend {
   bottom: 12px;
   left: 12px;
-  gap: 12px;
+  max-width: calc(100% - 76px);
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 7px 10px;
   border-radius: var(--radius-md);
 }
@@ -129,12 +197,7 @@
   white-space: nowrap;
 }
 
-.graph-legend-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-}
-
+.graph-legend-dot,
 .graph-node-type {
   flex-shrink: 0;
   width: 8px;
@@ -142,19 +205,77 @@
   border-radius: 999px;
 }
 
-.graph-node-type--page,
-.graph-legend-dot--page {
-  background: var(--warning);
+.graph-legend-shape--mirror,
+.graph-node-type--mirror {
+  border-radius: 1px;
+  transform: rotate(45deg);
+  background: var(--graph-domain-mirror);
 }
 
-.graph-node-type--entity,
-.graph-legend-dot--entity {
-  background: var(--graph-entity, oklch(0.55 0.14 195));
+.graph-legend-shape--archive,
+.graph-node-type--archive {
+  border-radius: 2px;
+  background: var(--graph-domain-archive);
 }
 
 .graph-node-type--concept,
-.graph-legend-dot--concept {
-  background: var(--chart-1);
+.graph-legend-dot--concept { background: var(--graph-concept); }
+.graph-node-type--entity,
+.graph-legend-dot--entity { background: var(--graph-entity); }
+.graph-node-type--experience,
+.graph-legend-dot--experience { background: var(--graph-experience); }
+.graph-node-type--ledger,
+.graph-legend-dot--ledger { background: var(--graph-ledger); }
+.graph-node-type--synthesis,
+.graph-legend-dot--synthesis { background: var(--graph-synthesis); }
+.graph-node-type--comparison,
+.graph-legend-dot--comparison { background: var(--graph-comparison); }
+.graph-node-type--query,
+.graph-legend-dot--query { background: var(--graph-query); }
+.graph-node-type--page,
+.graph-legend-dot--page { background: var(--graph-page); }
+.graph-legend-dot--domain-wiki { background: var(--graph-domain-wiki); }
+.graph-legend-dot--folder-0 { background: var(--graph-folder-0); }
+.graph-legend-dot--folder-1 { background: var(--graph-folder-1); }
+.graph-legend-dot--folder-2 { background: var(--graph-folder-2); }
+.graph-legend-dot--folder-3 { background: var(--graph-folder-3); }
+.graph-legend-dot--folder-4 { background: var(--graph-folder-4); }
+.graph-legend-dot--folder-5 { background: var(--graph-folder-5); }
+.graph-legend-dot--folder-6 { background: var(--graph-folder-6); }
+.graph-legend-dot--folder-7 { background: var(--graph-folder-7); }
+
+.graph-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.graph-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.graph-filter-chip:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+
+.graph-filter-chip.is-active {
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+  color: var(--primary);
+  font-weight: 600;
 }
 
 .graph-controls {
@@ -194,7 +315,7 @@
 
   .graph-summary button,
   .graph-selection-actions button {
-    min-height: 40px;
+    min-height: 36px;
   }
 
   .graph-controls button {
@@ -203,7 +324,7 @@
   }
 
   .graph-legend {
-    gap: 8px;
+    gap: 6px 8px;
     padding: 6px 8px;
   }
 

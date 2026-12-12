@@ -298,12 +298,24 @@ export interface RefEdge {
   page: number | null;
 }
 
+export type GraphNodeDomain = "wiki" | "mirror" | "archive";
+
+export interface BuildKnowledgeGraphOptions {
+  folderPrefix?: string;
+  includeDomains?: Array<"wiki" | "mirror" | "archives">;
+  orphansOnly?: boolean;
+}
+
 export interface GraphNode {
   id: string;
   document_id: string;
   title: string;
   type: string;
   link_count: number;
+  folder_path?: string;
+  in_degree?: number;
+  out_degree?: number;
+  domain?: GraphNodeDomain;
 }
 
 export interface GraphEdge {

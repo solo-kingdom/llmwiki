@@ -75,6 +75,7 @@ import type {
   MirrorItem,
   MirrorItemStatus,
   MirrorItemSummary,
+  MirrorLinkView,
 } from "@/types"
 import {
   MirrorFolderDialog,
@@ -119,6 +120,190 @@ function buildMirrorFolderHierarchy(folders: MirrorFolder[]) {
     byParent.set(parentKey, list)
   }
   return { byParent, pathSet }
+}
+
+function FlowAtlasMiniPreview({
+  itemId,
+  spaceId,
+  category,
+}: {
+  itemId: string
+  spaceId: string
+  category: "architecture" | "flows"
+}) {
+  const detailQuery = useQuery({
+    queryKey: ["mirror-item-mini-preview", spaceId, itemId],
+    queryFn: () => getMirrorItem(itemId, false),
+    staleTime: 120_000,
+  })
+  const spec = (detailQuery.data?.payload as { spec?: FlowAtlasSpec } | undefined)?.spec
+  const nodes = spec?.nodes ?? []
+  const lanes = spec?.lanes ?? []
+  const edges = spec?.edges ?? []
+
+  if (detailQuery.isLoading) {
+    return <div className="mirror-mini-preview mirror-mini-preview--loading" aria-hidden="true" />
+  }
+
+  if (!spec || nodes.length === 0) {
+    return (
+      <div className="mirror-mini-preview mirror-mini-preview--empty" aria-hidden="true">
+        <span>{category === "architecture" ? "架构画布" : "流程图谱"}</span>
+      </div>
+    )
+  }
+
+  const rects = [
+    ...lanes.map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })),
+    ...nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
+  ]
+  const minX = Math.min(...rects.map((r) => r.x)) - 16
+  const minY = Math.min(...rects.map((r) => r.y)) - 16
+  const maxX = Math.max(...rects.map((r) => r.x + r.w)) + 16
+  const maxY = Math.max(...rects.map((r) => r.y + r.h)) + 16
+  const vw = Math.max(200, maxX - minX)
+  const vh = Math.max(120, maxY - minY)
+  const nodeById = new Map(nodes.map((n) => [n.id, n]))
+
+  return (
+    <div className="mirror-mini-preview" title={`${nodes.length} 节点 · ${edges.length} 连线`}>
+      <svg viewBox={`${minX} ${minY} ${vw} ${vh}`} preserveAspectRatio="xMidYMid meet" className="mirror-mini-preview-svg" aria-hidden="true">
+        {lanes.map((l) => (
+          <rect key={l.id} x={l.x} y={l.y} width={l.w} height={l.h} rx={12} className="mirror-mini-lane" />
+        ))}
+        {edges.slice(0, 60).map((e) => {
+          const src = nodeById.get(e.from)
+          const dst = nodeById.get(e.to)
+          if (!src || !dst) return null
+          return (
+            <line
+              key={e.id}
+              x1={src.x + src.w / 2}
+              y1={src.y + src.h / 2}
+              x2={dst.x + dst.w / 2}
+              y2={dst.y + dst.h / 2}
+              className="mirror-mini-edge"
+            />
+          )
+        })}
+        {nodes.map((n) => (
+          <rect
+            key={n.id}
+            x={n.x}
+            y={n.y}
+            width={n.w}
+            height={n.h}
+            rx={6}
+            className={
+              n.container
+                ? "mirror-mini-node mirror-mini-node--container"
+                : n.milestone
+                  ? "mirror-mini-node mirror-mini-node--milestone"
+                  : `mirror-mini-node mirror-mini-node--${n.kind || "process"}`
+            }
+          />
+        ))}
+      </svg>
+      <span className="mirror-mini-preview-meta">
+        {nodes.length} 节点 · {edges.length} 边
+      </span>
+    </div>
+  )
+}
+
+function MirrorRadialTopology({
+  centerTitle,
+  incoming,
+  outgoing,
+  onNavigate,
+}: {
+  centerTitle: string
+  incoming: readonly MirrorLinkView[]
+  outgoing: readonly MirrorLinkView[]
+  onNavigate: (href: string) => void
+}) {
+  const leftNodes = incoming.slice(0, 6)
+  const rightNodes = outgoing.slice(0, 6)
+  if (leftNodes.length === 0 && rightNodes.length === 0) return null
+
+  const width = 560
+  const maxSide = Math.max(leftNodes.length, rightNodes.length, 1)
+  const height = Math.max(148, maxSide * 34 + 34)
+  const cx = width / 2
+  const cy = height / 2
+
+  const trim = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
+
+  return (
+    <div className="mirror-radial-card" aria-label="反链与关联拓扑摘要">
+      <div className="mirror-radial-head">
+        <span>关联影响面拓扑</span>
+        <span className="text-[11px] text-muted-foreground">
+          被引用 {incoming.length} · 关联目标 {outgoing.length}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${width} ${height}`} className="mirror-radial-svg" role="img" aria-label={`${centerTitle} 放射状关联拓扑`}>
+        {leftNodes.map((link, idx) => {
+          const y = ((idx + 1) / (leftNodes.length + 1)) * height
+          const nx = 104
+          const nodeId = typeof link.meta?.nodeId === "string" ? link.meta.nodeId : ""
+          const href = nodeId
+            ? `/mirror/item/${link.source_item_id}?node=${encodeURIComponent(nodeId)}`
+            : `/mirror/item/${link.source_item_id}`
+          return (
+            <g key={`in-${link.id}`} className="mirror-radial-node" onClick={() => onNavigate(href)}>
+              <title>{`被引用：${link.peer_title} (${link.relation})`}</title>
+              <path
+                d={`M ${nx + 70} ${y} C ${nx + 120} ${y}, ${cx - 110} ${cy}, ${cx - 66} ${cy}`}
+                className="mirror-radial-edge mirror-radial-edge--in"
+              />
+              <rect x={14} y={y - 12} width={160} height={24} rx={12} className="mirror-radial-pill mirror-radial-pill--in" />
+              <text x={94} y={y + 4} textAnchor="middle" className="mirror-radial-label">
+                {trim(link.peer_title, 18)}
+              </text>
+            </g>
+          )
+        })}
+
+        {rightNodes.map((link, idx) => {
+          const y = ((idx + 1) / (rightNodes.length + 1)) * height
+          const nx = width - 174
+          const href =
+            link.target_type === "wiki_document"
+              ? `/wiki/${link.target_id}`
+              : link.target_type === "archive_file"
+                ? `/archives/${link.target_id}`
+                : `/mirror/item/${link.target_id}`
+          const tone =
+            link.target_type === "wiki_document"
+              ? "wiki"
+              : link.target_type === "archive_file"
+                ? "archive"
+                : "mirror"
+          return (
+            <g key={`out-${link.id}`} className="mirror-radial-node" onClick={() => onNavigate(href)}>
+              <title>{`关联目标：${link.peer_title} (${link.relation})`}</title>
+              <path
+                d={`M ${cx + 66} ${cy} C ${cx + 110} ${cy}, ${nx - 46} ${y}, ${nx} ${y}`}
+                className="mirror-radial-edge mirror-radial-edge--out"
+              />
+              <rect x={nx} y={y - 12} width={160} height={24} rx={12} className={`mirror-radial-pill mirror-radial-pill--${tone}`} />
+              <text x={nx + 80} y={y + 4} textAnchor="middle" className="mirror-radial-label">
+                {trim(link.peer_title, 18)}
+              </text>
+            </g>
+          )
+        })}
+
+        <g>
+          <rect x={cx - 68} y={cy - 18} width={136} height={36} rx={18} className="mirror-radial-center" />
+          <text x={cx} y={cy + 4} textAnchor="middle" className="mirror-radial-center-text">
+            {trim(centerTitle, 14)}
+          </text>
+        </g>
+      </svg>
+    </div>
+  )
 }
 
 export function MirrorPage() {
@@ -575,29 +760,32 @@ export function MirrorPage() {
           description="以交互画布展示系统分层、子域边界与服务拓扑，点击节点下钻局部架构或跳转业务流程。"
         >
           {(overview?.top_architectures ?? []).length > 0 ? (
-            <Panel padding="none">
-              <Rows label="顶层架构">
-                {(overview?.top_architectures ?? []).map((arch) => (
-                  <Row key={arch.id}>
-                    <div className="min-w-0 flex-1">
-                      <Inline gap="xs">
-                        <NetworkIcon className="size-4 llmwiki-tone-indigo" />
-                        <AppLink to={`/mirror/item/${arch.id}`} className="inline-flex min-h-6 items-center text-sm font-medium hover:text-primary hover:underline">
-                          {arch.title}
-                        </AppLink>
-                        <Badge variant="outline">{mirrorStatusLabel(arch.status)}</Badge>
-                      </Inline>
-                      {arch.plain ? (
-                        <div className="truncate text-xs text-muted-foreground">{arch.plain}</div>
-                      ) : null}
-                    </div>
-                    <Button type="button" size="sm" variant="outline" onClick={() => navigate(`/mirror/item/${arch.id}`)}>
-                      打开架构图
-                    </Button>
-                  </Row>
-                ))}
-              </Rows>
-            </Panel>
+            <div className="mirror-atlas-card-grid">
+              {(overview?.top_architectures ?? []).map((arch) => (
+                <div key={arch.id} className="mirror-atlas-card">
+                  <button
+                    type="button"
+                    className="mirror-atlas-card-preview-btn"
+                    onClick={() => navigate(`/mirror/item/${arch.id}`)}
+                    aria-label={`打开架构图 ${arch.title}`}
+                  >
+                    <FlowAtlasMiniPreview itemId={arch.id} spaceId={activeSpaceId} category="architecture" />
+                  </button>
+                  <div className="mirror-atlas-card-body">
+                    <Inline gap="xs">
+                      <NetworkIcon className="size-4 shrink-0 llmwiki-tone-indigo" />
+                      <AppLink to={`/mirror/item/${arch.id}`} className="truncate text-sm font-medium hover:text-primary hover:underline">
+                        {arch.title}
+                      </AppLink>
+                      <Badge variant="outline">{mirrorStatusLabel(arch.status)}</Badge>
+                    </Inline>
+                    {arch.plain ? (
+                      <div className="line-clamp-2 text-xs text-muted-foreground">{arch.plain}</div>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
             <EmptyState
               title="暂无架构图谱"
@@ -624,29 +812,32 @@ export function MirrorPage() {
           description="点击进入全功能交互图谱，从顶层节点逐级下钻子流程。"
         >
           {(overview?.top_flows ?? []).length > 0 ? (
-            <Panel padding="none">
-              <Rows label="顶层流程">
-                {(overview?.top_flows ?? []).map((flow) => (
-                  <Row key={flow.id}>
-                    <div className="min-w-0 flex-1">
-                      <Inline gap="xs">
-                        <GitBranchIcon className="size-4 llmwiki-tone-violet" />
-                        <AppLink to={`/mirror/item/${flow.id}`} className="inline-flex min-h-6 items-center text-sm font-medium hover:text-primary hover:underline">
-                          {flow.title}
-                        </AppLink>
-                        <Badge variant="outline">{mirrorStatusLabel(flow.status)}</Badge>
-                      </Inline>
-                      {flow.plain ? (
-                        <div className="truncate text-xs text-muted-foreground">{flow.plain}</div>
-                      ) : null}
-                    </div>
-                    <Button type="button" size="sm" variant="outline" onClick={() => navigate(`/mirror/item/${flow.id}`)}>
-                      打开图谱
-                    </Button>
-                  </Row>
-                ))}
-              </Rows>
-            </Panel>
+            <div className="mirror-atlas-card-grid">
+              {(overview?.top_flows ?? []).map((flow) => (
+                <div key={flow.id} className="mirror-atlas-card">
+                  <button
+                    type="button"
+                    className="mirror-atlas-card-preview-btn"
+                    onClick={() => navigate(`/mirror/item/${flow.id}`)}
+                    aria-label={`打开流程图谱 ${flow.title}`}
+                  >
+                    <FlowAtlasMiniPreview itemId={flow.id} spaceId={activeSpaceId} category="flows" />
+                  </button>
+                  <div className="mirror-atlas-card-body">
+                    <Inline gap="xs">
+                      <GitBranchIcon className="size-4 shrink-0 llmwiki-tone-violet" />
+                      <AppLink to={`/mirror/item/${flow.id}`} className="truncate text-sm font-medium hover:text-primary hover:underline">
+                        {flow.title}
+                      </AppLink>
+                      <Badge variant="outline">{mirrorStatusLabel(flow.status)}</Badge>
+                    </Inline>
+                    {flow.plain ? (
+                      <div className="line-clamp-2 text-xs text-muted-foreground">{flow.plain}</div>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
             <EmptyState
               title="暂无流程"
@@ -903,12 +1094,14 @@ export function MirrorPage() {
 
       if (currentTab === "spec") {
         return (
-          <div className="mirror-flow-layout">
+          <div className="mirror-flow-canvas-stage">
             <FlowAtlasSpecEditor
               key={`${item.id}:${item.version}`}
               spec={(item.payload as { spec?: FlowAtlasSpec }).spec ?? spec}
               category={item.category === "architecture" ? "architecture" : "flows"}
               markdownBody={item.markdown_body}
+              resolvedItems={item.hydrated?.resolved_items}
+              drillDownFlows={item.hydrated?.drill_down_flows}
               saving={saveFlowSpecMut.isPending}
               onSave={async (nextSpec) => {
                 await saveFlowSpecMut.mutateAsync({ item, nextSpec })
@@ -946,7 +1139,7 @@ export function MirrorPage() {
         )
       }
 
-      return <div className="mirror-flow-layout">{renderLinksPanel(item.id, outgoing, incoming)}</div>
+      return <div className="mirror-flow-layout">{renderLinksPanel(item.id, item.title, outgoing, incoming)}</div>
     }
 
     // Non-flow structured asset view (8 fixed categories)
@@ -974,7 +1167,12 @@ export function MirrorPage() {
         </div>
 
         <Section title="结构化定义">
-          <MirrorPayloadView category={item.category} payload={item.payload} />
+          <MirrorPayloadView
+            category={item.category}
+            payload={item.payload}
+            allItems={allItems}
+            links={{ outgoing, incoming }}
+          />
         </Section>
 
         {item.markdown_body.trim() ? (
@@ -1004,7 +1202,7 @@ export function MirrorPage() {
         ) : null}
 
         <Section title={`双向关联与引用流程（${incoming.length + outgoing.length}）`}>
-          {renderLinksPanel(item.id, outgoing, incoming)}
+          {renderLinksPanel(item.id, item.title, outgoing, incoming)}
         </Section>
       </Stack>
     )
@@ -1012,16 +1210,9 @@ export function MirrorPage() {
 
   const renderLinksPanel = (
     itemId: string,
-    outgoing: NonNullable<typeof itemQuery.data>["references"] extends infer R
-      ? R extends { outgoing: infer O }
-        ? O
-        : never
-      : never,
-    incoming: NonNullable<typeof itemQuery.data>["references"] extends infer R
-      ? R extends { incoming: infer I }
-        ? I
-        : never
-      : never,
+    itemTitle: string,
+    outgoing: MirrorLinkView[],
+    incoming: MirrorLinkView[],
   ) => {
     if (outgoing.length === 0 && incoming.length === 0) {
       return (
@@ -1039,6 +1230,12 @@ export function MirrorPage() {
     }
     return (
       <Stack gap="md">
+        <MirrorRadialTopology
+          centerTitle={itemTitle}
+          incoming={incoming}
+          outgoing={outgoing}
+          onNavigate={(href) => navigate(href)}
+        />
         {incoming.length > 0 ? (
           <Stack gap="xs">
             <span className="text-xs font-semibold text-muted-foreground">被引用（反向链接 · {incoming.length}）</span>
@@ -1134,7 +1331,9 @@ export function MirrorPage() {
   )
   const effectiveFlowTab = flowViewTab === "notes" && !activeAtlasHasNotes ? "canvas" : flowViewTab
   const isAtlasCanvasActive = Boolean(
-    activeItem && isMirrorAtlasCategory(activeItem.category) && effectiveFlowTab === "canvas",
+    activeItem &&
+      isMirrorAtlasCategory(activeItem.category) &&
+      (effectiveFlowTab === "canvas" || effectiveFlowTab === "spec"),
   )
 
   const headerProps: {

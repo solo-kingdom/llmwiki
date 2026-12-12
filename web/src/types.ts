@@ -1108,12 +1108,18 @@ export interface ReferenceSummary {
   page: number
 }
 
+export type GraphNodeDomain = "wiki" | "mirror" | "archive"
+
 export interface GraphNode {
   id: string
   document_id: string
   title: string
   type: string
   link_count: number
+  folder_path?: string
+  in_degree?: number
+  out_degree?: number
+  domain?: GraphNodeDomain
 }
 
 export interface GraphEdge {
@@ -1655,6 +1661,30 @@ export interface DashboardDailyPoint {
   updated: number
 }
 
+export interface DashboardHeatmapPoint {
+  date: string
+  created: number
+  updated: number
+  total: number
+}
+
+export interface DashboardMirrorSummary {
+  enabled: boolean
+  total_items: number
+  verified: number
+  draft: number
+  deprecated: number
+  by_category: Record<string, number>
+}
+
+export interface DashboardHealthSummary {
+  verified_ratio: number
+  overdue_count: number
+  orphan_count: number
+  dirty_archive_count: number
+  untracked_archive_count: number
+}
+
 export interface DashboardPageItem {
   id: string
   title: string
@@ -1735,6 +1765,9 @@ export interface DashboardResponse {
   recent_archives: DashboardArchiveItem[]
   overdue_pages: DashboardPageItem[]
   folder_names: Record<string, string>
+  mirror_summary?: DashboardMirrorSummary
+  health?: DashboardHealthSummary
+  heatmap_90d?: DashboardHeatmapPoint[]
 }
 
 export interface AutoClusterFolderMeta {
@@ -2064,6 +2097,8 @@ export interface FlowAtlasNode {
   pseudocode?: string
   details?: string[]
   code?: string
+  icon?: string
+  metrics?: Record<string, string>
   refItemId?: string
   refCategory?: string
   refSlug?: string
@@ -2081,6 +2116,7 @@ export interface FlowAtlasEdge {
   points?: Array<[number, number]>
   color?: string
   dashed?: boolean
+  branchKind?: "normal" | "fallback" | "error" | "async"
   radius?: number
   source?: string
   desc?: string

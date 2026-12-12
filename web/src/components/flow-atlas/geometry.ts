@@ -101,13 +101,548 @@ export function parseInlineTokens(raw: string): InlineToken[] {
   return out
 }
 
+const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl|oklch)a?\([^)]+\)|[a-z]{3,20})$/i
+
+export const BRANCH_KIND_COLORS: Record<"fallback" | "error" | "async", string> = {
+  fallback: "#d97706",
+  error: "#e11d48",
+  async: "#0891b2",
+}
+
+export function effectiveEdgeColor(edge: Pick<FlowAtlasEdge, "color" | "branchKind">): string | undefined {
+  const raw = edge.color?.trim()
+  if (raw) return raw
+  if (edge.branchKind && edge.branchKind !== "normal") {
+    return BRANCH_KIND_COLORS[edge.branchKind]
+  }
+  return undefined
+}
+
 export function resolveEdgeMarkerId(color?: string): string {
   const c = (color || "").trim().toLowerCase()
+  if (!c || c === "#64748b" || c === "#94a3b8") return "fa-arrow"
   if (c === "#ea580c" || c === "#f97316" || c === "#c2410c" || c === "#d97706") return "fa-arrow-orange"
   if (c === "#0891b2" || c === "#0f766e" || c === "#0d9488" || c === "#14b8a6") return "fa-arrow-teal"
   if (c === "#2563eb" || c === "#3b82f6" || c === "#1d4ed8") return "fa-arrow-blue"
   if (c === "#4f46e5" || c === "#6366f1" || c === "#4338ca") return "fa-arrow-indigo"
-  return "fa-arrow"
+  if (!SAFE_CSS_COLOR_RE.test(c)) return "fa-arrow"
+  const slug = c.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+  return slug ? `fa-arrow-c-${slug}` : "fa-arrow"
+}
+
+const BUILTIN_MARKER_IDS = new Set([
+  "fa-arrow",
+  "fa-arrow-orange",
+  "fa-arrow-teal",
+  "fa-arrow-blue",
+  "fa-arrow-indigo",
+])
+
+export function collectCustomEdgeMarkers(
+  edges: readonly Pick<FlowAtlasEdge, "color" | "branchKind">[],
+): Array<{ id: string; color: string }> {
+  const seen = new Map<string, string>()
+  for (const edge of edges) {
+    const color = effectiveEdgeColor(edge)
+    if (!color) continue
+    const id = resolveEdgeMarkerId(color)
+    if (BUILTIN_MARKER_IDS.has(id) || seen.has(id)) continue
+    seen.set(id, color)
+  }
+  return [...seen.entries()].map(([id, color]) => ({ id, color }))
+}
+
+export type LineageDirection = "up" | "down" | "both"
+
+export interface LineageResult {
+  nodeIds: Set<string>
+  edgeIds: Set<string>
+}
+
+export function traceLineage(
+  edges: readonly FlowAtlasEdge[],
+  startNodeId: string,
+  direction: LineageDirection,
+): LineageResult {
+  const nodeIds = new Set<string>()
+  const edgeIds = new Set<string>()
+  if (!startNodeId) return { nodeIds, edgeIds }
+  nodeIds.add(startNodeId)
+
+  const incoming = new Map<string, FlowAtlasEdge[]>()
+  const outgoing = new Map<string, FlowAtlasEdge[]>()
+  for (const edge of edges) {
+    const inc = incoming.get(edge.to)
+    if (inc) inc.push(edge)
+    else incoming.set(edge.to, [edge])
+
+    const out = outgoing.get(edge.from)
+    if (out) out.push(edge)
+    else outgoing.set(edge.from, [edge])
+  }
+
+  const walk = (adj: Map<string, FlowAtlasEdge[]>, nextOf: (e: FlowAtlasEdge) => string) => {
+    const visited = new Set<string>([startNodeId])
+    const queue: string[] = [startNodeId]
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      for (const edge of adj.get(cur) ?? []) {
+        edgeIds.add(edge.id)
+        const nxt = nextOf(edge)
+        nodeIds.add(nxt)
+        if (!visited.has(nxt)) {
+          visited.add(nxt)
+          queue.push(nxt)
+        }
+      }
+    }
+  }
+
+  if (direction === "up" || direction === "both") {
+    walk(incoming, (e) => e.from)
+  }
+  if (direction === "down" || direction === "both") {
+    walk(outgoing, (e) => e.to)
+  }
+
+  return { nodeIds, edgeIds }
+}
+
+export function sortContainersByDepth(nodes: readonly FlowAtlasNode[]): FlowAtlasNode[] {
+  const byId = new Map<string, FlowAtlasNode>()
+  const origIndex = new Map<string, number>()
+  nodes.forEach((n, idx) => {
+    byId.set(n.id, n)
+    origIndex.set(n.id, idx)
+  })
+
+  const depthCache = new Map<string, number>()
+  const depthOf = (id: string, trail = new Set<string>()): number => {
+    const cached = depthCache.get(id)
+    if (cached !== undefined) return cached
+    const node = byId.get(id)
+    if (!node?.parent || !byId.has(node.parent) || trail.has(node.parent)) {
+      depthCache.set(id, 0)
+      return 0
+    }
+    trail.add(id)
+    const d = depthOf(node.parent, trail) + 1
+    depthCache.set(id, d)
+    return d
+  }
+
+  const containers: FlowAtlasNode[] = []
+  const leaves: FlowAtlasNode[] = []
+  for (const n of nodes) {
+    if (n.container) containers.push(n)
+    else leaves.push(n)
+  }
+
+  const cmp = (a: FlowAtlasNode, b: FlowAtlasNode) => {
+    const da = depthOf(a.id)
+    const db = depthOf(b.id)
+    if (da !== db) return da - db
+    return (origIndex.get(a.id) ?? 0) - (origIndex.get(b.id) ?? 0)
+  }
+
+  containers.sort(cmp)
+  leaves.sort(cmp)
+  return [...containers, ...leaves]
+}
+
+const SNAP_GRID = 12
+const snap12 = (value: number): number => Math.round(value / SNAP_GRID) * SNAP_GRID
+
+function tierRank(node: FlowAtlasNode): number {
+  if (node.tier === "config") return 0
+  if (node.tier === "main") return 1
+  if (node.tier === "aux") return 2
+  return node.kind === "config" ? 0 : 1
+}
+
+/**
+ * Zero-dependency deterministic swimlane + nested container auto-layout.
+ * Consumes lane / col / tier / order / parent (and falls back to topological depth from edges
+ * when col is omitted), guarantees zero NODE_OVERLAP across all leaf nodes, recomputes container
+ * and lane bounding boxes, and preserves all custom metadata, services, edges, concepts & configs.
+ */
+export function autoLayoutFlowAtlasSpec(spec: FlowAtlasSpec): FlowAtlasSpec {
+  const nodes = (spec.nodes ?? []).map((n) => ({ ...n }))
+  if (nodes.length === 0) return { ...spec }
+
+  const edges = (spec.edges ?? []).map((e) => ({ ...e }))
+  const origIndex = new Map<string, number>()
+  const nodeById = new Map<string, FlowAtlasNode>()
+  nodes.forEach((n, idx) => {
+    origIndex.set(n.id, idx)
+    // Normalize sane minimum box dimensions
+    n.w = Math.max(120, snap12(n.w || 180))
+    n.h = Math.max(48, snap12(n.h || 64))
+    nodeById.set(n.id, n)
+  })
+
+  // Guard parent pointers (must point to an existing container and not form cycles)
+  const childrenByParent = new Map<string, FlowAtlasNode[]>()
+  const validParentOf = new Map<string, string>()
+  for (const n of nodes) {
+    if (!n.parent || n.parent === n.id) continue
+    const p = nodeById.get(n.parent)
+    if (!p || !p.container) continue
+    // Cycle check
+    let cur: string | undefined = p.id
+    let cycle = false
+    const seen = new Set<string>([n.id])
+    while (cur) {
+      if (seen.has(cur)) {
+        cycle = true
+        break
+      }
+      seen.add(cur)
+      cur = nodeById.get(cur)?.parent
+    }
+    if (cycle) continue
+    validParentOf.set(n.id, p.id)
+    const list = childrenByParent.get(p.id) ?? []
+    list.push(n)
+    childrenByParent.set(p.id, list)
+  }
+
+  // Helper: find top-level ancestor (unit root) for a node
+  const topUnitOf = (id: string): string => {
+    let cur = id
+    while (validParentOf.has(cur)) {
+      cur = validParentOf.get(cur)!
+    }
+    return cur
+  }
+
+  // Compute topological columns for a set of sibling items using edges projected onto them
+  const assignColumns = (items: FlowAtlasNode[], scopeIdMap: Map<string, string>): Map<string, number> => {
+    const itemIds = new Set(items.map((n) => n.id))
+    const colMap = new Map<string, number>()
+    for (const n of items) {
+      if (n.col !== undefined && Number.isFinite(n.col) && n.col >= 0) {
+        colMap.set(n.id, Math.floor(n.col))
+      }
+    }
+
+    // Build projected DAG among items
+    const outAdj = new Map<string, Set<string>>()
+    const inDeg = new Map<string, number>()
+    for (const id of itemIds) {
+      outAdj.set(id, new Set())
+      inDeg.set(id, 0)
+    }
+    for (const edge of edges) {
+      const u = scopeIdMap.get(edge.from)
+      const v = scopeIdMap.get(edge.to)
+      if (!u || !v || u === v || !itemIds.has(u) || !itemIds.has(v)) continue
+      const set = outAdj.get(u)!
+      if (!set.has(v)) {
+        set.add(v)
+        inDeg.set(v, (inDeg.get(v) ?? 0) + 1)
+      }
+    }
+
+    // Kahn topological pass for nodes without explicit col
+    const queue: string[] = []
+    for (const n of items) {
+      if ((inDeg.get(n.id) ?? 0) === 0) queue.push(n.id)
+    }
+    const topoOrder: string[] = []
+    const visited = new Set<string>()
+    while (queue.length > 0) {
+      const u = queue.shift()!
+      if (visited.has(u)) continue
+      visited.add(u)
+      topoOrder.push(u)
+      for (const v of outAdj.get(u) ?? []) {
+        const nextDeg = (inDeg.get(v) ?? 1) - 1
+        inDeg.set(v, nextDeg)
+        if (nextDeg <= 0) queue.push(v)
+      }
+    }
+    // Append any cycle members stably
+    for (const n of items) {
+      if (!visited.has(n.id)) topoOrder.push(n.id)
+    }
+
+    const derived = new Map<string, number>()
+    for (const id of topoOrder) {
+      derived.set(id, colMap.get(id) ?? 0)
+    }
+    for (const u of topoOrder) {
+      const cu = derived.get(u) ?? 0
+      for (const v of outAdj.get(u) ?? []) {
+        if (colMap.has(v)) continue
+        const prev = derived.get(v) ?? 0
+        if (cu + 1 > prev) derived.set(v, cu + 1)
+      }
+    }
+
+    // Compact column indices to 0..k-1 preserving relative ordering
+    const distinctCols = [...new Set([...derived.values()])].sort((a, b) => a - b)
+    const remap = new Map<number, number>()
+    distinctCols.forEach((c, idx) => remap.set(c, idx))
+    for (const [id, c] of derived) {
+      derived.set(id, remap.get(c) ?? 0)
+    }
+    return derived
+  }
+
+  // Relative layout inside a box (used for containers and lanes)
+  const relPos = new Map<string, { dx: number; dy: number }>()
+  const boxSize = new Map<string, { w: number; h: number }>()
+
+  const GAP_X = 36
+  const GAP_Y = 24
+  const TIER_GAP = 16
+  const CONTAINER_PAD_X = 18
+  const CONTAINER_PAD_TOP = 48
+  const CONTAINER_PAD_BOTTOM = 18
+
+  const layoutContainer = (container: FlowAtlasNode): { w: number; h: number } => {
+    const cached = boxSize.get(container.id)
+    if (cached) return cached
+    const directChildren = childrenByParent.get(container.id) ?? []
+    if (directChildren.length === 0) {
+      const sz = { w: Math.max(180, container.w), h: Math.max(84, container.h) }
+      boxSize.set(container.id, sz)
+      return sz
+    }
+
+    // Layout nested child containers first
+    for (const child of directChildren) {
+      if (child.container) layoutContainer(child)
+      else boxSize.set(child.id, { w: child.w, h: child.h })
+    }
+
+    // Map every descendant to its direct child inside this container
+    const childScopeMap = new Map<string, string>()
+    const markDesc = (nodeId: string, directId: string) => {
+      childScopeMap.set(nodeId, directId)
+      for (const sub of childrenByParent.get(nodeId) ?? []) {
+        markDesc(sub.id, directId)
+      }
+    }
+    for (const child of directChildren) markDesc(child.id, child.id)
+
+    const cols = assignColumns(directChildren, childScopeMap)
+    const byCol = new Map<number, FlowAtlasNode[]>()
+    for (const child of directChildren) {
+      const c = cols.get(child.id) ?? 0
+      const list = byCol.get(c) ?? []
+      list.push(child)
+      byCol.set(c, list)
+    }
+
+    const sortedCols = [...byCol.keys()].sort((a, b) => a - b)
+    let cursorX = CONTAINER_PAD_X
+    let maxColBottom = CONTAINER_PAD_TOP
+
+    for (const colIdx of sortedCols) {
+      const items = byCol.get(colIdx)!
+      items.sort(
+        (a, b) =>
+          tierRank(a) - tierRank(b) ||
+          (a.order ?? 0) - (b.order ?? 0) ||
+          (origIndex.get(a.id) ?? 0) - (origIndex.get(b.id) ?? 0),
+      )
+      const colW = Math.max(...items.map((it) => boxSize.get(it.id)!.w))
+      let cursorY = CONTAINER_PAD_TOP
+      let prevTier = -1
+      for (const it of items) {
+        const t = tierRank(it)
+        if (prevTier !== -1 && t !== prevTier) cursorY += TIER_GAP
+        prevTier = t
+        const sz = boxSize.get(it.id)!
+        relPos.set(it.id, { dx: snap12(cursorX + (colW - sz.w) / 2), dy: snap12(cursorY) })
+        cursorY += sz.h + GAP_Y
+      }
+      maxColBottom = Math.max(maxColBottom, cursorY - GAP_Y)
+      cursorX += colW + GAP_X
+    }
+
+    const totalW = snap12(Math.max(container.w, cursorX - GAP_X + CONTAINER_PAD_X))
+    const totalH = snap12(Math.max(96, maxColBottom + CONTAINER_PAD_BOTTOM))
+    const sz = { w: totalW, h: totalH }
+    boxSize.set(container.id, sz)
+    return sz
+  }
+
+  // Top-level units (nodes without a valid container parent)
+  const topUnits = nodes.filter((n) => !validParentOf.has(n.id))
+  for (const u of topUnits) {
+    if (u.container) layoutContainer(u)
+    else boxSize.set(u.id, { w: u.w, h: u.h })
+  }
+
+  // Group top-level units by lane
+  const existingLanes = (spec.lanes ?? []).map((l) => ({ ...l }))
+  const laneOrder: string[] = existingLanes.map((l) => l.id)
+  const laneSet = new Set(laneOrder)
+
+  const unitsByLane = new Map<string, FlowAtlasNode[]>()
+  for (const lid of laneOrder) unitsByLane.set(lid, [])
+
+  const fallbackLaneId = laneOrder[0] ?? "__default__"
+  for (const u of topUnits) {
+    const lid = u.lane && laneSet.has(u.lane) ? u.lane : u.lane || fallbackLaneId
+    if (!unitsByLane.has(lid)) {
+      unitsByLane.set(lid, [])
+      laneOrder.push(lid)
+    }
+    unitsByLane.get(lid)!.push(u)
+  }
+
+  const unitScopeMap = new Map<string, string>()
+  for (const n of nodes) unitScopeMap.set(n.id, topUnitOf(n.id))
+
+  const hasSpine = Boolean(spec.spine && spec.spine.length > 0)
+  const LANE_START_X = 24
+  const LANE_START_Y = hasSpine ? 78 : 24
+  const LANE_PAD_X = 24
+  const LANE_PAD_TOP = 60
+  const LANE_PAD_BOTTOM = 24
+  const LANE_GAP = 28
+  const LANE_COL_GAP = 44
+
+  const laneGeoms = new Map<string, Rect>()
+  const unitAbsPos = new Map<string, { x: number; y: number }>()
+
+  let laneCursorX = LANE_START_X
+  let maxLaneH = 220
+
+  for (const lid of laneOrder) {
+    const laneUnits = unitsByLane.get(lid) ?? []
+    if (laneUnits.length === 0 && !laneSet.has(lid)) continue
+
+    if (laneUnits.length === 0) {
+      const orig = existingLanes.find((l) => l.id === lid)
+      const w = Math.max(220, snap12(orig?.w ?? 260))
+      const h = Math.max(220, snap12(orig?.h ?? 260))
+      laneGeoms.set(lid, { x: snap12(laneCursorX), y: LANE_START_Y, w, h })
+      maxLaneH = Math.max(maxLaneH, h)
+      laneCursorX += w + LANE_GAP
+      continue
+    }
+
+    const cols = assignColumns(laneUnits, unitScopeMap)
+    const byCol = new Map<number, FlowAtlasNode[]>()
+    for (const u of laneUnits) {
+      const c = cols.get(u.id) ?? 0
+      const list = byCol.get(c) ?? []
+      list.push(u)
+      byCol.set(c, list)
+    }
+
+    const sortedCols = [...byCol.keys()].sort((a, b) => a - b)
+    let colCursorX = laneCursorX + LANE_PAD_X
+    let laneMaxBottom = LANE_START_Y + LANE_PAD_TOP
+
+    for (const colIdx of sortedCols) {
+      const items = byCol.get(colIdx)!
+      items.sort(
+        (a, b) =>
+          tierRank(a) - tierRank(b) ||
+          (a.order ?? 0) - (b.order ?? 0) ||
+          (origIndex.get(a.id) ?? 0) - (origIndex.get(b.id) ?? 0),
+      )
+      const colW = Math.max(...items.map((it) => boxSize.get(it.id)!.w))
+      let cursorY = LANE_START_Y + LANE_PAD_TOP
+      let prevTier = -1
+      for (const it of items) {
+        const t = tierRank(it)
+        if (prevTier !== -1 && t !== prevTier) cursorY += TIER_GAP
+        prevTier = t
+        const sz = boxSize.get(it.id)!
+        unitAbsPos.set(it.id, {
+          x: snap12(colCursorX + (colW - sz.w) / 2),
+          y: snap12(cursorY),
+        })
+        cursorY += sz.h + GAP_Y
+      }
+      laneMaxBottom = Math.max(laneMaxBottom, cursorY - GAP_Y)
+      colCursorX += colW + LANE_COL_GAP
+    }
+
+    const laneW = snap12(Math.max(240, colCursorX - LANE_COL_GAP + LANE_PAD_X - laneCursorX))
+    const laneH = snap12(Math.max(220, laneMaxBottom + LANE_PAD_BOTTOM - LANE_START_Y))
+    laneGeoms.set(lid, { x: snap12(laneCursorX), y: LANE_START_Y, w: laneW, h: laneH })
+    maxLaneH = Math.max(maxLaneH, laneH)
+    laneCursorX += laneW + LANE_GAP
+  }
+
+  // Propagate absolute coordinates down into all nested containers & leaf nodes
+  const placeSubtree = (node: FlowAtlasNode, absX: number, absY: number) => {
+    const sz = boxSize.get(node.id) ?? { w: node.w, h: node.h }
+    node.x = snap12(absX)
+    node.y = snap12(absY)
+    node.w = sz.w
+    node.h = sz.h
+    for (const child of childrenByParent.get(node.id) ?? []) {
+      const offset = relPos.get(child.id) ?? { dx: CONTAINER_PAD_X, dy: CONTAINER_PAD_TOP }
+      placeSubtree(child, node.x + offset.dx, node.y + offset.dy)
+    }
+  }
+
+  for (const u of topUnits) {
+    const pos = unitAbsPos.get(u.id) ?? { x: LANE_START_X + LANE_PAD_X, y: LANE_START_Y + LANE_PAD_TOP }
+    placeSubtree(u, pos.x, pos.y)
+  }
+
+  // Normalize all lanes to uniform height and update lane coordinates
+  const nextLanes = existingLanes.map((lane) => {
+    const geom = laneGeoms.get(lane.id)
+    if (!geom) return lane
+    return {
+      ...lane,
+      x: geom.x,
+      y: geom.y,
+      w: geom.w,
+      h: maxLaneH,
+    }
+  })
+
+  // Update services to wrap their new member coordinates cleanly
+  const nextNodeMap = new Map(nodes.map((n) => [n.id, n]))
+  const nextServices = (spec.services ?? []).map((svc) => {
+    const cleaned: FlowAtlasService = { ...svc }
+    delete cleaned.x
+    delete cleaned.y
+    delete cleaned.w
+    delete cleaned.h
+    const rect = computeServiceRect(cleaned, nextNodeMap)
+    return rect ? { ...cleaned, x: snap12(rect.x), y: snap12(rect.y), w: snap12(rect.w), h: snap12(rect.h) } : cleaned
+  })
+
+  // Clear stale manual edge polylines/labelPos so orthogonal router snaps cleanly to new node geometry
+  const nextEdges = edges.map((edge) => {
+    const copy: FlowAtlasEdge = { ...edge }
+    delete copy.points
+    delete copy.labelPos
+    return copy
+  })
+
+  const allRects: Rect[] = [
+    ...nextLanes.map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })),
+    ...nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
+  ]
+  const totalW = snap12(Math.max(840, ...allRects.map((r) => r.x + r.w + 36)))
+  const totalH = snap12(Math.max(480, ...allRects.map((r) => r.y + r.h + 36)))
+
+  return {
+    ...spec,
+    meta: {
+      ...spec.meta,
+      width: totalW,
+      height: totalH,
+    },
+    lanes: nextLanes,
+    services: nextServices,
+    nodes,
+    edges: nextEdges,
+  }
 }
 
 export function roundedPolylinePath(pts: Array<[number, number]>, radius = 14): string {

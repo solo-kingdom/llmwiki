@@ -1,13 +1,17 @@
 import * as React from "react"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import {
+  ActivityIcon,
   BookOpenIcon,
   ClipboardCheckIcon,
+  FolderArchiveIcon,
+  HeartPulseIcon,
   HistoryIcon,
   LayersIcon,
   ListChecksIcon,
   MessageSquarePlusIcon,
   RefreshCwIcon,
+  SparklesIcon,
 } from "lucide-react"
 import { Num, Time, formatBytes } from "@/components/blocks/format"
 import { AppLink, useAppNavigate } from "@/components/blocks/router"
@@ -22,6 +26,8 @@ import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
 import { getDashboard, listIngestReviews } from "@/lib/api"
 import {
+  buildHealthIndicators,
+  buildHeatmapWeeks,
   dashboardChangeTitle,
   dashboardFolderLabel,
   dashboardJobTitle,
@@ -31,44 +37,84 @@ import {
   formatActivityDateLabel,
   nonZeroPageTypes,
   resolveDashboardSpaces,
+  type HeatmapCell,
 } from "@/lib/dashboard"
 import { WikiFileIcon } from "@/lib/file-icons"
 import { isPendingReview, reviewDisplayTitle } from "@/lib/reviews"
 import { statusEntry } from "@/lib/vocab"
 import "@/styles/dashboard-spaces.css"
-import type { DashboardDailyPoint, DashboardPageItem, DashboardSpaceOverview } from "@/types"
+import type {
+  DashboardDailyPoint,
+  DashboardHeatmapPoint,
+  DashboardPageItem,
+  DashboardSpaceOverview,
+} from "@/types"
 
 const WINDOW_OPTIONS = [
   { value: 7, label: "近 7 天" },
   { value: 30, label: "近 30 天" },
+  { value: 90, label: "近 90 天" },
 ] as const
 
-function ActivitySparkBars({ points }: { points: DashboardDailyPoint[] }) {
+const MIRROR_CAT_LABELS: Record<string, string> = {
+  architecture: "架构",
+  flows: "流程",
+  entities: "实体",
+  enums: "枚举",
+  configs: "配置",
+  data: "数据",
+  interfaces: "接口",
+}
+
+function ActivitySparkBars({
+  points,
+  onSelectDate,
+}: {
+  points: DashboardDailyPoint[]
+  onSelectDate: (date: string) => void
+}) {
+  const [hovered, setHovered] = React.useState<{ pt: DashboardDailyPoint; pctX: number } | null>(null)
   if (points.length === 0) return null
-  const width = 280
-  const height = 52
+  const width = 320
+  const height = 64
   const padX = 2
-  const padY = 4
+  const padY = 6
   const chartH = height - padY * 2
   const step = (width - padX * 2) / points.length
-  const barW = Math.max(3, Math.min(14, step * 0.62))
+  const barW = Math.max(2, Math.min(14, step * 0.64))
   const maxTotal = Math.max(1, ...points.map((p) => p.created + p.updated))
 
   return (
-    <div className="llmwiki-dash-activity">
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="每日新建与更新动态">
+    <div className="llmwiki-dash-activity llmwiki-dash-chart-wrap" onMouseLeave={() => setHovered(null)}>
+      {hovered ? (
+        <div
+          className="llmwiki-dash-tooltip"
+          style={{ left: `${Math.min(84, Math.max(16, hovered.pctX))}%` }}
+          role="tooltip"
+        >
+          <strong>{hovered.pt.date}</strong>
+          <span>新建 {hovered.pt.created} · 更新 {hovered.pt.updated} · 点击看时间线</span>
+        </div>
+      ) : null}
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="每日新建与更新柱图">
         <line x1={padX} y1={padY + chartH} x2={width - padX} y2={padY + chartH} stroke="currentColor" strokeOpacity={0.14} />
         {points.map((pt, idx) => {
           const total = pt.created + pt.updated
           const x = padX + idx * step + (step - barW) / 2
+          const pctX = ((idx + 0.5) / points.length) * 100
           const totalH = total > 0 ? Math.max(3, (total / maxTotal) * chartH) : 2
           const createdH = total > 0 ? (pt.created / total) * totalH : 0
           const updatedH = Math.max(0, totalH - createdH)
           const updatedY = padY + chartH - totalH
           const createdY = padY + chartH - createdH
           return (
-            <g key={pt.date}>
-              <title>{`${formatActivityDateLabel(pt.date)} · 新建 ${pt.created} · 更新 ${pt.updated}`}</title>
+            <g
+              key={pt.date}
+              className="llmwiki-dash-bar-group"
+              onMouseEnter={() => setHovered({ pt, pctX })}
+              onClick={() => onSelectDate(pt.date)}
+            >
+              <rect x={padX + idx * step} y={0} width={step} height={height} fill="transparent" />
               {total === 0 ? (
                 <rect
                   x={x}
@@ -77,7 +123,7 @@ function ActivitySparkBars({ points }: { points: DashboardDailyPoint[] }) {
                   height={2}
                   rx={1}
                   fill="currentColor"
-                  fillOpacity={0.12}
+                  fillOpacity={0.14}
                 />
               ) : (
                 <>
@@ -89,7 +135,7 @@ function ActivitySparkBars({ points }: { points: DashboardDailyPoint[] }) {
                       height={updatedH}
                       rx={1.5}
                       fill="var(--primary)"
-                      fillOpacity={0.35}
+                      fillOpacity={hovered?.pt.date === pt.date ? 0.58 : 0.35}
                     />
                   )}
                   {createdH > 0 && (
@@ -100,7 +146,7 @@ function ActivitySparkBars({ points }: { points: DashboardDailyPoint[] }) {
                       height={createdH}
                       rx={1.5}
                       fill="var(--primary)"
-                      fillOpacity={0.9}
+                      fillOpacity={hovered?.pt.date === pt.date ? 1 : 0.88}
                     />
                   )}
                 </>
@@ -111,8 +157,78 @@ function ActivitySparkBars({ points }: { points: DashboardDailyPoint[] }) {
       </svg>
       <div className="llmwiki-dash-legend">
         <span>{formatActivityDateLabel(points[0]?.date ?? "")}</span>
-        <span>深色：新建 · 浅色：更新</span>
+        <span>深色：新建 · 浅色：更新（悬停详情 / 点击钻取）</span>
         <span>{formatActivityDateLabel(points[points.length - 1]?.date ?? "")}</span>
+      </div>
+    </div>
+  )
+}
+
+function ContributionHeatmap90d({
+  points,
+  onSelectDate,
+}: {
+  points: DashboardHeatmapPoint[]
+  onSelectDate: (date: string) => void
+}) {
+  const weeks = React.useMemo(() => buildHeatmapWeeks(points), [points])
+  const [hovered, setHovered] = React.useState<{ cell: HeatmapCell; pctX: number } | null>(null)
+  const totalActions = React.useMemo(() => points.reduce((sum, p) => sum + p.total, 0), [points])
+  const activeDays = React.useMemo(() => points.filter((p) => p.total > 0).length, [points])
+
+  if (weeks.length === 0) return null
+
+  return (
+    <div className="llmwiki-dash-heatmap-wrap" onMouseLeave={() => setHovered(null)}>
+      {hovered ? (
+        <div
+          className="llmwiki-dash-tooltip"
+          style={{ left: `${Math.min(82, Math.max(18, hovered.pctX))}%` }}
+          role="tooltip"
+        >
+          <strong>{hovered.cell.date}</strong>
+          <span>新建 {hovered.cell.created} · 更新 {hovered.cell.updated} · 共 {hovered.cell.total} 次</span>
+        </div>
+      ) : null}
+
+      <div className="llmwiki-dash-heatmap-grid" role="grid" aria-label="近 90 天知识库活跃贡献热力图">
+        {weeks.map((week, wIdx) => (
+          <div key={wIdx} className="llmwiki-dash-heatmap-col" role="row">
+            {week.map((cell, dIdx) =>
+              cell ? (
+                <button
+                  key={cell.date}
+                  type="button"
+                  role="gridcell"
+                  aria-label={`${cell.date}：新建 ${cell.created}，更新 ${cell.updated}`}
+                  data-level={cell.level}
+                  className="llmwiki-dash-heatmap-cell"
+                  onMouseEnter={() => setHovered({ cell, pctX: ((wIdx + 0.5) / weeks.length) * 100 })}
+                  onFocus={() => setHovered({ cell, pctX: ((wIdx + 0.5) / weeks.length) * 100 })}
+                  onClick={() => onSelectDate(cell.date)}
+                />
+              ) : (
+                <span key={`empty-${wIdx}-${dIdx}`} className="llmwiki-dash-heatmap-cell is-empty" aria-hidden="true" />
+              ),
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="llmwiki-dash-heatmap-foot">
+        <span>
+          近 90 天活跃 <strong className="tabular-nums text-foreground">{activeDays}</strong> 天 · 共{" "}
+          <strong className="tabular-nums text-foreground">{totalActions}</strong> 次写入/更新
+        </span>
+        <span className="llmwiki-dash-heatmap-scale" aria-hidden="true">
+          <span>少</span>
+          <span className="llmwiki-dash-heatmap-swatch" data-level="0" />
+          <span className="llmwiki-dash-heatmap-swatch" data-level="1" />
+          <span className="llmwiki-dash-heatmap-swatch" data-level="2" />
+          <span className="llmwiki-dash-heatmap-swatch" data-level="3" />
+          <span className="llmwiki-dash-heatmap-swatch" data-level="4" />
+          <span>多</span>
+        </span>
       </div>
     </div>
   )
@@ -253,8 +369,9 @@ function SpaceOverviewSection({
 export function DashboardPage() {
   const navigate = useAppNavigate()
   const { settings } = useApp()
-  const { visibleSpaces, activeSpaceId, isGlobalAdmin, switchSpace } = useAuth()
-  const [days, setDays] = React.useState<7 | 30>(7)
+  const { visibleSpaces, activeSpace, activeSpaceId, isGlobalAdmin, switchSpace } = useAuth()
+  const [days, setDays] = React.useState<7 | 30 | 90>(7)
+  const [activityChart, setActivityChart] = React.useState<"heatmap" | "bars">("heatmap")
   const [opsTab, setOpsTab] = React.useState<"jobs" | "reviews" | "archives" | "overdue">("jobs")
 
   const dashboardQuery = useQuery({
@@ -279,6 +396,35 @@ export function DashboardPage() {
   const spaces = React.useMemo(
     () => resolveDashboardSpaces(data?.spaces, visibleSpaces),
     [data?.spaces, visibleSpaces],
+  )
+  const healthIndicators = React.useMemo(() => buildHealthIndicators(data?.health), [data?.health])
+  const showMirrorCard = Boolean(data?.mirror_summary?.enabled || activeSpace?.mirror_enabled)
+
+  const wikiVerifiedPct = data && data.summary.wiki_active > 0
+    ? Math.round((data.summary.wiki_validated / data.summary.wiki_active) * 100)
+    : 0
+  const mirrorVerifiedPct =
+    data?.mirror_summary && data.mirror_summary.total_items > 0
+      ? Math.round((data.mirror_summary.verified / data.mirror_summary.total_items) * 100)
+      : 0
+  const archiveSyncedCount = data
+    ? Math.max(
+        0,
+        data.summary.archive_files -
+          (data.health?.dirty_archive_count ?? 0) -
+          (data.health?.untracked_archive_count ?? 0),
+      )
+    : 0
+  const archiveSyncedPct =
+    data && data.summary.archive_files > 0
+      ? Math.round((archiveSyncedCount / data.summary.archive_files) * 100)
+      : 0
+
+  const handleDrillDate = React.useCallback(
+    (date: string) => {
+      navigate(`/timeline?date=${encodeURIComponent(date)}`)
+    },
+    [navigate],
   )
 
   return (
@@ -348,56 +494,105 @@ export function DashboardPage() {
             isGlobalAdmin={isGlobalAdmin}
             onSelectSpace={switchSpace}
           />
-          <Grid columns={3} gap="md">
+
+          {/* Three-Domain Coverage Overview (Mirror card shown only when enabled for the space) */}
+          <Grid columns={showMirrorCard ? 3 : 2} gap="md">
             <Panel
-              title="Wiki 页面"
+              title="Wiki 知识库"
               actions={<Button variant="ghost" size="sm" asChild><AppLink to="/wiki">打开</AppLink></Button>}
             >
               <Stack gap="sm">
-                <div className="llmwiki-dash-kpi-value">
-                  <Num value={data.summary.wiki_active} unit="页" />
+                <div className="llmwiki-dash-domain-head">
+                  <div className="llmwiki-dash-kpi-value">
+                    <Num value={data.summary.wiki_active} unit="页" />
+                  </div>
+                  <BookOpenIcon className="size-4 llmwiki-tone-indigo" aria-hidden="true" />
+                </div>
+                <div className="llmwiki-dash-progress-row">
+                  <div className="llmwiki-dash-progress-track" aria-label={`Wiki 已验证率 ${wikiVerifiedPct}%`}>
+                    <div className="llmwiki-dash-progress-fill llmwiki-dash-progress-fill--indigo" style={{ width: `${wikiVerifiedPct}%` }} />
+                  </div>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">已验证 {wikiVerifiedPct}%</span>
                 </div>
                 <div className="llmwiki-dash-kpi-meta">
                   <span>已验证 <Num value={data.summary.wiki_validated} /></span>
                   <span>草稿 <Num value={data.summary.wiki_draft} /></span>
+                  {data.summary.wiki_deprecated > 0 ? (
+                    <span className="text-muted-foreground">已废弃 <Num value={data.summary.wiki_deprecated} /></span>
+                  ) : null}
                   <span>已归档 <Num value={data.summary.wiki_archived} /></span>
                   {data.summary.review_overdue > 0 ? (
                     <span className="text-destructive">复审逾期 <Num value={data.summary.review_overdue} /></span>
                   ) : null}
                 </div>
                 {typeEntries.length > 0 ? (
-                  <div className="llmwiki-dash-type-list">
-                    {typeEntries.slice(0, 6).map(([type, count]) => (
-                      <span key={type} className="llmwiki-dash-type-pill">
+                  <div className="llmwiki-dash-type-list" aria-label="按页面类型快速筛选">
+                    {typeEntries.slice(0, 8).map(([type, count]) => (
+                      <AppLink
+                        key={type}
+                        to={`/wiki?type=${encodeURIComponent(type)}`}
+                        className="llmwiki-dash-type-pill llmwiki-dash-type-pill--link"
+                        title={`查看「${statusEntry(type).label}」类型的全部页面`}
+                      >
                         <span>{statusEntry(type).label}</span>
                         <strong>{count}</strong>
-                      </span>
+                      </AppLink>
                     ))}
                   </div>
                 ) : null}
               </Stack>
             </Panel>
 
-            <Panel
-              title={`近 ${data.window_days} 天动态`}
-              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/timeline">时间线</AppLink></Button>}
-            >
-              <Stack gap="sm">
-                <div className="llmwiki-dash-kpi-value">
-                  <Num value={data.summary.recent_created_pages} unit="新建" />
-                </div>
-                <div className="llmwiki-dash-kpi-meta">
-                  <span>更新页面 <Num value={data.summary.recent_updated_pages} /></span>
-                  <span>变更集 <Num value={data.summary.recent_changes} /></span>
-                </div>
-                <ActivitySparkBars points={data.daily_activity} />
-              </Stack>
-            </Panel>
+            {showMirrorCard ? (
+              <Panel
+                title="系统蓝图（Mirror）"
+                actions={<Button variant="ghost" size="sm" asChild><AppLink to="/mirror">打开</AppLink></Button>}
+              >
+                <Stack gap="sm">
+                  <div className="llmwiki-dash-domain-head">
+                    <div className="llmwiki-dash-kpi-value">
+                      <Num value={data.mirror_summary?.total_items ?? 0} unit="项资产" />
+                    </div>
+                    <SparklesIcon className="size-4 llmwiki-tone-violet" aria-hidden="true" />
+                  </div>
+                  <div className="llmwiki-dash-progress-row">
+                    <div className="llmwiki-dash-progress-track" aria-label={`蓝图已核实率 ${mirrorVerifiedPct}%`}>
+                      <div className="llmwiki-dash-progress-fill llmwiki-dash-progress-fill--violet" style={{ width: `${mirrorVerifiedPct}%` }} />
+                    </div>
+                    <span className="text-[11px] tabular-nums text-muted-foreground">已核实 {mirrorVerifiedPct}%</span>
+                  </div>
+                  <div className="llmwiki-dash-kpi-meta">
+                    <span>已核实 <Num value={data.mirror_summary?.verified ?? 0} /></span>
+                    <span>草稿 <Num value={data.mirror_summary?.draft ?? 0} /></span>
+                    {(data.mirror_summary?.deprecated ?? 0) > 0 ? (
+                      <span>已废弃 <Num value={data.mirror_summary?.deprecated ?? 0} /></span>
+                    ) : null}
+                  </div>
+                  {data.mirror_summary ? (
+                    <div className="llmwiki-dash-type-list">
+                      {Object.entries(data.mirror_summary.by_category)
+                        .filter(([, count]) => count > 0)
+                        .map(([cat, count]) => (
+                          <AppLink
+                            key={cat}
+                            to={`/mirror/${encodeURIComponent(cat)}`}
+                            className="llmwiki-dash-type-pill llmwiki-dash-type-pill--link"
+                          >
+                            <span>{MIRROR_CAT_LABELS[cat] ?? cat}</span>
+                            <strong>{count}</strong>
+                          </AppLink>
+                        ))}
+                    </div>
+                  ) : null}
+                </Stack>
+              </Panel>
+            ) : null}
 
             <Panel
-              title="档案与摄入"
+              title="原始档案与摄入"
               actions={
                 <Inline gap="xs">
+                  <Button variant="ghost" size="sm" asChild><AppLink to="/archives">档案</AppLink></Button>
                   <Button variant="ghost" size="sm" asChild>
                     <AppLink to="/reviews">
                       {data.summary.reviews_pending > 0 ? `待评审 (${data.summary.reviews_pending})` : "评审"}
@@ -408,8 +603,17 @@ export function DashboardPage() {
               }
             >
               <Stack gap="sm">
-                <div className="llmwiki-dash-kpi-value">
-                  <Num value={data.summary.archive_files} unit="份档案" />
+                <div className="llmwiki-dash-domain-head">
+                  <div className="llmwiki-dash-kpi-value">
+                    <Num value={data.summary.archive_files} unit="份档案" />
+                  </div>
+                  <FolderArchiveIcon className="size-4 llmwiki-tone-teal" aria-hidden="true" />
+                </div>
+                <div className="llmwiki-dash-progress-row">
+                  <div className="llmwiki-dash-progress-track" aria-label={`档案已同步率 ${archiveSyncedPct}%`}>
+                    <div className="llmwiki-dash-progress-fill llmwiki-dash-progress-fill--teal" style={{ width: `${archiveSyncedPct}%` }} />
+                  </div>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">已同步 {archiveSyncedPct}%</span>
                 </div>
                 <div className="llmwiki-dash-kpi-meta">
                   <span>进行中任务 <Num value={data.summary.jobs_running} /></span>
@@ -432,6 +636,86 @@ export function DashboardPage() {
                   ) : null}
                 </Inline>
               </Stack>
+            </Panel>
+          </Grid>
+
+          {/* Knowledge Health Bar + 90d Contribution Heatmap & Activity Bars */}
+          <Grid columns={2} gap="md">
+            <Panel
+              title="知识健康度"
+              description="每项指标均可点击直达治理工作台"
+              actions={
+                <Inline gap="xs">
+                  <Button variant="ghost" size="sm" asChild><AppLink to="/lint">治理检查</AppLink></Button>
+                  <Button variant="ghost" size="sm" asChild><AppLink to="/wiki/graph">知识图谱</AppLink></Button>
+                </Inline>
+              }
+            >
+              <Stack gap="sm">
+                <div className="llmwiki-dash-health-grid">
+                  {healthIndicators.map((item) => (
+                    <AppLink
+                      key={item.key}
+                      to={item.to}
+                      className="llmwiki-dash-health-card"
+                      data-tone={item.tone}
+                    >
+                      <span className="llmwiki-dash-health-label">{item.label}</span>
+                      <span className="llmwiki-dash-health-val">{item.valueText}</span>
+                    </AppLink>
+                  ))}
+                </div>
+                <div className="llmwiki-dash-health-foot">
+                  <HeartPulseIcon className="size-3.5 shrink-0 llmwiki-tone-emerald" aria-hidden="true" />
+                  <span>
+                    近 {data.window_days} 天新建 <strong className="tabular-nums text-foreground">{data.summary.recent_created_pages}</strong> 页 ·
+                    更新 <strong className="tabular-nums text-foreground">{data.summary.recent_updated_pages}</strong> 页 ·
+                    变更集 <strong className="tabular-nums text-foreground">{data.summary.recent_changes}</strong> 次
+                  </span>
+                </div>
+              </Stack>
+            </Panel>
+
+            <Panel
+              title={activityChart === "heatmap" ? "90 天贡献热力图" : `近 ${data.window_days} 天趋势柱图`}
+              actions={
+                <Inline gap="xs">
+                  <div className="inline-flex items-center rounded-md border border-border/80 bg-muted/50 p-0.5" role="group" aria-label="图表视图切换">
+                    <button
+                      type="button"
+                      aria-pressed={activityChart === "heatmap"}
+                      onClick={() => setActivityChart("heatmap")}
+                      className={
+                        activityChart === "heatmap"
+                          ? "inline-flex h-5 items-center rounded-sm bg-card px-2 text-[11px] font-medium text-foreground shadow-xs"
+                          : "inline-flex h-5 items-center rounded-sm px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      }
+                    >
+                      90天热力图
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={activityChart === "bars"}
+                      onClick={() => setActivityChart("bars")}
+                      className={
+                        activityChart === "bars"
+                          ? "inline-flex h-5 items-center rounded-sm bg-card px-2 text-[11px] font-medium text-foreground shadow-xs"
+                          : "inline-flex h-5 items-center rounded-sm px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      }
+                    >
+                      <ActivityIcon className="mr-1 size-3" />
+                      趋势柱图
+                    </button>
+                  </div>
+                  <Button variant="ghost" size="sm" asChild><AppLink to="/timeline">时间线</AppLink></Button>
+                </Inline>
+              }
+            >
+              {activityChart === "heatmap" && data.heatmap_90d && data.heatmap_90d.length > 0 ? (
+                <ContributionHeatmap90d points={data.heatmap_90d} onSelectDate={handleDrillDate} />
+              ) : (
+                <ActivitySparkBars points={data.daily_activity} onSelectDate={handleDrillDate} />
+              )}
             </Panel>
           </Grid>
 

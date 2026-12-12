@@ -20,7 +20,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
-import { Markdown } from "@/components/blocks/markdown"
+import { Markdown, type MarkdownPreviewResolver } from "@/components/blocks/markdown"
 import { ScrollRegion } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -39,6 +39,8 @@ export interface WikiEditorProps {
   documents: DocumentListItem[]
   linkIndex: ReadonlyMap<string, string>
   blueprintIndex?: ReadonlyMap<string, BlueprintLinkIndexItem>
+  linkPreviewResolver?: MarkdownPreviewResolver | undefined
+  blueprintCardResolver?: MarkdownPreviewResolver | undefined
   spaceId: string
   saving: boolean
   conflictInfo: { currentVersion?: number; message: string } | null
@@ -87,6 +89,8 @@ export function WikiEditor({
   documents,
   linkIndex,
   blueprintIndex,
+  linkPreviewResolver,
+  blueprintCardResolver,
   spaceId,
   saving,
   conflictInfo,
@@ -591,7 +595,12 @@ export function WikiEditor({
                     {doc.title || doc.filename}
                   </h1>
                 </header>
-                <Markdown>{previewMarkdown || "_（空页面）_"}</Markdown>
+                <Markdown
+                  linkPreviewResolver={linkPreviewResolver}
+                  blueprintCardResolver={blueprintCardResolver}
+                >
+                  {previewMarkdown || "_（空页面）_"}
+                </Markdown>
               </div>
             </ScrollRegion>
           </div>

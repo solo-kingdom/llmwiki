@@ -562,9 +562,19 @@ export function getStalePages(): Promise<StalePage[]> {
   return request<StalePage[]>("/api/v1/graph/stale")
 }
 
-export function getKnowledgeGraph(params?: { limit?: number }): Promise<KnowledgeGraphResponse> {
+export function getKnowledgeGraph(params?: {
+  limit?: number
+  folder?: string
+  includeDomains?: Array<"wiki" | "mirror" | "archives">
+  orphansOnly?: boolean
+}): Promise<KnowledgeGraphResponse> {
   const qs = new URLSearchParams()
   if (params?.limit) qs.set("limit", String(params.limit))
+  if (params?.folder) qs.set("folder", params.folder)
+  if (params?.includeDomains && params.includeDomains.length > 0) {
+    qs.set("include_domains", params.includeDomains.join(","))
+  }
+  if (params?.orphansOnly) qs.set("orphans_only", "true")
   const query = qs.toString()
   return request<KnowledgeGraphResponse>("/api/v1/graph" + (query ? `?${query}` : ""))
 }

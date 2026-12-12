@@ -1,12 +1,17 @@
 import * as React from "react"
 import {
   ArrowLeftIcon,
+  ArrowLeftRightIcon,
   ArrowUpRightIcon,
   CornerDownRightIcon,
+  DownloadIcon,
   EyeIcon,
   EyeOffIcon,
   FilterIcon,
+  GitPullRequestArrowIcon,
+  ImageIcon,
   LayersIcon,
+  MapIcon,
   Maximize2Icon,
   Minimize2Icon,
   ScanIcon,
@@ -15,6 +20,7 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from "lucide-react"
+import { notify } from "@/components/blocks/notify"
 import { Inline, Stack } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -28,6 +34,7 @@ import {
 import type {
   EntityStorageLocation,
   FlowAtlasConfigEntry,
+  FlowAtlasEdge,
   FlowAtlasNode,
   FlowAtlasSpec,
   FlowStep,
@@ -40,11 +47,13 @@ import {
   bestLabelPos,
   buildSymbolMatcher,
   classifyStepUseOp,
+  collectCustomEdgeMarkers,
   computeServiceRect,
   computeSpineRects,
   countLines,
   deriveMainlineNodeIds,
   deriveNodeQuickMap,
+  effectiveEdgeColor,
   estTextWidth,
   fitTextToWidth,
   parseInlineTokens,
@@ -52,10 +61,18 @@ import {
   resolveEdgeMarkerId,
   resolveEdgePoints,
   roundedPolylinePath,
+  sortContainersByDepth,
   tokenizeWithSymbols,
+  traceLineage,
+  type LineageDirection,
   type Rect,
   type SymbolMatcher,
 } from "./geometry"
+import {
+  exportFlowAtlasPng,
+  exportFlowAtlasSvg,
+  resolveNodeIconGlyph,
+} from "./export-utils"
 import { JsonConfigViewer } from "./json-config-viewer"
 
 export interface FlowAtlasViewerProps {
@@ -65,6 +82,8 @@ export interface FlowAtlasViewerProps {
     | Record<string, { id: string; category?: MirrorCategory; slug: string; title: string; subtitle: string }>
     | undefined
   initialFocusNodeId?: string | null | undefined
+  editable?: boolean | undefined
+  onNodeMove?: ((nodeId: string, x: number, y: number) => void) | undefined
   onOpenMirrorItem?: ((itemId: string) => void) | undefined
   onDrillDownFlow?: ((flowId: string) => void) | undefined
 }
@@ -460,10 +479,15 @@ export function FlowAtlasViewer({
   resolvedItems = {},
   drillDownFlows = {},
   initialFocusNodeId,
+  editable = false,
+  onNodeMove,
   onOpenMirrorItem,
   onDrillDownFlow,
 }: FlowAtlasViewerProps) {
+  const shellRef = React.useRef<HTMLDivElement | null>(null)
   const viewportRef = React.useRef<HTMLDivElement | null>(null)
+  const svgRef = React.useRef<SVGSVGElement | null>(null)
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null)
   const topHudRef = React.useRef<HTMLDivElement | null>(null)
   const bottomHudRef = React.useRef<HTMLDivElement | null>(null)
   const logicBodyRef = React.useRef<HTMLDivElement | null>(null)
@@ -472,6 +496,7 @@ export function FlowAtlasViewer({
   const [scale, setScale] = React.useState(0.85)
   const [tx, setTx] = React.useState(24)
   const [ty, setTy] = React.useState(68)
+  const [viewportSize, setViewportSize] = React.useState({ w: 960, h: 560 })
   const viewRef = React.useRef({ scale: 0.85, tx: 24, ty: 68 })
   React.useEffect(() => {
     viewRef.current = { scale, tx, ty }
@@ -480,17 +505,40 @@ export function FlowAtlasViewer({
   const [dragging, setDragging] = React.useState(false)
   const dragStartRef = React.useRef<{ x: number; y: number; tx: number; ty: number } | null>(null)
   const dragMovedRef = React.useRef(false)
+  const [nodeDrag, setNodeDrag] = React.useState<{
+    nodeId: string
+    startClientX: number
+    startClientY: number
+    origX: number
+    origY: number
+    curX: number
+    curY: number
+    moved: boolean
+  } | null>(null)
+  const nodeDragRef = React.useRef(nodeDrag)
+  React.useEffect(() => {
+    nodeDragRef.current = nodeDrag
+  }, [nodeDrag])
+  const minimapDragRef = React.useRef(false)
 
   const [showServices, setShowServices] = React.useState(true)
   const [showQuickIcons, setShowQuickIcons] = React.useState(false)
   const [mainlineOnly, setMainlineOnly] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
+  const [minimapOpen, setMinimapOpen] = React.useState(true)
+  const [exportingPng, setExportingPng] = React.useState(false)
 
   const [activeCat, setActiveCat] = React.useState<string>("all")
   const [searchQuery, setSearchQuery] = React.useState("")
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [highlightedNodeIds, setHighlightedNodeIds] = React.useState<Set<string> | null>(null)
   const [activeConceptId, setActiveConceptId] = React.useState<string | null>(null)
+  const [lineageState, setLineageState] = React.useState<{
+    nodeId: string
+    direction: LineageDirection
+  } | null>(null)
+  const [collapsedLanes, setCollapsedLanes] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [collapsedContainers, setCollapsedContainers] = React.useState<ReadonlySet<string>>(() => new Set())
 
   const [miniTarget, setMiniTarget] = React.useState<SelectionTarget | null>(null)
   const [modalStack, setModalStack] = React.useState<SelectionTarget[]>([])
@@ -500,13 +548,39 @@ export function FlowAtlasViewer({
   const canvasW = spec.meta?.width || 1680
   const canvasH = spec.meta?.height || 720
 
+  React.useEffect(() => {
+    const el = viewportRef.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    const sync = () => {
+      setViewportSize({
+        w: Math.max(1, el.clientWidth || 960),
+        h: Math.max(1, el.clientHeight || 560),
+      })
+    }
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
   const laneMap = React.useMemo(
     () => new Map((spec.lanes ?? []).map((l) => [l.id, l])),
     [spec.lanes],
   )
-  const nodeMap = React.useMemo(
+  const rawNodeMap = React.useMemo(
     () => new Map((spec.nodes ?? []).map((n) => [n.id, n])),
     [spec.nodes],
+  )
+  const displayNodes = React.useMemo(() => {
+    const nodes = spec.nodes ?? []
+    if (!nodeDrag) return nodes
+    return nodes.map((n) =>
+      n.id === nodeDrag.nodeId ? { ...n, x: nodeDrag.curX, y: nodeDrag.curY } : n,
+    )
+  }, [spec.nodes, nodeDrag])
+  const nodeMap = React.useMemo(
+    () => new Map(displayNodes.map((n) => [n.id, n])),
+    [displayNodes],
   )
   const edgeMap = React.useMemo(
     () => new Map((spec.edges ?? []).map((e) => [e.id, e])),
@@ -574,6 +648,100 @@ export function FlowAtlasViewer({
       )
     })
   }, [spec.concepts, activeCat, searchQuery])
+
+  const unifiedSearch = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) {
+      return {
+        hasQuery: false,
+        nodes: [] as FlowAtlasNode[],
+        services: [] as FlowAtlasSpec["services"],
+        edges: [] as FlowAtlasSpec["edges"],
+        lanes: [] as FlowAtlasSpec["lanes"],
+        concepts: filteredConcepts,
+        total: filteredConcepts.length,
+      }
+    }
+    const matchedNodes = (spec.nodes ?? []).filter(
+      (n) =>
+        n.entity.toLowerCase().includes(q) ||
+        n.name.toLowerCase().includes(q) ||
+        n.id.toLowerCase().includes(q) ||
+        (n.subtitle ?? "").toLowerCase().includes(q) ||
+        (n.plain ?? "").toLowerCase().includes(q) ||
+        (n.source ?? "").toLowerCase().includes(q),
+    )
+    const matchedServices = (spec.services ?? []).filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        (s.tag ?? "").toLowerCase().includes(q) ||
+        (s.repo ?? "").toLowerCase().includes(q) ||
+        (s.desc ?? "").toLowerCase().includes(q),
+    )
+    const matchedEdges = (spec.edges ?? []).filter(
+      (e) =>
+        (e.label ?? "").toLowerCase().includes(q) ||
+        (e.name ?? "").toLowerCase().includes(q) ||
+        (e.plain ?? "").toLowerCase().includes(q) ||
+        (e.desc ?? "").toLowerCase().includes(q) ||
+        e.id.toLowerCase().includes(q) ||
+        e.from.toLowerCase().includes(q) ||
+        e.to.toLowerCase().includes(q),
+    )
+    const matchedLanes = (spec.lanes ?? []).filter(
+      (l) =>
+        l.label.toLowerCase().includes(q) ||
+        (l.shortLabel ?? "").toLowerCase().includes(q) ||
+        l.id.toLowerCase().includes(q),
+    )
+    const concepts = filteredConcepts
+    return {
+      hasQuery: true,
+      nodes: matchedNodes.slice(0, 15),
+      services: matchedServices.slice(0, 10),
+      edges: matchedEdges.slice(0, 10),
+      lanes: matchedLanes.slice(0, 10),
+      concepts: concepts.slice(0, 20),
+      total:
+        matchedNodes.length +
+        matchedServices.length +
+        matchedEdges.length +
+        matchedLanes.length +
+        concepts.length,
+    }
+  }, [searchQuery, spec.nodes, spec.services, spec.edges, spec.lanes, filteredConcepts])
+
+  const activeLineage = React.useMemo(() => {
+    if (!lineageState || !rawNodeMap.has(lineageState.nodeId)) return null
+    return traceLineage(spec.edges ?? [], lineageState.nodeId, lineageState.direction)
+  }, [lineageState, spec.edges, rawNodeMap])
+
+  const effectiveHighlightedNodes = React.useMemo(() => {
+    if (activeLineage) return activeLineage.nodeIds
+    return highlightedNodeIds
+  }, [activeLineage, highlightedNodeIds])
+
+  const customEdgeMarkers = React.useMemo(
+    () => collectCustomEdgeMarkers(spec.edges ?? []),
+    [spec.edges],
+  )
+
+  const worldBounds = React.useMemo<Rect>(() => {
+    const rects: Rect[] = [
+      ...spineRects.map((s) => s.rect),
+      ...(spec.lanes ?? []).map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })),
+      ...displayNodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
+    ]
+    if (rects.length === 0) {
+      return { x: 0, y: 0, w: canvasW, h: canvasH }
+    }
+    const minX = Math.min(...rects.map((r) => r.x))
+    const minY = Math.min(...rects.map((r) => r.y))
+    const maxX = Math.max(...rects.map((r) => r.x + r.w))
+    const maxY = Math.max(...rects.map((r) => r.y + r.h))
+    return { x: minX, y: minY, w: Math.max(120, maxX - minX), h: Math.max(120, maxY - minY) }
+  }, [spineRects, spec.lanes, displayNodes, canvasW, canvasH])
 
   const fitRect = React.useCallback((rect: Rect, padSide = 26) => {
     const el = viewportRef.current
@@ -685,22 +853,66 @@ export function FlowAtlasViewer({
 
   const currentModal = modalStack.length > 0 ? modalStack[modalStack.length - 1]! : null
 
-  // Layered Escape handling when no Dialog is open
+  // Keyboard shortcuts (+/-/0 zoom/fit, / focus search, Esc layered clear)
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return
       if (currentModal !== null || logicOpen) return
-      if (searchOpen) {
-        setSearchOpen(false)
-      } else if (miniTarget !== null) {
-        setMiniTarget(null)
-      } else if (fullscreen) {
-        setFullscreen(false)
+      const target = e.target as HTMLElement | null
+      const inEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable)
+
+      if (e.key === "Escape") {
+        if (searchOpen) {
+          setSearchOpen(false)
+          searchInputRef.current?.blur()
+        } else if (lineageState !== null) {
+          setLineageState(null)
+        } else if (highlightedNodeIds !== null || activeConceptId !== null) {
+          setHighlightedNodeIds(null)
+          setActiveConceptId(null)
+        } else if (miniTarget !== null) {
+          setMiniTarget(null)
+        } else if (fullscreen) {
+          setFullscreen(false)
+        }
+        return
+      }
+
+      if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return
+
+      if (e.key === "+" || e.key === "=") {
+        e.preventDefault()
+        zoomAtCenter(1.16)
+      } else if (e.key === "-") {
+        e.preventDefault()
+        zoomAtCenter(1 / 1.16)
+      } else if (e.key === "0") {
+        e.preventDefault()
+        fitToViewport()
+      } else if (e.key === "/") {
+        e.preventDefault()
+        setSearchOpen(true)
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
       }
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [currentModal, logicOpen, searchOpen, miniTarget, fullscreen])
+  }, [
+    currentModal,
+    logicOpen,
+    searchOpen,
+    lineageState,
+    highlightedNodeIds,
+    activeConceptId,
+    miniTarget,
+    fullscreen,
+    zoomAtCenter,
+    fitToViewport,
+  ])
 
   // Reset modal scroll when navigating within detail stack
   React.useEffect(() => {
@@ -723,12 +935,24 @@ export function FlowAtlasViewer({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest("[data-fa-hud='1']")) return
+    if (nodeDragRef.current) return
     setDragging(true)
     dragMovedRef.current = false
     dragStartRef.current = { x: e.clientX, y: e.clientY, tx, ty }
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const activeNodeDrag = nodeDragRef.current
+    if (activeNodeDrag) {
+      const dx = (e.clientX - activeNodeDrag.startClientX) / viewRef.current.scale
+      const dy = (e.clientY - activeNodeDrag.startClientY) / viewRef.current.scale
+      const moved = activeNodeDrag.moved || Math.abs(e.clientX - activeNodeDrag.startClientX) > 3 || Math.abs(e.clientY - activeNodeDrag.startClientY) > 3
+      if (moved) dragMovedRef.current = true
+      const curX = Math.round((activeNodeDrag.origX + dx) / 12) * 12
+      const curY = Math.round((activeNodeDrag.origY + dy) / 12) * 12
+      setNodeDrag({ ...activeNodeDrag, curX, curY, moved })
+      return
+    }
     if (!dragging || !dragStartRef.current) return
     const dx = e.clientX - dragStartRef.current.x
     const dy = e.clientY - dragStartRef.current.y
@@ -738,6 +962,17 @@ export function FlowAtlasViewer({
   }
 
   const handlePointerUp = () => {
+    const activeNodeDrag = nodeDragRef.current
+    if (activeNodeDrag) {
+      setNodeDrag(null)
+      if (
+        activeNodeDrag.moved &&
+        (activeNodeDrag.curX !== activeNodeDrag.origX || activeNodeDrag.curY !== activeNodeDrag.origY)
+      ) {
+        onNodeMove?.(activeNodeDrag.nodeId, activeNodeDrag.curX, activeNodeDrag.curY)
+      }
+      return
+    }
     setDragging(false)
     dragStartRef.current = null
   }
@@ -794,28 +1029,164 @@ export function FlowAtlasViewer({
   const clearHighlight = () => {
     setHighlightedNodeIds(null)
     setActiveConceptId(null)
+    setLineageState(null)
     setSearchQuery("")
   }
 
+  const activateLineage = React.useCallback(
+    (nodeId: string, direction: LineageDirection) => {
+      setLineageState({ nodeId, direction })
+      const result = traceLineage(spec.edges ?? [], nodeId, direction)
+      if (result.nodeIds.size > 0) {
+        focusNodes([...result.nodeIds])
+      }
+    },
+    [spec.edges, focusNodes],
+  )
+
+  const toggleLaneCollapse = React.useCallback((laneId: string) => {
+    setCollapsedLanes((prev) => {
+      const next = new Set(prev)
+      if (next.has(laneId)) next.delete(laneId)
+      else next.add(laneId)
+      return next
+    })
+  }, [])
+
+  const toggleContainerCollapse = React.useCallback((containerId: string) => {
+    setCollapsedContainers((prev) => {
+      const next = new Set(prev)
+      if (next.has(containerId)) next.delete(containerId)
+      else next.add(containerId)
+      return next
+    })
+  }, [])
+
+  // Collapse visibility & descendant counting for lanes and nested containers
+  const collapseState = React.useMemo(() => {
+    const hiddenNodeIds = new Set<string>()
+    const redirectToContainer = new Map<string, string>()
+    const containerChildCounts = new Map<string, number>()
+    const laneNodeCounts = new Map<string, number>()
+
+    for (const node of displayNodes) {
+      if (node.lane) {
+        laneNodeCounts.set(node.lane, (laneNodeCounts.get(node.lane) ?? 0) + 1)
+      }
+      // Walk ancestors to count descendants for containers and detect outermost collapsed container
+      let curParent = node.parent
+      let outermostCollapsed: string | null = null
+      const visited = new Set<string>([node.id])
+      while (curParent && !visited.has(curParent) && nodeMap.has(curParent)) {
+        visited.add(curParent)
+        containerChildCounts.set(curParent, (containerChildCounts.get(curParent) ?? 0) + 1)
+        if (collapsedContainers.has(curParent)) {
+          outermostCollapsed = curParent
+        }
+        curParent = nodeMap.get(curParent)?.parent
+      }
+      if (outermostCollapsed) {
+        hiddenNodeIds.add(node.id)
+        redirectToContainer.set(node.id, outermostCollapsed)
+      } else if (node.lane && collapsedLanes.has(node.lane)) {
+        hiddenNodeIds.add(node.id)
+      }
+    }
+
+    return { hiddenNodeIds, redirectToContainer, containerChildCounts, laneNodeCounts }
+  }, [displayNodes, nodeMap, collapsedContainers, collapsedLanes])
+
+  const effectiveNodeMap = React.useMemo(() => {
+    const map = new Map<string, FlowAtlasNode>()
+    for (const n of displayNodes) {
+      if (n.container && collapsedContainers.has(n.id)) {
+        map.set(n.id, { ...n, h: Math.min(n.h, 74) })
+      } else {
+        map.set(n.id, n)
+      }
+    }
+    return map
+  }, [displayNodes, collapsedContainers])
+
   const orderedNodes = React.useMemo(() => {
-    const containers = (spec.nodes ?? []).filter((n) => n.container)
-    const leaves = (spec.nodes ?? []).filter((n) => !n.container)
-    return [...containers, ...leaves]
-  }, [spec.nodes])
+    const visible = displayNodes
+      .filter((n) => !collapseState.hiddenNodeIds.has(n.id))
+      .map((n) => effectiveNodeMap.get(n.id) ?? n)
+    return sortContainersByDepth(visible)
+  }, [displayNodes, collapseState.hiddenNodeIds, effectiveNodeMap])
 
   const renderedEdges = React.useMemo(() => {
     return (spec.edges ?? [])
       .map((edge) => {
-        const pts = resolveEdgePoints(edge, nodeMap)
+        const effFrom = collapseState.redirectToContainer.get(edge.from) ?? edge.from
+        const effTo = collapseState.redirectToContainer.get(edge.to) ?? edge.to
+        if (effFrom === effTo) return null
+        if (collapseState.hiddenNodeIds.has(effFrom) || collapseState.hiddenNodeIds.has(effTo)) {
+          return null
+        }
+        const redirected = effFrom !== edge.from || effTo !== edge.to
+        const draggingEndpoint = Boolean(nodeDrag && (edge.from === nodeDrag.nodeId || edge.to === nodeDrag.nodeId))
+        let edgeForGeom: FlowAtlasEdge = edge
+        if (redirected || draggingEndpoint) {
+          edgeForGeom = { ...edge, from: effFrom, to: effTo }
+          delete edgeForGeom.points
+          delete edgeForGeom.labelPos
+        }
+        const pts = resolveEdgePoints(edgeForGeom, effectiveNodeMap)
         if (pts.length < 2) return null
         return {
           edge,
           d: roundedPolylinePath(pts, edge.radius ?? 14),
-          labelPos: edge.labelPos ?? bestLabelPos(pts),
+          labelPos: edgeForGeom.labelPos ?? bestLabelPos(pts),
         }
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
-  }, [spec.edges, nodeMap])
+  }, [spec.edges, collapseState, effectiveNodeMap, nodeDrag])
+
+  const metaTitle = spec.meta?.title
+
+  const handleExportSvg = React.useCallback(() => {
+    if (!svgRef.current || !shellRef.current) return
+    try {
+      exportFlowAtlasSvg(svgRef.current, shellRef.current, worldBounds, metaTitle)
+      notify.success("已导出 SVG 文件")
+    } catch (err) {
+      notify.error(err, "导出 SVG 失败")
+    }
+  }, [worldBounds, metaTitle])
+
+  const handleExportPng = React.useCallback(async () => {
+    if (!svgRef.current || !shellRef.current || exportingPng) return
+    setExportingPng(true)
+    try {
+      await exportFlowAtlasPng(svgRef.current, shellRef.current, worldBounds, metaTitle)
+      notify.success("已导出 2x 高清 PNG")
+    } catch (err) {
+      notify.error(err, "导出 PNG 失败")
+    } finally {
+      setExportingPng(false)
+    }
+  }, [worldBounds, metaTitle, exportingPng])
+
+  const panFromMinimapEvent = React.useCallback(
+    (clientX: number, clientY: number, svgEl: SVGSVGElement) => {
+      const rect = svgEl.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const pad = 24
+      const bx = worldBounds.x - pad
+      const by = worldBounds.y - pad
+      const bw = worldBounds.w + pad * 2
+      const bh = worldBounds.h + pad * 2
+      const rx = (clientX - rect.left) / rect.width
+      const ry = (clientY - rect.top) / rect.height
+      const worldX = bx + rx * bw
+      const worldY = by + ry * bh
+      const curScale = viewRef.current.scale
+      setTx(viewportSize.w / 2 - worldX * curScale)
+      setTy(viewportSize.h / 2 - worldY * curScale)
+    },
+    [worldBounds, viewportSize],
+  )
 
   const renderModalContent = (target: SelectionTarget) => {
     if (target.type === "node") {
@@ -1687,9 +2058,12 @@ export function FlowAtlasViewer({
     }
 
     const hasFooterActions =
-      (miniTarget.type === "node" && (qEntCount > 0 || qCfgCount > 0 || qEnmCount > 0)) ||
+      miniTarget.type === "node" ||
       Boolean(drillFlowId && onDrillDownFlow) ||
       Boolean(refItemId && onOpenMirrorItem)
+
+    const isLineageForThisNode =
+      miniTarget.type === "node" && lineageState?.nodeId === miniTarget.id ? lineageState.direction : null
 
     return (
       <div className="fa-mini-card" data-testid="flow-atlas-mini-card" data-fa-hud="1">
@@ -1733,6 +2107,48 @@ export function FlowAtlasViewer({
           {source ? <div className="fa-mini-src">{source}</div> : null}
           {desc && desc !== plain ? <div className="fa-mini-desc">{desc}</div> : null}
         </div>
+
+        {miniTarget.type === "node" ? (
+          <div className="fa-mini-lineage-bar" role="group" aria-label="全链路追踪">
+            <button
+              type="button"
+              className={`fa-lineage-btn ${isLineageForThisNode === "up" ? "fa-lineage-btn-active" : ""}`}
+              onClick={() => activateLineage(miniTarget.id, "up")}
+              title="高亮所有上游前置节点与有向边"
+            >
+              ← 上游溯源
+            </button>
+            <button
+              type="button"
+              className={`fa-lineage-btn ${isLineageForThisNode === "down" ? "fa-lineage-btn-active" : ""}`}
+              onClick={() => activateLineage(miniTarget.id, "down")}
+              title="高亮所有下游受影响节点与有向边"
+            >
+              下游影响 →
+            </button>
+            <button
+              type="button"
+              className={`fa-lineage-btn ${isLineageForThisNode === "both" ? "fa-lineage-btn-active" : ""}`}
+              onClick={() => activateLineage(miniTarget.id, "both")}
+              title="高亮完整上下游有向链路"
+            >
+              <ArrowLeftRightIcon className="size-3" />
+              <span>全链路</span>
+            </button>
+            {lineageState ? (
+              <button
+                type="button"
+                className="fa-lineage-btn fa-lineage-btn-clear"
+                onClick={() => {
+                  setLineageState(null)
+                  setHighlightedNodeIds(null)
+                }}
+              >
+                清除
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         {hasFooterActions ? (
           <div className="fa-mini-actions">
@@ -1786,7 +2202,7 @@ export function FlowAtlasViewer({
   }
 
   return (
-    <div className={`fa-shell ${fullscreen ? "fa-shell-fullscreen" : ""}`} data-testid="flow-atlas-shell">
+    <div ref={shellRef} className={`fa-shell ${fullscreen ? "fa-shell-fullscreen" : ""}`} data-testid="flow-atlas-shell">
       {/* Floating Top HUD */}
       <div ref={topHudRef} className="fa-hud-top" data-fa-hud="1">
         {fullscreen && spec.meta?.title ? (
@@ -1825,6 +2241,7 @@ export function FlowAtlasViewer({
 
           <div className="fa-search-box">
             <input
+              ref={searchInputRef}
               type="text"
               className="fa-search-input"
               value={searchQuery}
@@ -1833,15 +2250,15 @@ export function FlowAtlasViewer({
                 setSearchQuery(e.target.value)
                 setSearchOpen(true)
               }}
-              placeholder="搜索实体 / 配置 / ID / 枚举…"
-              aria-label="搜索图谱概念"
+              placeholder="搜索节点 / 服务 / 连线 / 概念 (/)…"
+              aria-label="搜索图谱全部元素"
               autoComplete="off"
             />
             <span className="fa-search-caret">▾</span>
             {searchOpen ? (
               <div className="fa-search-dropdown">
                 <div className="fa-search-head">
-                  <span>匹配 {filteredConcepts.length} 项</span>
+                  <span>匹配 {unifiedSearch.total} 项</span>
                   <button
                     type="button"
                     className="fa-tool-btn"
@@ -1850,40 +2267,169 @@ export function FlowAtlasViewer({
                     关闭
                   </button>
                 </div>
-                {filteredConcepts.length === 0 ? (
-                  <div className="text-center text-xs text-muted-foreground">无匹配概念</div>
+                {unifiedSearch.total === 0 ? (
+                  <div className="py-3 text-center text-xs text-muted-foreground">无匹配元素</div>
                 ) : (
-                  filteredConcepts.slice(0, 50).map((c) => {
-                    const cStyle = catConfig[c.cat]
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        className="fa-search-item"
-                        onClick={() => selectConcept(c.id)}
-                      >
-                        <div className="fa-search-item-row">
-                          <span
-                            className="fa-cat-tag"
-                            style={cssVars({ "--fa-cat-bg": cStyle?.bg, "--fa-cat-fg": cStyle?.fg })}
+                  <>
+                    {unifiedSearch.nodes.length > 0 ? (
+                      <div className="fa-search-group">
+                        <div className="fa-search-group-label">节点 ({unifiedSearch.nodes.length})</div>
+                        {unifiedSearch.nodes.map((n) => (
+                          <button
+                            key={`sn-${n.id}`}
+                            type="button"
+                            className="fa-search-item"
+                            onClick={() => {
+                              setSearchOpen(false)
+                              setLineageState(null)
+                              setActiveConceptId(null)
+                              focusNodes([n.id])
+                              setMiniTarget({ type: "node", id: n.id })
+                            }}
                           >
-                            {cStyle?.label ?? c.cat}
-                          </span>
-                          <span className="fa-search-name">{c.name}</span>
-                          {c.alias ? <span className="fa-search-alias">{c.alias}</span> : null}
-                        </div>
-                        {c.plain ? <span className="fa-search-plain">{c.plain}</span> : null}
-                      </button>
-                    )
-                  })
+                            <div className="fa-search-item-row">
+                              <span className="fa-cat-tag">{kindLabel(n.kind)}</span>
+                              <span className="fa-search-name">{n.entity}</span>
+                              {n.name && n.name !== n.entity ? <span className="fa-search-alias">{n.name}</span> : null}
+                            </div>
+                            {n.plain || n.subtitle ? (
+                              <span className="fa-search-plain">{n.plain || n.subtitle}</span>
+                            ) : null}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {unifiedSearch.services.length > 0 ? (
+                      <div className="fa-search-group">
+                        <div className="fa-search-group-label">服务边界 ({unifiedSearch.services.length})</div>
+                        {unifiedSearch.services.map((s) => (
+                          <button
+                            key={`ss-${s.id}`}
+                            type="button"
+                            className="fa-search-item"
+                            onClick={() => {
+                              setSearchOpen(false)
+                              setLineageState(null)
+                              setActiveConceptId(null)
+                              setShowServices(true)
+                              const rect = computeServiceRect(s, effectiveNodeMap)
+                              if (rect) {
+                                fitRect({ x: rect.x - 40, y: rect.y - 32, w: rect.w + 80, h: rect.h + 64 })
+                              } else if (s.nodes.length > 0) {
+                                focusNodes(s.nodes)
+                              }
+                              setHighlightedNodeIds(s.nodes.length > 0 ? new Set(s.nodes) : null)
+                              setMiniTarget({ type: "service", id: s.id })
+                            }}
+                          >
+                            <div className="fa-search-item-row">
+                              <span className="fa-cat-tag">服务</span>
+                              <span className="fa-search-name">{s.name}</span>
+                              {s.tag ? <span className="fa-search-alias">{s.tag}</span> : null}
+                            </div>
+                            {s.desc ? <span className="fa-search-plain">{s.desc}</span> : null}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {unifiedSearch.edges.length > 0 ? (
+                      <div className="fa-search-group">
+                        <div className="fa-search-group-label">连线 ({unifiedSearch.edges.length})</div>
+                        {unifiedSearch.edges.map((e) => (
+                          <button
+                            key={`se-${e.id}`}
+                            type="button"
+                            className="fa-search-item"
+                            onClick={() => {
+                              setSearchOpen(false)
+                              setLineageState(null)
+                              setActiveConceptId(null)
+                              focusNodes([e.from, e.to])
+                              setMiniTarget({ type: "edge", id: e.id })
+                            }}
+                          >
+                            <div className="fa-search-item-row">
+                              <span className="fa-cat-tag">连线</span>
+                              <span className="fa-search-name">{e.label || e.name || `${e.from} → ${e.to}`}</span>
+                              <span className="fa-search-alias">{`${e.from}→${e.to}`}</span>
+                            </div>
+                            {e.plain || e.desc ? <span className="fa-search-plain">{e.plain || e.desc}</span> : null}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {unifiedSearch.lanes.length > 0 ? (
+                      <div className="fa-search-group">
+                        <div className="fa-search-group-label">泳道 ({unifiedSearch.lanes.length})</div>
+                        {unifiedSearch.lanes.map((l) => (
+                          <button
+                            key={`sl-${l.id}`}
+                            type="button"
+                            className="fa-search-item"
+                            onClick={() => {
+                              setSearchOpen(false)
+                              focusLane(l.id)
+                            }}
+                          >
+                            <div className="fa-search-item-row">
+                              <span className="fa-cat-tag">泳道</span>
+                              <span className="fa-search-name">{l.label}</span>
+                              {l.shortLabel ? <span className="fa-search-alias">{l.shortLabel}</span> : null}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {unifiedSearch.concepts.length > 0 ? (
+                      <div className="fa-search-group">
+                        {unifiedSearch.hasQuery ? (
+                          <div className="fa-search-group-label">概念 ({unifiedSearch.concepts.length})</div>
+                        ) : null}
+                        {unifiedSearch.concepts.slice(0, 50).map((c) => {
+                          const cStyle = catConfig[c.cat]
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              className="fa-search-item"
+                              onClick={() => selectConcept(c.id)}
+                            >
+                              <div className="fa-search-item-row">
+                                <span
+                                  className="fa-cat-tag"
+                                  style={cssVars({ "--fa-cat-bg": cStyle?.bg, "--fa-cat-fg": cStyle?.fg })}
+                                >
+                                  {cStyle?.label ?? c.cat}
+                                </span>
+                                <span className="fa-search-name">{c.name}</span>
+                                {c.alias ? <span className="fa-search-alias">{c.alias}</span> : null}
+                              </div>
+                              {c.plain ? <span className="fa-search-plain">{c.plain}</span> : null}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+                  </>
                 )}
               </div>
             ) : null}
           </div>
 
-          {highlightedNodeIds || activeConceptId ? (
+          {effectiveHighlightedNodes || activeConceptId || activeLineage ? (
             <button type="button" className="fa-btn-clear" onClick={clearHighlight}>
-              清除高亮
+              {activeLineage ? (
+                <span className="inline-flex items-center gap-1">
+                  <GitPullRequestArrowIcon className="size-3" />
+                  <span>退出追踪 ({activeLineage.nodeIds.size})</span>
+                </span>
+              ) : (
+                "清除高亮"
+              )}
             </button>
           ) : null}
         </div>
@@ -1962,6 +2508,40 @@ export function FlowAtlasViewer({
             <span>服务边界</span>
           </button>
 
+          <button
+            type="button"
+            className={`fa-tool-btn ${minimapOpen ? "fa-tool-btn-active" : ""}`}
+            onClick={() => setMinimapOpen((v) => !v)}
+            aria-label={minimapOpen ? "收起小地图" : "展开小地图"}
+            title={minimapOpen ? "收起小地图" : "展开小地图"}
+          >
+            <MapIcon />
+            <span>小地图</span>
+          </button>
+
+          <span className="fa-hud-sep" />
+          <button
+            type="button"
+            className="fa-tool-btn"
+            onClick={handleExportSvg}
+            aria-label="导出 SVG"
+            title="导出高清矢量 SVG"
+          >
+            <DownloadIcon />
+            <span>SVG</span>
+          </button>
+          <button
+            type="button"
+            className="fa-tool-btn"
+            disabled={exportingPng}
+            onClick={() => void handleExportPng()}
+            aria-label="导出 PNG"
+            title="导出 2x 高清 PNG"
+          >
+            <ImageIcon />
+            <span>{exportingPng ? "导出中…" : "PNG"}</span>
+          </button>
+
           <span className="fa-hud-sep" />
           <button
             type="button"
@@ -1992,6 +2572,7 @@ export function FlowAtlasViewer({
         }}
       >
         <svg
+          ref={svgRef}
           className={`fa-svg ${mainlineOnly ? "fa-mainline-only" : ""}`}
           role="img"
           aria-label={spec.meta?.title || "Flow Atlas"}
@@ -2012,9 +2593,23 @@ export function FlowAtlasViewer({
             <marker id="fa-arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
               <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fa-arrow-indigo" />
             </marker>
+            {customEdgeMarkers.map((m) => (
+              <marker
+                key={m.id}
+                id={m.id}
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="6.5"
+                markerHeight="6.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={m.color} />
+              </marker>
+            ))}
           </defs>
 
-          <g transform={`translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${scale.toFixed(4)})`}>
+          <g data-fa-world="1" transform={`translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${scale.toFixed(4)})`}>
             {/* 0. Top Spine Stage Pills & Connectors */}
             {spineRects.map((sp, idx) => {
               const laneRef = sp.lane ? laneMap.get(sp.lane) : undefined
@@ -2092,19 +2687,24 @@ export function FlowAtlasViewer({
               )
             })}
 
-            {/* 1. Swimlanes */}
+            {/* 1. Swimlanes (collapsible) */}
             {(spec.lanes ?? []).map((lane) => {
+              const isCollapsed = collapsedLanes.has(lane.id)
+              const laneNodeCount = collapseState.laneNodeCounts.get(lane.id) ?? 0
+              const laneH = isCollapsed ? Math.min(lane.h, 96) : lane.h
               const laneVars = cssVars({
                 "--fa-spec-bg": lane.bg,
                 "--fa-spec-bd": lane.border,
                 "--fa-spec-badge-bg": lane.badgeBg,
                 "--fa-spec-badge-fg": lane.badgeFg,
               })
-              const labelFit = fitTextToWidth(lane.label, Math.max(80, lane.w - 44), 12, 10)
-              const bw = Math.min(lane.w - 28, Math.max(92, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 28)))
+              const labelFit = fitTextToWidth(lane.label, Math.max(80, lane.w - 72), 12, 10)
+              const bw = Math.min(lane.w - 58, Math.max(92, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 28)))
+              const btnX = lane.x + lane.w - 34
+              const btnY = lane.y + 17
               return (
                 <g key={lane.id} style={laneVars}>
-                  <rect x={lane.x} y={lane.y} width={lane.w} height={lane.h} rx={20} className="fa-lane-rect" />
+                  <rect x={lane.x} y={lane.y} width={lane.w} height={laneH} rx={20} className="fa-lane-rect" />
                   <rect x={lane.x + 18} y={lane.y + 14} width={bw} height={26} rx={13} className="fa-lane-badge" />
                   <text
                     x={lane.x + 18 + bw / 2}
@@ -2115,6 +2715,45 @@ export function FlowAtlasViewer({
                   >
                     {labelFit.text}
                   </text>
+                  {laneNodeCount > 0 ? (
+                    <g
+                      className="fa-collapse-btn"
+                      data-fa-interactive="1"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (dragMovedRef.current) return
+                        toggleLaneCollapse(lane.id)
+                      }}
+                    >
+                      <title>{isCollapsed ? `展开泳道（含 ${laneNodeCount} 个节点）` : "折叠此泳道"}</title>
+                      <rect x={btnX} y={btnY} width={20} height={20} rx={6} className="fa-collapse-btn-rect" />
+                      <text x={btnX + 10} y={btnY + 14} textAnchor="middle" className="fa-collapse-btn-text">
+                        {isCollapsed ? "+" : "−"}
+                      </text>
+                    </g>
+                  ) : null}
+                  {isCollapsed ? (
+                    <g
+                      className="fa-collapse-btn"
+                      data-fa-interactive="1"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        toggleLaneCollapse(lane.id)
+                      }}
+                    >
+                      <rect
+                        x={lane.x + 18}
+                        y={lane.y + 52}
+                        width={Math.min(lane.w - 36, 168)}
+                        height={28}
+                        rx={8}
+                        className="fa-collapsed-pill"
+                      />
+                      <text x={lane.x + 30} y={lane.y + 70} className="fa-collapsed-pill-text">
+                        已折叠 {laneNodeCount} 个节点 · 点击展开
+                      </text>
+                    </g>
+                  ) : null}
                 </g>
               )
             })}
@@ -2122,7 +2761,12 @@ export function FlowAtlasViewer({
             {/* 2. Service dashed boundaries */}
             {showServices
               ? (spec.services ?? []).map((svc) => {
-                  const rect = computeServiceRect(svc, nodeMap)
+                  const visibleMembers = svc.nodes.filter((id) => !collapseState.hiddenNodeIds.has(id))
+                  if (svc.nodes.length > 0 && visibleMembers.length === 0) return null
+                  const rect = computeServiceRect(
+                    visibleMembers.length > 0 ? { ...svc, nodes: visibleMembers } : svc,
+                    effectiveNodeMap,
+                  )
                   if (!rect) return null
                   const isActive = miniTarget?.type === "service" && miniTarget.id === svc.id
                   const svcVars = cssVars({
@@ -2174,19 +2818,43 @@ export function FlowAtlasViewer({
 
             {/* 3. Edge paths (rendered beneath nodes; edge labels rendered on top of nodes) */}
             {renderedEdges.map(({ edge, d }) => {
-              const isDimmed =
-                highlightedNodeIds !== null &&
-                !highlightedNodeIds.has(edge.from) &&
-                !highlightedNodeIds.has(edge.to)
+              const isLineageHit = activeLineage !== null && activeLineage.edgeIds.has(edge.id)
+              const isDimmed = activeLineage !== null
+                ? !isLineageHit
+                : effectiveHighlightedNodes !== null &&
+                  !effectiveHighlightedNodes.has(edge.from) &&
+                  !effectiveHighlightedNodes.has(edge.to)
               const isActive = miniTarget?.type === "edge" && miniTarget.id === edge.id
               const isEdgeMainline = mainlineNodeIds.has(edge.from) && mainlineNodeIds.has(edge.to)
-              const markerId = resolveEdgeMarkerId(edge.color)
+              const color = effectiveEdgeColor(edge)
+              const markerId = resolveEdgeMarkerId(color)
+              const branchClass =
+                edge.branchKind && edge.branchKind !== "normal" ? `fa-edge-${edge.branchKind}` : ""
+              const dashArray =
+                edge.dashed
+                  ? "5 4"
+                  : edge.branchKind === "fallback"
+                    ? "6 4"
+                    : edge.branchKind === "error"
+                      ? "4 3"
+                      : edge.branchKind === "async"
+                        ? "6 4"
+                        : undefined
               return (
                 <g
                   key={edge.id}
                   data-fa-interactive="1"
-                  style={cssVars({ "--fa-spec-color": edge.color })}
-                  className={`fa-edge-group ${isDimmed ? "fa-dimmed" : ""} ${isActive ? "fa-edge-active" : ""} ${isEdgeMainline ? "fa-is-mainline" : ""}`}
+                  style={cssVars({ "--fa-spec-color": color })}
+                  className={[
+                    "fa-edge-group",
+                    branchClass,
+                    isDimmed ? "fa-dimmed" : "",
+                    isActive ? "fa-edge-active" : "",
+                    isLineageHit ? "fa-edge-lineage" : "",
+                    isEdgeMainline ? "fa-is-mainline" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   onClick={() => {
                     if (dragMovedRef.current) return
                     setMiniTarget({ type: "edge", id: edge.id })
@@ -2197,18 +2865,21 @@ export function FlowAtlasViewer({
                   <path
                     d={d}
                     className="fa-edge-path"
-                    strokeDasharray={edge.dashed ? "5 4" : undefined}
+                    strokeDasharray={dashArray}
                     markerEnd={`url(#${markerId})`}
                   />
                 </g>
               )
             })}
 
-            {/* 4. Nodes (containers first, leaf nodes on top) */}
+            {/* 4. Nodes (containers sorted by nesting depth first, leaf nodes on top) */}
             {orderedNodes.map((node) => {
-              const isDimmed = highlightedNodeIds !== null && !highlightedNodeIds.has(node.id)
-              const isHit = highlightedNodeIds !== null && highlightedNodeIds.has(node.id)
+              const isDimmed = effectiveHighlightedNodes !== null && !effectiveHighlightedNodes.has(node.id)
+              const isHit = effectiveHighlightedNodes !== null && effectiveHighlightedNodes.has(node.id)
               const isSelected = miniTarget?.type === "node" && miniTarget.id === node.id
+              const isDraggingThisNode = nodeDrag?.nodeId === node.id
+              const isContainerCollapsed = Boolean(node.container && collapsedContainers.has(node.id))
+              const containerChildCount = collapseState.containerChildCounts.get(node.id) ?? 0
               const kind = node.kind || "process"
               const isMilestone = Boolean(node.milestone)
               const visualTone = isMilestone ? "milestone" : kind
@@ -2225,10 +2896,16 @@ export function FlowAtlasViewer({
                 isMilestone ? "fa-node-milestone" : `fa-node-rect-${kind}`,
               ].join(" ")
 
-              const innerMaxW = Math.max(48, node.w - 18)
+              const refStatus = node.refItemId ? resolvedItems[node.refItemId]?.status : undefined
+              const refVerifiedAt = node.refItemId ? resolvedItems[node.refItemId]?.verified_at : undefined
+              const iconGlyph = resolveNodeIconGlyph(node.icon)
+              const displayEntity = iconGlyph ? `${iconGlyph} ${node.entity}` : node.entity
+              const metricEntries = node.metrics ? Object.entries(node.metrics).filter(([k, v]) => k && v) : []
+
+              const innerMaxW = Math.max(48, node.w - (node.container ? 44 : 22))
               const cx = node.x + node.w / 2
               const titleBase = node.container ? 12.5 : node.subtitle ? 12 : 11.5
-              const titleFit = fitTextToWidth(node.entity, innerMaxW, titleBase, 9.5)
+              const titleFit = fitTextToWidth(displayEntity, innerMaxW, titleBase, 9.5)
 
               const containerSubText = node.container ? (node.subtitle || node.name || "") : ""
               const containerSubFit = containerSubText
@@ -2249,7 +2926,13 @@ export function FlowAtlasViewer({
                 ? fitTextToWidth(node.name, innerMaxW, 10.5, 8.5)
                 : null
 
-              const tooltipParts = [node.entity, node.name, node.subtitle].filter(Boolean)
+              const tooltipParts = [
+                node.entity,
+                node.name,
+                node.subtitle,
+                refStatus ? `状态：${refStatus}${refVerifiedAt ? ` (${refVerifiedAt})` : ""}` : "",
+                ...metricEntries.map(([k, v]) => `${k}: ${v}`),
+              ].filter(Boolean)
               const quickBadgeX = node.x + node.w - 34
               const drillBadgeX = showQuickIcons && quickTotal > 0 ? node.x + node.w - 98 : node.x + node.w - 60
 
@@ -2260,6 +2943,8 @@ export function FlowAtlasViewer({
                   data-node-id={node.id}
                   className={[
                     "fa-node-group",
+                    editable ? "fa-node-editable" : "",
+                    isDraggingThisNode ? "fa-node-dragging" : "",
                     isDimmed ? "fa-dimmed" : "",
                     isHit ? "fa-node-hit" : "",
                     isSelected ? "fa-node-selected" : "",
@@ -2267,6 +2952,26 @@ export function FlowAtlasViewer({
                   ]
                     .filter(Boolean)
                     .join(" ")}
+                  onPointerDown={
+                    editable
+                      ? (e) => {
+                          if (e.button !== 0) return
+                          e.stopPropagation()
+                          dragMovedRef.current = false
+                          const orig = rawNodeMap.get(node.id) ?? node
+                          setNodeDrag({
+                            nodeId: node.id,
+                            startClientX: e.clientX,
+                            startClientY: e.clientY,
+                            origX: orig.x,
+                            origY: orig.y,
+                            curX: orig.x,
+                            curY: orig.y,
+                            moved: false,
+                          })
+                        }
+                      : undefined
+                  }
                   onClick={() => {
                     if (dragMovedRef.current) return
                     setMiniTarget({ type: "node", id: node.id })
@@ -2275,6 +2980,24 @@ export function FlowAtlasViewer({
                 >
                   <title>{tooltipParts.join(" · ")}</title>
                   <rect x={node.x} y={node.y} width={node.w} height={node.h} rx={rx} className={rectClass} />
+
+                  {/* Hydrated mirror ref status dot (verified / draft / deprecated) */}
+                  {refStatus ? (
+                    <circle
+                      cx={node.x + 11}
+                      cy={node.y + 11}
+                      r={4.2}
+                      className={
+                        refStatus === "verified"
+                          ? "fa-status-dot-verified"
+                          : refStatus === "deprecated"
+                            ? "fa-status-dot-deprecated"
+                            : "fa-status-dot-draft"
+                      }
+                    >
+                      <title>{`蓝图核实状态：${refStatus}${refVerifiedAt ? ` · ${refVerifiedAt}` : ""}`}</title>
+                    </circle>
+                  ) : null}
 
                   {node.container ? (
                     <>
@@ -2297,6 +3020,56 @@ export function FlowAtlasViewer({
                         >
                           {containerSubFit.text}
                         </text>
+                      ) : null}
+                      {containerChildCount > 0 ? (
+                        <g
+                          className="fa-collapse-btn"
+                          data-fa-interactive="1"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            if (dragMovedRef.current) return
+                            toggleContainerCollapse(node.id)
+                          }}
+                        >
+                          <title>{isContainerCollapsed ? `展开容器（${containerChildCount} 个子节点）` : "折叠此容器"}</title>
+                          <rect
+                            x={node.x + node.w - 26}
+                            y={node.y + 8}
+                            width={18}
+                            height={18}
+                            rx={5}
+                            className="fa-collapse-btn-rect"
+                          />
+                          <text
+                            x={node.x + node.w - 17}
+                            y={node.y + 20.5}
+                            textAnchor="middle"
+                            className="fa-collapse-btn-text"
+                          >
+                            {isContainerCollapsed ? "+" : "−"}
+                          </text>
+                        </g>
+                      ) : null}
+                      {isContainerCollapsed ? (
+                        <g>
+                          <rect
+                            x={node.x + 12}
+                            y={node.y + 44}
+                            width={Math.max(88, node.w - 24)}
+                            height={22}
+                            rx={6}
+                            className="fa-collapsed-pill"
+                          />
+                          <text
+                            x={cx}
+                            y={node.y + 58.5}
+                            textAnchor="middle"
+                            className="fa-collapsed-pill-text"
+                          >
+                            已折叠 {containerChildCount} 项
+                          </text>
+                        </g>
                       ) : null}
                     </>
                   ) : subPillFit ? (
@@ -2361,6 +3134,37 @@ export function FlowAtlasViewer({
                     </text>
                   )}
 
+                  {/* Optional metrics badges pinned to bottom edge */}
+                  {!node.container && metricEntries.length > 0 ? (() => {
+                    const summaryText = metricEntries
+                      .slice(0, 2)
+                      .map(([k, v]) => `${k}:${v}`)
+                      .join(" · ")
+                    const fit = fitTextToWidth(summaryText, Math.max(54, node.w - 16), 9, 8)
+                    const pillW = Math.min(node.w - 12, Math.max(48, Math.ceil(estTextWidth(fit.text, fit.fontSize) + 12)))
+                    return (
+                      <g>
+                        <rect
+                          x={node.x + (node.w - pillW) / 2}
+                          y={node.y + node.h - 8}
+                          width={pillW}
+                          height={16}
+                          rx={8}
+                          className="fa-metric-pill"
+                        />
+                        <text
+                          x={cx}
+                          y={node.y + node.h + 3}
+                          fontSize={fit.fontSize}
+                          textAnchor="middle"
+                          className="fa-metric-text"
+                        >
+                          {fit.text}
+                        </text>
+                      </g>
+                    )
+                  })() : null}
+
                   {/* Lazy Quick Entity/Config/Enum Badge (opens fused wide detail modal) */}
                   {showQuickIcons && quickTotal > 0 ? (
                     <g
@@ -2403,17 +3207,20 @@ export function FlowAtlasViewer({
             {/* 5. Edge Labels (always rendered ABOVE nodes so labels are never occluded) */}
             {renderedEdges.map(({ edge, labelPos }) => {
               if (!edge.label) return null
-              const isDimmed =
-                highlightedNodeIds !== null &&
-                !highlightedNodeIds.has(edge.from) &&
-                !highlightedNodeIds.has(edge.to)
+              const isLineageHit = activeLineage !== null && activeLineage.edgeIds.has(edge.id)
+              const isDimmed = activeLineage !== null
+                ? !isLineageHit
+                : effectiveHighlightedNodes !== null &&
+                  !effectiveHighlightedNodes.has(edge.from) &&
+                  !effectiveHighlightedNodes.has(edge.to)
               const isEdgeMainline = mainlineNodeIds.has(edge.from) && mainlineNodeIds.has(edge.to)
               const labelW = Math.max(52, Math.ceil(estTextWidth(edge.label, 10.5) + 18))
+              const color = effectiveEdgeColor(edge)
               return (
                 <g
                   key={`lbl-${edge.id}`}
                   data-fa-interactive="1"
-                  style={cssVars({ "--fa-spec-color": edge.color })}
+                  style={cssVars({ "--fa-spec-color": color })}
                   className={`fa-edge-label-group ${isDimmed ? "fa-dimmed" : ""} ${isEdgeMainline ? "fa-is-mainline" : ""}`}
                   onClick={() => {
                     if (dragMovedRef.current) return
@@ -2442,6 +3249,100 @@ export function FlowAtlasViewer({
             })}
           </g>
         </svg>
+
+        {/* Collapsible Interactive Minimap (bottom-left to avoid overlapping bottom-right mini-card) */}
+        {minimapOpen && displayNodes.length > 0 ? (() => {
+          const pad = 24
+          const bx = worldBounds.x - pad
+          const by = worldBounds.y - pad
+          const bw = worldBounds.w + pad * 2
+          const bh = worldBounds.h + pad * 2
+          const viewX = -tx / scale
+          const viewY = -ty / scale
+          const viewW = viewportSize.w / scale
+          const viewH = viewportSize.h / scale
+          return (
+            <div className="fa-minimap" data-fa-hud="1" aria-label="画布小地图">
+              <div className="fa-minimap-head">
+                <span>小地图</span>
+                <button
+                  type="button"
+                  className="fa-minimap-close"
+                  aria-label="收起小地图"
+                  onClick={() => setMinimapOpen(false)}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </div>
+              <svg
+                className="fa-minimap-svg"
+                viewBox={`${bx} ${by} ${bw} ${bh}`}
+                preserveAspectRatio="xMidYMid meet"
+                onPointerDown={(e) => {
+                  e.stopPropagation()
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                  minimapDragRef.current = true
+                  panFromMinimapEvent(e.clientX, e.clientY, e.currentTarget)
+                }}
+                onPointerMove={(e) => {
+                  if (!minimapDragRef.current) return
+                  e.stopPropagation()
+                  panFromMinimapEvent(e.clientX, e.clientY, e.currentTarget)
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation()
+                  minimapDragRef.current = false
+                }}
+                onPointerCancel={() => {
+                  minimapDragRef.current = false
+                }}
+              >
+                {(spec.lanes ?? []).map((l) => (
+                  <rect
+                    key={`mm-l-${l.id}`}
+                    x={l.x}
+                    y={l.y}
+                    width={l.w}
+                    height={collapsedLanes.has(l.id) ? Math.min(l.h, 96) : l.h}
+                    rx={12}
+                    className="fa-minimap-lane"
+                  />
+                ))}
+                {orderedNodes.map((n) => {
+                  const isHit = effectiveHighlightedNodes?.has(n.id)
+                  const isSel = miniTarget?.type === "node" && miniTarget.id === n.id
+                  return (
+                    <rect
+                      key={`mm-n-${n.id}`}
+                      x={n.x}
+                      y={n.y}
+                      width={n.w}
+                      height={n.h}
+                      rx={6}
+                      className={
+                        isSel
+                          ? "fa-minimap-node fa-minimap-node-selected"
+                          : isHit
+                            ? "fa-minimap-node fa-minimap-node-hit"
+                            : n.container
+                              ? "fa-minimap-node fa-minimap-node-container"
+                              : "fa-minimap-node"
+                      }
+                    />
+                  )
+                })}
+                <rect
+                  x={viewX}
+                  y={viewY}
+                  width={Math.max(20, viewW)}
+                  height={Math.max(20, viewH)}
+                  rx={8}
+                  className="fa-minimap-viewport"
+                />
+              </svg>
+            </div>
+          )
+        })() : null}
 
         {renderMiniCard()}
       </div>

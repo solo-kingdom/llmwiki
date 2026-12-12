@@ -9,8 +9,27 @@ export function graphApi(ctx: ApiContext) {
       if (limit <= 0) limit = 300;
       if (limit > 10000) limit = 10000;
       const folder = (c.req.query("folder") ?? "").trim();
+      const rawDomains = (c.req.query("include_domains") ?? "").trim();
+      const includeDomains = rawDomains
+        ? rawDomains
+            .split(",")
+            .map((part) => part.trim().toLowerCase())
+            .filter((part): part is "wiki" | "mirror" | "archives" =>
+              part === "wiki" || part === "mirror" || part === "archives",
+            )
+        : undefined;
+      const orphansParam = (c.req.query("orphans_only") ?? "").trim().toLowerCase();
+      const orphansOnly = orphansParam === "true" || orphansParam === "1";
+
+      const useOptions = Boolean(includeDomains?.length || orphansOnly);
       try {
-        const data = await ctx.db.buildKnowledgeGraph(limit, folder || undefined);
+        const data = useOptions
+          ? await ctx.db.buildKnowledgeGraph(limit, {
+              ...(folder ? { folderPrefix: folder } : {}),
+              ...(includeDomains?.length ? { includeDomains } : {}),
+              orphansOnly,
+            })
+          : await ctx.db.buildKnowledgeGraph(limit, folder || undefined);
         return writeJson(c, 200, {
           nodes: data.nodes ?? [],
           edges: data.edges ?? [],

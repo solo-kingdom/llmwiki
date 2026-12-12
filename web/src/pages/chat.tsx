@@ -49,7 +49,7 @@ import {
 } from "@/components/blocks/conversation"
 import { Time } from "@/components/blocks/format"
 import { ListDetailLayout, ListPaneCloseButton, ListPaneTrigger, PaneHeader, PaneSection } from "@/components/blocks/list-detail"
-import { Markdown } from "@/components/blocks/markdown"
+import { Markdown, type MarkdownPreviewResolver } from "@/components/blocks/markdown"
 import { AppLink } from "@/components/blocks/router"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { Actions, Body, Inline, Page, Panel, ScrollRegion, Stack } from "@/components/blocks/surfaces"
@@ -70,6 +70,7 @@ import {
   createIngestSession,
   deleteIngestSession,
   getIngestSession,
+  getMirrorTree,
   listDocuments,
   listIngestSessionMessages,
   listIngestSessionReferences,
@@ -93,7 +94,14 @@ import {
   type ChatSessionMode,
 } from "@/lib/chat-helpers"
 import { isImeComposingEvent } from "@/lib/global-search-helpers"
-import { buildWikiLinkIndex, buildWikiTargetUrl, linkifyWikilinks } from "@/lib/wiki-links"
+import { createBlueprintCardResolver, createWikiLinkPreviewResolver } from "@/lib/markdown-preview"
+import {
+  buildBlueprintLinkIndex,
+  buildWikiLinkIndex,
+  buildWikiTargetUrl,
+  linkifyWikilinks,
+  type BlueprintLinkIndexItem,
+} from "@/lib/wiki-links"
 import type {
   ACPPlanEntry,
   ActiveReviewSummary,
@@ -493,6 +501,9 @@ function MessageView({
   message,
   spaceId,
   linkIndex,
+  blueprintIndex,
+  linkPreviewResolver,
+  blueprintCardResolver,
   citations,
   togglingExclude,
   onRetry,
@@ -502,6 +513,9 @@ function MessageView({
   message: IngestSessionMessage
   spaceId: string
   linkIndex: ReadonlyMap<string, string>
+  blueprintIndex?: ReadonlyMap<string, BlueprintLinkIndexItem>
+  linkPreviewResolver?: MarkdownPreviewResolver
+  blueprintCardResolver?: MarkdownPreviewResolver
   citations: readonly ChatCitationChip[]
   togglingExclude: boolean
   onRetry: () => void
@@ -514,8 +528,8 @@ function MessageView({
   const [copied, setCopied] = useState(false)
 
   const renderedAssistant = useMemo(
-    () => (isUser ? "" : linkifyWikilinks(message.content, linkIndex, spaceId)),
-    [isUser, message.content, linkIndex, spaceId],
+    () => (isUser ? "" : linkifyWikilinks(message.content, linkIndex, spaceId, blueprintIndex)),
+    [isUser, message.content, linkIndex, spaceId, blueprintIndex],
   )
 
   const handleCopy = async () => {
@@ -671,7 +685,14 @@ function MessageView({
           ? <StreamingCursor />
           : isUser
             ? <p className="whitespace-pre-wrap">{message.content}</p>
-            : <Markdown>{renderedAssistant}</Markdown>}
+            : (
+                <Markdown
+                  linkPreviewResolver={linkPreviewResolver}
+                  blueprintCardResolver={blueprintCardResolver}
+                >
+                  {renderedAssistant}
+                </Markdown>
+              )}
         {message.warning_message !== undefined ? <p className="text-xs text-warning">{message.warning_message}</p> : null}
         {message.error_message !== undefined ? <p className="text-xs text-destructive">{message.error_message}</p> : null}
       </Message>
@@ -687,7 +708,7 @@ function Conversation({
   activeReview?: ActiveReviewSummary | null | undefined
 }) {
   const { settings } = useApp()
-  const { activeSpaceId } = useAuth()
+  const { activeSpace, activeSpaceId } = useAuth()
   const queryClient = useQueryClient()
   const sessionKind: AgentKind = session.agent_kind ?? settings?.harnix_settings?.defaultKind ?? "native"
   const navigate = useNavigate()
@@ -707,8 +728,34 @@ function Conversation({
     queryFn: () => listDocuments({ source_kind: "wiki", archived: "include" }),
     staleTime: 60_000,
   })
+  const mirrorTreeQuery = useQuery({
+    queryKey: ["mirror-tree", activeSpaceId],
+    queryFn: () => getMirrorTree(),
+    enabled: Boolean(activeSpace?.mirror_enabled),
+    staleTime: 60_000,
+  })
 
   const linkIndex = useMemo(() => buildWikiLinkIndex(docsQuery.data ?? []), [docsQuery.data])
+  const blueprintIndex = useMemo(
+    () =>
+      buildBlueprintLinkIndex(
+        (mirrorTreeQuery.data?.items ?? []).map((item) => ({
+          id: item.id,
+          category: item.category,
+          slug: item.slug,
+          title: item.title,
+        })),
+      ),
+    [mirrorTreeQuery.data?.items],
+  )
+  const linkPreviewResolver = useMemo(
+    () => createWikiLinkPreviewResolver(docsQuery.data ?? []),
+    [docsQuery.data],
+  )
+  const blueprintCardResolver = useMemo(
+    () => createBlueprintCardResolver(mirrorTreeQuery.data?.items ?? []),
+    [mirrorTreeQuery.data?.items],
+  )
   const docTitleById = useMemo(
     () => new Map((docsQuery.data ?? []).map((doc) => [doc.id, doc.title || doc.filename])),
     [docsQuery.data],
@@ -1047,6 +1094,9 @@ function Conversation({
                       message={message}
                       spaceId={activeSpaceId}
                       linkIndex={linkIndex}
+                      blueprintIndex={blueprintIndex}
+                      linkPreviewResolver={linkPreviewResolver}
+                      blueprintCardResolver={blueprintCardResolver}
                       citations={citations}
                       togglingExclude={toggleExclude.isPending}
                       onRetry={() => { void retry(message) }}

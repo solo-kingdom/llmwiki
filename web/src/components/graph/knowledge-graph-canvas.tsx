@@ -2,7 +2,14 @@ import * as React from "react"
 import type { GraphEdge, GraphNode } from "@/types"
 import { Num } from "@/components/blocks/format"
 import { easeCamera, fitCamera, panCamera, worldToScreen, zoomCameraAt, type CameraState } from "./camera"
-import { buildAdjacency, createOverviewEdges, getNeighborhood, visibleGraphNodes } from "./graph-model"
+import {
+  buildAdjacency,
+  createOverviewEdges,
+  getNeighborhood,
+  nodeDomainOf,
+  visibleGraphNodes,
+  type GraphColorMode,
+} from "./graph-model"
 import { computeGraphLayout, type Point } from "./layout"
 import { createStars, readGraphPalette, renderGraph, type GraphPalette } from "./renderer"
 import "./graph.css"
@@ -20,6 +27,10 @@ interface KnowledgeGraphCanvasProps {
   selectedId: string | null
   neighborhood: ReadonlySet<string>
   focused: boolean
+  colorMode: GraphColorMode
+  hops: number
+  matchedIds?: ReadonlySet<string> | null | undefined
+  highlightOrphans?: boolean | undefined
   onSelect: (nodeId: string) => void
 }
 
@@ -31,8 +42,29 @@ interface TooltipState {
 
 const DEFAULT_CAMERA: CameraState = { centerX: 0, centerY: 0, scale: 1 }
 
+function domainLabel(node: GraphNode): string {
+  const domain = nodeDomainOf(node)
+  if (domain === "mirror") return "蓝图"
+  if (domain === "archive") return "档案"
+  return "Wiki"
+}
+
 export const KnowledgeGraphCanvas = React.forwardRef<KnowledgeGraphCanvasHandle, KnowledgeGraphCanvasProps>(
-  function KnowledgeGraphCanvas({ nodes, edges, selectedId, neighborhood, focused, onSelect }, ref) {
+  function KnowledgeGraphCanvas(
+    {
+      nodes,
+      edges,
+      selectedId,
+      neighborhood,
+      focused,
+      colorMode,
+      hops,
+      matchedIds,
+      highlightOrphans = false,
+      onSelect,
+    },
+    ref,
+  ) {
     const wrapRef = React.useRef<HTMLDivElement>(null)
     const canvasRef = React.useRef<HTMLCanvasElement>(null)
     const cameraRef = React.useRef<CameraState>(DEFAULT_CAMERA)
@@ -44,7 +76,9 @@ export const KnowledgeGraphCanvas = React.forwardRef<KnowledgeGraphCanvasHandle,
     const dragRef = React.useRef({ x: 0, y: 0, moved: false })
     const pinchRef = React.useRef<{ distance: number; midpoint: Point; camera: CameraState } | null>(null)
     const onSelectRef = React.useRef(onSelect)
-    onSelectRef.current = onSelect
+    React.useEffect(() => {
+      onSelectRef.current = onSelect
+    }, [onSelect])
 
     const [tooltip, setTooltip] = React.useState<TooltipState | null>(null)
     const [palette, setPalette] = React.useState<GraphPalette | null>(null)
@@ -101,6 +135,10 @@ export const KnowledgeGraphCanvas = React.forwardRef<KnowledgeGraphCanvasHandle,
     React.useEffect(() => {
       fitVisible()
     }, [fitVisible])
+
+    React.useEffect(() => {
+      needsRenderRef.current = true
+    }, [colorMode, matchedIds, highlightOrphans, hops])
 
     React.useEffect(() => {
       const wrap = wrapRef.current
@@ -170,12 +208,16 @@ export const KnowledgeGraphCanvas = React.forwardRef<KnowledgeGraphCanvasHandle,
             selectedId,
             hoveredId: hoveredRef.current,
             neighborhood: hoveredRef.current !== null
-              ? getNeighborhood(adjacency, hoveredRef.current)
+              ? getNeighborhood(adjacency, hoveredRef.current, hops)
               : neighborhood,
             palette,
             time,
             reducedMotion,
             stars,
+            colorMode,
+            matchedIds,
+            highlightOrphans,
+            showArrows: true,
           })
           needsRenderRef.current = false
           previousFrame = time
@@ -187,7 +229,22 @@ export const KnowledgeGraphCanvas = React.forwardRef<KnowledgeGraphCanvasHandle,
         cancelAnimationFrame(animation)
         observer.disconnect()
       }
-    }, [adjacency, layout, neighborhood, overviewEdges, palette, reducedMotion, selectedId, stars, visibleEdges, visibleNodes])
+    }, [
+      adjacency,
+      colorMode,
+      highlightOrphans,
+      hops,
+      layout,
+      matchedIds,
+      neighborhood,
+      overviewEdges,
+      palette,
+      reducedMotion,
+      selectedId,
+      stars,
+      visibleEdges,
+      visibleNodes,
+    ])
 
     const canvasPoint = (event: { clientX: number; clientY: number }): Point => {
       const rect = canvasRef.current!.getBoundingClientRect()
@@ -325,7 +382,12 @@ export const KnowledgeGraphCanvas = React.forwardRef<KnowledgeGraphCanvasHandle,
             }}
           >
             <strong>{tooltip.node.title || tooltip.node.id}</strong>
-            <span>{tooltip.node.type} · <Num value={tooltip.node.link_count} /> 条关联</span>
+            <span>
+              {domainLabel(tooltip.node)} · {tooltip.node.type} · <Num value={tooltip.node.link_count} /> 条关联
+              {tooltip.node.in_degree !== undefined && tooltip.node.out_degree !== undefined
+                ? `（入 ${tooltip.node.in_degree} / 出 ${tooltip.node.out_degree}）`
+                : ""}
+            </span>
           </div>
         ) : null}
       </div>

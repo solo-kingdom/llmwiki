@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
+  buildHealthIndicators,
+  buildHeatmapWeeks,
   dashboardChangeTitle,
   dashboardFolderLabel,
   dashboardJobTitle,
@@ -7,6 +9,7 @@ import {
   dashboardSpaceAlerts,
   dashboardSpaceRecentLabel,
   formatActivityDateLabel,
+  heatmapIntensityLevel,
   nonZeroPageTypes,
   resolveDashboardSpaces,
 } from "./dashboard"
@@ -82,5 +85,55 @@ describe("dashboard helpers", () => {
     expect(
       dashboardSpaceAlerts({ jobs_running: 0, reviews_pending: 0, jobs_failed: 0, review_overdue: 0 }),
     ).toEqual([])
+  })
+
+  it("maps 90-day heatmap intensities and aligns dates into Sunday-first week columns", () => {
+    expect(heatmapIntensityLevel(0, 10)).toBe(0)
+    expect(heatmapIntensityLevel(1, 10)).toBe(1)
+    expect(heatmapIntensityLevel(5, 10)).toBe(2)
+    expect(heatmapIntensityLevel(7, 10)).toBe(3)
+    expect(heatmapIntensityLevel(10, 10)).toBe(4)
+
+    // Build 90 consecutive UTC days starting 2026-09-14 (Monday, weekday 1)
+    const start = new Date("2026-09-14T00:00:00Z")
+    const points = Array.from({ length: 90 }, (_, idx) => {
+      const d = new Date(start.getTime() + idx * 86_400_000)
+      const date = d.toISOString().slice(0, 10)
+      const created = idx % 5 === 0 ? 2 : 0
+      const updated = idx % 3 === 0 ? 1 : 0
+      return { date, created, updated, total: created + updated }
+    })
+
+    const weeks = buildHeatmapWeeks(points)
+    expect(weeks.length).toBeGreaterThanOrEqual(13)
+    expect(weeks.length).toBeLessThanOrEqual(14)
+    // First column starts on Monday so Sunday slot [0] is null and Monday slot [1] is 2026-09-14
+    expect(weeks[0]![0]).toBeNull()
+    expect(weeks[0]![1]?.date).toBe("2026-09-14")
+    const flattened = weeks.flat().filter((c) => c !== null)
+    expect(flattened).toHaveLength(90)
+    for (const cell of flattened) {
+      const expectedWeekday = new Date(`${cell.date}T00:00:00Z`).getUTCDay()
+      expect(cell.weekday).toBe(expectedWeekday)
+    }
+  })
+
+  it("builds clickable health indicators with tones and routes", () => {
+    expect(buildHealthIndicators(undefined)).toEqual([])
+
+    const indicators = buildHealthIndicators({
+      verified_ratio: 0.75,
+      orphan_count: 3,
+      overdue_count: 2,
+      dirty_archive_count: 1,
+      untracked_archive_count: 4,
+    })
+    expect(indicators).toEqual([
+      { key: "verified", label: "已验证率", valueText: "75%", to: "/lint", tone: "ok" },
+      { key: "orphan", label: "孤立页", valueText: "3", to: "/wiki/graph?orphans=1", tone: "warning" },
+      { key: "overdue", label: "逾期复审", valueText: "2", to: "/lint", tone: "danger" },
+      { key: "dirty", label: "待同步档案", valueText: "1", to: "/archives", tone: "warning" },
+      { key: "untracked", label: "未纳管档案", valueText: "4", to: "/archives", tone: "neutral" },
+    ])
   })
 })

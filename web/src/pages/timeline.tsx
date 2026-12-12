@@ -273,12 +273,14 @@ export function TimelinePage() {
   const { activeSpaceId } = useAuth()
   const [searchParams] = useSearchParams()
   const legacyReviewId = searchParams.get("review")
+  const initialDateParam = searchParams.get("date")
+  const validInitialDate = initialDateParam && /^\d{4}-\d{2}-\d{2}$/.test(initialDateParam) ? initialDateParam : ""
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState("")
   const [kind, setKind] = React.useState<KindFilter>("")
-  const [timePreset, setTimePreset] = React.useState<TimeRangePreset>("all")
-  const [customFrom, setCustomFrom] = React.useState("")
-  const [customTo, setCustomTo] = React.useState("")
+  const [timePreset, setTimePreset] = React.useState<TimeRangePreset>(validInitialDate ? "custom" : "all")
+  const [customFrom, setCustomFrom] = React.useState(validInitialDate)
+  const [customTo, setCustomTo] = React.useState(validInitialDate)
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(DEFAULT_PAGE_SIZE)
 

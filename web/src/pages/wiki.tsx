@@ -88,6 +88,10 @@ import { headingSlugify } from "@/lib/search-snippet"
 import { buildSearchHitUrl } from "@/lib/space-route"
 import { ancestorFolderKeys, resolveFolderRowClick } from "@/lib/tree-interaction"
 import {
+  createBlueprintCardResolver,
+  createWikiLinkPreviewResolver,
+} from "@/lib/markdown-preview"
+import {
   buildBlueprintLinkIndex,
   buildMirrorItemTargetUrl,
   buildWikiLinkIndex,
@@ -1481,6 +1485,14 @@ function Reader({
     ]
     return buildBlueprintLinkIndex(items)
   }, [mirrorTreeQuery.data?.items, doc?.mirror_links])
+  const linkPreviewResolver = React.useMemo(
+    () => createWikiLinkPreviewResolver(allSpaceDocs),
+    [allSpaceDocs],
+  )
+  const blueprintCardResolver = React.useMemo(
+    () => createBlueprintCardResolver(mirrorTreeQuery.data?.items ?? []),
+    [mirrorTreeQuery.data?.items],
+  )
 
   const rendered = React.useMemo(
     () =>
@@ -1812,7 +1824,12 @@ function Reader({
               </div>
             ) : null}
           </header>
-          <Markdown>{rendered || "_（空页面）_"}</Markdown>
+          <Markdown
+            linkPreviewResolver={linkPreviewResolver}
+            blueprintCardResolver={blueprintCardResolver}
+          >
+            {rendered || "_（空页面）_"}
+          </Markdown>
           <ReferencesBlock
             entries={doc.reference_entries ?? []}
             archiveSources={doc.archive_sources ?? []}
@@ -2004,6 +2021,8 @@ function Reader({
             documents={allSpaceDocs}
             linkIndex={linkIndex}
             blueprintIndex={blueprintIndex}
+            linkPreviewResolver={linkPreviewResolver}
+            blueprintCardResolver={blueprintCardResolver}
             spaceId={activeSpaceId}
             saving={saveContentMut.isPending}
             conflictInfo={conflictInfo}
@@ -2584,7 +2603,11 @@ export function WikiReaderPage() {
   const folderPath = (folderSplat ?? "").replace(/^\/+|\/+$/g, "")
   const { activeSpaceId } = useAuth()
   const navigate = useAppNavigate()
-  const [typeFilter, setTypeFilter] = React.useState("all")
+  const [typeFilter, setTypeFilter] = React.useState(() => {
+    const raw = (searchParams.get("type") ?? "").trim().toLowerCase()
+    const valid = new Set(["all", "concept", "entity", "experience", "ledger", "synthesis", "comparison", "query", "page", "system"])
+    return valid.has(raw) ? raw : "all"
+  })
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [dialogState, setDialogState] = React.useState<TreeDialogState>(null)
   const [showArchived, setShowArchived] = React.useState(

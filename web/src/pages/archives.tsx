@@ -27,6 +27,7 @@ import {
 } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
 import { Time } from "@/components/blocks/format"
+import { ClickableLightboxImage } from "@/components/blocks/image-lightbox"
 import { Markdown } from "@/components/blocks/markdown"
 import { notify } from "@/components/blocks/notify"
 import { AppLink, useAppNavigate } from "@/components/blocks/router"
@@ -1066,7 +1067,13 @@ function ArchiveFileReader({
               </div>
             ) : file.kind === "image" ? (
               <Panel padding="md">
-                <img src={rawUrl} alt={file.filename} className="max-h-[75vh] max-w-full object-contain" />
+                <ClickableLightboxImage
+                  src={rawUrl}
+                  alt={file.filename}
+                  title={displayTitle}
+                  downloadUrl={downloadUrl}
+                  className="max-h-[75vh] max-w-full object-contain"
+                />
               </Panel>
             ) : file.kind === "video" ? (
               <Panel padding="none">

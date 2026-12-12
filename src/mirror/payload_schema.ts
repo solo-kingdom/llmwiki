@@ -160,6 +160,9 @@ export const FlowAtlasNodeSchema = z.object({
   pseudocode: z.string().optional(),
   details: z.array(z.string()).optional(),
   code: z.string().optional(),
+  // Visual semantics extensions
+  icon: z.string().optional(),
+  metrics: z.record(z.string(), z.string()).optional(),
   // Mirror digital-twin extensions
   refItemId: z.string().optional(),
   refCategory: z.string().optional(),
@@ -178,6 +181,7 @@ export const FlowAtlasEdgeSchema = z.object({
   points: z.array(z.tuple([z.number(), z.number()])).optional(),
   color: z.string().optional(),
   dashed: z.boolean().optional(),
+  branchKind: z.enum(["normal", "fallback", "error", "async"]).optional(),
   radius: z.number().optional(),
   source: z.string().optional(),
   desc: z.string().optional(),

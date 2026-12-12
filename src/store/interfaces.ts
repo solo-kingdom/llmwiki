@@ -28,6 +28,7 @@ import type {
   ArchiveSourceSummary,
   ArchiveStorageBackend,
   ArchiveSyncStatus,
+  BuildKnowledgeGraphOptions,
   ChangeSet,
   Chunk,
   ChunkEmbedding,
@@ -148,7 +149,10 @@ export interface IndexStore {
   findStalePages(): Promise<StalePage[]>;
   propagateStaleness(docID: string): Promise<void>;
   listWikiGraphEdges(): Promise<GraphEdge[]>;
-  buildKnowledgeGraph(limit: number, folderPrefix?: string): Promise<GraphData>;
+  buildKnowledgeGraph(
+    limit: number,
+    folderOrOptions?: string | BuildKnowledgeGraphOptions,
+  ): Promise<GraphData>;
 
   storeChunkEmbeddings(embeddings: ChunkEmbedding[]): Promise<void>;
   searchVector(

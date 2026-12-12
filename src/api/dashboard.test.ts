@@ -459,4 +459,208 @@ describe("GET /api/v1/dashboard", () => {
     ]);
     vi.restoreAllMocks();
   });
+
+  it("computes mirror_summary, health indicators (orphans/overdue/dirty archives), and 90-day heatmap", async () => {
+    const now = new Date();
+    const todayIso = now.toISOString();
+    const thirtyDaysAgoIso = new Date(now.getTime() - 30 * 86_400_000).toISOString();
+    const twoDaysAgoIso = new Date(now.getTime() - 2 * 86_400_000).toISOString();
+
+    const docs: Document[] = [
+      makeDoc({
+        id: "doc-a",
+        relative_path: "wiki/concepts/a.md",
+        page_status: "validated",
+        created_at: todayIso,
+        updated_at: todayIso,
+      }),
+      makeDoc({
+        id: "doc-b",
+        relative_path: "wiki/concepts/b.md",
+        page_status: "draft",
+        created_at: thirtyDaysAgoIso,
+        updated_at: twoDaysAgoIso,
+        review_after: "2020-01-01",
+      }),
+      makeDoc({
+        id: "doc-orphan",
+        relative_path: "wiki/experiences/orphan.md",
+        page_type: "experience",
+        page_status: "deprecated",
+        created_at: thirtyDaysAgoIso,
+        updated_at: thirtyDaysAgoIso,
+      }),
+    ];
+
+    const archives: ArchiveFile[] = [
+      {
+        id: "arch-dirty",
+        folder_path: "notes",
+        filename: "dirty.md",
+        title: "Dirty Archive",
+        relative_path: "notes/dirty.md",
+        media_type: "text/markdown",
+        kind: "markdown",
+        size: 120,
+        sha256: "h1",
+        storage_backend: "local",
+        storage_key: "k1",
+        origin: "upload",
+        source_ref: "",
+        ingest_job_id: "",
+        sync_status: "dirty",
+        created_at: todayIso,
+        updated_at: todayIso,
+      },
+      {
+        id: "arch-untracked",
+        folder_path: "notes",
+        filename: "raw.pdf",
+        title: "Untracked PDF",
+        relative_path: "notes/raw.pdf",
+        media_type: "application/pdf",
+        kind: "pdf",
+        size: 512,
+        sha256: "h2",
+        storage_backend: "local",
+        storage_key: "k2",
+        origin: "upload",
+        source_ref: "",
+        ingest_job_id: "",
+        sync_status: "untracked",
+        created_at: todayIso,
+        updated_at: todayIso,
+      },
+    ];
+
+    const mirrorSpace: Space = {
+      id: "default",
+      name: "Default",
+      description: "",
+      kind: "private",
+      visibility: "private",
+      allow_public: false,
+      mirror_enabled: true,
+      sort_order: 0,
+      created_at: thirtyDaysAgoIso,
+      updated_at: todayIso,
+    };
+
+    const app = makeApp({
+      getSpace: async () => mirrorSpace,
+      listSpaces: async () => [mirrorSpace],
+      listDocumentsFiltered: async () => docs,
+      listArchiveFiles: async () => archives,
+      listWikiGraphEdges: async () => [
+        { source: "wiki/concepts/a.md", target: "wiki/concepts/b.md", type: "links_to" },
+      ],
+      listMirrorItems: async () => [
+        {
+          id: "m1",
+          space_id: "default",
+          category: "flows",
+          folder_path: "",
+          slug: "f1",
+          title: "Flow 1",
+          subtitle: "",
+          plain: "",
+          aliases: [],
+          source_ref: "",
+          status: "verified",
+          verified_at: todayIso,
+          tags: [],
+          parent_flow_id: null,
+          updated_at: todayIso,
+          created_at: todayIso,
+        },
+        {
+          id: "m2",
+          space_id: "default",
+          category: "entities",
+          folder_path: "",
+          slug: "e1",
+          title: "Entity 1",
+          subtitle: "",
+          plain: "",
+          aliases: [],
+          source_ref: "",
+          status: "draft",
+          verified_at: "",
+          tags: [],
+          parent_flow_id: null,
+          updated_at: todayIso,
+          created_at: todayIso,
+        },
+        {
+          id: "m3",
+          space_id: "default",
+          category: "enums",
+          folder_path: "",
+          slug: "en1",
+          title: "Enum 1",
+          subtitle: "",
+          plain: "",
+          aliases: [],
+          source_ref: "",
+          status: "deprecated",
+          verified_at: "",
+          tags: [],
+          parent_flow_id: null,
+          updated_at: todayIso,
+          created_at: todayIso,
+        },
+      ],
+      listChangeSets: async (filter) => ({
+        changes: [],
+        total: 0,
+        limit: filter.limit,
+        offset: filter.offset,
+        has_more: false,
+        counts: { ingest: 0, review_apply: 0, rollback: 0, manual: 0, delete: 0, import: 0 },
+      }),
+      listIngestJobs: async () => ({
+        jobs: [],
+        total: 0,
+        counts: { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 },
+      }),
+      listIngestReviews: async () => [],
+      listFolders: async () => [],
+    });
+
+    const res = await app.request("/api/v1/dashboard?days=7");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DashboardResponse;
+
+    expect(body.summary.wiki_deprecated).toBe(1);
+    expect(body.mirror_summary).toMatchObject({
+      enabled: true,
+      total_items: 3,
+      verified: 1,
+      draft: 1,
+      deprecated: 1,
+    });
+    expect(body.mirror_summary.by_category).toMatchObject({
+      flows: 1,
+      entities: 1,
+      enums: 1,
+      architecture: 0,
+    });
+
+    expect(body.health).toEqual({
+      verified_ratio: 0.3333,
+      overdue_count: 1,
+      orphan_count: 1,
+      dirty_archive_count: 1,
+      untracked_archive_count: 1,
+    });
+
+    expect(body.heatmap_90d).toHaveLength(90);
+    const todayPoint = body.heatmap_90d.at(-1)!;
+    expect(todayPoint.created).toBe(1);
+    expect(todayPoint.updated).toBe(1);
+    expect(todayPoint.total).toBe(2);
+    // 30 days ago falls inside the 90-day heatmap even when days=7
+    const totalHeatmapCreated = body.heatmap_90d.reduce((acc, p) => acc + p.created, 0);
+    expect(totalHeatmapCreated).toBe(3);
+  });
 });

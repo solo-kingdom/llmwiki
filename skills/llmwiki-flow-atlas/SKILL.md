@@ -91,7 +91,7 @@ Omit `meta.width`/`height`, `lanes[].x/y/w/h`, `nodes[].x/y/w/h`, and `edges[].p
    - Separate scalar IDs from in-memory maps/indexes to maintain **0 symbol conflicts**.
    - Deduplicate full raw configs in top-level `configs{}` (`title`, `source`, `verifiedAt`, `format`, `content`, `note`); redact all passwords, tokens, and keys as `<redacted>`.
    - Label edge transitions sparingly (≤40% labeled — focus on cross-stage/branch edges).
-   - Wire `drillDownFlowId` on nodes to link parent flows to child flows or sub-architectures.
+   - Wire `drillDownFlowId` or same-space `drillDownFlowSlug` on nodes to link parent flows to child flows or sub-architectures (resolved at import time and lazily on `?resolve=1`).
 
 ## Server-Side Layout, Validation & Import
 

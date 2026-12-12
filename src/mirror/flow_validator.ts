@@ -74,7 +74,6 @@ const MIXED_SERVICE_NAME_A =
   /[A-Za-z0-9_-]+(?:service|svc|server|worker|gateway|engine|scheduler|adapter|processor|api|proxy|daemon)\s*[/+]\s*[A-Za-z0-9_-]+/i;
 const MIXED_SERVICE_NAME_B =
   /[A-Za-z0-9_-]+\s*[/+]\s*[A-Za-z0-9_-]+(?:service|svc|server|worker|gateway|engine|scheduler|adapter|processor|api|proxy|daemon)\b/i;
-const MIXED_REPO_RE = /[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\s+\+\s+[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/;
 const GENERIC_STEP_RE = /\bStep\s*\d+\b/i;
 const REDUNDANT_ITER_RE = /在迭代器回调内|回调内再次遍历/;
 const MAP_TYPE_RE = /\b(?:map\[|Map<|dict\[|HashMap<)/;
@@ -412,7 +411,6 @@ export function validateFlowAtlasSpec(
       errors.push({ severity: "error", code: "DUPLICATE_SERVICE_ID", message: `duplicate service id "${svc.id}"`, target: svc.id });
     }
     serviceIds.add(svc.id);
-    const memberKinds = new Set<string>();
     for (const nid of svc.nodes) {
       const n = nodeById.get(nid);
       if (!n) {
@@ -422,14 +420,10 @@ export function validateFlowAtlasSpec(
           message: `service "${svc.id}" references missing node "${nid}"`,
           target: svc.id,
         });
-      } else {
-        memberKinds.add(n.kind);
       }
     }
-    const repoOuter = (svc.repo ?? "").replace(/\([^)]*\)|（[^）]*）/g, "");
     const hasMixedName = MIXED_SERVICE_NAME_A.test(svc.name) || MIXED_SERVICE_NAME_B.test(svc.name);
-    const hasMixedRepo = memberKinds.has("process") && MIXED_REPO_RE.test(repoOuter);
-    if (hasMixedName || hasMixedRepo) {
+    if (hasMixedName) {
       warnings.push({
         severity: "warning",
         code: "MIXED_DEPLOYED_SERVICES",

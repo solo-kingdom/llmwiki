@@ -89,11 +89,15 @@ llmwiki 已将 1D 流程与 2D 架构的规范、确定性自动布局与校验�
 
 - `GET /api/v1/mirror/overview`、`GET /api/v1/mirror/tree`、`GET /api/v1/mirror/search?q=&mode=hybrid|keyword|semantic`
 - `POST/PATCH/DELETE /api/v1/mirror/folders`、`POST /api/v1/mirror/folders/move`
-- `GET/POST /api/v1/mirror/items`、`GET /api/v1/mirror/items/by-slug`、`GET/PATCH/DELETE /api/v1/mirror/items/:id`（`?resolve=1`）
+- `GET/POST /api/v1/mirror/items`、`GET /api/v1/mirror/items/by-slug`、`GET/PATCH/DELETE /api/v1/mirror/items/:id`（`?resolve=1` 自动水合引用资产与节点 `drillDownFlowSlug` 懒解析）
 - `POST /api/v1/mirror/items/{batch,batch-get}`、`GET /api/v1/mirror/items/:id/references`、`POST/DELETE /api/v1/mirror/items/:id/links*`
+  - 建立关联请求体：`{ target_type: "mirror_item"|"wiki_document"|"archive_file", target_id: "<uuid>", relation: "documented_by"|"references"|..., meta?: {} }`（关系字段名为 **`relation`**，不是 `link_type`）
 - `POST /api/v1/mirror/flows/layout` — 纯只读内置 1D 流程 / 2D 架构自动布局 + 范式感知校验（`{ spec, force_layout? }` → `{ spec, layout_applied, diagram_type, validation }`）
 - `POST /api/v1/mirror/flows/validate` — 校验逻辑或物化 spec（支持 `auto_layout` / `force_layout`、明文凭据拦截、范式与 `meta.mode` 告警）
-- `POST /api/v1/mirror/flows/import-spec` — 自动布局 + 校验 + 去重拆解字典并落库（支持 `target_category: flows|architecture`、`folder_path`/`asset_folder_path`/`asset_folders`、`dry_run`、`auto_layout`、`force_layout`、`conflict_strategy: reuse|update|skip`）
+- `POST /api/v1/mirror/flows/import-spec` — 自动布局 + 校验 + 去重拆解字典 + 解析 `parent_flow_slug`/节点 `drillDownFlowSlug` 并落库：
+  - 单条请求体：`{ spec, target_category?: "flows"|"architecture", slug?, title?, subtitle?, plain?, parent_flow_id?, parent_flow_slug?, folder_path?, asset_folder_path?, asset_folders?, status?, verified_at?, tags?, extract_assets?, conflict_strategy?: "reuse"|"update"|"skip", dry_run?, auto_layout?, force_layout? }`（显式传入 `plain` 时予以保留，仅在缺省或为空时回退到 `subtitle`/`spec.meta.subtitle`）。
+  - 单条响应体（`dry_run` 返回 `200`，落库返回 `201`）：`{ dry_run, layout_applied, validation, flow_item, actions, summary }` — 落库图谱对象位于顶层 **`flow_item`**（取 `flow_item.id`，不是 `flow` 或 `item`）。
+  - 批量请求体：`{ flows: [ <单条参数>, ... ], ...顶层默认参数 }`（1–50 条），单次请求导入 L0+L1 图谱树并自动两阶段解析前向 `parent_flow_slug` 与节点 `drillDownFlowSlug`；返回 `{ dry_run, valid, items, summary }`。
 
 ## MCP 工具
 

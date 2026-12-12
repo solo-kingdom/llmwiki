@@ -2,6 +2,7 @@ import type { ApiContext } from "../api/context.js";
 import { hybridMirrorSearchDetailed, hybridSearchDetailed } from "../api/search.js";
 import {
   MIRROR_CATEGORY_KEYS,
+  collectFlowSpecDrillDownSlugs,
   collectFlowSpecRefIds,
   hydrateFlowSpec,
   isMirrorAtlasCategory,
@@ -886,7 +887,18 @@ export async function executeLocalMirrorRead(
     if (spec && typeof ownerDb.batchGetMirrorItems === "function") {
       const refIds = collectFlowSpecRefIds(spec);
       const refItems = refIds.length > 0 ? await ownerDb.batchGetMirrorItems(refIds) : [];
-      const res = hydrateFlowSpec(spec, new Map(refItems.map((r) => [r.id, r])));
+      const drillSlugs = collectFlowSpecDrillDownSlugs(spec);
+      let slugMap: Map<string, (typeof refItems)[number]> | undefined;
+      if (drillSlugs.length > 0 && typeof ownerDb.getMirrorItemBySlug === "function") {
+        slugMap = new Map();
+        for (const slug of drillSlugs) {
+          const target =
+            (await ownerDb.getMirrorItemBySlug("flows", slug)) ??
+            (await ownerDb.getMirrorItemBySlug("architecture", slug));
+          if (target) slugMap.set(slug, target);
+        }
+      }
+      const res = hydrateFlowSpec(spec, new Map(refItems.map((r) => [r.id, r])), slugMap);
       hydratedSpec = res.spec;
       drillDownFlows = res.drillDownFlows;
     }

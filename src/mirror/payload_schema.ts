@@ -203,6 +203,7 @@ export const FlowAtlasNodeSchema = z.object({
   refCategory: z.string().optional(),
   refSlug: z.string().optional(),
   drillDownFlowId: z.string().optional(),
+  drillDownFlowSlug: z.string().optional(),
 });
 
 export const FlowAtlasEdgeSchema = z.object({

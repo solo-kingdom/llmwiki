@@ -10,4 +10,4 @@ b6a6ca4b2fcd5bd298141415660e3cba0e2fb04c:internal/store/sqlite/provider_instance
 b0b870e7ef21470ff15b03e8118abef0911e96e0:internal/store/postgres/provider_instance_test.go:generic-api-key:17
 b312362ee7ffcd50c0a096ce2316c2011ab64c77:src/api/providers.test.ts:generic-api-key:211
 c33ede3e09e54833c09051ec5b7e89f5e823ec3a:src/api/settings.test.ts:generic-api-key:151
-src/api/settings.test.ts:generic-api-key:151
+src/api/settings.test.ts:generic-api-key:149

@@ -20,6 +20,8 @@ import {
   LINT_CODE_ORPHAN_PAGE,
   LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT,
   LINT_CODE_REVIEW_OVERDUE,
+  LINT_CODE_SOURCE_INVALID,
+  LINT_CODE_SOURCES_MISSING,
   LINT_CODE_SYMPTOMS_MISSING,
   LINT_CODE_VERIFICATION_MISSING,
 } from "./lint_types.js";
@@ -452,5 +454,89 @@ describe("lintPages pyramid structure", () => {
     ).toBe(true);
     expect(report.issues.some((i) => i.code === "topic_depth_exceeded")).toBe(false);
     expect(report.issues.some((i) => i.code === "folder_fanout")).toBe(false);
+  });
+
+  it("accepts repo: and mirror: sources and exempts mirror-linked synthesis pages from sources_missing", async () => {
+    const pages: LintPageInput[] = [
+      page(
+        "wiki/services/order-e2e.md",
+        [
+          "---",
+          "title: 订单端到端架构",
+          "type: synthesis",
+          "confidence: high",
+          "date: 2026-12-12",
+          "description: 源码与蓝图核实版",
+          "sources:",
+          "  - repo:my-org/order-service@a1b2c3d",
+          "  - mirror:flows/order-payment-e2e",
+          "---",
+          "# 订单端到端架构",
+        ].join("\n"),
+      ),
+      {
+        ...page(
+          "wiki/services/linked-synthesis.md",
+          [
+            "---",
+            "title: 关联蓝图的综述页",
+            "type: synthesis",
+            "confidence: high",
+            "date: 2026-12-12",
+            "description: 通过 mirror_links 关联蓝图",
+            "---",
+            "# 关联蓝图的综述页",
+          ].join("\n"),
+        ),
+        linkedToMirror: true,
+      },
+      page(
+        "wiki/services/unlinked-synthesis.md",
+        [
+          "---",
+          "title: 无来源综述页",
+          "type: synthesis",
+          "confidence: high",
+          "date: 2026-12-12",
+          "description: 既无 sources 也无蓝图关联",
+          "---",
+          "# 无来源综述页",
+        ].join("\n"),
+      ),
+      page(
+        "wiki/services/bad-refs.md",
+        [
+          "---",
+          "title: 非法来源测试",
+          "type: synthesis",
+          "confidence: high",
+          "date: 2026-12-12",
+          "description: 测试非法 repo 和不存在的 mirror",
+          "sources:",
+          "  - repo:bad repo with spaces",
+          "  - mirror:flows/does-not-exist",
+          "  - mirror:unknowncat/foo",
+          "---",
+          "# 非法来源测试",
+        ].join("\n"),
+      ),
+    ];
+
+    const report = lintPages(pages, {
+      today: "2026-12-12",
+      mirrorItemKeys: new Set(["flows/order-payment-e2e"]),
+    });
+
+    expect(
+      report.issues.filter((i) => i.path === "wiki/services/order-e2e.md" && (i.code === LINT_CODE_SOURCES_MISSING || i.code === LINT_CODE_SOURCE_INVALID)),
+    ).toEqual([]);
+    expect(
+      report.issues.some((i) => i.path === "wiki/services/linked-synthesis.md" && i.code === LINT_CODE_SOURCES_MISSING),
+    ).toBe(false);
+    expect(
+      report.issues.some((i) => i.path === "wiki/services/unlinked-synthesis.md" && i.code === LINT_CODE_SOURCES_MISSING),
+    ).toBe(true);
+    const badErrs = report.issues.filter((i) => i.path === "wiki/services/bad-refs.md" && i.code === LINT_CODE_SOURCE_INVALID);
+    expect(badErrs).toHaveLength(3);
   });
 });

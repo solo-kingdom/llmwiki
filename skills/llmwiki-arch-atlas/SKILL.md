@@ -44,7 +44,7 @@ Omit pixel coordinates (`meta.width`/`height`, `lanes[].x/y/w/h`, `nodes[].x/y/w
 - `kind`: `"process"` (service/engine) \| `"hub"` (shared store/bus/middleware) \| `"entity"` (external source/artifact) \| `"config"` (config store).
 - Optional `archRole`: `"entry"` \| `"service"` \| `"engine"` \| `"storage"` \| `"bus"` \| `"control"` \| `"external"` \| `"infra"`.
 - `milestone: true`: highlights primary architectural hubs (no `flow[]` step warning in `architecture` mode).
-- `drillDownFlowId`: links any architecture subsystem node directly to an existing L1 flow or L1 sub-architecture item in Mirror!
+- `drillDownFlowId` / `drillDownFlowSlug`: links any architecture subsystem node directly to an L1 flow or L1 sub-architecture in Mirror (slugs resolve at import time and lazily on `?resolve=1`)!
 
 ### 3. Semantic Edges (`edges[]`)
 

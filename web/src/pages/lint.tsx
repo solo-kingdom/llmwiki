@@ -456,7 +456,7 @@ export function LintPage() {
                     }
                   >
                     <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>错误 (Error)</span>
+                      <span>错误</span>
                       <AlertCircleIcon className="size-3.5 text-destructive" />
                     </div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-destructive">
@@ -476,7 +476,7 @@ export function LintPage() {
                     }
                   >
                     <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>警告 (Warning)</span>
+                      <span>警告</span>
                       <AlertTriangleIcon className="size-3.5 llmwiki-tone-amber" />
                     </div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums">{summary.warnings}</div>
@@ -494,7 +494,9 @@ export function LintPage() {
                         }))
                       }
                     >
-                      <div className="text-xs text-muted-foreground">{lintDomainLabel(domain)}问题</div>
+                      <div className="text-xs text-muted-foreground">
+                        {domain === "wiki" ? "Wiki 问题" : `${lintDomainLabel(domain)}问题`}
+                      </div>
                       <div className="mt-1 text-2xl font-semibold tabular-nums">
                         {summary.byDomain[domain]}
                       </div>
@@ -532,8 +534,8 @@ export function LintPage() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">全部严重度</SelectItem>
-                      <SelectItem value="error">错误 (Error)</SelectItem>
-                      <SelectItem value="warning">警告 (Warning)</SelectItem>
+                      <SelectItem value="error">错误</SelectItem>
+                      <SelectItem value="warning">警告</SelectItem>
                     </SelectContent>
                   </Select>
 

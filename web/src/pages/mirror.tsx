@@ -755,10 +755,7 @@ export function MirrorPage() {
           </div>
         </Section>
 
-        <Section
-          title="整体系统架构（Architecture Flow Atlas）"
-          description="以交互画布展示系统分层、子域边界与服务拓扑，点击节点下钻局部架构或跳转业务流程。"
-        >
+        <Section title="整体系统架构">
           {(overview?.top_architectures ?? []).length > 0 ? (
             <div className="mirror-atlas-card-grid">
               {(overview?.top_architectures ?? []).map((arch) => (
@@ -787,30 +784,27 @@ export function MirrorPage() {
               ))}
             </div>
           ) : (
-            <EmptyState
-              title="暂无架构图谱"
-              description="通过 flow-spec.json 导入整体与局部架构 Flow Atlas，告别静态文档式架构列表。"
-              action={
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    setImportTargetCategory("architecture")
-                    setImportDialogOpen(true)
-                  }}
-                >
-                  <UploadIcon />
-                  <span>导入架构 Flow Atlas</span>
-                </Button>
-              }
-            />
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/80 bg-muted/20 px-4 py-3">
+              <div className="min-w-0 text-xs text-muted-foreground">
+                暂无架构图谱，可导入 <code className="font-mono text-foreground">flow-spec.json</code> 生成分层架构与服务拓扑画布。
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  setImportTargetCategory("architecture")
+                  setImportDialogOpen(true)
+                }}
+              >
+                <UploadIcon />
+                <span>导入架构图谱</span>
+              </Button>
+            </div>
           )}
         </Section>
 
-        <Section
-          title="顶层业务流程（L0 Flow Atlas）"
-          description="点击进入全功能交互图谱，从顶层节点逐级下钻子流程。"
-        >
+        <Section title="顶层业务流程">
           {(overview?.top_flows ?? []).length > 0 ? (
             <div className="mirror-atlas-card-grid">
               {(overview?.top_flows ?? []).map((flow) => (
@@ -839,23 +833,23 @@ export function MirrorPage() {
               ))}
             </div>
           ) : (
-            <EmptyState
-              title="暂无流程"
-              description="可直接导入现有 flow-spec.json，自动去重拆解实体/枚举/配置/数据/接口并生成交互式 Flow Atlas。"
-              action={
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    setImportTargetCategory("flows")
-                    setImportDialogOpen(true)
-                  }}
-                >
-                  <UploadIcon />
-                  <span>导入 flow-spec.json</span>
-                </Button>
-              }
-            />
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/80 bg-muted/20 px-4 py-3">
+              <div className="min-w-0 text-xs text-muted-foreground">
+                暂无顶层业务流程，导入 <code className="font-mono text-foreground">flow-spec.json</code> 可自动拆解字典资产并支持节点下钻。
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  setImportTargetCategory("flows")
+                  setImportDialogOpen(true)
+                }}
+              >
+                <UploadIcon />
+                <span>导入流程 Spec</span>
+              </Button>
+            </div>
           )}
         </Section>
 
@@ -1148,17 +1142,29 @@ export function MirrorPage() {
         {item.plain ? <div className="fa-plain-box">{item.plain}</div> : null}
 
         <div className="mirror-meta-bar">
-          {item.folder_path ? <span>目录：{item.folder_path}</span> : null}
-          <span>
-            标识：<code>{item.slug}</code>
-          </span>
-          {item.source_ref ? (
-            <span>
-              出处：<code>{item.source_ref}</code>
+          {item.folder_path ? (
+            <span className="mirror-meta-chip">
+              <span>目录</span>
+              <code>{item.folder_path}</code>
             </span>
           ) : null}
-          {item.aliases.length > 0 ? <span>别名：{item.aliases.join(" / ")}</span> : null}
-          <span>v{item.version}</span>
+          <span className="mirror-meta-chip">
+            <span>标识</span>
+            <code>{item.slug}</code>
+          </span>
+          {item.source_ref ? (
+            <span className="mirror-meta-chip">
+              <span>出处</span>
+              <code>{item.source_ref}</code>
+            </span>
+          ) : null}
+          {item.aliases.length > 0 ? (
+            <span className="mirror-meta-chip">
+              <span>别名</span>
+              <span>{item.aliases.join(" / ")}</span>
+            </span>
+          ) : null}
+          <Badge variant="secondary" className="font-mono text-[11px]">v{item.version}</Badge>
           {item.tags.map((t) => (
             <Badge key={t} variant="outline">
               {t}

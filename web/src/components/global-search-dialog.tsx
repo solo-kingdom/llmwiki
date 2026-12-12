@@ -64,6 +64,45 @@ import type { SearchScope, SearchSortMode } from "@/types"
 
 const PAGE_LIMIT = 20
 
+function formatDegradedNotice(raw: string): { message: string; showSettingsLink: boolean } {
+  const lower = raw.toLowerCase()
+  if (
+    lower.includes("not configured") ||
+    lower.includes("embedding_instance_id") ||
+    lower.includes("embedding_model") ||
+    lower.includes("no embedding")
+  ) {
+    return {
+      message: "未配置向量模型，当前已自动降级为关键词检索",
+      showSettingsLink: true,
+    }
+  }
+  if (lower.includes("timeout") || lower.includes("timed out") || lower.includes("abort")) {
+    return {
+      message: "向量检索响应超时，当前已自动降级为关键词检索",
+      showSettingsLink: false,
+    }
+  }
+  if (lower.includes("dimension") || lower.includes("mismatch")) {
+    return {
+      message: "向量维度尚未对齐，当前已自动降级为关键词检索",
+      showSettingsLink: true,
+    }
+  }
+  return {
+    message: "向量检索暂不可用，当前已自动降级为关键词检索",
+    showSettingsLink: true,
+  }
+}
+
+function cleanSearchSnippet(snippet: string): string {
+  return snippet
+    .replace(/(?:^|\s)>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/gi, " ")
+    .replace(/(?:^|\s)>\s+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+}
+
 const WIKI_TYPE_OPTIONS = [
   { value: "all", label: "全部类型" },
   { value: "concept", label: "概念" },
@@ -207,6 +246,7 @@ export function GlobalSearchDialog({
 
   const firstPage = searchQuery.data?.pages[0]
   const degradedReason = firstPage?.degraded_reason?.trim() ?? ""
+  const degradedNotice = degradedReason ? formatDegradedNotice(degradedReason) : null
   const activeFilterCount =
     (presetMode !== "hybrid" ? 1 : 0) +
     (sortMode !== "relevance" ? 1 : 0) +
@@ -431,12 +471,22 @@ export function GlobalSearchDialog({
         ) : null}
 
         {/* Degraded fallback notice */}
-        {searching && degradedReason ? (
+        {searching && degradedNotice ? (
           <div className="llmwiki-search-degraded-bar" role="status">
             <AlertTriangleIcon className="size-3.5 shrink-0 llmwiki-tone-amber" aria-hidden="true" />
-            <span className="truncate" title={degradedReason}>
-              语义检索已降级为关键词模式：{degradedReason}
+            <span className="min-w-0 flex-1 truncate" title={degradedReason}>
+              {degradedNotice.message}
             </span>
+            {degradedNotice.showSettingsLink ? (
+              <button
+                type="button"
+                className="shrink-0 text-xs font-medium text-primary hover:underline"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runNavigation("/settings/models")}
+              >
+                前往配置 →
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -724,7 +774,7 @@ export function GlobalSearchDialog({
                       </div>
                       {hit.snippet ? (
                         <div className="llmwiki-search-snippet">
-                          <HighlightText text={hit.snippet} query={debouncedQuery} />
+                          <HighlightText text={cleanSearchSnippet(hit.snippet)} query={debouncedQuery} />
                         </div>
                       ) : null}
                     </div>

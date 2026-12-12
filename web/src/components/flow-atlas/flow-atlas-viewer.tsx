@@ -82,6 +82,7 @@ export interface FlowAtlasViewerProps {
     | Record<string, { id: string; category?: MirrorCategory; slug: string; title: string; subtitle: string }>
     | undefined
   initialFocusNodeId?: string | null | undefined
+  compact?: boolean | undefined
   editable?: boolean | undefined
   onNodeMove?: ((nodeId: string, x: number, y: number) => void) | undefined
   onOpenMirrorItem?: ((itemId: string) => void) | undefined
@@ -479,6 +480,7 @@ export function FlowAtlasViewer({
   resolvedItems = {},
   drillDownFlows = {},
   initialFocusNodeId,
+  compact = false,
   editable = false,
   onNodeMove,
   onOpenMirrorItem,
@@ -525,7 +527,7 @@ export function FlowAtlasViewer({
   const [showQuickIcons, setShowQuickIcons] = React.useState(false)
   const [mainlineOnly, setMainlineOnly] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
-  const [minimapOpen, setMinimapOpen] = React.useState(true)
+  const [minimapOpen, setMinimapOpen] = React.useState(!compact)
   const [exportingPng, setExportingPng] = React.useState(false)
 
   const [activeCat, setActiveCat] = React.useState<string>("all")
@@ -2212,48 +2214,49 @@ export function FlowAtlasViewer({
           </div>
         ) : null}
 
-        <div className="fa-hud-index">
-          <div className="fa-stat-pills">
-            <button
-              type="button"
-              className={`fa-pill ${activeCat === "all" ? "fa-pill-active" : ""}`}
-              onClick={() => {
-                setActiveCat("all")
-                setSearchOpen(true)
-              }}
-            >
-              全部 <span>{conceptCounts.all ?? 0}</span>
-            </button>
-            {Object.entries(catConfig).map(([key, cfg]) => (
+        {!(compact && !fullscreen) ? (
+          <div className="fa-hud-index">
+            <div className="fa-stat-pills">
               <button
-                key={key}
                 type="button"
-                className={`fa-pill ${activeCat === key ? "fa-pill-active" : ""}`}
+                className={`fa-pill ${activeCat === "all" ? "fa-pill-active" : ""}`}
                 onClick={() => {
-                  setActiveCat(key)
+                  setActiveCat("all")
                   setSearchOpen(true)
                 }}
               >
-                {cfg.label} <span>{conceptCounts[key] ?? 0}</span>
+                全部 <span>{conceptCounts.all ?? 0}</span>
               </button>
-            ))}
-          </div>
+              {Object.entries(catConfig).map(([key, cfg]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`fa-pill ${activeCat === key ? "fa-pill-active" : ""}`}
+                  onClick={() => {
+                    setActiveCat(key)
+                    setSearchOpen(true)
+                  }}
+                >
+                  {cfg.label} <span>{conceptCounts[key] ?? 0}</span>
+                </button>
+              ))}
+            </div>
 
-          <div className="fa-search-box">
-            <input
-              ref={searchInputRef}
-              type="text"
-              className="fa-search-input"
-              value={searchQuery}
-              onFocus={() => setSearchOpen(true)}
-              onChange={(e) => {
-                setSearchQuery(e.target.value)
-                setSearchOpen(true)
-              }}
-              placeholder="搜索节点 / 服务 / 连线 / 概念 (/)…"
-              aria-label="搜索图谱全部元素"
-              autoComplete="off"
-            />
+            <div className="fa-search-box">
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="fa-search-input"
+                value={searchQuery}
+                onFocus={() => setSearchOpen(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value)
+                  setSearchOpen(true)
+                }}
+                placeholder="搜索节点、服务或概念 (/)"
+                aria-label="搜索图谱全部元素"
+                autoComplete="off"
+              />
             <span className="fa-search-caret">▾</span>
             {searchOpen ? (
               <div className="fa-search-dropdown">
@@ -2433,6 +2436,7 @@ export function FlowAtlasViewer({
             </button>
           ) : null}
         </div>
+        ) : null}
 
         <div className="fa-hud-tools">
           <button
@@ -2486,7 +2490,7 @@ export function FlowAtlasViewer({
             </button>
           ) : null}
 
-          {nodeQuickMap.size > 0 ? (
+          {!(compact && !fullscreen) && nodeQuickMap.size > 0 ? (
             <button
               type="button"
               className={`fa-tool-btn ${showQuickIcons ? "fa-tool-btn-active" : ""}`}
@@ -2508,41 +2512,45 @@ export function FlowAtlasViewer({
             <span>服务边界</span>
           </button>
 
-          <button
-            type="button"
-            className={`fa-tool-btn ${minimapOpen ? "fa-tool-btn-active" : ""}`}
-            onClick={() => setMinimapOpen((v) => !v)}
-            aria-label={minimapOpen ? "收起小地图" : "展开小地图"}
-            title={minimapOpen ? "收起小地图" : "展开小地图"}
-          >
-            <MapIcon />
-            <span>小地图</span>
-          </button>
+          {!(compact && !fullscreen) ? (
+            <>
+              <button
+                type="button"
+                className={`fa-tool-btn ${minimapOpen ? "fa-tool-btn-active" : ""}`}
+                onClick={() => setMinimapOpen((v) => !v)}
+                aria-label={minimapOpen ? "收起小地图" : "展开小地图"}
+                title={minimapOpen ? "收起小地图" : "展开小地图"}
+              >
+                <MapIcon />
+                <span>小地图</span>
+              </button>
 
-          <span className="fa-hud-sep" />
-          <button
-            type="button"
-            className="fa-tool-btn"
-            onClick={handleExportSvg}
-            aria-label="导出 SVG"
-            title="导出高清矢量 SVG"
-          >
-            <DownloadIcon />
-            <span>SVG</span>
-          </button>
-          <button
-            type="button"
-            className="fa-tool-btn"
-            disabled={exportingPng}
-            onClick={() => void handleExportPng()}
-            aria-label="导出 PNG"
-            title="导出 2x 高清 PNG"
-          >
-            <ImageIcon />
-            <span>{exportingPng ? "导出中…" : "PNG"}</span>
-          </button>
+              <span className="fa-hud-sep" />
+              <button
+                type="button"
+                className="fa-tool-btn"
+                onClick={handleExportSvg}
+                aria-label="导出 SVG"
+                title="导出高清矢量 SVG"
+              >
+                <DownloadIcon />
+                <span>SVG</span>
+              </button>
+              <button
+                type="button"
+                className="fa-tool-btn"
+                disabled={exportingPng}
+                onClick={() => void handleExportPng()}
+                aria-label="导出 PNG"
+                title="导出 2x 高清 PNG"
+              >
+                <ImageIcon />
+                <span>{exportingPng ? "导出中…" : "PNG"}</span>
+              </button>
 
-          <span className="fa-hud-sep" />
+              <span className="fa-hud-sep" />
+            </>
+          ) : null}
           <button
             type="button"
             className={`fa-tool-btn ${fullscreen ? "fa-tool-btn-active" : ""}`}
@@ -2781,8 +2789,26 @@ export function FlowAtlasViewer({
                     maxBadgeW,
                     Math.max(88, Math.ceil(estTextWidth(nameFit.text, nameFit.fontSize) + 20)),
                   )
-                  const bx = rect.x + 10
-                  const by = rect.y - 11
+                  let bx = rect.x + 10
+                  let by = rect.y - 11
+                  for (const lane of spec.lanes ?? []) {
+                    const lFit = fitTextToWidth(lane.label, Math.max(80, lane.w - 72), 12, 10)
+                    const lbw = Math.min(lane.w - 58, Math.max(92, Math.ceil(estTextWidth(lFit.text, lFit.fontSize) + 28)))
+                    const lx1 = lane.x + 18
+                    const ly1 = lane.y + 14
+                    const lx2 = lx1 + lbw
+                    const ly2 = ly1 + 26
+                    const overlapsX = bx < lx2 + 6 && bx + badgeW > lx1 - 6
+                    const overlapsY = by < ly2 + 4 && by + 22 > ly1 - 4
+                    if (overlapsX && overlapsY) {
+                      const shiftedX = lx2 + 12
+                      if (shiftedX + badgeW <= rect.x + rect.w - 8) {
+                        bx = shiftedX
+                      } else {
+                        by = Math.max(by, ly2 + 6)
+                      }
+                    }
+                  }
                   return (
                     <g
                       key={svc.id}
@@ -3251,7 +3277,7 @@ export function FlowAtlasViewer({
         </svg>
 
         {/* Collapsible Interactive Minimap (bottom-left to avoid overlapping bottom-right mini-card) */}
-        {minimapOpen && displayNodes.length > 0 ? (() => {
+        {!(compact && !fullscreen) && minimapOpen && displayNodes.length > 0 ? (() => {
           const pad = 24
           const bx = worldBounds.x - pad
           const by = worldBounds.y - pad

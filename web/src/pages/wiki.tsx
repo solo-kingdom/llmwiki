@@ -1217,7 +1217,9 @@ function PageHistoryDialog({
                           <span>快照</span>
                         </Button>
                         {isLatest ? (
-                          <Badge variant="secondary" className="h-6 px-2 text-xs">当前</Badge>
+                          <span className="inline-flex h-6 items-center rounded-md bg-muted/65 px-2 text-xs font-medium text-muted-foreground">
+                            当前
+                          </span>
                         ) : !isReadOnly ? (
                           <Button
                             type="button"
@@ -1242,23 +1244,29 @@ function PageHistoryDialog({
               actions={
                 <Inline gap="xs">
                   {revisions[0]?.id !== inspectState.revision.id ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={inspectState.view === "diff" ? "secondary" : "ghost"}
-                      onClick={() => setInspectState({ ...inspectState, view: "diff" })}
-                    >
-                      <FileDiffIcon />对比当前
-                    </Button>
+                    <div className="llmwiki-diff-mode-group" role="group" aria-label="版本查看方式">
+                      <button
+                        type="button"
+                        className="llmwiki-diff-mode-btn"
+                        data-active={inspectState.view === "diff" ? "true" : "false"}
+                        aria-pressed={inspectState.view === "diff"}
+                        onClick={() => setInspectState({ ...inspectState, view: "diff" })}
+                      >
+                        <FileDiffIcon className="size-3" />
+                        <span>差异对比</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="llmwiki-diff-mode-btn"
+                        data-active={inspectState.view === "snapshot" ? "true" : "false"}
+                        aria-pressed={inspectState.view === "snapshot"}
+                        onClick={() => setInspectState({ ...inspectState, view: "snapshot" })}
+                      >
+                        <EyeIcon className="size-3" />
+                        <span>快照正文</span>
+                      </button>
+                    </div>
                   ) : null}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={inspectState.view === "snapshot" ? "secondary" : "ghost"}
-                    onClick={() => setInspectState({ ...inspectState, view: "snapshot" })}
-                  >
-                    <EyeIcon />查看快照
-                  </Button>
                   <Button
                     type="button"
                     size="icon-xs"
@@ -1280,7 +1288,7 @@ function PageHistoryDialog({
                   <DiffViewer
                     oldText={revisionDetail.data.content}
                     newText={doc.content ?? ""}
-                    title={`${doc.relative_path}（#${inspectState.revision.revision_no} → 当前 v${doc.version}）`}
+                    title={`${doc.relative_path}（#${inspectState.revision.revision_no} → ${revisions[0] ? `当前 #${revisions[0].revision_no}` : `当前 v${doc.version}`}）`}
                     maxHeight="22rem"
                     emptyMessage="该版本与当前版本内容完全一致"
                   />

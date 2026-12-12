@@ -198,85 +198,99 @@ export function GraphPage() {
       <Input
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="搜索标题、目录或路径（实时高亮画布）"
+        placeholder="搜索节点并高亮…"
         aria-label="搜索图谱节点"
       />
 
-      {/* Three-domain toggles & orphan controls */}
-      <div className="graph-filter-chips" role="group" aria-label="图谱域与孤立节点筛选">
-        <button
-          type="button"
-          className="graph-filter-chip is-active"
-          disabled
-          title="Wiki 知识页面（默认包含）"
-        >
-          Wiki
-        </button>
-        {activeSpace?.mirror_enabled !== false ? (
-          <button
-            type="button"
-            className={`graph-filter-chip ${includeMirror ? "is-active" : ""}`}
-            aria-pressed={includeMirror}
-            onClick={toggleDomainMirror}
-            title="联合展示蓝图资产与跨页关联"
-          >
-            蓝图
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className={`graph-filter-chip ${includeArchives ? "is-active" : ""}`}
-          aria-pressed={includeArchives}
-          onClick={toggleDomainArchives}
-          title="联合展示档案文件与来源映射"
-        >
-          档案
-        </button>
-        <button
-          type="button"
-          className={`graph-filter-chip ${highlightOrphans ? "is-active" : ""}`}
-          aria-pressed={highlightOrphans}
-          onClick={() => setHighlightOrphans((v) => !v)}
-          title="在画布中突出圈出无任何连线的孤立节点"
-        >
-          高亮孤立 ({orphanCount})
-        </button>
-        <button
-          type="button"
-          className={`graph-filter-chip ${orphansOnly ? "is-active" : ""}`}
-          aria-pressed={orphansOnly}
-          onClick={() => {
-            const next = !orphansOnly
-            setOrphansOnly(next)
-            setHighlightOrphans(next)
-            setSelectedId(null)
-            setFocused(false)
-          }}
-          title="仅从服务端查询无连线的孤立节点"
-        >
-          仅看孤立
-        </button>
-      </div>
+      {/* Domain & orphan filters grouped by role */}
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="w-8 shrink-0 text-[11px] font-medium text-muted-foreground">范围</span>
+          <div className="graph-filter-chips" role="group" aria-label="图谱域筛选">
+            <button
+              type="button"
+              className="graph-filter-chip is-active"
+              disabled
+              title="Wiki 知识页面（默认包含）"
+            >
+              Wiki
+            </button>
+            {activeSpace?.mirror_enabled !== false ? (
+              <button
+                type="button"
+                className={`graph-filter-chip ${includeMirror ? "is-active" : ""}`}
+                aria-pressed={includeMirror}
+                onClick={toggleDomainMirror}
+                title="联合展示蓝图资产与跨页关联"
+              >
+                蓝图
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`graph-filter-chip ${includeArchives ? "is-active" : ""}`}
+              aria-pressed={includeArchives}
+              onClick={toggleDomainArchives}
+              title="联合展示档案文件与来源映射"
+            >
+              档案
+            </button>
+          </div>
+        </div>
 
-      {/* Color mode & folder filter */}
-      <div className="graph-filter-chips" role="group" aria-label="着色视角">
-        {(
-          [
-            { key: "type", label: "类型色" },
-            { key: "folder", label: "目录聚类" },
-            { key: "domain", label: "三域视角" },
-          ] as const
-        ).map((mode) => (
-          <button
-            key={mode.key}
-            type="button"
-            className={`graph-filter-chip ${colorMode === mode.key ? "is-active" : ""}`}
-            aria-pressed={colorMode === mode.key}
-            onClick={() => setColorMode(mode.key)}
-          >
-            {mode.label}
-          </button>
-        ))}
+        <div className="flex items-center gap-1.5">
+          <span className="w-8 shrink-0 text-[11px] font-medium text-muted-foreground">孤立</span>
+          <div className="graph-filter-chips" role="group" aria-label="孤立节点筛选">
+            <button
+              type="button"
+              className={`graph-filter-chip ${highlightOrphans ? "is-active" : ""}`}
+              aria-pressed={highlightOrphans}
+              onClick={() => setHighlightOrphans((v) => !v)}
+              title="在画布中突出圈出无任何连线的孤立节点"
+            >
+              高亮 ({orphanCount})
+            </button>
+            <button
+              type="button"
+              className={`graph-filter-chip ${orphansOnly ? "is-active" : ""}`}
+              aria-pressed={orphansOnly}
+              onClick={() => {
+                const next = !orphansOnly
+                setOrphansOnly(next)
+                setHighlightOrphans(next)
+                setSelectedId(null)
+                setFocused(false)
+              }}
+              title="仅从服务端查询无连线的孤立节点"
+            >
+              仅看孤立
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="w-8 shrink-0 text-[11px] font-medium text-muted-foreground">着色</span>
+          <div className="llmwiki-diff-mode-group" role="group" aria-label="着色视角">
+            {(
+              [
+                { key: "type", label: "类型" },
+                { key: "folder", label: "目录" },
+                { key: "domain", label: "三域" },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.key}
+                type="button"
+                className="llmwiki-diff-mode-btn"
+                data-active={colorMode === mode.key ? "true" : "false"}
+                aria-pressed={colorMode === mode.key}
+                onClick={() => setColorMode(mode.key)}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       <Toolbar end={<span className="text-xs text-muted-foreground"><Num value={filteredNodes.length} /></span>}>

@@ -386,6 +386,7 @@ export function FlowAtlasSpecEditor({
                 resolvedItems={resolvedItems}
                 drillDownFlows={drillDownFlows}
                 initialFocusNodeId={focusTarget}
+                compact={layoutMode === "split"}
                 editable
                 onNodeMove={handleNodeMove}
               />

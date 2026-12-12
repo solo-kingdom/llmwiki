@@ -1346,25 +1346,29 @@ function EmptyChatStarter({
             </Stack>
 
             <div className="llmwiki-chat-starter-grid" role="list" aria-label="快捷场景提示词">
-              {CHAT_STARTER_PROMPTS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="listitem"
-                  disabled={creating}
-                  className="llmwiki-chat-starter-card"
-                  onClick={() => onStartWithMessage({ prompt: item.prompt, mode: item.mode })}
-                >
-                  <div className="llmwiki-chat-starter-card-head">
-                    <Badge variant="secondary" className="text-[11px]">{item.category}</Badge>
-                    <span className="text-[11px] text-muted-foreground">
-                      {CHAT_MODE_OPTIONS.find((m) => m.value === item.mode)?.label}
-                    </span>
-                  </div>
-                  <div className="text-sm font-medium text-foreground">{item.title}</div>
-                  <div className="llmwiki-chat-starter-prompt">{item.prompt}</div>
-                </button>
-              ))}
+              {CHAT_STARTER_PROMPTS.map((item) => {
+                const modeLabel = CHAT_MODE_OPTIONS.find((m) => m.value === item.mode)?.label
+                const showModeHint = Boolean(modeLabel && modeLabel !== item.category)
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="listitem"
+                    disabled={creating}
+                    className="llmwiki-chat-starter-card"
+                    onClick={() => onStartWithMessage({ prompt: item.prompt, mode: item.mode })}
+                  >
+                    <div className="llmwiki-chat-starter-card-head">
+                      <Badge variant="secondary" className="text-[11px]">{item.category}</Badge>
+                      {showModeHint ? (
+                        <span className="text-[11px] text-muted-foreground">→ {modeLabel}</span>
+                      ) : null}
+                    </div>
+                    <div className="text-sm font-medium text-foreground">{item.title}</div>
+                    <div className="llmwiki-chat-starter-prompt">{item.prompt}</div>
+                  </button>
+                )
+              })}
             </div>
           </div>
         </Body>

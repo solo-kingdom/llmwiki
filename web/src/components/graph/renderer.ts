@@ -252,10 +252,10 @@ function drawEdges(
       : emphasisId !== null
         ? inNeighborhood
           ? 0.34
-          : 0.03
-        : 0.24
+          : 0.08
+        : 0.52
     ctx.globalAlpha = alpha
-    ctx.lineWidth = active ? 1.45 : inNeighborhood && emphasisId !== null ? 1.0 : 0.75
+    ctx.lineWidth = active ? 1.8 : inNeighborhood && emphasisId !== null ? 1.35 : 1.15
     ctx.beginPath()
     ctx.moveTo(from.x, from.y)
     ctx.lineTo(to.x, to.y)

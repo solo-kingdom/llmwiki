@@ -34,11 +34,88 @@ async function loadMermaid(theme: "dark" | "default"): Promise<MermaidModule> {
   }
   const mermaid = await mermaidPromise
   if (lastTheme !== theme) {
+    const isDark = theme === "dark"
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
-      theme,
-      fontFamily: '"Inter Variable", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif',
+      theme: "base",
+      themeVariables: isDark
+        ? {
+            darkMode: true,
+            background: "transparent",
+            fontSize: "14px",
+            primaryColor: "#272b38",
+            primaryBorderColor: "#8b80f0",
+            primaryTextColor: "#f0f2f7",
+            secondaryColor: "#212531",
+            secondaryBorderColor: "#5c647a",
+            secondaryTextColor: "#dde2ee",
+            tertiaryColor: "#1d212b",
+            tertiaryBorderColor: "#4b5266",
+            tertiaryTextColor: "#cfd6e6",
+            lineColor: "#a2acc0",
+            textColor: "#eef1f7",
+            actorBkg: "#272b38",
+            actorBorder: "#8b80f0",
+            actorTextColor: "#f0f2f7",
+            actorLineColor: "#6e7791",
+            signalColor: "#c5cde0",
+            signalTextColor: "#f0f2f7",
+            labelBoxBkgColor: "#272b38",
+            labelBoxBorderColor: "#5c647a",
+            labelTextColor: "#eef1f7",
+            loopTextColor: "#eef1f7",
+            noteBkgColor: "#2f2a4a",
+            noteBorderColor: "#8b80f0",
+            noteTextColor: "#f0f2f7",
+            activationBorderColor: "#8b80f0",
+            activationBkgColor: "#312d4e",
+            sequenceNumberColor: "#16181f",
+          }
+        : {
+            darkMode: false,
+            background: "transparent",
+            fontSize: "14px",
+            primaryColor: "#f6f5ff",
+            primaryBorderColor: "#5244bf",
+            primaryTextColor: "#1c1b19",
+            secondaryColor: "#faf9f7",
+            secondaryBorderColor: "#b8b4ab",
+            secondaryTextColor: "#2b2926",
+            tertiaryColor: "#f3f1ed",
+            tertiaryBorderColor: "#cfc9be",
+            tertiaryTextColor: "#2b2926",
+            lineColor: "#5c5a56",
+            textColor: "#1c1b19",
+            actorBkg: "#ffffff",
+            actorBorder: "#5244bf",
+            actorTextColor: "#1c1b19",
+            actorLineColor: "#9c9992",
+            signalColor: "#3e3c38",
+            signalTextColor: "#1c1b19",
+            labelBoxBkgColor: "#ffffff",
+            labelBoxBorderColor: "#cfc9be",
+            labelTextColor: "#1c1b19",
+            loopTextColor: "#1c1b19",
+            noteBkgColor: "#f3f0ff",
+            noteBorderColor: "#5244bf",
+            noteTextColor: "#1c1b19",
+            activationBorderColor: "#5244bf",
+            activationBkgColor: "#ece9ff",
+            sequenceNumberColor: "#ffffff",
+          },
+      sequence: {
+        useMaxWidth: true,
+        actorMargin: 44,
+        messageFontSize: 13,
+        actorFontSize: 13,
+        noteFontSize: 12,
+      },
+      flowchart: {
+        useMaxWidth: true,
+        htmlLabels: true,
+      },
+      fontFamily: '"Inter Variable", "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif',
       suppressErrorRendering: true,
     })
     lastTheme = theme
@@ -298,7 +375,7 @@ export function MermaidBlock({ code, className }: MermaidBlockProps) {
       {showingDiagram ? (
         <div
           className={cn(
-            "llmwiki-mermaid-stage relative flex min-h-36 max-h-[34rem] items-center justify-center overflow-hidden p-4 select-none",
+            "llmwiki-mermaid-stage relative flex min-h-40 max-h-[42rem] items-center justify-center overflow-hidden p-4 select-none",
             draggingTarget === "inline" ? "cursor-grabbing" : "cursor-grab",
           )}
           onWheel={(event) => {
@@ -312,7 +389,7 @@ export function MermaidBlock({ code, className }: MermaidBlockProps) {
           onPointerCancel={endDrag}
         >
           <div
-            className="llmwiki-mermaid-svg max-w-full transition-transform duration-75"
+            className="llmwiki-mermaid-svg w-full max-w-full transition-transform duration-75"
             style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`, transformOrigin: "center center" }}
             dangerouslySetInnerHTML={{ __html: svg }}
           />

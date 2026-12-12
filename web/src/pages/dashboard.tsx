@@ -509,32 +509,26 @@ export function DashboardPage() {
         },
       ]}
       toolbar={
-        <Toolbar
-          end={
-            data?.summary.last_updated ? (
-              <span className="hidden text-xs text-muted-foreground sm:inline">
-                最近动态 <Time value={data.summary.last_updated} />
-              </span>
-            ) : null
-          }
-        >
-          <div className="inline-flex items-center rounded-lg border border-border/80 bg-muted/50 p-0.5" role="group" aria-label="统计时间范围">
+        <Toolbar>
+          <div className="llmwiki-diff-mode-group" role="group" aria-label="统计时间范围">
             {WINDOW_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
                 type="button"
                 aria-pressed={days === opt.value}
+                data-active={days === opt.value ? "true" : "false"}
                 onClick={() => setDays(opt.value)}
-                className={
-                  days === opt.value
-                    ? "inline-flex h-6 items-center rounded-md bg-card px-2.5 text-xs font-medium text-foreground shadow-xs transition-colors"
-                    : "inline-flex h-6 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                }
+                className="llmwiki-diff-mode-btn"
               >
                 {opt.label}
               </button>
             ))}
           </div>
+          {data?.summary.last_updated ? (
+            <span className="hidden text-[11.5px] text-muted-foreground/85 md:inline">
+              · 最近更新 <Time value={data.summary.last_updated} />
+            </span>
+          ) : null}
         </Toolbar>
       }
     >
@@ -624,7 +618,7 @@ export function DashboardPage() {
 
             {showMirrorCard ? (
               <Panel
-                title="系统蓝图（Mirror）"
+                title="系统蓝图"
                 actions={<Button variant="ghost" size="sm" asChild><AppLink to="/mirror">打开</AppLink></Button>}
               >
                 <Stack gap="sm">
@@ -761,31 +755,25 @@ export function DashboardPage() {
               title={activityChart === "heatmap" ? "90 天贡献热力图" : `近 ${data.window_days} 天趋势柱图`}
               actions={
                 <Inline gap="xs">
-                  <div className="inline-flex items-center rounded-md border border-border/80 bg-muted/50 p-0.5" role="group" aria-label="图表视图切换">
+                  <div className="llmwiki-diff-mode-group" role="group" aria-label="图表视图切换">
                     <button
                       type="button"
                       aria-pressed={activityChart === "heatmap"}
+                      data-active={activityChart === "heatmap" ? "true" : "false"}
                       onClick={() => setActivityChart("heatmap")}
-                      className={
-                        activityChart === "heatmap"
-                          ? "inline-flex h-5 items-center rounded-sm bg-card px-2 text-[11px] font-medium text-foreground shadow-xs"
-                          : "inline-flex h-5 items-center rounded-sm px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                      }
+                      className="llmwiki-diff-mode-btn"
                     >
-                      90天热力图
+                      90 天热力图
                     </button>
                     <button
                       type="button"
                       aria-pressed={activityChart === "bars"}
+                      data-active={activityChart === "bars" ? "true" : "false"}
                       onClick={() => setActivityChart("bars")}
-                      className={
-                        activityChart === "bars"
-                          ? "inline-flex h-5 items-center rounded-sm bg-card px-2 text-[11px] font-medium text-foreground shadow-xs"
-                          : "inline-flex h-5 items-center rounded-sm px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                      }
+                      className="llmwiki-diff-mode-btn"
                     >
-                      <ActivityIcon className="mr-1 size-3" />
-                      趋势柱图
+                      <ActivityIcon className="size-3" />
+                      <span>趋势柱图</span>
                     </button>
                   </div>
                   <Button variant="ghost" size="sm" asChild><AppLink to="/timeline">时间线</AppLink></Button>

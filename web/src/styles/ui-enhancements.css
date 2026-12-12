@@ -1764,8 +1764,11 @@ header [data-slot="page-header-toolbar"] [data-slot="tabs-trigger"] {
 }
 
 .llmwiki-editor-preview-inner {
+  width: 100%;
+  min-width: 0;
   padding: 1.25rem 1.5rem;
   max-width: 100%;
+  container-type: inline-size;
 }
 
 .llmwiki-wikilink-suggest {
@@ -2319,6 +2322,12 @@ header [data-slot="page-header-toolbar"] [data-slot="tabs-trigger"] {
   background-size: 16px 16px;
 }
 
+.llmwiki-mermaid-svg {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+}
+
 .llmwiki-mermaid-svg svg {
   max-width: 100%;
   height: auto;
@@ -2334,10 +2343,32 @@ header [data-slot="page-header-toolbar"] [data-slot="tabs-trigger"] {
 }
 
 [data-prose] .katex-display {
+  display: block;
+  max-width: 100%;
   margin-block: 1rem;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-block: 0.25rem;
+  padding: 0.35rem 0.25rem 0.5rem;
+  scrollbar-width: thin;
+}
+
+[data-prose] .katex-display > .katex {
+  display: inline-block;
+  min-width: 100%;
+  text-align: center;
+  white-space: nowrap;
+}
+
+@container (max-width: 480px) {
+  [data-prose] .katex-display > .katex {
+    font-size: 0.85em;
+  }
+}
+
+@media (max-width: 520px) {
+  [data-prose] .katex-display > .katex {
+    font-size: 0.85em;
+  }
 }
 
 /* ---------- Archives drag-and-drop highlight overlay ---------- */

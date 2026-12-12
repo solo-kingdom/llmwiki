@@ -155,14 +155,22 @@
   white-space: nowrap;
 }
 
+.llmwiki-dash-space-card[data-active="true"] .llmwiki-dash-space-metrics {
+  color: color-mix(in oklch, var(--menu-active-foreground) 78%, var(--foreground));
+}
+
 .llmwiki-dash-space-recent {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
-  color: var(--faint-foreground);
+  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
+}
+
+.llmwiki-dash-space-card[data-active="true"] .llmwiki-dash-space-recent {
+  color: color-mix(in oklch, var(--menu-active-foreground) 68%, var(--muted-foreground));
 }
 
 .llmwiki-dash-space-foot {
@@ -172,7 +180,7 @@
   gap: 0.375rem;
   min-width: 0;
   font-size: 11px;
-  color: var(--faint-foreground);
+  color: var(--muted-foreground);
 }
 
 /* Actionable pending attention strip above core overview */

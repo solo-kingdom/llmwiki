@@ -108,7 +108,7 @@ function buildStandaloneSvgCss(host: Element): string {
     .fa-status-dot-verified { fill: #10b981; stroke: var(--fa-canvas-bg); stroke-width: 1.5; }
     .fa-status-dot-draft { fill: #f59e0b; stroke: var(--fa-canvas-bg); stroke-width: 1.5; }
     .fa-status-dot-deprecated { fill: #f43f5e; stroke: var(--fa-canvas-bg); stroke-width: 1.5; }
-    .fa-metric-pill { fill: var(--fa-edge-label-bg); stroke: var(--fa-lane-border); stroke-width: 1; }
+    .fa-metric-pill { fill: var(--card); stroke: var(--border); stroke-width: 1; }
     .fa-metric-text { fill: var(--fa-ink2); font-size: 9px; font-weight: 600; }
     .fa-collapse-btn-rect { fill: var(--fa-edge-label-bg); stroke: var(--fa-lane-border); stroke-width: 1; }
     .fa-collapse-btn-text { fill: var(--fa-muted); font-size: 11px; font-weight: 700; }

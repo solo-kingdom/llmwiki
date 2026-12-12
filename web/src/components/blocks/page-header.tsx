@@ -112,7 +112,11 @@ export function PageHeader({
                 </AppLink>
               </BreadcrumbLink>
             </BreadcrumbItem>
-            <BreadcrumbSeparator className="inline-flex @lg/header:hidden" />
+            <BreadcrumbSeparator
+              className={cn(
+                headingAs === "span" ? "hidden" : "inline-flex @lg/header:hidden",
+              )}
+            />
           </>
         ) : null}
         {breadcrumbs.map((crumb) => (
@@ -123,7 +127,12 @@ export function PageHeader({
             <BreadcrumbSeparator className="hidden @lg/header:inline-flex" />
           </React.Fragment>
         ))}
-        <BreadcrumbItem className="min-w-0">
+        <BreadcrumbItem
+          className={cn(
+            "min-w-0",
+            headingAs === "span" && parentCrumb !== undefined && "hidden @lg/header:inline-flex",
+          )}
+        >
           <BreadcrumbPage>
             <HeadingTag className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-sm font-medium [&_svg]:size-4 [&_svg]:shrink-0">
               {icon}

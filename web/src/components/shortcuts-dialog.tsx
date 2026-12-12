@@ -26,7 +26,10 @@ export function ShortcutsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[82vh] flex-col sm:max-w-lg">
+      <DialogContent
+        className="flex max-h-[82vh] flex-col sm:max-w-lg"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle>
             <Inline gap="sm">

@@ -133,15 +133,15 @@ function truncateSvgText(text: string, maxChars: number): string {
 }
 
 function DataLineageFlowDiagram({ rows }: { rows: Array<Record<string, unknown>> }) {
-  const rowH = 62
-  const padY = 24
-  const width = 820
-  const height = Math.max(130, rows.length * rowH + padY * 2)
-  const colLeftX = 16
-  const colMidX = 290
-  const colRightX = 564
-  const boxW = 236
-  const boxH = 44
+  const rowH = 64
+  const padY = 26
+  const width = 960
+  const height = Math.max(134, rows.length * rowH + padY * 2)
+  const colLeftX = 12
+  const colMidX = 338
+  const colRightX = 664
+  const boxW = 284
+  const boxH = 46
 
   return (
     <div className="mirror-lineage-svg-wrap">
@@ -193,19 +193,19 @@ function DataLineageFlowDiagram({ rows }: { rows: Array<Record<string, unknown>>
               <g>
                 <title>{upstream}</title>
                 <rect x={colLeftX} y={y} width={boxW} height={boxH} rx={8} className="mirror-lin-box mirror-lin-box--up" />
-                <text x={colLeftX + 10} y={y + 26} className="mirror-lin-text">
-                  {truncateSvgText(upstream, 28)}
+                <text x={colLeftX + 12} y={y + 27} className="mirror-lin-text">
+                  {truncateSvgText(upstream, 38)}
                 </text>
               </g>
 
               <g>
                 <title>{`${field} · ${transform}${note ? ` · ${note}` : ""}`}</title>
                 <rect x={colMidX} y={y} width={boxW} height={boxH} rx={8} className="mirror-lin-box mirror-lin-box--mid" />
-                <text x={colMidX + 10} y={y + 18} className="mirror-lin-field">
-                  {truncateSvgText(field, 28)}
+                <text x={colMidX + 12} y={y + 19} className="mirror-lin-field">
+                  {truncateSvgText(field, 38)}
                 </text>
-                <text x={colMidX + 10} y={y + 34} className="mirror-lin-sub">
-                  {truncateSvgText(transform, 30)}
+                <text x={colMidX + 12} y={y + 36} className="mirror-lin-sub">
+                  {truncateSvgText(transform, 38)}
                 </text>
               </g>
 
@@ -219,12 +219,12 @@ function DataLineageFlowDiagram({ rows }: { rows: Array<Record<string, unknown>>
                   rx={8}
                   className={`mirror-lin-box ${closedLoop ? "mirror-lin-box--closed" : "mirror-lin-box--down"}`}
                 />
-                <text x={colRightX + 10} y={y + 20} className="mirror-lin-text">
-                  {truncateSvgText(downstream, 24)}
+                <text x={colRightX + 12} y={y + 20} className="mirror-lin-text">
+                  {truncateSvgText(downstream, 38)}
                 </text>
-                <text x={colRightX + 10} y={y + 35} className={closedLoop ? "mirror-lin-badge-ok" : "mirror-lin-sub"}>
+                <text x={colRightX + 12} y={y + 36} className={closedLoop ? "mirror-lin-badge-ok" : "mirror-lin-sub"}>
                   {closedLoop ? "✓ 已闭环" : "○ 未闭环"}
-                  {note ? ` · ${truncateSvgText(note, 18)}` : ""}
+                  {note ? ` · ${truncateSvgText(note, 26)}` : ""}
                 </text>
               </g>
             </g>

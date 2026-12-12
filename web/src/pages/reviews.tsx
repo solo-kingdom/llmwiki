@@ -529,18 +529,22 @@ export function ReviewsPage() {
       pane={pane}
     >
       <Page
-        title={selected ? reviewDisplayTitle(selected) : "归档评审"}
+        title={selected ? reviewDisplayTitle(selected) : "审阅详情"}
         icon={<ClipboardCheckIcon className="llmwiki-tone-amber" aria-hidden="true" />}
         leading={<ListPaneTrigger />}
         layout="fill"
-        actions={[
-          {
-            label: "刷新",
-            icon: <RotateCcwIcon />,
-            iconOnly: true,
-            onSelect: () => void refresh(),
-          },
-        ]}
+        actions={
+          selected
+            ? [
+                {
+                  label: "刷新",
+                  icon: <RotateCcwIcon />,
+                  iconOnly: true,
+                  onSelect: () => void refresh(),
+                },
+              ]
+            : []
+        }
       >
         <ScrollRegion name="review-detail" label="审阅单详情">
           <Body width="full" gap="md">
@@ -549,12 +553,12 @@ export function ReviewsPage() {
             ) : reviewsQuery.isError ? (
               <ErrorState error={reviewsQuery.error} onRetry={() => void reviewsQuery.refetch()} />
             ) : !selected ? (
-              <Panel padding="none">
+              <div className="flex min-h-[22rem] items-center justify-center">
                 <EmptyState
-                  title={allReviews.length === 0 ? "暂无归档评审" : "未选中审阅单"}
+                  title={allReviews.length === 0 ? "当前无需处理的审阅单" : "未选中审阅单"}
                   description={
                     allReviews.length === 0
-                      ? "会话归档或需要人工确认的摄入任务会在这里生成整理计划。"
+                      ? "在对话页点击「归档」或触发人工确认摄入后，整理计划会自动出现在这里。"
                       : "请从左侧列表选择一条审阅单查看计划详情与审批操作。"
                   }
                   action={
@@ -565,7 +569,7 @@ export function ReviewsPage() {
                     ) : undefined
                   }
                 />
-              </Panel>
+              </div>
             ) : detail.isLoading ? (
               <RowsSkeleton rows={6} />
             ) : detail.isError ? (

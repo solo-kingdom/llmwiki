@@ -978,6 +978,29 @@ button.llmwiki-stat-pill:focus-visible {
   user-select: none;
 }
 
+/* Compact collapsed icon rail: 48px total (8px gutter + 32px icon button + 8px gutter) */
+[data-slot="sidebar"][data-variant="inset"][data-collapsible="icon"] [data-slot="sidebar-gap"],
+[data-slot="sidebar"][data-variant="inset"][data-collapsible="icon"] [data-slot="sidebar-container"] {
+  width: var(--sidebar-width-icon, 3rem);
+}
+
+[data-slot="sidebar"][data-variant="inset"][data-collapsible="icon"] [data-slot="sidebar-container"] {
+  padding-inline: 0;
+}
+
+@media (min-width: 768px) {
+  [data-slot="sidebar"][data-variant="inset"][data-state="collapsed"] ~ [data-slot="sidebar-inset"] {
+    margin-left: 0;
+  }
+}
+
+/* Keep SpaceSwitcher square and aligned with other 32px icon buttons when collapsed */
+[data-collapsible="icon"] .llmwiki-space-switcher {
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
 .llmwiki-space-option {
   display: inline-flex;
   align-items: center;

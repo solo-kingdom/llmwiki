@@ -1,4 +1,4 @@
-import { isMirrorAtlasCategory, type MirrorCategory } from "./categories.js";
+import { isMirrorAtlasCategory, normalizeMirrorSlug, type MirrorCategory } from "./categories.js";
 import type {
   ConfigsPayload,
   EntitiesPayload,
@@ -130,12 +130,28 @@ export function collectFlowSpecRefIds(spec: FlowAtlasSpec): string[] {
 }
 
 /**
+ * Collect unique normalized drillDownFlowSlug targets on nodes that do not yet
+ * carry an explicit drillDownFlowId, enabling lazy same-space slug resolution.
+ */
+export function collectFlowSpecDrillDownSlugs(spec: FlowAtlasSpec): string[] {
+  const slugs = new Set<string>();
+  for (const node of spec.nodes ?? []) {
+    if (!node.drillDownFlowId && node.drillDownFlowSlug?.trim()) {
+      const clean = normalizeMirrorSlug(node.drillDownFlowSlug);
+      if (clean) slugs.add(clean);
+    }
+  }
+  return [...slugs];
+}
+
+/**
  * Hydrate a FlowAtlasSpec with live mirror_items so single-source edits to entities,
  * enums, configs, and linked atlases immediately reflect across every referencing Flow Atlas.
  */
 export function hydrateFlowSpec(
   spec: FlowAtlasSpec,
   itemsById: Map<string, MirrorItem>,
+  itemsBySlug?: Map<string, MirrorItem>,
 ): HydratedFlowResult {
   const resolvedItems: Record<string, HydratedFlowRefSummary> = {};
   const drillDownFlows: Record<
@@ -201,8 +217,14 @@ export function hydrateFlowSpec(
         source: refItem.source_ref || next.source,
       };
     }
-    const drillTarget = node.drillDownFlowId ? itemsById.get(node.drillDownFlowId) : undefined;
+    let drillTarget = node.drillDownFlowId ? itemsById.get(node.drillDownFlowId) : undefined;
+    if (!drillTarget && node.drillDownFlowSlug?.trim() && itemsBySlug) {
+      drillTarget = itemsBySlug.get(normalizeMirrorSlug(node.drillDownFlowSlug));
+    }
     if (drillTarget && isMirrorAtlasCategory(drillTarget.category)) {
+      if (!next.drillDownFlowId) {
+        next = { ...next, drillDownFlowId: drillTarget.id };
+      }
       drillDownFlows[drillTarget.id] = {
         id: drillTarget.id,
         category: drillTarget.category,

@@ -745,6 +745,7 @@ export interface MirrorStore {
       auto_derived: boolean;
     }>
   >;
+  listMirrorLinkedDocumentIds?(): Promise<string[]>;
   createMirrorLink?(input: {
     source_item_id: string;
     target_type: MirrorLinkTargetType;

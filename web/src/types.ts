@@ -2030,10 +2030,33 @@ export interface FlowAtlasSpineItem {
   border?: string
 }
 
+export type AtlasDiagramType = "flow" | "architecture"
+export type AtlasLaneRole = "stage" | "layer" | "zone" | "infra"
+export type AtlasLaneDirection = "horizontal" | "vertical" | "grid"
+export type AtlasNodeArchRole =
+  | "entry"
+  | "service"
+  | "engine"
+  | "storage"
+  | "bus"
+  | "control"
+  | "external"
+  | "infra"
+export type AtlasEdgeKind = "sync" | "async" | "feedback" | "control" | "data"
+
 export interface FlowAtlasLane {
   id: string
   label: string
   shortLabel?: string
+  subtitle?: string
+  role?: AtlasLaneRole
+  parent?: string
+  band?: number
+  col?: number
+  colSpan?: number
+  rowSpan?: number
+  direction?: AtlasLaneDirection
+  gridCols?: number
   x: number
   y: number
   w: number
@@ -2071,12 +2094,15 @@ export interface FlowAtlasNode {
   name: string
   subtitle?: string
   kind: "entity" | "config" | "process" | "hub"
+  archRole?: AtlasNodeArchRole
   lane: string
   x: number
   y: number
   w: number
   h: number
+  row?: number
   col?: number
+  colSpan?: number
   tier?: "config" | "main" | "aux"
   order?: number
   parent?: string
@@ -2117,6 +2143,8 @@ export interface FlowAtlasEdge {
   color?: string
   dashed?: boolean
   branchKind?: "normal" | "fallback" | "error" | "async"
+  bidirectional?: boolean
+  edgeKind?: AtlasEdgeKind
   radius?: number
   source?: string
   desc?: string
@@ -2185,7 +2213,14 @@ export interface FlowAtlasLogicExplainer {
 }
 
 export interface FlowAtlasSpec {
-  meta: { title: string; subtitle?: string; mode?: "standard" | "deep"; width: number; height: number }
+  meta: {
+    title: string
+    subtitle?: string
+    diagramType?: AtlasDiagramType
+    mode?: "standard" | "deep"
+    width: number
+    height: number
+  }
   categories?: Record<string, { label: string; bg?: string; fg?: string }>
   configs?: Record<string, FlowAtlasConfigEntry>
   spine?: FlowAtlasSpineItem[]
@@ -2199,6 +2234,7 @@ export interface FlowAtlasSpec {
 
 export interface FlowValidationResponse {
   valid: boolean
+  diagramType?: AtlasDiagramType
   errors: Array<{ severity: "error" | "warning"; code: string; message: string; target?: string }>
   warnings: Array<{ severity: "error" | "warning"; code: string; message: string; target?: string }>
   stats: {
@@ -2210,6 +2246,13 @@ export interface FlowValidationResponse {
     configs: number
     logicExplainers: number
   }
+}
+
+export interface FlowLayoutResponse {
+  spec: FlowAtlasSpec
+  layout_applied?: boolean
+  diagram_type?: "flow" | "architecture"
+  validation: FlowValidationResponse
 }
 
 export interface FlowImportResponse {

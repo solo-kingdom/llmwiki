@@ -13,7 +13,7 @@ import { notify } from "@/components/blocks/notify"
 import { Inline } from "@/components/blocks/surfaces"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { validateMirrorFlowSpec } from "@/lib/api"
+import { layoutMirrorFlowSpec, validateMirrorFlowSpec } from "@/lib/api"
 import type {
   FlowAtlasSpec,
   FlowValidationResponse,
@@ -21,7 +21,6 @@ import type {
   MirrorHydratedRefSummary,
 } from "@/types"
 import { FlowAtlasViewer } from "./flow-atlas-viewer"
-import { autoLayoutFlowAtlasSpec } from "./geometry"
 
 export interface FlowAtlasSpecEditorProps {
   spec: FlowAtlasSpec
@@ -109,6 +108,22 @@ export function FlowAtlasSpecEditor({
   const previewSpec = parsedResult.spec ?? lastValidSpec
   const lineCount = React.useMemo(() => Math.max(1, rawJson.split("\n").length), [rawJson])
 
+  const layoutMut = useMutation({
+    mutationFn: (parsed: unknown) =>
+      layoutMirrorFlowSpec(parsed, {
+        ...(category ? { category } : {}),
+        force: true,
+      }),
+    onSuccess: (res) => {
+      commitRawJson(JSON.stringify(res.spec, null, 2))
+      setValidation(res.validation)
+      notify.success(
+        `已重新自动布局（${res.spec.meta.diagramType === "architecture" ? "2D 架构" : "1D 流程"} · ${res.spec.meta.width}×${res.spec.meta.height}）`,
+      )
+    },
+    onError: (err: Error) => notify.error(err, "自动布局失败"),
+  })
+
   const validateMut = useMutation({
     mutationFn: (parsed: unknown) =>
       validateMirrorFlowSpec(parsed, {
@@ -139,10 +154,7 @@ export function FlowAtlasSpecEditor({
       notify.error(parsedResult.error ?? "请先修正 JSON 语法后再自动排版")
       return
     }
-    const laidOut = autoLayoutFlowAtlasSpec(parsedResult.spec)
-    commitRawJson(JSON.stringify(laidOut, null, 2))
-    setValidation(null)
-    notify.success(`已重新排版 ${laidOut.nodes.length} 个节点与 ${laidOut.lanes.length} 条泳道`)
+    layoutMut.mutate(parsedResult.spec)
   }
 
   const handleValidate = () => {
@@ -221,11 +233,12 @@ export function FlowAtlasSpecEditor({
             type="button"
             size="sm"
             variant="outline"
+            disabled={layoutMut.isPending}
             onClick={handleAutoLayout}
-            title="根据泳道、列与边拓扑自动重算所有节点与容器坐标（消除重叠）"
+            title="调用内置 1D 流程 / 2D 架构自动布局引擎重算全部坐标与连线"
           >
             <LayoutGridIcon />
-            <span>一键自动排版</span>
+            <span>{layoutMut.isPending ? "排版中…" : "一键自动排版"}</span>
           </Button>
           <Button
             type="button"

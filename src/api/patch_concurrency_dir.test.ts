@@ -252,8 +252,26 @@ describe("s2 patch, optimistic locking & folder merge", () => {
       }),
     });
     expect(applyRes.status).toBe(200);
+    const applyBody = (await applyRes.json()) as { version: number; change_set_id?: string; changed: boolean };
+    expect(applyBody.changed).toBe(true);
+    expect(typeof applyBody.change_set_id).toBe("string");
+    expect((applyBody.change_set_id ?? "").length).toBeGreaterThan(0);
     expect(docs.get("doc-1")!.version).toBe(4);
     expect(docs.get("doc-1")!.content).toContain("第一段（已修）");
+
+    const putRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: docs.get("doc-1")!.content + "\n\n追加行",
+        expected_version: 4,
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const putBody = (await putRes.json()) as { change_set_id?: string };
+    expect(typeof putBody.change_set_id).toBe("string");
+    expect((putBody.change_set_id ?? "").length).toBeGreaterThan(0);
+    expect(putBody.change_set_id).not.toBe(applyBody.change_set_id);
   });
 
   it("enforces optimistic lock across PUT /content, PATCH /:id, archive, and reopen", async () => {

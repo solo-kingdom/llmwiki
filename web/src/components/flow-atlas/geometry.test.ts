@@ -18,6 +18,7 @@ import {
   resolveEdgeMarkerId,
   roundedPolylinePath,
   sortContainersByDepth,
+  sortLanesByNestingDepth,
   tokenizeWithSymbols,
   traceLineage,
 } from "./geometry"
@@ -315,5 +316,21 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
     const laneIn = laid.lanes.find((l) => l.id === "lane_in")!
     const laneCore = laid.lanes.find((l) => l.id === "lane_core")!
     expect(laneCore.x).toBeGreaterThanOrEqual(laneIn.x + laneIn.w)
+  })
+
+  it("sorts nested architecture lanes outer-to-inner and resolves extended arrow colors", () => {
+    const ordered = sortLanesByNestingDepth([
+      { id: "sub", label: "SubZone", parent: "zone", x: 40, y: 80, w: 100, h: 100 },
+      { id: "layer", label: "Layer", role: "layer", x: 0, y: 0, w: 600, h: 300 },
+      { id: "zone", label: "Zone", role: "zone", parent: "layer", x: 20, y: 40, w: 300, h: 200 },
+    ])
+    expect(ordered.map((o) => [o.lane.id, o.depth])).toEqual([
+      ["layer", 0],
+      ["zone", 1],
+      ["sub", 2],
+    ])
+    expect(resolveEdgeMarkerId("#16a34a")).toBe("fa-arrow-green")
+    expect(resolveEdgeMarkerId("#7c3aed")).toBe("fa-arrow-purple")
+    expect(resolveEdgeMarkerId("#db2777")).toBe("fa-arrow-pink")
   })
 })

@@ -63,7 +63,7 @@ curl -fsS "$APP_API_BASE/skills/<name>.zh.md" # 各阶段中文文档（英文�
 | 摄取 | `GET/POST /api/v1/ingest/jobs*`（`/text`、`/conversation` 支持 `?wait=30s` 短等待同步返回终态，上限 55s）、`GET/POST /api/v1/ingest/sessions*`、`GET/POST /api/v1/ingest/reviews*` | 摄取任务、对话会话、审阅计划 |
 | 历史 | `GET /api/v1/history?kind=&from=&to=&q=&limit=&offset=`、`GET /api/v1/history/:id{,/diff}`、`POST /api/v1/history/:id/rollback`、`GET /api/v1/pages/history`、`POST /api/v1/revisions/:id/restore` | 变更集、差异、回滚、版本恢复 |
 | 档案 | `GET /api/v1/archives/tree`、`GET /api/v1/archives/search`、`POST/PATCH/DELETE /api/v1/archives/folders`、`POST /api/v1/archives/folders/move`、`POST /api/v1/archives/files`、`GET /api/v1/archives/files/by-path{,/raw}`、`GET/PATCH/DELETE /api/v1/archives/files/:id`、`PUT/PATCH /api/v1/archives/files/:id/content`、`POST /api/v1/archives/files/{batch-get,bulk-move,bulk-delete,bulk-ingest,bulk-link}`、`POST /api/v1/archives/files/:id/ingest`、`POST/DELETE /api/v1/documents/:id/archive-sources` | 原始档案目录与文件存储（JSON/multipart 上传、`PATCH /content`、批量操作、Range 流、Wiki 关联与摄取） |
-| 蓝图 | `GET /api/v1/mirror/{overview,tree,search}`、`POST/PATCH/DELETE /api/v1/mirror/folders`、`POST /api/v1/mirror/folders/move`、`GET/POST /api/v1/mirror/items`、`GET /api/v1/mirror/items/by-slug`、`GET/PATCH/DELETE /api/v1/mirror/items/:id`、`POST /api/v1/mirror/items/{batch,batch-get}`、`GET /api/v1/mirror/items/:id/references`、`POST/DELETE /api/v1/mirror/items/:id/links*`、`POST /api/v1/mirror/flows/{validate,import-spec}` | 系统蓝图（1 空间 = 1 蓝图）：固定 7 大维度（2 类 Flow Atlas 图谱：`architecture`/`flows` + 5 类字典：`entities`/`enums`/`configs`/`data`/`interfaces`）、实时水合、向量混合检索与 Chat 联动（见 `/skills/llmwiki-mirror.zh.md`） |
+| 蓝图 | `GET /api/v1/mirror/{overview,tree,search}`、`POST/PATCH/DELETE /api/v1/mirror/folders`、`POST /api/v1/mirror/folders/move`、`GET/POST /api/v1/mirror/items`、`GET /api/v1/mirror/items/by-slug`、`GET/PATCH/DELETE /api/v1/mirror/items/:id`、`POST /api/v1/mirror/items/{batch,batch-get}`、`GET /api/v1/mirror/items/:id/references`、`POST/DELETE /api/v1/mirror/items/:id/links*`、`POST /api/v1/mirror/flows/{layout,validate,import-spec}` | 系统蓝图（1 空间 = 1 蓝图）：固定 7 大维度（2 类交互图谱：`architecture`/`flows`，内置 2D 架构图与 1D 流程图自动布局 + 5 类字典：`entities`/`enums`/`configs`/`data`/`interfaces`）、实时水合、向量混合检索与 Chat 联动（见 `/skills/llmwiki-mirror.zh.md`） |
 | 设置 | `GET/PUT /api/v1/settings`、`POST /api/v1/settings/storage/check`、`GET/PUT /api/v1/spaces/:id/rules` | 运行设置（API Key 不可改 `api_token` 与存储凭据）、全局规则 `global_rules` 与空间规则 `purpose` / `rules` |
 
 ## 知识库模型
@@ -91,7 +91,9 @@ PostgreSQL             页面、目录树、版本、规则、搜索、图谱、
 | 新建、改写、合并、移动、删除页面 | `llmwiki-organize` | `GET /skills/llmwiki-organize.zh.md` |
 | 管理原始档案、目录树、媒体与 Wiki 来源关联 | `llmwiki-archive` | `GET /skills/llmwiki-archive.zh.md` |
 | 把文件/文本变成 wiki 知识 | `llmwiki-ingest` | `GET /skills/llmwiki-ingest.zh.md` |
-| 维护系统蓝图、Flow Atlas 图谱（架构/流程）与结构化字典 | `llmwiki-mirror` | `GET /skills/llmwiki-mirror.zh.md` |
+| 维护系统蓝图、图谱范式路由与结构化字典 | `llmwiki-mirror` | `GET /skills/llmwiki-mirror.zh.md` |
+| 编写 2D 分层嵌套复杂系统架构图（`diagramType: "architecture"`） | `llmwiki-arch-atlas` | `GET /skills/llmwiki-arch-atlas.zh.md` |
+| 编写 1D 端到端业务/数据流程图（`diagramType: "flow"`） | `llmwiki-flow-atlas` | `GET /skills/llmwiki-flow-atlas.zh.md` |
 | 发现并修复知识库问题 | `llmwiki-lint` | `GET /skills/llmwiki-lint.zh.md` |
 
 动手前先读对应阶段 skill，里面写了准确的请求体和验证步骤。

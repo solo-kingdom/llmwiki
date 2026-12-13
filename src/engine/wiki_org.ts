@@ -314,6 +314,22 @@ export function misplacedWikiPageMessage(relPath: string, pageType: string): str
   return "业务页面不应位于 wiki/ 顶层，应放入对应的英文 kebab-case 主题域/主题组目录（例如 wiki/system-network/proxy-dns/）";
 }
 
+export function normalizeCreateDocumentRelPath(
+  rawPath: string | undefined,
+  filename: string,
+  explicitSourceKind?: string,
+): { relPath: string; sourceKind: "wiki" | "source" } {
+  const joined = path.posix.join("/", rawPath ?? "", filename).replace(/^\/+/, "");
+  const cleanExplicit = (explicitSourceKind ?? "").trim().toLowerCase();
+  if (cleanExplicit === "source" || joined.startsWith("raw/") || joined.startsWith("sources/")) {
+    return { relPath: joined, sourceKind: "source" };
+  }
+  return {
+    relPath: joined.startsWith("wiki/") ? joined : `wiki/${joined}`,
+    sourceKind: "wiki",
+  };
+}
+
 export function validateWikiWritePath(relPath: string): void {
   const normalized = normalizeWikiRelPath(relPath);
   if (!normalized.startsWith("wiki/")) {

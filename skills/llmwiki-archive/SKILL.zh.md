@@ -37,6 +37,34 @@ metadata:
   - `POST /api/v1/archives/reconcile-plan`（`{ dry_run?: boolean, source_prefixes?: string[] }`）：预演（`dry_run: true`）或执行（`dry_run: false`）历史档案目录对称整理，将分散在 `inbox/` 等旧桶中的档案迁移至所关联 Wiki 的主题目录，并原子同步改写 Wiki 正文引用与 `document_reference_entries`（亦可在 Web UI `/lint` 体检页操作）。
   - `POST /api/v1/archives/files/batch-get`、`bulk-move`、`bulk-delete`、`bulk-link`、`POST/DELETE /api/v1/documents/:id/archive-sources`。
 
+### 关键写入请求与响应示例
+
+1. **JSON 上传文本档案**（`POST /api/v1/archives/files`，响应从 `archive_file.id` 或顶层 `id` 取档案 ID）：
+
+```json
+{
+  "folder_path": "orders/checkout",
+  "filename": "checkout-spec-2026-01-15.md",
+  "title": "Checkout Original Spec",
+  "content": "# Raw Spec\n...",
+  "media_type": "text/markdown",
+  "source_ref": "manual-archive",
+  "sync": "skip",
+  "sync_policy": "ignore",
+  "tags": ["orders", "spec"],
+  "overwrite": true
+}
+```
+
+2. **将档案绑定为 Wiki 页面来源**（`POST /api/v1/documents/:id/archive-sources`，绑定后 `lint` 将计为有效来源）：
+
+```json
+{
+  "archive_file_id": "<archive_file_id>",
+  "relation": "source"
+}
+```
+
 ## MCP 工具
 
 - 只读：`archive_list`、`archive_read`、`archive_search`

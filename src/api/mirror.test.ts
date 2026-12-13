@@ -406,6 +406,28 @@ function createFakeMirrorStore(): Store {
           links.set(link.id, link);
         }
       },
+      async getDocument(id: string) {
+        if (id === "doc-wiki-1") {
+          return {
+            id: "doc-wiki-1",
+            relative_path: "wiki/data-pipeline/warehouse/catalog.md",
+            filename: "catalog.md",
+            title: "DW Catalog",
+          };
+        }
+        return null;
+      },
+      async getDocumentByRelativePath(relPath: string) {
+        if (relPath === "wiki/data-pipeline/warehouse/catalog.md") {
+          return {
+            id: "doc-wiki-1",
+            relative_path: "wiki/data-pipeline/warehouse/catalog.md",
+            filename: "catalog.md",
+            title: "DW Catalog",
+          };
+        }
+        return null;
+      },
       async getMirrorFlowBreadcrumbs(flowId: string) {
         const trail: Array<{ id: string; slug: string; title: string }> = [];
         let cur: string | null = flowId;
@@ -554,31 +576,66 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(searchData.mirror_total).toBeGreaterThanOrEqual(1);
     expect(searchData.mirror_results[0]?.slug).toBe("order-status");
 
-    // 7. Built-in skill llmwiki-mirror is served (EN & ZH aligned with flow-atlas workflow)
+    // 7. Built-in skills llmwiki-mirror, llmwiki-arch-atlas, llmwiki-flow-atlas are served (self-contained, zero external scripts)
+    const skillsIndexRes = await app.request("/api/v1/skills");
+    expect(skillsIndexRes.status).toBe(200);
+    const skillsIndex = (await skillsIndexRes.json()) as {
+      skills: Array<{ name: string; url: string; url_zh?: string }>;
+    };
+    const skillNames = skillsIndex.skills.map((s) => s.name);
+    expect(skillNames).toContain("llmwiki-mirror");
+    expect(skillNames).toContain("llmwiki-arch-atlas");
+    expect(skillNames).toContain("llmwiki-flow-atlas");
+
     const skillRes = await app.request("/skills/llmwiki-mirror.zh.md");
     expect(skillRes.status).toBe(200);
     const skillZh = await skillRes.text();
     expect(skillZh).toContain("蓝图");
     expect(skillZh).toContain("meta.mode");
-    expect(skillZh).toContain("build_atlas.py");
+    expect(skillZh).toContain("llmwiki-arch-atlas");
+    expect(skillZh).toContain("llmwiki-flow-atlas");
+    expect(skillZh).toContain("/api/v1/mirror/flows/layout");
     expect(skillZh).toContain("语义准入判断门");
+    expect(skillZh).not.toContain("build_atlas.py");
     expect(skillZh).not.toContain("solo-skills");
 
     const skillEnRes = await app.request("/skills/llmwiki-mirror.md");
     expect(skillEnRes.status).toBe(200);
     const skillEn = await skillEnRes.text();
     expect(skillEn).toContain("meta.mode");
-    expect(skillEn).toContain("build_atlas.py");
+    expect(skillEn).toContain("llmwiki-arch-atlas");
+    expect(skillEn).toContain("llmwiki-flow-atlas");
+    expect(skillEn).toContain("/api/v1/mirror/flows/layout");
     expect(skillEn).toContain("Semantic Admission Gate");
+    expect(skillEn).not.toContain("build_atlas.py");
     expect(skillEn).not.toContain("solo-skills");
+
+    for (const path of [
+      "/skills/llmwiki-arch-atlas.md",
+      "/skills/llmwiki-arch-atlas.zh.md",
+      "/skills/llmwiki-flow-atlas.md",
+      "/skills/llmwiki-flow-atlas.zh.md",
+    ]) {
+      const r = await app.request(path);
+      expect(r.status, `expected 200 for ${path}`).toBe(200);
+      const body = await r.text();
+      expect(body).not.toContain("build_atlas.py");
+      expect(body).not.toContain("solo-skills");
+    }
 
     const entryZhRes = await app.request("/skills/llmwiki.zh.md");
     expect(entryZhRes.status).toBe(200);
-    expect(await entryZhRes.text()).toContain("llmwiki-mirror.zh.md");
+    const entryZhText = await entryZhRes.text();
+    expect(entryZhText).toContain("llmwiki-mirror.zh.md");
+    expect(entryZhText).toContain("llmwiki-arch-atlas.zh.md");
+    expect(entryZhText).toContain("llmwiki-flow-atlas.zh.md");
 
     const entryEnRes = await app.request("/skill.md");
     expect(entryEnRes.status).toBe(200);
-    expect(await entryEnRes.text()).toContain("llmwiki-mirror.md");
+    const entryEnText = await entryEnRes.text();
+    expect(entryEnText).toContain("llmwiki-mirror.md");
+    expect(entryEnText).toContain("llmwiki-arch-atlas.md");
+    expect(entryEnText).toContain("llmwiki-flow-atlas.md");
 
     // 8. Import an architecture Flow Atlas with hierarchy and verify resolve=1
     const archParentRes = await app.request("/api/v1/mirror/flows/import-spec", {
@@ -810,5 +867,288 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(mcpBadUpsert.status).toBe(200);
     const mcpBadJson = (await mcpBadUpsert.json()) as { result: { content: Array<{ text: string }> } };
     expect(mcpBadJson.result.content[0]?.text).toContain("ATLAS_SPEC_REQUIRED");
+
+    // 10. Built-in /api/v1/mirror/flows/layout + logical 2D architecture import + MCP mirror_layout_spec
+    const logicalArch = {
+      meta: {
+        title: "示例多维分层系统架构",
+        subtitle: "在线层 x 离线层 x 基础设施底座",
+        diagramType: "architecture",
+        mode: "standard",
+      },
+      lanes: [
+        { id: "layer_online", label: "在线交易层", shortLabel: "在线层", role: "layer", band: 0 },
+        { id: "zone_edge", label: "接入域", shortLabel: "接入", role: "zone", parent: "layer_online", col: 0 },
+        { id: "zone_engine", label: "引擎域", shortLabel: "引擎", role: "zone", parent: "layer_online", col: 1 },
+        { id: "layer_offline", label: "离线数据层", shortLabel: "离线层", role: "layer", band: 1 },
+        { id: "layer_infra", label: "多云基础设施底座", shortLabel: "底座", role: "infra" },
+      ],
+      nodes: [
+        { id: "n_gw", entity: "ApiGateway", name: "流量网关", kind: "process", archRole: "entry", lane: "zone_edge", milestone: true, plain: "统一流量入口" },
+        { id: "n_eng", entity: "CoreEngine", name: "核心引擎", kind: "process", archRole: "engine", lane: "zone_engine", milestone: true, plain: "核心决策与计算" },
+        { id: "n_dw", entity: "BatchWarehouse", name: "离线数仓", kind: "hub", archRole: "storage", lane: "layer_offline", plain: "离线分析与模型样本" },
+        { id: "n_k8s", entity: "ClusterBase", name: "容器集群", kind: "hub", archRole: "infra", lane: "layer_infra", plain: "弹性编排与监控底座" },
+      ],
+      edges: [
+        { id: "e_gw_eng", from: "n_gw", to: "n_eng", label: "RPC", edgeKind: "sync", plain: "同步请求" },
+        { id: "e_eng_dw", from: "n_eng", to: "n_dw", edgeKind: "async", plain: "异步日志落仓" },
+        { id: "e_dw_eng", from: "n_dw", to: "n_eng", label: "模型回推", dashed: true, edgeKind: "feedback", plain: "模型更新回流" },
+      ],
+      services: [],
+      concepts: [],
+    };
+
+    const layoutRes = await app.request("/api/v1/mirror/flows/layout", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({ category: "architecture", spec: logicalArch }),
+    });
+    expect(layoutRes.status).toBe(200);
+    const layoutJson = (await layoutRes.json()) as {
+      spec: { meta: { diagramType: string; width: number; height: number }; nodes: Array<{ x: number; y: number }> };
+      layout_applied: boolean;
+      diagram_type: string;
+      validation: { valid: boolean; diagramType: string; errors: unknown[]; warnings: unknown[] };
+    };
+    expect(layoutJson.layout_applied).toBe(true);
+    expect(layoutJson.diagram_type).toBe("architecture");
+    expect(layoutJson.validation.valid).toBe(true);
+    expect(layoutJson.validation.diagramType).toBe("architecture");
+    expect(layoutJson.validation.errors).toEqual([]);
+    expect(layoutJson.validation.warnings).toEqual([]);
+    expect(layoutJson.spec.meta.diagramType).toBe("architecture");
+    expect(layoutJson.spec.nodes.every((n) => typeof n.x === "number" && typeof n.y === "number")).toBe(true);
+
+    // Import logical 2D architecture spec directly without pre-computed coordinates
+    const archLogicalImportRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+      }),
+    });
+    expect(archLogicalImportRes.status).toBe(201);
+    const archLogicalImportJson = (await archLogicalImportRes.json()) as {
+      layout_applied: boolean;
+      flow_item: { id: string; category: string; payload: { spec: { meta: { diagramType: string } } } };
+    };
+    expect(archLogicalImportJson.layout_applied).toBe(true);
+    expect(archLogicalImportJson.flow_item.category).toBe("architecture");
+    expect(archLogicalImportJson.flow_item.payload.spec.meta.diagramType).toBe("architecture");
+
+    // MCP mirror_layout_spec works without mutating state
+    const mcpLayoutRes = await app.request("/mcp", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "mirror_layout_spec",
+          arguments: { category: "architecture", spec: logicalArch },
+        },
+      }),
+    });
+    expect(mcpLayoutRes.status).toBe(200);
+    const mcpLayoutJson = (await mcpLayoutRes.json()) as { result: { content: Array<{ text: string }> } };
+    const mcpLayoutPayload = JSON.parse(mcpLayoutJson.result.content[0]!.text) as {
+      validation: { valid: boolean; diagramType: string };
+    };
+    expect(mcpLayoutPayload.validation.valid).toBe(true);
+    expect(mcpLayoutPayload.validation.diagramType).toBe("architecture");
+
+    // 14. import-spec preserves explicit plain, supports batch flows[] + drillDownFlowSlug + parent_flow_slug,
+    //     and ?resolve=1 lazily resolves drillDownFlowSlug when L0 is imported before L1
+    const l0Spec = makeFlowSpec();
+    (l0Spec.nodes[0] as Record<string, unknown>).drillDownFlowSlug = "batch-l1-subflow";
+    const l1Spec = makeFlowSpec();
+    l1Spec.meta.title = "批量子流程 L1";
+    l1Spec.meta.subtitle = "L1 子流程默认副标题";
+
+    const batchRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        extract_assets: false,
+        flows: [
+          {
+            slug: "batch-l0-parent",
+            title: "批量主流程 L0",
+            plain: "显式传入的 L0 白话摘要",
+            spec: l0Spec,
+          },
+          {
+            slug: "batch-l1-subflow",
+            title: "批量子流程 L1",
+            parent_flow_slug: "batch-l0-parent",
+            spec: l1Spec,
+          },
+        ],
+      }),
+    });
+    expect(batchRes.status).toBe(201);
+    const batchJson = (await batchRes.json()) as {
+      valid: boolean;
+      items: Array<{ flow_item: MirrorItem }>;
+    };
+    expect(batchJson.valid).toBe(true);
+    expect(batchJson.items).toHaveLength(2);
+    const batchL0 = batchJson.items[0]!.flow_item;
+    const batchL1 = batchJson.items[1]!.flow_item;
+    expect(batchL0.plain).toBe("显式传入的 L0 白话摘要");
+    expect(batchL1.plain).toBe("L1 子流程默认副标题");
+    expect(batchL1.parent_flow_id).toBe(batchL0.id);
+
+    // Lazy resolve=1 for L0 imported BEFORE L1 (no batch)
+    const lazyParentSpec = makeFlowSpec();
+    (lazyParentSpec.nodes[0] as Record<string, unknown>).drillDownFlowSlug = "later-created-child";
+    const lazyParentRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        slug: "lazy-parent-flow",
+        plain: "先导入的父流程",
+        extract_assets: false,
+        spec: lazyParentSpec,
+      }),
+    });
+    expect(lazyParentRes.status).toBe(201);
+    const lazyParent = ((await lazyParentRes.json()) as { flow_item: MirrorItem }).flow_item;
+    expect(lazyParent.plain).toBe("先导入的父流程");
+
+    const laterChildRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        slug: "later-created-child",
+        parent_flow_slug: "lazy-parent-flow",
+        extract_assets: false,
+        spec: makeFlowSpec(),
+      }),
+    });
+    expect(laterChildRes.status).toBe(201);
+    const laterChild = ((await laterChildRes.json()) as { flow_item: MirrorItem }).flow_item;
+    expect(laterChild.parent_flow_id).toBe(lazyParent.id);
+
+    const lazyResolvedRes = await app.request(`/api/v1/mirror/items/${lazyParent.id}?resolve=1`, { headers: hdr });
+    expect(lazyResolvedRes.status).toBe(200);
+    const lazyResolved = (await lazyResolvedRes.json()) as {
+      hydrated: {
+        spec: { nodes: Array<{ drillDownFlowId?: string }> };
+        drill_down_flows: Record<string, { slug: string }>;
+      };
+    };
+    expect(lazyResolved.hydrated.spec.nodes[0]?.drillDownFlowId).toBe(laterChild.id);
+    expect(lazyResolved.hydrated.drill_down_flows[laterChild.id]?.slug).toBe("later-created-child");
+
+    // 15. Full atlas payload PATCH requires expected_version (428), while node_patches merges cleanly
+    const archId = archLogicalImportJson.flow_item.id;
+    const noVerRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({ payload: { spec: layoutJson.spec } }),
+    });
+    expect(noVerRes.status).toBe(428);
+    const noVerJson = (await noVerRes.json()) as { code: string; current_version: number };
+    expect(noVerJson.code).toBe("PRECONDITION_REQUIRED");
+    expect(noVerJson.current_version).toBe(1);
+
+    // node_patches merges single node drillDownFlowId without touching sibling nodes
+    const nodePatchRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        expected_version: 1,
+        node_patches: [{ node_id: "n_dw", drillDownFlowId: parentFlowId, drillDownFlowSlug: "trade-e2e" }],
+      }),
+    });
+    expect(nodePatchRes.status).toBe(200);
+    const nodePatchJson = (await nodePatchRes.json()) as {
+      version: number;
+      payload: { spec: { nodes: Array<{ id: string; drillDownFlowId?: string; drillDownFlowSlug?: string }> } };
+    };
+    expect(nodePatchJson.version).toBe(2);
+    const dwNode = nodePatchJson.payload.spec.nodes.find((n) => n.id === "n_dw");
+    const gwNode = nodePatchJson.payload.spec.nodes.find((n) => n.id === "n_gw");
+    expect(dwNode?.drillDownFlowId).toBe(parentFlowId);
+    expect(dwNode?.drillDownFlowSlug).toBe("trade-e2e");
+    expect(gwNode?.drillDownFlowId).toBeUndefined();
+
+    // Stale expected_version on node_patches returns 409
+    const staleNodePatchRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        expected_version: 1,
+        node_patches: [{ node_id: "n_dw", drillDownFlowId: null }],
+      }),
+    });
+    expect(staleNodePatchRes.status).toBe(409);
+
+    // Unknown node_id returns 400
+    const badNodePatchRes = await app.request(`/api/v1/mirror/items/${archId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        node_patches: [{ node_id: "no_such_node", drillDownFlowId: parentFlowId }],
+      }),
+    });
+    expect(badNodePatchRes.status).toBe(400);
+
+    // 16. import-spec with documented_by validates missing doc on dry_run and creates/reuses link in one step
+    const missingDocImport = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+        dry_run: true,
+        documented_by: ["wiki/data-pipeline/warehouse/does-not-exist.md"],
+      }),
+    });
+    expect(missingDocImport.status).toBe(400);
+    const missingDocJson = (await missingDocImport.json()) as { validation: { errors: Array<{ code: string }> } };
+    expect(missingDocJson.validation.errors.map((e) => e.code)).toContain("DOCUMENTED_BY_NOT_FOUND");
+
+    const oneStepImport = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+        documented_by: ["data-pipeline/warehouse/catalog.md"],
+      }),
+    });
+    expect(oneStepImport.status).toBe(201);
+    const oneStepJson = (await oneStepImport.json()) as {
+      linked_documents: Array<{ doc_id: string; relative_path: string; action: string; link_id?: string }>;
+    };
+    expect(oneStepJson.linked_documents).toHaveLength(1);
+    expect(oneStepJson.linked_documents[0]?.doc_id).toBe("doc-wiki-1");
+    expect(oneStepJson.linked_documents[0]?.action).toBe("create");
+    expect(oneStepJson.linked_documents[0]?.link_id).toBeTruthy();
+
+    // Re-importing same documented_by reuses existing link idempotently
+    const oneStepReuse = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "architecture",
+        slug: "logical-2d-arch",
+        spec: logicalArch,
+        documented_by: ["doc-wiki-1"],
+      }),
+    });
+    expect(oneStepReuse.status).toBe(201);
+    const oneStepReuseJson = (await oneStepReuse.json()) as {
+      linked_documents: Array<{ doc_id: string; action: string; link_id?: string }>;
+    };
+    expect(oneStepReuseJson.linked_documents[0]?.action).toBe("reuse");
+    expect(oneStepReuseJson.linked_documents[0]?.link_id).toBe(oneStepJson.linked_documents[0]?.link_id);
   });
 });

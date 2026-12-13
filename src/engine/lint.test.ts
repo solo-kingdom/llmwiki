@@ -20,6 +20,8 @@ import {
   LINT_CODE_ORPHAN_PAGE,
   LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT,
   LINT_CODE_REVIEW_OVERDUE,
+  LINT_CODE_SOURCE_INVALID,
+  LINT_CODE_SOURCES_MISSING,
   LINT_CODE_SYMPTOMS_MISSING,
   LINT_CODE_VERIFICATION_MISSING,
 } from "./lint_types.js";
@@ -452,5 +454,241 @@ describe("lintPages pyramid structure", () => {
     ).toBe(true);
     expect(report.issues.some((i) => i.code === "topic_depth_exceeded")).toBe(false);
     expect(report.issues.some((i) => i.code === "folder_fanout")).toBe(false);
+  });
+
+  it("accepts repo: and mirror: sources and exempts mirror-linked synthesis pages from sources_missing", async () => {
+    const pages: LintPageInput[] = [
+      page(
+        "wiki/services/order-e2e.md",
+        [
+          "---",
+          "title: 订单端到端架构",
+          "type: synthesis",
+          "confidence: high",
+          "date: 2026-12-12",
+          "description: 源码与蓝图核实版",
+          "sources:",
+          "  - repo:my-org/order-service@a1b2c3d",
+          "  - mirror:flows/order-payment-e2e",
+          "---",
+          "# 订单端到端架构",
+        ].join("\n"),
+      ),
+      {
+        ...page(
+          "wiki/services/linked-synthesis.md",
+          [
+            "---",
+            "title: 关联蓝图的综述页",
+            "type: synthesis",
+            "confidence: high",
+            "date: 2026-12-12",
+            "description: 通过 mirror_links 关联蓝图",
+            "---",
+            "# 关联蓝图的综述页",
+          ].join("\n"),
+        ),
+        linkedToMirror: true,
+      },
+      page(
+        "wiki/services/unlinked-synthesis.md",
+        [
+          "---",
+          "title: 无来源综述页",
+          "type: synthesis",
+          "confidence: high",
+          "date: 2026-12-12",
+          "description: 既无 sources 也无蓝图关联",
+          "---",
+          "# 无来源综述页",
+        ].join("\n"),
+      ),
+      page(
+        "wiki/services/bad-refs.md",
+        [
+          "---",
+          "title: 非法来源测试",
+          "type: synthesis",
+          "confidence: high",
+          "date: 2026-12-12",
+          "description: 测试非法 repo 和不存在的 mirror",
+          "sources:",
+          "  - repo:bad repo with spaces",
+          "  - mirror:flows/does-not-exist",
+          "  - mirror:unknowncat/foo",
+          "---",
+          "# 非法来源测试",
+        ].join("\n"),
+      ),
+    ];
+
+    const report = lintPages(pages, {
+      today: "2026-12-12",
+      mirrorItemKeys: new Set(["flows/order-payment-e2e"]),
+    });
+
+    expect(
+      report.issues.filter((i) => i.path === "wiki/services/order-e2e.md" && (i.code === LINT_CODE_SOURCES_MISSING || i.code === LINT_CODE_SOURCE_INVALID)),
+    ).toEqual([]);
+    expect(
+      report.issues.some((i) => i.path === "wiki/services/linked-synthesis.md" && i.code === LINT_CODE_SOURCES_MISSING),
+    ).toBe(false);
+    expect(
+      report.issues.some((i) => i.path === "wiki/services/unlinked-synthesis.md" && i.code === LINT_CODE_SOURCES_MISSING),
+    ).toBe(true);
+    const badErrs = report.issues.filter((i) => i.path === "wiki/services/bad-refs.md" && i.code === LINT_CODE_SOURCE_INVALID);
+    expect(badErrs).toHaveLength(3);
+  });
+
+  it("exempts origin=conversation synthesis pages from sources_missing and flags dead atlas drillDownFlowId", async () => {
+    const mockStore = {
+      spaceId: "work",
+      getConfig: async (key: string) => (key === "structure_policy_mode" ? "enforce" : ""),
+      getSpace: async () => ({ id: "work", mirror_enabled: true }),
+      listDocumentsWithContent: async () => [
+        {
+          id: "syn-1",
+          source_kind: "wiki",
+          relative_path: "wiki/data-pipeline/warehouse/catalog.md",
+          filename: "catalog.md",
+          content: [
+            "---",
+            "title: 数仓总纲",
+            "type: synthesis",
+            "date: 2026-12-12",
+            "confidence: high",
+            "origin: conversation",
+            "description: 源码实证总纲",
+            "---",
+            "# 数仓总纲",
+          ].join("\n"),
+        },
+      ],
+      listFolders: async () => [
+        { path: "data-pipeline", display_name: "数据管道", description: "收数据管道", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 1 },
+        { path: "data-pipeline/warehouse", display_name: "离线数仓", description: "收离线数仓", sort_order: 0, created_at: "", updated_at: "", direct_count: 1, total_count: 1 },
+      ],
+      listArchiveFolders: async () => [],
+      listArchiveFiles: async () => [],
+      listReferenceEntries: async () => [],
+      listSourceBlobs: async () => [],
+      listMirrorFolders: async () => [
+        { id: "mf1", category: "entities", path: "dw", display_name: "数仓", description: "收数仓实体", sort_order: 0 },
+      ],
+      listMirrorItems: async () => [
+        { id: "arch-1", category: "architecture", slug: "panorama", title: "全景", folder_path: "" },
+        { id: "ent-1", category: "entities", slug: "dw-table", title: "数仓表", folder_path: "dw" },
+      ],
+      getMirrorItem: async (id: string) =>
+        id === "arch-1"
+          ? {
+              id: "arch-1",
+              category: "architecture",
+              slug: "panorama",
+              title: "全景",
+              folder_path: "",
+              payload: {
+                spec: {
+                  nodes: [
+                    { id: "n1", entity: "DeadNode", drillDownFlowId: "missing-uuid" },
+                    { id: "n2", entity: "NonAtlasNode", drillDownFlowId: "ent-1" },
+                  ],
+                },
+              },
+            }
+          : null,
+      listMirrorDeadLinks: async () => [],
+    };
+
+    const report = await lintDocuments(mockStore as never, { today: "2026-12-12" });
+    expect(
+      report.issues.some((i) => i.code === "sources_missing" && i.path === "wiki/data-pipeline/warehouse/catalog.md"),
+    ).toBe(false);
+    const mirrorDead = report.issues.filter((i) => i.code === "mirror_dead_link");
+    expect(mirrorDead).toHaveLength(2);
+    expect(mirrorDead.some((i) => i.message.includes("missing-uuid"))).toBe(true);
+    expect(mirrorDead.some((i) => i.message.includes("非图谱条目"))).toBe(true);
+  });
+
+  it("treats document_archive_sources bindings as valid sources and avoids false sources_missing", async () => {
+    const mockStore = {
+      spaceId: "default",
+      getConfig: async () => "",
+      getSpace: async () => ({
+        id: "default",
+        structure_policy_mode: "enforce",
+        mirror_enabled: false,
+        redaction_terms: [],
+      }),
+      listDocumentsWithContent: async () => [
+        {
+          id: "d-bound",
+          source_kind: "wiki",
+          relative_path: "wiki/orders/checkout/bound-page.md",
+          filename: "bound-page.md",
+          content: [
+            "---",
+            "title: Bound Archive Page",
+            "type: synthesis",
+            "date: 2026-12-10",
+            "confidence: high",
+            "last_verified: 2026-12-10",
+            "description: Page linked to an archive via document_archive_sources",
+            "---",
+            "# Bound Archive Page",
+          ].join("\n"),
+        },
+        {
+          id: "d-unbound",
+          source_kind: "wiki",
+          relative_path: "wiki/orders/checkout/unbound-page.md",
+          filename: "unbound-page.md",
+          content: [
+            "---",
+            "title: Unbound Page",
+            "type: synthesis",
+            "date: 2026-12-10",
+            "confidence: high",
+            "last_verified: 2026-12-10",
+            "description: Page with no frontmatter sources and no archive links",
+            "---",
+            "# Unbound Page",
+          ].join("\n"),
+        },
+      ],
+      listFolders: async () => [
+        { path: "orders", display_name: "订单", description: "收订单", sort_order: 0, created_at: "", updated_at: "", direct_count: 0, total_count: 2 },
+        { path: "orders/checkout", display_name: "结账", description: "收结账", sort_order: 0, created_at: "", updated_at: "", direct_count: 2, total_count: 2 },
+      ],
+      listArchiveFolders: async () => [],
+      listArchiveFiles: async () => [],
+      listReferenceEntries: async () => [],
+      listDocumentArchiveSources: async (docId: string) =>
+        docId === "d-bound"
+          ? [
+              {
+                id: "af-1",
+                filename: "checkout-spec.md",
+                folder_path: "orders/checkout",
+                relative_path: "orders/checkout/checkout-spec.md",
+                kind: "document",
+                media_type: "text/markdown",
+                size: 128,
+                origin: "upload",
+                relation: "source",
+                created_at: "2026-12-10T00:00:00Z",
+              },
+            ]
+          : [],
+      listSourceBlobs: async () => [],
+    };
+
+    const report = await lintDocuments(mockStore as never, { today: "2026-12-10" });
+    expect(
+      report.issues.some((i) => i.code === "sources_missing" && i.path === "wiki/orders/checkout/bound-page.md"),
+    ).toBe(false);
+    expect(
+      report.issues.some((i) => i.code === "sources_missing" && i.path === "wiki/orders/checkout/unbound-page.md"),
+    ).toBe(true);
   });
 });

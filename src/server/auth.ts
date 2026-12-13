@@ -398,6 +398,7 @@ function requiredRoleForRequest(method: string, reqPath: string): SpaceRole {
     (reqPath === "/api/v1/documents/batch-get" ||
       reqPath === "/api/v1/archives/files/batch-get" ||
       reqPath === "/api/v1/mirror/items/batch-get" ||
+      reqPath === "/api/v1/mirror/flows/layout" ||
       reqPath === "/api/v1/mirror/flows/validate" ||
       reqPath === "/api/v1/ingest/jobs/batch-get" ||
       /^\/api\/v1\/documents\/[^/]+\/promote$/.test(reqPath))

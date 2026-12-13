@@ -8,7 +8,7 @@ import {
   isSystemAutoArchiveFolder,
 } from "../archive/path_policy.js";
 import { findRedactionTermMatches } from "../promote/sanitize.js";
-import { isMirrorAtlasCategory } from "../mirror/categories.js";
+import { MIRROR_CATEGORY_KEYS, isMirrorAtlasCategory } from "../mirror/categories.js";
 import { collectFlowSpecRefIds } from "../mirror/flow_hydrator.js";
 import type { FlowAtlasSpec } from "../mirror/payload_schema.js";
 import type { Store } from "../store/interfaces.js";
@@ -109,12 +109,18 @@ export interface WikiPage {
 export interface LintPageInput extends WikiPage {
   content: string;
   referenceEntries?: ReferenceEntryView[];
+  /** True when at least one active Mirror item links to this wiki document. */
+  linkedToMirror?: boolean;
+  /** Number of archive files bound via document_archive_sources. */
+  archiveSourceCount?: number;
 }
 
 export interface LintOptions {
   today?: string;
   rawSources?: Set<string>;
   archivePaths?: Set<string>;
+  /** Set of "<category>/<slug>" keys for existing Mirror items in this space. */
+  mirrorItemKeys?: Set<string>;
   workspaceRoot?: string;
   logContent?: string;
   sourceCount?: number;
@@ -145,6 +151,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
   const byRelPath = new Map<string, ParsedLintPage>();
   const rawSources = options.rawSources ?? new Set<string>();
   const archivePaths = options.archivePaths;
+  const mirrorItemKeys = options.mirrorItemKeys;
 
   for (const page of pages) {
     pageContents.set(page.relPath, page.content);
@@ -387,9 +394,19 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
 
       const dbSourceEntries = (page.referenceEntries ?? []).filter((e) => e.kind === "source");
       const fmSources = fm.sources ?? [];
+      const hasArchiveSource = (page.archiveSourceCount ?? 0) > 0;
       const originIsConversation =
-        fm.type === "source" && (fm.origin === "user-input" || fm.origin === "conversation");
-      if (!archived && !isOverview && !originIsConversation && fmSources.length === 0 && dbSourceEntries.length === 0) {
+        fm.origin === "user-input" || fm.origin === "conversation";
+      const synthesisLinkedToMirror = fm.type === "synthesis" && Boolean(page.linkedToMirror);
+      if (
+        !archived &&
+        !isOverview &&
+        !originIsConversation &&
+        !synthesisLinkedToMirror &&
+        !hasArchiveSource &&
+        fmSources.length === 0 &&
+        dbSourceEntries.length === 0
+      ) {
         issues.push({
           severity: LINT_SEVERITY_WARNING,
           code: LINT_CODE_SOURCES_MISSING,
@@ -399,7 +416,15 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
       }
 
       for (const srcRef of fmSources) {
-        const err = validateSourceRef(srcRef, item.dirPath, refParser, byRelPath, rawSources, archivePaths);
+        const err = validateSourceRef(
+          srcRef,
+          item.dirPath,
+          refParser,
+          byRelPath,
+          rawSources,
+          archivePaths,
+          mirrorItemKeys,
+        );
         if (err) {
           issues.push({
             severity: LINT_SEVERITY_ERROR,
@@ -711,6 +736,10 @@ function matchesArchiveSource(target: string, archivePaths: Set<string>): boolea
   return archivePaths.has(path.posix.basename(normalized));
 }
 
+const REPO_SOURCE_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*(?:@[A-Za-z0-9._/-]+)?$/;
+const MIRROR_SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/i;
+const MIRROR_CATEGORY_SET = new Set<string>(MIRROR_CATEGORY_KEYS);
+
 function validateSourceRef(
   reference: string,
   docDirPath: string,
@@ -718,9 +747,30 @@ function validateSourceRef(
   byRelPath: Map<string, ParsedLintPage>,
   rawSources: Set<string>,
   archivePaths?: Set<string>,
+  mirrorItemKeys?: Set<string>,
 ): string | null {
   const value = reference.trim();
   if (!value) return "空来源";
+  if (value.startsWith("repo:")) {
+    const repoTarget = value.slice("repo:".length).trim();
+    if (!repoTarget || !REPO_SOURCE_RE.test(repoTarget)) {
+      return `代码仓来源格式无效: ${value}`;
+    }
+    return null;
+  }
+  if (value.startsWith("mirror:")) {
+    const mirrorTarget = value.slice("mirror:".length).trim().replace(/^\/+/, "");
+    const slashIdx = mirrorTarget.indexOf("/");
+    const cat = slashIdx > 0 ? mirrorTarget.slice(0, slashIdx) : "";
+    const slug = slashIdx > 0 ? mirrorTarget.slice(slashIdx + 1) : "";
+    if (!cat || !slug || !MIRROR_CATEGORY_SET.has(cat) || !MIRROR_SLUG_RE.test(slug)) {
+      return `蓝图来源格式无效: ${value}`;
+    }
+    if (mirrorItemKeys && !mirrorItemKeys.has(`${cat}/${slug}`)) {
+      return `蓝图来源不存在: ${value}`;
+    }
+    return null;
+  }
   if (value.startsWith("archive:")) {
     if (!archivePaths) return null;
     const archiveTarget = value.slice("archive:".length).trim();
@@ -857,6 +907,22 @@ export async function lintDocuments(
       if (file.filename) archivePaths.add(file.filename);
     }
   }
+  const mirrorEnabled = Boolean(currentSpace?.mirror_enabled);
+  const [mirrorFolders, mirrorItems, deadLinks, mirrorLinkedDocIds] = mirrorEnabled
+    ? await Promise.all([
+        typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorDeadLinks === "function" ? store.listMirrorDeadLinks().catch(() => []) : Promise.resolve([]),
+        typeof store.listMirrorLinkedDocumentIds === "function"
+          ? store.listMirrorLinkedDocumentIds().catch(() => [])
+          : Promise.resolve([]),
+      ])
+    : [[], [], [], []];
+  const mirrorItemKeys = mirrorEnabled
+    ? new Set(mirrorItems.map((mi) => `${mi.category}/${mi.slug}`))
+    : undefined;
+  const linkedDocIdSet = new Set(mirrorLinkedDocIds);
+
   const pages: LintPageInput[] = [];
   let sourceCount = 0;
 
@@ -870,10 +936,14 @@ export async function lintDocuments(
     const relPath = doc.relative_path;
     if (!relPath) continue;
     const kind = classifyWikiPath(relPath);
-    const referenceEntries =
+    const [referenceEntries, archiveSources] = await Promise.all([
       typeof store.listReferenceEntries === "function"
-        ? await store.listReferenceEntries(doc.id).catch(() => [])
-        : [];
+        ? store.listReferenceEntries(doc.id).catch(() => [])
+        : Promise.resolve([]),
+      typeof store.listDocumentArchiveSources === "function"
+        ? store.listDocumentArchiveSources(doc.id).catch(() => [])
+        : Promise.resolve([]),
+    ]);
     pages.push({
       relPath,
       absPath: options.workspace ? path.join(options.workspace, relPath) : relPath,
@@ -883,6 +953,8 @@ export async function lintDocuments(
       isMisplaced: kind === "misplaced",
       content: doc.content ?? "",
       referenceEntries,
+      linkedToMirror: linkedDocIdSet.has(doc.id),
+      archiveSourceCount: archiveSources.length,
     });
   }
 
@@ -922,6 +994,7 @@ export async function lintDocuments(
     today: options.today,
     rawSources,
     archivePaths,
+    mirrorItemKeys,
     workspaceRoot: options.workspace,
     sourceCount,
     folders,
@@ -976,8 +1049,56 @@ export async function lintDocuments(
           });
         }
       }
+      const mirrorItemById = new Map(mirrorItems.map((m) => [m.id, m]));
+      const seenDeadDrillDown = new Set<string>(
+        deadLinks
+          .filter((dl) => dl.relation === "drill_down")
+          .map((dl) => `${dl.source_item_id}|${dl.target_id}`),
+      );
       for (const mi of mirrorItems) {
-        if (isMirrorAtlasCategory(mi.category)) continue;
+        if (isMirrorAtlasCategory(mi.category)) {
+          const inlinePayload = (mi as { payload?: unknown }).payload;
+          let rawPayload: Record<string, unknown> | undefined =
+            inlinePayload && typeof inlinePayload === "object" && !Array.isArray(inlinePayload)
+              ? (inlinePayload as Record<string, unknown>)
+              : undefined;
+          if (!rawPayload && typeof store.getMirrorItem === "function") {
+            const fullItem = await store.getMirrorItem(mi.id).catch(() => null);
+            if (fullItem?.payload && typeof fullItem.payload === "object" && !Array.isArray(fullItem.payload)) {
+              rawPayload = fullItem.payload as Record<string, unknown>;
+            }
+          }
+          const specObj =
+            rawPayload && typeof rawPayload.spec === "object" && rawPayload.spec !== null
+              ? (rawPayload.spec as Record<string, unknown>)
+              : rawPayload;
+          const nodes = Array.isArray(specObj?.nodes) ? (specObj.nodes as Array<Record<string, unknown>>) : [];
+          for (const node of nodes) {
+            const targetId = typeof node?.drillDownFlowId === "string" ? node.drillDownFlowId.trim() : "";
+            if (!targetId) continue;
+            const nodeLabel = String(node.entity || node.id || "unknown");
+            const targetItem = mirrorItemById.get(targetId);
+            if (!targetItem) {
+              const key = `${mi.id}|${targetId}`;
+              if (seenDeadDrillDown.has(key)) continue;
+              seenDeadDrillDown.add(key);
+              report.issues.push({
+                severity: LINT_SEVERITY_WARNING,
+                code: LINT_CODE_MIRROR_DEAD_LINK,
+                path: `mirror/${mi.category}/${mi.slug}`,
+                message: `蓝图图谱「${mi.title}」节点「${nodeLabel}」的 drillDownFlowId 指向不存在的蓝图条目 "${targetId}"`,
+              });
+            } else if (!isMirrorAtlasCategory(targetItem.category)) {
+              report.issues.push({
+                severity: LINT_SEVERITY_WARNING,
+                code: LINT_CODE_MIRROR_DEAD_LINK,
+                path: `mirror/${mi.category}/${mi.slug}`,
+                message: `蓝图图谱「${mi.title}」节点「${nodeLabel}」的 drillDownFlowId "${targetId}" 指向非图谱条目 (${targetItem.category}/${targetItem.slug})`,
+              });
+            }
+          }
+          continue;
+        }
         const fp = mi.folder_path.trim();
         if (!fp) {
           report.issues.push({

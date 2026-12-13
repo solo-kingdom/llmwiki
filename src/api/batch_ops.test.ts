@@ -500,4 +500,90 @@ describe("s3 atomic batch & bulk operations", () => {
     expect(text).toContain("Batch applied:");
     expect(docs.get("doc-1")!.content).toContain("Added via MCP batch");
   });
+
+  it("normalizes missing /wiki/ prefix on document create & batch create, and returns NON_WIKI_DOCUMENT when moving source docs", async () => {
+    const { app, docs } = makeBatchEnv();
+
+    // 1. Direct POST /api/v1/documents with path="dev" normalizes to wiki/dev/
+    const createRes = await app.request("/api/v1/documents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: "dev",
+        filename: "norm-direct.md",
+        title: "Normalized Direct",
+        content: "---\ntitle: Normalized Direct\ntype: synthesis\ndate: 2026-12-12\n---\n\nBody\n",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as Document;
+    expect(created.relative_path).toBe("wiki/dev/norm-direct.md");
+    expect(created.source_kind).toBe("wiki");
+
+    // 2. Batch create with path="dev" also normalizes to wiki/dev/
+    const batchCreateRes = await app.request("/api/v1/documents/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dry_run: false,
+        summary: "batch normalize create",
+        ops: [
+          {
+            op: "create",
+            path: "dev",
+            filename: "norm-batch.md",
+            title: "Normalized Batch",
+            content: "---\ntitle: Normalized Batch\ntype: synthesis\ndate: 2026-12-12\n---\n\nBody\n",
+          },
+        ],
+      }),
+    });
+    expect(batchCreateRes.status).toBe(200);
+    const batchBody = (await batchCreateRes.json()) as {
+      ok: boolean;
+      results: Array<{ relative_path: string }>;
+    };
+    expect(batchBody.ok).toBe(true);
+    expect(batchBody.results[0]?.relative_path).toBe("wiki/dev/norm-batch.md");
+
+    // 3. Moving a non-wiki source doc returns NON_WIKI_DOCUMENT (not SYSTEM_PAGE_PROTECTED)
+    docs.set("src-1", {
+      id: "src-1",
+      user_id: "default",
+      filename: "raw-note.md",
+      title: "Raw Note",
+      path: "/raw/",
+      relative_path: "raw/raw-note.md",
+      source_kind: "source",
+      file_type: "md",
+      file_size: 10,
+      document_number: 99,
+      status: "ready",
+      page_count: 1,
+      content: "raw",
+      tags: [],
+      date: "2026-12-12",
+      metadata: "",
+      error_message: "",
+      version: 0,
+      parser: "",
+      content_hash: "h",
+      stale_since: "",
+      highlights: "[]",
+      created_at: "",
+      updated_at: "",
+      page_type: "",
+    });
+    const moveSourceRes = await app.request("/api/v1/documents/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dry_run: true,
+        ops: [{ op: "move", id: "src-1", target_folder: "dev" }],
+      }),
+    });
+    expect(moveSourceRes.status).toBe(400);
+    const moveSourceJson = (await moveSourceRes.json()) as { code: string };
+    expect(moveSourceJson.code).toBe("NON_WIKI_DOCUMENT");
+  });
 });

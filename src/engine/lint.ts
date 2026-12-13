@@ -44,6 +44,7 @@ import {
   LINT_CODE_KIND_INVALID,
   LINT_CODE_LEGACY_TYPE_ROOT,
   LINT_CODE_MIRROR_DANGLING_LINK,
+  LINT_CODE_MIRROR_DEAD_LINK,
   LINT_CODE_MIRROR_FLOW_DANGLING_REF,
   LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
   LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
@@ -978,14 +979,6 @@ export async function lintDocuments(
     }
   }
 
-  const mirrorEnabled = Boolean(currentSpace?.mirror_enabled);
-  const [mirrorFolders, mirrorItems, deadLinks] = mirrorEnabled
-    ? await Promise.all([
-        typeof store.listMirrorFolders === "function" ? store.listMirrorFolders().catch(() => []) : Promise.resolve([]),
-        typeof store.listMirrorItems === "function" ? store.listMirrorItems({}).catch(() => []) : Promise.resolve([]),
-        typeof store.listMirrorDeadLinks === "function" ? store.listMirrorDeadLinks().catch(() => []) : Promise.resolve([]),
-      ])
-    : [[], [], []];
   const mirrorSlugKeys = mirrorEnabled
     ? new Set(mirrorItems.map((mi) => `${mi.category.toLowerCase()}/${mi.slug.toLowerCase()}`))
     : undefined;

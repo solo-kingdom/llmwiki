@@ -46,8 +46,8 @@ Archives store raw files and media independently from the Wiki abstraction layer
 | Method & Path | Body / Query | Notes |
 |---|---|---|
 | `POST /api/v1/archives/files` | `multipart/form-data` (`files`, `folder_path?`, `relative_paths?`, `overwrite?`, `sync?`) or `application/json` (`{ filename, folder_path?, content? \| content_base64?, title?, source_ref?, tags?, metadata?, sync_policy?, sync?, overwrite? }`) | Supports subtree `relative_paths`, lightweight node attrs, and debounced `archive_create` (`sync=auto\|now\|skip`) |
-| `GET /api/v1/archives/files/:id` | — | Returns file metadata + `effective_sync_policy` + `wiki_documents` |
-| `GET /api/v1/archives/files/by-path` | `?path=<relative_path>` | Lookup file metadata + `effective_sync_policy` + `wiki_documents` by path |
+| `GET /api/v1/archives/files/:id` | — | Returns file metadata + `effective_sync_policy` + `wiki_documents` + `mirror_links` |
+| `GET /api/v1/archives/files/by-path` | `?path=<relative_path>` | Lookup file metadata + `effective_sync_policy` + `wiki_documents` + `mirror_links` by path |
 | `GET /api/v1/archives/files/:id/raw` | `Range` header, `?download=1` | Streams raw bytes (`200` / `206 Partial Content`) |
 | `GET /api/v1/archives/files/by-path/raw` | `?path=<relative_path>&download=1` | Streams raw bytes by path |
 | `PATCH /api/v1/archives/files/:id` | `{ folder_path?, filename?, title?, source_ref?, tags?, metadata?, sync_policy?, expected_sha256? }` | Move/rename (zero-LLM Wiki ref refresh) or update metadata/policy (triggers `archive_create` if unsynced enters `auto`) |
@@ -56,7 +56,7 @@ Archives store raw files and media independently from the Wiki abstraction layer
 | `POST /api/v1/archives/files/batch-get` | `{ ids?, paths?, include_text? }` | Batch read metadata and optional UTF-8 text |
 | `POST /api/v1/archives/files/bulk-move` | `{ items: [{ id?\|path?, folder_path?, filename? }], dry_run? }` | Pre-checks conflicts, moves files, and refreshes linked Wiki refs |
 | `POST /api/v1/archives/files/bulk-delete` | `{ ids?, paths?, sync? }` | Deletes multiple archive files (hard or soft-queued `archive_delete`) |
-| `POST /api/v1/archives/files/bulk-ingest` | `{ ids?, paths? }` | Queues ingest jobs for multiple archive files |
+| `POST /api/v1/archives/files/bulk-ingest` | `{ ids?, paths? }` | Queues ingest jobs for multiple archive files (already-synced/linked files automatically use `input_type: "archive_update"` to update linked Wiki pages in place; fresh files use `upload`) |
 | `POST /api/v1/archives/files/bulk-link` | `{ action: "link"\|"unlink", items }` | Links/unlinks multiple archive files to Wiki documents |
 | `DELETE /api/v1/archives/files/:id` | `?expected_sha256=&sync=auto\|now\|skip` | Hard-deletes unlinked/`manual`/`skip` files, or soft-deletes & queues `archive_delete` (archives sole-source pages, marks multi-source/manual-edited pages `stale`, then purges) |
 
@@ -64,7 +64,8 @@ Archives store raw files and media independently from the Wiki abstraction layer
 
 | Method & Path | Body | Notes |
 |---|---|---|
-| `POST /api/v1/archives/files/:id/ingest` | `{ source_ref? }` | Queues a Wiki ingest job from an existing archive file (`201 { job, archive_file }`) |
+| `POST /api/v1/archives/files/:id/ingest` | `{ source_ref? }` | Queues a Wiki ingest job from an existing archive file (`201 { job, archive_file }`); already-synced or Wiki-linked archives emit `input_type: "archive_update"` (injecting linked Wiki pages & archive hints to update in place instead of duplicating) |
+| `POST /api/v1/archives/reconcile-plan` | `{ dry_run?: boolean, source_prefixes?: string[] }` | Previews (`dry_run: true`, default) or executes (`dry_run: false`) symmetrical archive folder migration aligning legacy archive files (e.g. under `inbox/`) to their linked Wiki topic folders, atomically rewriting both Wiki content references and `document_reference_entries` |
 | `POST /api/v1/documents/:id/archive-sources` | `{ archive_file_id? \| path?, relation? }` | Manually links an archive file to a Wiki document |
 | `DELETE /api/v1/documents/:id/archive-sources/:archiveId` | — | Unlinks an archive file from a Wiki document |
 

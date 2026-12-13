@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { chunkText, defaultChunkConfig } from "../engine/chunker.js";
+import { chunkText, defaultChunkConfig, loadChunkConfig, type ChunkConfig } from "../engine/chunker.js";
 import { getMetadataJSON, parseFrontmatter, titleFromFilename } from "../engine/frontmatter.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { ReferenceParser } from "../engine/references.js";
+import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
 import { experienceShapeScore } from "../engine/lint.js";
 import {
   evaluateWikiPlacement,
@@ -103,6 +104,7 @@ export async function applyBlocksToStore(
     created_at: "",
   };
 
+  const chunkConfig = await loadChunkConfig(state.db);
   const writes: PageWrite[] = [];
   const extracted = new Map<string, ExtractedReferenceEntry[]>();
   for (const rel of result.written) {
@@ -118,7 +120,7 @@ export async function applyBlocksToStore(
       relative_path: rel,
       document: doc,
       operation: existing ? "update" : "create",
-      chunks: pageChunks(doc.id, text),
+      chunks: pageChunks(doc.id, text, chunkConfig),
       refs: [],
     });
   }
@@ -158,6 +160,24 @@ export async function applyBlocksToStore(
     await rebuildReferences(state.db, result.written);
   } catch (error) {
     state.recorder?.record("apply_files", "warn", `rebuild references: ${errorMessage(error)}`, null);
+  }
+  for (const rel of result.written) {
+    try {
+      const savedDoc = await state.db.getDocumentByRelativePath(rel);
+      if (savedDoc) {
+        await syncWikiDocumentBlueprintLinksFromContent(state.db, savedDoc);
+      }
+    } catch {
+      // Best-effort blueprint link sync
+    }
+  }
+  if (result.deleted.length > 0 && typeof state.db.deleteMirrorLinksForTarget === "function") {
+    for (const rel of result.deleted) {
+      const prev = existingByPath.get(rel);
+      if (prev?.id) {
+        await state.db.deleteMirrorLinksForTarget("wiki_document", prev.id).catch(() => undefined);
+      }
+    }
   }
   return { result, changeSetId: changeSet.id };
 }
@@ -216,9 +236,13 @@ export async function pageDocument(db: Store, rel: string, data: Uint8Array): Pr
   return doc;
 }
 
-export function pageChunks(docId: string, content: string): Chunk[] {
+export function pageChunks(
+  docId: string,
+  content: string,
+  config: ChunkConfig = defaultChunkConfig(),
+): Chunk[] {
   if (!content.trim()) return [];
-  const chunks = chunkText(content, 1, defaultChunkConfig());
+  const chunks = chunkText(content, 1, config);
   return chunks.map((chunk) => ({
     id: "",
     document_id: docId,
@@ -229,6 +253,12 @@ export function pageChunks(docId: string, content: string): Chunk[] {
     token_count: chunk.tokenCount,
     header_breadcrumb: chunk.headerBreadcrumb,
   }));
+}
+
+export async function pageChunksForStore(db: Store, docId: string, content: string): Promise<Chunk[]> {
+  if (!content.trim()) return [];
+  const config = await loadChunkConfig(db);
+  return pageChunks(docId, content, config);
 }
 
 export async function rebuildReferences(db: Store, relPaths: string[]): Promise<void> {

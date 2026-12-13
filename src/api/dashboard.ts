@@ -14,7 +14,9 @@ import {
   DEFAULT_SPACE_ID,
   type ArchiveFile,
   type Document,
+  type GraphEdge,
   type IngestReview,
+  type MirrorItemSummary,
   type Space,
   type SpaceKind,
   type SpaceRole,
@@ -48,6 +50,30 @@ export interface DashboardDailyPoint {
   date: string;
   created: number;
   updated: number;
+}
+
+export interface DashboardHeatmapPoint {
+  date: string;
+  created: number;
+  updated: number;
+  total: number;
+}
+
+export interface DashboardMirrorSummary {
+  enabled: boolean;
+  total_items: number;
+  verified: number;
+  draft: number;
+  deprecated: number;
+  by_category: Record<string, number>;
+}
+
+export interface DashboardHealthSummary {
+  verified_ratio: number;
+  overdue_count: number;
+  orphan_count: number;
+  dirty_archive_count: number;
+  untracked_archive_count: number;
 }
 
 export interface DashboardPageItem {
@@ -130,6 +156,9 @@ export interface DashboardResponse {
   recent_archives: DashboardArchiveItem[];
   overdue_pages: DashboardPageItem[];
   folder_names: Record<string, string>;
+  mirror_summary?: DashboardMirrorSummary;
+  health?: DashboardHealthSummary;
+  heatmap_90d?: DashboardHeatmapPoint[];
 }
 
 function clampInt(value: number, min: number, max: number): number {
@@ -325,6 +354,7 @@ export function dashboardApi(ctx: ApiContext) {
           counts: { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 },
         };
 
+        const heatmapWindow = buildDailyWindow(MAX_DASHBOARD_DAYS, now);
         const [
           docs,
           archiveFiles,
@@ -333,6 +363,8 @@ export function dashboardApi(ctx: ApiContext) {
           jobResult,
           reviews,
           folders,
+          wikiGraphEdges,
+          mirrorItems,
         ] = await Promise.all([
           typeof ctx.db.listDocumentsFiltered === "function"
             ? ctx.db.listDocumentsFiltered({ archived: "include" })
@@ -361,6 +393,12 @@ export function dashboardApi(ctx: ApiContext) {
           typeof ctx.db.listFolders === "function"
             ? ctx.db.listFolders().catch(() => [] as WikiFolderWithCounts[])
             : Promise.resolve([] as WikiFolderWithCounts[]),
+          typeof ctx.db.listWikiGraphEdges === "function"
+            ? ctx.db.listWikiGraphEdges().catch(() => [] as GraphEdge[])
+            : Promise.resolve([] as GraphEdge[]),
+          typeof ctx.db.listMirrorItems === "function"
+            ? ctx.db.listMirrorItems().catch(() => [] as MirrorItemSummary[])
+            : Promise.resolve([] as MirrorItemSummary[]),
         ]);
 
         const pageTypes = emptyPageTypes();
@@ -412,10 +450,14 @@ export function dashboardApi(ctx: ApiContext) {
           const createdDay = utcDateKey(doc.created_at || doc.updated_at);
           const createdPoint = window.map.get(createdDay);
           if (createdPoint) createdPoint.created += 1;
+          const hmCreated = heatmapWindow.map.get(createdDay);
+          if (hmCreated) hmCreated.created += 1;
 
           const updatedDay = utcDateKey(doc.updated_at || doc.created_at);
           const updatedPoint = window.map.get(updatedDay);
           if (updatedPoint) updatedPoint.updated += 1;
+          const hmUpdated = heatmapWindow.map.get(updatedDay);
+          if (hmUpdated) hmUpdated.updated += 1;
         }
 
         const recentCreated = [...activePages]
@@ -492,8 +534,10 @@ export function dashboardApi(ctx: ApiContext) {
         const jobsFailed = jobResult.counts.failed ?? 0;
 
         let spaces: DashboardSpaceOverview[] = [];
+        let currentSpaceMeta: Space | undefined;
         if (typeof rootDb.listSpaces === "function") {
           const allSpaces = await rootDb.listSpaces(false).catch(() => [] as Space[]);
+          currentSpaceMeta = allSpaces.find((s) => s.id === currentSpaceId);
           const visibleSpaces = allSpaces.filter((s) => hasSpaceRole(auth, s.id, "r"));
           spaces = await Promise.all(
             visibleSpaces.map((space): Promise<DashboardSpaceOverview> => {
@@ -520,6 +564,71 @@ export function dashboardApi(ctx: ApiContext) {
             }),
           );
         }
+
+        // Three-domain mirror summary (populated when mirror is enabled or items exist)
+        const mirrorEnabled = Boolean(currentSpaceMeta?.mirror_enabled) || mirrorItems.length > 0;
+        const mirrorByCategory: Record<string, number> = {
+          architecture: 0,
+          flows: 0,
+          entities: 0,
+          enums: 0,
+          configs: 0,
+          data: 0,
+          interfaces: 0,
+        };
+        let mirrorVerified = 0;
+        let mirrorDraft = 0;
+        let mirrorDeprecated = 0;
+        for (const item of mirrorItems) {
+          mirrorByCategory[item.category] = (mirrorByCategory[item.category] ?? 0) + 1;
+          if (item.status === "verified") mirrorVerified += 1;
+          else if (item.status === "deprecated") mirrorDeprecated += 1;
+          else mirrorDraft += 1;
+        }
+        const mirrorSummary: DashboardMirrorSummary = {
+          enabled: mirrorEnabled,
+          total_items: mirrorItems.length,
+          verified: mirrorVerified,
+          draft: mirrorDraft,
+          deprecated: mirrorDeprecated,
+          by_category: mirrorByCategory,
+        };
+
+        // Knowledge health summary (verification rate, overdue, orphans, dirty/untracked archives)
+        const connectedWikiPaths = new Set<string>();
+        for (const edge of wikiGraphEdges) {
+          if (edge.source) connectedWikiPaths.add(edge.source);
+          if (edge.target) connectedWikiPaths.add(edge.target);
+        }
+        let orphanCount = 0;
+        for (const doc of activePages) {
+          const rel = doc.relative_path || doc.path;
+          if (!rel || rel === "wiki/overview.md" || doc.filename === "_overview.md") continue;
+          if (!connectedWikiPaths.has(rel)) orphanCount += 1;
+        }
+        let dirtyArchiveCount = 0;
+        let untrackedArchiveCount = 0;
+        for (const file of archiveFiles) {
+          if (file.sync_status === "dirty") dirtyArchiveCount += 1;
+          else if (!file.sync_status || file.sync_status === "untracked") untrackedArchiveCount += 1;
+        }
+        const health: DashboardHealthSummary = {
+          verified_ratio: activePages.length > 0 ? Number((wikiValidated / activePages.length).toFixed(4)) : 0,
+          overdue_count: overdueDocs.length,
+          orphan_count: orphanCount,
+          dirty_archive_count: dirtyArchiveCount,
+          untracked_archive_count: untrackedArchiveCount,
+        };
+
+        const heatmap90d: DashboardHeatmapPoint[] = heatmapWindow.keys.map((key) => {
+          const pt = heatmapWindow.map.get(key)!;
+          return {
+            date: pt.date,
+            created: pt.created,
+            updated: pt.updated,
+            total: pt.created + pt.updated,
+          };
+        });
 
         const payload: DashboardResponse = {
           space_id: currentSpaceId,
@@ -550,6 +659,9 @@ export function dashboardApi(ctx: ApiContext) {
           recent_archives: recentArchives,
           overdue_pages: overduePages,
           folder_names: folderNames,
+          mirror_summary: mirrorSummary,
+          health,
+          heatmap_90d: heatmap90d,
         };
 
         return writeJson(c, 200, payload);

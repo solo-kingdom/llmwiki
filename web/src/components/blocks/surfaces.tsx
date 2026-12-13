@@ -8,13 +8,13 @@
  *            Page (padded) = header + one main region; Split / SectionLayout = side + main; ListDetailLayout =
  *            pane + detail. Pages never add their own scroll containers. Regions are `relative` so absolutely
  *            positioned descendants (Radix hidden form inputs, popper anchors) overflow the region, not the frame.
- *   panel  — bordered region inside a page (Panel, DataTable frame, LogView): radius-lg. Nothing else is rounded
- *            except controls (shadcn). Flush children of a panel have no radius and no border of their own.
+ *   panel  — primary bordered container inside a page (Panel, DataTable frame, LogView): radius-xl;
+ *            nested cards and sub-blocks use radius-lg. Flush children of a panel have no radius or border.
  *   seams  — a split draws its divider on the container edge, so it always runs from the header rule to the
  *            frame bottom. Siblings never draw borders toward each other.
  */
 import * as React from "react"
-import { ChevronRightIcon, PanelLeftCloseIcon, PanelLeftOpenIcon } from "lucide-react"
+import { ChevronRightIcon, FolderTreeIcon, PanelLeftCloseIcon, PanelLeftOpenIcon } from "lucide-react"
 import { cn } from "cn"
 import { useRegisterSecondaryMenu } from "@/components/blocks/app-shell"
 import { PageHeader, type HeaderAction } from "@/components/blocks/page-header"
@@ -40,8 +40,10 @@ export function Body({ width = "full", gap = "lg", align = "center", children }:
  * full-bleed surface that declares its own regions (Split, SectionLayout, ListDetailLayout) or a conversation
  * (ScrollRegion + ComposerDock).
  */
-export function Page({ title, icon, breadcrumbs, primary, actions, inlineMax, leading, toolbar, width = "full", gap = "lg", layout = "padded", children }: {
+export function Page({ title, headingAs = "h1", icon, breadcrumbs, primary, actions, inlineMax, leading, toolbar, width = "full", gap = "lg", layout = "padded", children }: {
   title: string
+  /** Set to "span" when the page body already renders the sole `<h1>` heading. */
+  headingAs?: "h1" | "span" | undefined
   icon?: React.ReactNode | undefined
   breadcrumbs?: { label: string; to: string }[] | undefined
   primary?: React.ReactNode | undefined
@@ -57,7 +59,7 @@ export function Page({ title, icon, breadcrumbs, primary, actions, inlineMax, le
 }) {
   return (
     <div data-surface="page" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <PageHeader title={title} icon={icon} breadcrumbs={breadcrumbs} primary={primary} actions={actions} inlineMax={inlineMax} leading={leading} toolbar={toolbar} />
+      <PageHeader title={title} headingAs={headingAs} icon={icon} breadcrumbs={breadcrumbs} primary={primary} actions={actions} inlineMax={inlineMax} leading={leading} toolbar={toolbar} />
       {layout === "padded"
         ? <ScrollRegion><Body width={width} gap={gap}>{children}</Body></ScrollRegion>
         : <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>}
@@ -175,29 +177,62 @@ function OverlayScrollbar({ targetRef }: { targetRef: React.RefObject<HTMLDivEle
   )
 }
 
-export function ScrollRegion({ name = "main", label, follow = false, children }: {
-  name?: string | undefined; label?: string | undefined; follow?: boolean | undefined; children: React.ReactNode
+export function ScrollRegion({
+  name = "main",
+  label,
+  follow = false,
+  overflowX = false,
+  role,
+  ariaLive,
+  scrollRef,
+  onScroll,
+  contentClassName,
+  children,
+}: {
+  name?: string | undefined
+  label?: string | undefined
+  follow?: boolean | undefined
+  overflowX?: boolean | undefined
+  role?: React.AriaRole | undefined
+  ariaLive?: "off" | "polite" | "assertive" | undefined
+  scrollRef?: React.RefObject<HTMLDivElement | null> | undefined
+  onScroll?: React.UIEventHandler<HTMLDivElement> | undefined
+  contentClassName?: string | undefined
+  children: React.ReactNode
 }) {
-  const ref = React.useRef<HTMLDivElement>(null)
+  const internalRef = React.useRef<HTMLDivElement>(null)
+  const targetRef = scrollRef ?? internalRef
   const pinned = React.useRef(true)
   React.useEffect(() => {
-    const el = ref.current
+    const el = targetRef.current
     if (!follow || el === null) return
-    const onScroll = () => { pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
+    const handleScroll = () => { pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
     const toBottom = () => { if (pinned.current) el.scrollTop = el.scrollHeight }
     toBottom()
     const observer = new ResizeObserver(toBottom)
     for (const child of Array.from(el.children)) observer.observe(child)
-    el.addEventListener("scroll", onScroll, { passive: true })
-    return () => { observer.disconnect(); el.removeEventListener("scroll", onScroll) }
-  }, [follow])
+    el.addEventListener("scroll", handleScroll, { passive: true })
+    return () => { observer.disconnect(); el.removeEventListener("scroll", handleScroll) }
+  }, [follow, targetRef])
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div ref={ref} data-scroll-region={name} {...(label !== undefined ? { role: "region", "aria-label": label, tabIndex: 0 } : {})}
-        className="no-scrollbar flex min-h-0 min-w-0 flex-1 flex-col relative overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
+      <div
+        ref={targetRef}
+        data-scroll-region={name}
+        onScroll={onScroll}
+        role={role ?? (label !== undefined ? "region" : undefined)}
+        aria-label={label}
+        aria-live={ariaLive}
+        tabIndex={label !== undefined ? 0 : undefined}
+        className={cn(
+          "no-scrollbar relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+          overflowX && "overflow-x-auto",
+          contentClassName,
+        )}
+      >
         {children}
       </div>
-      <OverlayScrollbar targetRef={ref} />
+      <OverlayScrollbar targetRef={targetRef} />
     </div>
   )
 }
@@ -210,9 +245,12 @@ type SplitSideState = {
 const SplitSideContext = React.createContext<SplitSideState | null>(null)
 
 /** Opens or expands the Split's side column; renders nothing while the side column is visible on desktop. */
-export function SplitSideTrigger() {
+export function SplitSideTrigger({ icon }: { icon?: "tree" | "panel" | undefined }) {
   const state = React.useContext(SplitSideContext)
   if (state === null || !state.hidden) return null
+  const useTreeIcon =
+    icon === "tree" ||
+    (icon === undefined && /(目录|树|蓝图|档案|知识)/.test(state.label))
   return (
     <Button
       type="button"
@@ -223,7 +261,7 @@ export function SplitSideTrigger() {
       onClick={state.open}
       className="shrink-0 text-muted-foreground hover:text-foreground"
     >
-      <PanelLeftOpenIcon />
+      {useTreeIcon ? <FolderTreeIcon /> : <PanelLeftOpenIcon />}
     </Button>
   )
 }
@@ -471,7 +509,7 @@ export function Split({
   )
 }
 
-/** Panel — a bordered region (radius-lg). Header row (title / description / actions) is separated by a rule. */
+/** Panel — a primary bordered region (radius-xl). Header row (title / description / actions) is separated by a rule. */
 export function Panel({ title, description, actions, padding = "md", tone = "card", children }: {
   title?: React.ReactNode | undefined; description?: React.ReactNode | undefined; actions?: React.ReactNode | undefined
   /** "none" for flush content (tables, lists, logs) that runs to the panel edges. */

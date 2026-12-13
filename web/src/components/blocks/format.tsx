@@ -25,7 +25,7 @@ export function formatRelative(value: DateInput, now: number = Date.now()): stri
   const seconds = Math.round((date.getTime() - now) / 1000)
   const abs = Math.abs(seconds)
   const rtf = new Intl.RelativeTimeFormat(vocab.locale, { numeric: "auto" })
-  if (abs < 45) return rtf.format(0, "second")
+  if (abs < 45) return vocab.locale.toLowerCase().startsWith("zh") ? "刚刚" : rtf.format(0, "second")
   if (abs < 3600) return rtf.format(Math.round(seconds / 60), "minute")
   if (abs < 86400) return rtf.format(Math.round(seconds / 3600), "hour")
   if (abs < 86400 * 30) return rtf.format(Math.round(seconds / 86400), "day")

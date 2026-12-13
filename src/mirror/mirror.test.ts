@@ -674,6 +674,40 @@ describe("flow importer & hydrator", () => {
     });
   });
 
+  it("accepts optional FlowAtlasNode icon/metrics and FlowAtlasEdge branchKind while rejecting invalid branchKind", () => {
+    const spec = sampleOrderFlowSpec();
+    // Legacy spec without icon/metrics/branchKind remains valid
+    const legacyRes = validateMirrorPayload("flows", { spec });
+    expect((legacyRes.spec as FlowAtlasSpec).nodes).toHaveLength(spec.nodes.length);
+
+    // Enriched spec with icon, metrics, and all branchKind enum values
+    const enrichedSpec: FlowAtlasSpec = {
+      ...spec,
+      nodes: spec.nodes.map((node, idx) =>
+        idx === 0
+          ? { ...node, icon: "database", metrics: { qps: "12k/s", p99: "18ms" } }
+          : node,
+      ),
+      edges: [
+        { ...spec.edges[0]!, branchKind: "fallback" },
+        { ...spec.edges[1]!, branchKind: "async" },
+        { id: "e_err", from: "n_order_draft", to: "n_pay_rule", branchKind: "error" },
+      ],
+    };
+    const enrichedRes = validateMirrorPayload("flows", { spec: enrichedSpec });
+    const parsedEnriched = enrichedRes.spec as FlowAtlasSpec;
+    expect(parsedEnriched.nodes[0]?.icon).toBe("database");
+    expect(parsedEnriched.nodes[0]?.metrics).toEqual({ qps: "12k/s", p99: "18ms" });
+    expect(parsedEnriched.edges.map((e) => e.branchKind)).toEqual(["fallback", "async", "error"]);
+
+    // Invalid branchKind is rejected by schema
+    const invalidSpec = {
+      ...spec,
+      edges: [{ ...spec.edges[0]!, branchKind: "invalid_branch" }],
+    };
+    expect(() => validateMirrorPayload("flows", { spec: invalidSpec })).toThrow(/invalid flows payload/i);
+  });
+
   it("preserves explicit plain, resolves drillDownFlowSlug & parent_flow_slug, supports batch flows[], and ignores embedded library repos in mixed-service check", async () => {
     const store = createInMemoryMirrorStore();
 

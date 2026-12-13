@@ -184,8 +184,8 @@
   --secondary: oklch(0.258 0.014 262);
   --secondary-foreground: oklch(0.94 0.006 260);
   --muted: oklch(0.252 0.013 262);
-  --muted-foreground: oklch(0.695 0.012 260);
-  --faint-foreground: oklch(0.565 0.012 260);
+  --muted-foreground: oklch(0.76 0.012 260);
+  --faint-foreground: oklch(0.67 0.012 260);
   --accent: oklch(0.278 0.015 262);
   --accent-foreground: oklch(0.945 0.006 260);
 
@@ -217,7 +217,7 @@
   --sidebar-accent-foreground: oklch(0.945 0.006 260);
   --sidebar-border: oklch(1 0 0 / 0.08);
   --sidebar-ring: oklch(0.72 0.135 274);
-  --sidebar-item-foreground: oklch(0.72 0.01 260);
+  --sidebar-item-foreground: oklch(0.78 0.01 260);
   --sidebar-hover: oklch(1 0 0 / 0.055);
 
   /* Active menu state: subtle indigo glow & hairline (no harsh white box) */

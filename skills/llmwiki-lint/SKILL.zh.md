@@ -28,7 +28,7 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 }
 ```
 
-严重度：`error`（破坏导航、索引或页面契约）、`warning`（结构性偏差，人可以接受）、`info`（提示）。先用 `jq` 之类按 `code` 分组——同一种 code 出现二十次通常是一个原因。
+严重度：`error`（破坏导航、索引或页面契约）、`warning`（结构性偏差，人可以接受）、`info`（提示）。先用 `jq` 之类按 `code` 分组——同一种 code 出现二十次通常是一个原因。Web UI 同时提供 `/lint` 三域知识体检工作台（支持 `?code=<rule>` 深链筛选、一键跳转定位、多选问题发起 AI 整理会话与档案目录对称整理）。
 
 ## code 与修法
 
@@ -56,6 +56,10 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 | `ambiguous_link` | error | 短链接命中多页 | 改用路径限定链接 `[[folder/slug]]` |
 | `symptoms_missing` / `pattern_instances_insufficient` | warning | `pitfall`/`pattern` 缺现象词，或 `pattern` 活跃实例 `< 2` | 补 `symptoms` 或补充实例链接 |
 | `review_overdue` / `archived_reference` | warning | 已过复审日 / 活跃页引用了归档页 | 复审更新或改指替代页 |
+| `mirror_dangling_link` | error | Wiki 正文中的 `[[blueprint:...]]` 引用或 `mirror_links` 关联指向已删除/已归档/不存在的 Wiki、档案或蓝图条目 | 修正或移除失效的 `[[blueprint:...]]` 链接，或经 `DELETE /api/v1/mirror/items/:id/links/:linkId` 清理失效关联 |
+| `mirror_verification_overdue` | warning | 已核实蓝图条目距 `verified_at` 超过 90 天，或 `draft` 条目超过 30 天未核验 | 对照系统现行态复核后，通过 `PATCH /api/v1/mirror/items/:id` 更新 `status` 与 `verified_at` |
+| `mirror_flow_dangling_ref` | warning | Flow Atlas 图谱节点或配置的 `refItemId` 指向已删除或不存在的蓝图字典条目 | 重新绑定有效 `refItemId` 或重新导入更新后的 `flow-spec.json` |
+| `mirror_item_uncategorized` / `mirror_folder_metadata_missing` / `mirror_orphan_folder` | warning / error | 蓝图字典条目未归入已注册目录、目录缺少中文 `display_name`/`description` 或引用未注册目录 | 通过 `POST/PATCH /api/v1/mirror/folders` 补齐目录元信息并归类条目 |
 
 刚初始化的 PostgreSQL 知识库 lint 应当是空的；不是空就说明内容本身有问题。
 

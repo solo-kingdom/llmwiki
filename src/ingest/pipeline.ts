@@ -5,7 +5,12 @@ import type { TurnPurpose } from "../llm/model_limits.js";
 import type { ToolLoopConfig } from "../llm/types.js";
 import type { McpRouter } from "../mcp/router.js";
 import type { Store } from "../store/interfaces.js";
-import type { ArchiveLinkedDocument, ArchiveNodeMetadata, IngestJobHints } from "../store/types.js";
+import {
+  DEFAULT_SPACE_ID,
+  type ArchiveLinkedDocument,
+  type ArchiveNodeMetadata,
+  type IngestJobHints,
+} from "../store/types.js";
 import {
   assertCanonicalWikiWritePath,
   isDomainOpenForAutoFolder,
@@ -16,6 +21,7 @@ import { folderPathFromWikiRelPath } from "../engine/wiki_org.js";
 import { formatFolderTreeForPrompt } from "../mcp/diagnostic_tools.js";
 import { runAutoReview } from "./auto_reviewer.js";
 import { IngestCache } from "./cache.js";
+import { ContextResolver, formatRelatedMirrorSection } from "./context.js";
 import { applyBlocksToStore } from "./dbapply.js";
 import { NoWikiFilesWrittenError, normalizeWikiFileBlocks, normalizeWikiFilePath, parseFileBlocks, parseFileBlocksWithContent } from "./fileblocks.js";
 import { PageLockManager, withPageLocks } from "./lock.js";
@@ -351,18 +357,7 @@ export class Pipeline {
       input_type: source.kind,
     });
 
-    if (this.db && !this.policies.structurePolicyMode) {
-      const { policies } = await resolveEffectiveSpacePolicies(this.db).catch(() => ({
-        policies: null,
-      }));
-      if (policies) {
-        this.policies = {
-          structurePolicyMode: policies.structure_policy_mode,
-          ingestReviewMode: policies.effective_ingest_review_mode,
-          redactionTermsCount: policies.redaction_terms_count,
-        };
-      }
-    }
+    await this.ensurePoliciesLoaded();
 
     const rulesHash = computeRulesHash(
       {
@@ -397,6 +392,8 @@ export class Pipeline {
     if (!this.runner) throw new Error("LLM runner not configured");
     const name = path.basename(source.canonicalPath);
     const content = new TextDecoder().decode(source.content);
+
+    await this.ensurePoliciesLoaded();
 
     this.recorder?.record("plan", "start", "generating review plan", {
       canonical_path: source.canonicalPath,
@@ -440,6 +437,8 @@ export class Pipeline {
     const plan = planJson.trim();
     if (!plan) throw new Error("approved plan is empty");
 
+    await this.ensurePoliciesLoaded();
+
     const name = path.basename(source.canonicalPath);
     const content = new TextDecoder().decode(source.content);
     this.recorder?.record("apply", "start", "regenerating FILE blocks from approved plan", null);
@@ -476,15 +475,55 @@ export class Pipeline {
     }
   }
 
+  private async ensurePoliciesLoaded(): Promise<void> {
+    if (!this.db) return;
+    if (this.policies.structurePolicyMode && this.policies.mirrorEnabled !== undefined) return;
+    const { policies } = await resolveEffectiveSpacePolicies(this.db).catch(() => ({
+      policies: null,
+    }));
+    if (policies) {
+      this.policies = {
+        structurePolicyMode: this.policies.structurePolicyMode || policies.structure_policy_mode,
+        ingestReviewMode: this.policies.ingestReviewMode ?? policies.effective_ingest_review_mode,
+        redactionTermsCount: this.policies.redactionTermsCount ?? policies.redaction_terms_count,
+        mirrorEnabled: this.policies.mirrorEnabled ?? policies.mirror_enabled,
+      };
+    }
+  }
+
+  private async relatedMirrorContext(name: string, content: string): Promise<string> {
+    if (!this.db) return "";
+    let mirrorEnabled = this.policies.mirrorEnabled;
+    if (mirrorEnabled === undefined && typeof this.db.getSpace === "function") {
+      const spaceId = this.db.spaceId || DEFAULT_SPACE_ID;
+      const space = await this.db.getSpace(spaceId).catch(() => null);
+      mirrorEnabled = Boolean(space?.mirror_enabled);
+    }
+    if (!mirrorEnabled) return "";
+    const querySeed = `${name.replace(/\.[^.]+$/, "")} ${content.replace(/\s+/g, " ").trim().slice(0, 260)}`.trim();
+    if (!querySeed) return "";
+    try {
+      const resolver = new ContextResolver(this.db, this.workspace);
+      const hits = await resolver.resolveRelatedMirrorSubset(querySeed);
+      return formatRelatedMirrorSection(this.docLang, hits).trim();
+    } catch {
+      return "";
+    }
+  }
+
   private async analyze(name: string, content: string): Promise<string> {
     const system = composeSystemPrompt("analysis", this.promptContext());
-    const treeCtx = await this.folderTreeContext();
+    const [treeCtx, mirrorCtx] = await Promise.all([
+      this.folderTreeContext(),
+      this.relatedMirrorContext(name, content),
+    ]);
     const archiveCtxPrompt = buildArchiveContextPrompt(this.archiveContext, this.docLang);
     const hintsPrompt = formatIngestHintsPrompt(this.ingestHints, this.docLang);
     const isEn = this.docLang === "en";
     let userBody = `${isEn ? "Source file" : "源文件"}：**${name}**\n\n---\n\n${content}`;
     if (hintsPrompt) userBody = `${hintsPrompt}\n\n---\n\n${userBody}`;
     if (archiveCtxPrompt) userBody = `${archiveCtxPrompt}\n\n---\n\n${userBody}`;
+    if (mirrorCtx) userBody = `${mirrorCtx}\n\n---\n\n${userBody}`;
     if (treeCtx) userBody = `${treeCtx}\n\n---\n\n${userBody}`;
     const refs = parseReferencedWikiPagesFromArchive(content);
     if (refs.length > 0) {
@@ -754,13 +793,16 @@ export class Pipeline {
     analysis: string,
     pagePlan: AnalysisPagePlan,
   ): Promise<string[]> {
-    const treeCtx = await this.folderTreeContext();
+    const [treeCtx, mirrorCtx] = await Promise.all([
+      this.folderTreeContext(),
+      this.relatedMirrorContext(name, content),
+    ]);
     const hintsPrompt = formatIngestHintsPrompt(this.ingestHints, this.docLang);
     const isEn = this.docLang === "en";
     const prompt = isEn
       ? `Source file: **${name}**
 
-${treeCtx ? `${treeCtx}\n\n` : ""}${hintsPrompt ? `${hintsPrompt}\n\n` : ""}Verified page plan (follow every entry strictly; do not add/remove pages or change path/type):
+${treeCtx ? `${treeCtx}\n\n` : ""}${mirrorCtx ? `${mirrorCtx}\n\n` : ""}${hintsPrompt ? `${hintsPrompt}\n\n` : ""}Verified page plan (follow every entry strictly; do not add/remove pages or change path/type):
 ${JSON.stringify(pagePlan)}
 
 Analysis (grounding reference):
@@ -772,7 +814,7 @@ ${content}
 Generate the wiki pages using FILE blocks.`
       : `源文件：**${name}**
 
-${treeCtx ? `${treeCtx}\n\n` : ""}${hintsPrompt ? `${hintsPrompt}\n\n` : ""}已验证 page plan（必须逐页遵循，不得增删页面、修改路径或类型）：
+${treeCtx ? `${treeCtx}\n\n` : ""}${mirrorCtx ? `${mirrorCtx}\n\n` : ""}${hintsPrompt ? `${hintsPrompt}\n\n` : ""}已验证 page plan（必须逐页遵循，不得增删页面、修改路径或类型）：
 ${JSON.stringify(pagePlan)}
 
 分析（用于理解依据）：
@@ -836,12 +878,15 @@ ${content}
       else if (mode === "qa") planStep = "plan_qa";
     }
     const system = composeSystemPrompt(planStep, this.promptContext());
-    const treeCtx = await this.folderTreeContext();
+    const [treeCtx, mirrorCtx] = await Promise.all([
+      this.folderTreeContext(),
+      this.relatedMirrorContext(name, content),
+    ]);
     const isEn = this.docLang === "en";
     const parts = [
       isEn
-        ? `Source file: **${name}**\n\n${treeCtx ? `${treeCtx}\n\n` : ""}Analysis:\n${analysis}\n\nOriginal source content:\n${content}`
-        : `源文件：**${name}**\n\n${treeCtx ? `${treeCtx}\n\n` : ""}分析：\n${analysis}\n\n原始内容：\n${content}`,
+        ? `Source file: **${name}**\n\n${treeCtx ? `${treeCtx}\n\n` : ""}${mirrorCtx ? `${mirrorCtx}\n\n` : ""}Analysis:\n${analysis}\n\nOriginal source content:\n${content}`
+        : `源文件：**${name}**\n\n${treeCtx ? `${treeCtx}\n\n` : ""}${mirrorCtx ? `${mirrorCtx}\n\n` : ""}分析：\n${analysis}\n\n原始内容：\n${content}`,
     ];
     if (feedback.trim()) parts.push(feedback);
     return this.runLLMStep(
@@ -859,12 +904,15 @@ ${content}
     analysis: string,
     planJson: string,
   ): Promise<ApplyWikiResult> {
-    const treeCtx = await this.folderTreeContext();
+    const [treeCtx, mirrorCtx] = await Promise.all([
+      this.folderTreeContext(),
+      this.relatedMirrorContext(name, content),
+    ]);
     const isEn = this.docLang === "en";
     const prompt = isEn
       ? `Source file: **${name}**
 
-${treeCtx ? `${treeCtx}\n\n` : ""}Approved plan (follow strictly — regenerate FILE blocks only from this plan):
+${treeCtx ? `${treeCtx}\n\n` : ""}${mirrorCtx ? `${mirrorCtx}\n\n` : ""}Approved plan (follow strictly — regenerate FILE blocks only from this plan):
 ${planJson}
 
 Analysis (reference):
@@ -876,7 +924,7 @@ ${content}
 Generate the wiki pages using FILE blocks.`
       : `源文件：**${name}**
 
-${treeCtx ? `${treeCtx}\n\n` : ""}已批准计划（必须遵循 — 仅据此重新生成 FILE 块）：
+${treeCtx ? `${treeCtx}\n\n` : ""}${mirrorCtx ? `${mirrorCtx}\n\n` : ""}已批准计划（必须遵循 — 仅据此重新生成 FILE 块）：
 ${planJson}
 
 分析（参考）：

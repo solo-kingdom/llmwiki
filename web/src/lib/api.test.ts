@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ApiError,
   archiveDocument,
   createFolder,
   createTextIngestJob,
   deleteFolder,
+  dismissIngestJobsBatch,
   getArchiveFileText,
   getDashboard,
   getDocument,
@@ -14,16 +16,20 @@ import {
   listIngestJobs,
   moveDocument,
   moveFolder,
+  patchDocumentContent,
   patchIngestSessionMessage,
   reopenDocument,
   revealApiKey,
   searchArchiveFiles,
   searchDocuments,
+  searchUnified,
   setActiveSpaceId,
   setUnauthorizedHandler,
   streamIngestSessionMessage,
   streamRetryIngestSessionMessage,
   updateApiKey,
+  updateDocumentContent,
+  updateDocumentMetadata,
 } from "./api";
 
 function mockFetch(body: unknown, ok = true, status = 200) {
@@ -307,5 +313,85 @@ describe("api client", () => {
     vi.stubGlobal("fetch", fetch401);
     await expect(getArchiveFileText("file/1")).rejects.toThrow("Unauthorized");
     expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("encodes searchUnified params across scope, mode, match, sort, spaces, and pagination", async () => {
+    const fetchMock = mockFetch({ query: "rag", results: [], unified_results: [], has_more: false });
+    await searchUnified({
+      q: "rag",
+      scope: "all",
+      mode: "hybrid",
+      match: "phrase",
+      sort: "updated_desc",
+      spaces: ["work", "shared"],
+      include_mounts: false,
+      types: ["concept"],
+      archived: "include",
+      limit: 20,
+      offset: 20,
+    });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe(
+      "/api/v1/search?q=rag&scope=all&mode=hybrid&match=phrase&sort=updated_desc&spaces=work%2Cshared&include_mounts=false&types=concept&archived=include&limit=20&offset=20",
+    );
+  });
+
+  it("sends PUT/PATCH document content with optimistic lock and surfaces 409 ApiError details", async () => {
+    const fetchMock = mockFetch({ id: "doc-1", version: 3 });
+    await updateDocumentContent("doc-1", "# Body", { expected_version: 2 });
+    const [putUrl, putInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(putUrl).toBe("/api/v1/documents/doc-1/content");
+    expect(putInit.method).toBe("PUT");
+    expect(JSON.parse(String(putInit.body))).toEqual({ content: "# Body", expected_version: 2 });
+
+    await patchDocumentContent("doc-1", {
+      edits: [{ op: "append_section", heading: "Notes", text: "Hello", create_if_missing: true }],
+    });
+    const [patchUrl, patchInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(patchUrl).toBe("/api/v1/documents/doc-1/content");
+    expect(patchInit.method).toBe("PATCH");
+
+    await updateDocumentMetadata("doc-1", {
+      tags: ["search"],
+      confidence: "high",
+      page_status: "validated",
+      last_verified: "2026-12-12",
+      review_after: "2027-06-12",
+      aliases: ["RAG"],
+    });
+    const [, metaInit] = fetchMock.mock.calls[2] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(metaInit.body))).toEqual({
+      tags: ["search"],
+      confidence: "high",
+      page_status: "validated",
+      last_verified: "2026-12-12",
+      review_after: "2027-06-12",
+      aliases: ["RAG"],
+    });
+
+    mockFetch(
+      { error: "document version conflict", code: "VERSION_CONFLICT", current_version: 5 },
+      false,
+      409,
+    );
+    await expect(updateDocumentContent("doc-1", "# Stale", { expected_version: 2 })).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.code === "VERSION_CONFLICT" &&
+        err.details?.current_version === 5,
+    );
+  });
+
+  it("posts batch failed-job dismissal to /api/v1/ingest/jobs/dismiss", async () => {
+    setActiveSpaceId("work");
+    const fetchMock = mockFetch({ updated: 3, job_ids: ["j1", "j2", "j3"] });
+    const res = await dismissIngestJobsBatch({ all_failed: true, status: "dismissed" });
+    expect(res).toEqual({ updated: 3, job_ids: ["j1", "j2", "j3"] });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/ingest/jobs/dismiss");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-LLMWiki-Space")).toBe("work");
+    expect(JSON.parse(String(init.body))).toEqual({ all_failed: true, status: "dismissed" });
   });
 });

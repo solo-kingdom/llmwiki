@@ -28,6 +28,7 @@ import type {
   ArchiveSourceSummary,
   ArchiveStorageBackend,
   ArchiveSyncStatus,
+  BuildKnowledgeGraphOptions,
   ChangeSet,
   Chunk,
   ChunkEmbedding,
@@ -76,6 +77,7 @@ import type {
   ReferenceSummary,
   ReferenceEntryInput,
   ReferenceEntryView,
+  ReverseMirrorLinkSummary,
   FindSimilarDocumentsOptions,
   SearchChunk,
   SearchOptions,
@@ -147,7 +149,10 @@ export interface IndexStore {
   findStalePages(): Promise<StalePage[]>;
   propagateStaleness(docID: string): Promise<void>;
   listWikiGraphEdges(): Promise<GraphEdge[]>;
-  buildKnowledgeGraph(limit: number, folderPrefix?: string): Promise<GraphData>;
+  buildKnowledgeGraph(
+    limit: number,
+    folderOrOptions?: string | BuildKnowledgeGraphOptions,
+  ): Promise<GraphData>;
 
   storeChunkEmbeddings(embeddings: ChunkEmbedding[]): Promise<void>;
   searchVector(
@@ -157,7 +162,8 @@ export interface IndexStore {
     pathFilter: string,
     options?: string[] | SearchOptions,
   ): Promise<SearchChunk[]>;
-  chunksMissingEmbedding(model: string, limit: number): Promise<Chunk[]>;
+  chunksMissingEmbedding(model: string, limit: number, expectedDim?: number): Promise<Chunk[]>;
+  markChunkEmbedError?(chunkID: string, error: string): Promise<void>;
   findSimilarDocumentsByVector?(
     model: string,
     options?: FindSimilarDocumentsOptions,
@@ -507,6 +513,7 @@ export interface ArchiveStore {
     query: string,
     options?: ArchiveSearchOptions,
   ): Promise<ArchiveSearchHit[]>;
+  listUnlinkedArchiveFiles?(): Promise<ArchiveFile[]>;
   softDeleteArchiveFile?(id: string): Promise<ArchiveFile | null>;
   deleteArchiveFile(id: string): Promise<ArchiveFile | null>;
 
@@ -614,6 +621,7 @@ export interface MultiSpaceReadStore {
     query: string,
     options?: ArchiveSearchOptions,
   ): Promise<ArchiveSearchHit[]>;
+  listUnlinkedArchiveFiles?(): Promise<ArchiveFile[]>;
   searchMirrorItems?(
     query: string,
     options?: MirrorSearchOptions,
@@ -716,7 +724,11 @@ export interface MirrorStore {
     limit: number,
     options?: MirrorSearchOptions,
   ): Promise<MirrorSearchHit[]>;
-  mirrorItemsMissingEmbedding?(model: string, limit: number): Promise<MirrorEmbeddingCandidate[]>;
+  mirrorItemsMissingEmbedding?(
+    model: string,
+    limit: number,
+    expectedDim?: number,
+  ): Promise<MirrorEmbeddingCandidate[]>;
   storeMirrorEmbeddings?(embeddings: MirrorEmbedding[]): Promise<void>;
 
   listMirrorLinks?(itemId: string): Promise<{ outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] }>;
@@ -742,6 +754,19 @@ export interface MirrorStore {
     meta?: Record<string, unknown>;
   }): Promise<MirrorLink>;
   deleteMirrorLink?(linkId: string): Promise<boolean>;
+  listMirrorLinksByTarget?(
+    targetType: MirrorLinkTargetType,
+    targetId: string,
+  ): Promise<ReverseMirrorLinkSummary[]>;
+  syncWikiDocumentBlueprintLinks?(
+    docId: string,
+    sourceItemIds: string[],
+    opts?: { relation?: string; note?: string },
+  ): Promise<{ added: number; removed: number }>;
+  deleteMirrorLinksForTarget?(
+    targetType: MirrorLinkTargetType,
+    targetId: string,
+  ): Promise<number>;
   syncAutoMirrorLinks?(
     sourceItemId: string,
     links: Array<{

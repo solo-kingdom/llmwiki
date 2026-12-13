@@ -1,5 +1,6 @@
 import path from "node:path";
 import { parseFrontmatter } from "./frontmatter.js";
+import { LEGACY_TYPE_ROOTS } from "./placement_policy.js";
 import {
   FOLDER_OVERVIEW_FILENAME,
   folderPathFromWikiRelPath,
@@ -72,7 +73,7 @@ export interface FolderOverviewData {
   total_count: number;
 }
 
-const IGNORED_TOP_FOLDERS = new Set(["concepts", "entities", "devices", "sources", "templates"]);
+const IGNORED_TOP_FOLDERS = new Set<string>([...LEGACY_TYPE_ROOTS, "sources", "templates"]);
 
 export function isOverviewPseudoPath(relPath: string): boolean {
   const clean = relPath.trim().replace(/^\/+/, "");

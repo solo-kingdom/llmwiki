@@ -15,7 +15,7 @@ metadata:
 ## 与知识库（Wiki）的硬边界
 
 - **蓝图**：只存**现行态系统图谱与强结构化字典**——交互式图谱（`architecture` 整体/局部架构、`flows` 业务/数据流程）以及可被画布实时水合、机器查表的结构化字典（`entities`/`enums`/`configs`/`data`/`interfaces`）。`markdown_body` 仅写简短备注，不堆砌长文。
-- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、架构设计方案/ADR、单服务介绍、排障复盘、踩坑经验与调研对比；通过 `POST /api/v1/mirror/items/:id/links`（`target_type: "wiki_document"`）与蓝图图谱/字典双向互链。
+- **Wiki**：承接**叙事、演进与经验**——术语/ID 规范解读、业务规则长文分析、架构设计方案/ADR、单服务介绍、排障复盘、踩坑经验与调研对比。已在蓝图登记的实体字段、枚举、配置、数据与接口**严禁整表抄录进 Wiki**，请直接在 Wiki 正文写 `[[blueprint:<category>/<slug>]]`（或 `[[blueprint:<category>/<slug>|别名]]`）引用：Wiki 创建/更新/批量写入时会自动同步 `mirror_links`（保留人工关联，移除链接或删页自动级联清理），读取 Wiki 页面时同时返回反向 `mirror_links[]`；也可通过 `POST /api/v1/mirror/items/:id/links`（`target_type: "wiki_document"`）显式维护双向互链。
 - 蓝图资产已自动接入后台向量补算（`mirror_embeddings`）、全站混合检索（`GET /api/v1/search?scope=mirror|all`）与 `Chat` 对话上下文（自动预召回 + `mirror_read` 只读工具），无需为检索/问答把内容双写进 Wiki。
 
 ## 写入 `architecture` 前的语义准入判断门
@@ -77,11 +77,12 @@ llmwiki 已将 1D 流程与 2D 架构的规范、确定性自动布局与校验�
 5. **Dry-Run 预览并正式导入**：
    - 调用 `POST /api/v1/mirror/flows/import-spec`（或 MCP `mirror_import_flow_spec`），先传 `dry_run: true`（省略坐标时默认 `auto_layout: true`，全量重排可传 `force_layout: true`）；
    - 传 `target_category: "architecture"` 或 `"flows"`，并传 `folder_path` / `asset_folder_path`（跨子域共享资产可通过顶层 `asset_folders` 或单条 `configs[k].folder_path` / `concepts[i].folder_path` 覆盖）；
+   - 支持来源留档与溯源绑定：传 `archive_file_id` 绑定已有档案文件，或传 `auto_archive: true` 自动将导入的 spec JSON 存入档案库并建立 `sourced_from` 关联（关联蓝图的档案更新时受同步调度保护，不误覆盖 Wiki）；
    - 确认 `valid: true`、0 Error、目录归类无误后，改 `dry_run: false` 落库。
    - 在 Web 端 Spec 编辑器中，用户也可随时点击「自动布局」按钮调用同一服务端引擎重排画布。
 6. **层级下钻、水合读取与巡检**：
    - 通过 `parent_flow_id` 组织 L0 → L1 → L2 树，读取图谱带 `?resolve=1` 一次获得最新水合资产、祖先面包屑、子图谱列表与双向引用；
-   - 语义/混合检索走 `GET /api/v1/mirror/search?q=...&mode=hybrid`；批改后跑 `GET /api/v1/lint` 核查目录规范与孤立条目。
+   - 语义/混合检索走 `GET /api/v1/mirror/search?q=...&mode=hybrid` 或 `GET /api/v1/search?scope=mirror|all&mode=hybrid`；批改后跑 `GET /api/v1/lint`（或 Web UI `/lint` 体检工作台）核查悬空关联（`mirror_dangling_link`）、图谱悬空引用（`mirror_flow_dangling_ref`）、核验逾期（`mirror_verification_overdue`）、未归类字典条目（`mirror_item_uncategorized`）与目录规范。
 
 ## HTTP API 速查（`/api/v1/mirror/*`）
 
@@ -95,8 +96,8 @@ llmwiki 已将 1D 流程与 2D 架构的规范、确定性自动布局与校验�
 - `POST /api/v1/mirror/flows/layout` — 纯只读内置 1D 流程 / 2D 架构自动布局 + 范式感知校验（`{ spec, force_layout? }` → `{ spec, layout_applied, diagram_type, validation }`）
 - `POST /api/v1/mirror/flows/validate` — 校验逻辑或物化 spec（支持 `auto_layout` / `force_layout`、明文凭据拦截、范式与 `meta.mode` 告警）
 - `POST /api/v1/mirror/flows/import-spec` — 自动布局 + 校验 + 去重拆解字典 + 解析 `parent_flow_slug`/节点 `drillDownFlowSlug` 并落库：
-  - 单条请求体：`{ spec, target_category?: "flows"|"architecture", slug?, title?, subtitle?, plain?, parent_flow_id?, parent_flow_slug?, folder_path?, asset_folder_path?, asset_folders?, status?, verified_at?, tags?, extract_assets?, conflict_strategy?: "reuse"|"update"|"skip", dry_run?, auto_layout?, force_layout? }`（显式传入 `plain` 时予以保留，仅在缺省或为空时回退到 `subtitle`/`spec.meta.subtitle`）。
-  - 单条响应体（`dry_run` 返回 `200`，落库返回 `201`）：`{ dry_run, layout_applied, validation, flow_item, actions, summary }` — 落库图谱对象位于顶层 **`flow_item`**（取 `flow_item.id`，不是 `flow` 或 `item`）。
+  - 单条请求体：`{ spec, target_category?: "flows"|"architecture", slug?, title?, subtitle?, plain?, parent_flow_id?, parent_flow_slug?, folder_path?, asset_folder_path?, asset_folders?, status?, verified_at?, tags?, extract_assets?, conflict_strategy?: "reuse"|"update"|"skip", dry_run?, auto_layout?, force_layout?, documented_by?, archive_file_id?, auto_archive? }`（显式传入 `plain` 时予以保留，仅在缺省或为空时回退到 `subtitle`/`spec.meta.subtitle`）。
+  - 单条响应体（`dry_run` 返回 `200`，落库返回 `201`）：`{ dry_run, layout_applied, validation, flow_item, archive_file_id?, actions, linked_documents?, summary }` — 落库图谱对象位于顶层 **`flow_item`**（取 `flow_item.id`，不是 `flow` 或 `item`）。
   - 批量请求体：`{ flows: [ <单条参数>, ... ], ...顶层默认参数 }`（1–50 条），单次请求导入 L0+L1 图谱树并自动两阶段解析前向 `parent_flow_slug` 与节点 `drillDownFlowSlug`；返回 `{ dry_run, valid, items, summary }`。
 
 ## MCP 工具

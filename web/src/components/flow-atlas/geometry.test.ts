@@ -1,23 +1,28 @@
 import { describe, expect, it } from "vitest"
 import {
   autoEdgePoints,
+  autoLayoutFlowAtlasSpec,
   bestLabelPos,
   buildSymbolMatcher,
   classifyStepUseOp,
+  collectCustomEdgeMarkers,
   computeServiceRect,
   countLines,
   deriveMainlineNodeIds,
   deriveNodeQuickMap,
+  effectiveEdgeColor,
   estTextWidth,
   fitTextToWidth,
   formatByteSize,
   parseInlineTokens,
   resolveEdgeMarkerId,
   roundedPolylinePath,
+  sortContainersByDepth,
   sortLanesByNestingDepth,
   tokenizeWithSymbols,
+  traceLineage,
 } from "./geometry"
-import type { FlowAtlasNode, FlowAtlasSpec } from "@/types"
+import type { FlowAtlasEdge, FlowAtlasNode, FlowAtlasSpec } from "@/types"
 
 describe("flow-atlas geometry & symbol tokenizer", () => {
   it("computes rounded polyline path and orthogonal auto edges", () => {
@@ -183,6 +188,134 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
     expect(classifyStepUseOp("加权排序")).toBe("map")
     expect(classifyStepUseOp("读取")).toBe("read")
     expect(classifyStepUseOp(undefined)).toBe("read")
+  })
+
+  it("traces upstream, downstream, and bidirectional lineage safely even with cycles", () => {
+    const edges: FlowAtlasEdge[] = [
+      { id: "e1", from: "n1", to: "n2" },
+      { id: "e2", from: "n2", to: "n3" },
+      { id: "e3", from: "n3", to: "n4" },
+      { id: "e4", from: "n2", to: "n5" },
+      { id: "e_cycle", from: "n4", to: "n2" },
+    ]
+    const up = traceLineage(edges, "n3", "up")
+    expect([...up.nodeIds].sort()).toEqual(["n1", "n2", "n3", "n4"])
+    expect(up.edgeIds.has("e2")).toBe(true)
+    expect(up.edgeIds.has("e1")).toBe(true)
+
+    const down = traceLineage(edges, "n3", "down")
+    expect([...down.nodeIds].sort()).toEqual(["n2", "n3", "n4", "n5"])
+    expect(down.edgeIds.has("e3")).toBe(true)
+    expect(down.edgeIds.has("e_cycle")).toBe(true)
+    expect(down.edgeIds.has("e4")).toBe(true)
+
+    const both = traceLineage(edges, "n3", "both")
+    expect([...both.nodeIds].sort()).toEqual(["n1", "n2", "n3", "n4", "n5"])
+    expect(both.edgeIds.size).toBe(5)
+  })
+
+  it("sorts nested containers outer-before-inner and containers before leaves", () => {
+    const nodes: FlowAtlasNode[] = [
+      { id: "leaf_deep", entity: "L", name: "Leaf", kind: "process", lane: "l1", parent: "c_inner", x: 0, y: 0, w: 120, h: 60 },
+      { id: "c_inner", entity: "CI", name: "Inner", kind: "process", lane: "l1", parent: "c_outer", container: true, x: 0, y: 0, w: 200, h: 120 },
+      { id: "leaf_top", entity: "LT", name: "TopLeaf", kind: "entity", lane: "l1", x: 0, y: 0, w: 120, h: 60 },
+      { id: "c_outer", entity: "CO", name: "Outer", kind: "process", lane: "l1", container: true, x: 0, y: 0, w: 300, h: 200 },
+    ]
+    const sorted = sortContainersByDepth(nodes)
+    expect(sorted.map((n) => n.id)).toEqual(["c_outer", "c_inner", "leaf_top", "leaf_deep"])
+  })
+
+  it("resolves dynamic color markers and branchKind default colors", () => {
+    const edges: FlowAtlasEdge[] = [
+      { id: "e_legacy", from: "a", to: "b", color: "#ea580c" },
+      { id: "e_custom", from: "a", to: "c", color: "#9333ea" },
+      { id: "e_fallback", from: "b", to: "c", branchKind: "fallback" },
+      { id: "e_error", from: "b", to: "d", branchKind: "error" },
+      { id: "e_async", from: "c", to: "d", branchKind: "async" },
+    ]
+    expect(effectiveEdgeColor(edges[2]!)).toBe("#d97706")
+    expect(effectiveEdgeColor(edges[3]!)).toBe("#e11d48")
+    expect(effectiveEdgeColor(edges[4]!)).toBe("#0891b2")
+    const customId = resolveEdgeMarkerId("#9333ea")
+    expect(customId.startsWith("fa-arrow-c-")).toBe(true)
+    const markers = collectCustomEdgeMarkers(edges)
+    expect(markers.some((m) => m.id === customId && m.color === "#9333ea")).toBe(true)
+    // Legacy orange does not emit a duplicate custom marker
+    expect(markers.some((m) => m.id === "fa-arrow-orange")).toBe(false)
+  })
+
+  it("auto-layouts swimlanes and nested containers deterministically with zero leaf overlap", () => {
+    const overlappingSpec: FlowAtlasSpec = {
+      meta: { title: "AutoLayout", subtitle: "test", width: 800, height: 400 },
+      configs: { cfg1: { title: "cfg1", source: "db", content: "{}" } },
+      lanes: [
+        { id: "lane_in", label: "接入域", x: 0, y: 0, w: 100, h: 100 },
+        { id: "lane_core", label: "核心域", x: 0, y: 0, w: 100, h: 100 },
+      ],
+      services: [{ id: "svc_a", name: "svc-a", nodes: ["n_a", "n_b"] }],
+      nodes: [
+        // All stacked at (0,0) initially to force overlap resolution
+        { id: "n_cfg", entity: "Cfg", name: "配置", kind: "config", lane: "lane_in", tier: "config", x: 0, y: 0, w: 180, h: 64 },
+        { id: "n_a", entity: "Entry", name: "入口", kind: "process", lane: "lane_in", tier: "main", order: 1, x: 0, y: 0, w: 180, h: 72, icon: "gateway", metrics: { qps: "5k" } },
+        { id: "n_b", entity: "Check", name: "校验", kind: "process", lane: "lane_in", tier: "main", order: 2, x: 0, y: 0, w: 180, h: 72 },
+        { id: "c_box", entity: "Engine", name: "核心引擎", kind: "process", lane: "lane_core", container: true, x: 0, y: 0, w: 200, h: 120 },
+        { id: "n_c1", entity: "Step1", name: "步骤一", kind: "process", lane: "lane_core", parent: "c_box", x: 0, y: 0, w: 180, h: 68 },
+        { id: "n_c2", entity: "Step2", name: "步骤二", kind: "entity", lane: "lane_core", parent: "c_box", x: 0, y: 0, w: 180, h: 68 },
+      ],
+      edges: [
+        { id: "e_ab", from: "n_a", to: "n_b", branchKind: "normal" },
+        { id: "e_bc", from: "n_b", to: "n_c1", branchKind: "async" },
+        { id: "e_c12", from: "n_c1", to: "n_c2", branchKind: "fallback" },
+      ],
+      concepts: [{ id: "c1", cat: "entity", name: "Entry", nodes: ["n_a"], desc: "入口" }],
+    }
+
+    const laid = autoLayoutFlowAtlasSpec(overlappingSpec)
+    // Deterministic output on repeated runs
+    expect(autoLayoutFlowAtlasSpec(overlappingSpec)).toEqual(laid)
+
+    // Metadata, services, edges, concepts, configs, icon/metrics/branchKind preserved
+    expect(laid.meta.title).toBe("AutoLayout")
+    expect(laid.services).toHaveLength(1)
+    expect(laid.services[0]).toMatchObject({ id: "svc_a", name: "svc-a", nodes: ["n_a", "n_b"] })
+    expect(laid.services[0]?.w).toBeGreaterThan(0)
+    expect(laid.services[0]?.h).toBeGreaterThan(0)
+    expect(laid.concepts).toEqual(overlappingSpec.concepts)
+    expect(laid.configs).toEqual(overlappingSpec.configs)
+    expect(laid.edges.map((e) => e.branchKind)).toEqual(["normal", "async", "fallback"])
+    const byId = new Map(laid.nodes.map((n) => [n.id, n]))
+    expect(byId.get("n_a")?.icon).toBe("gateway")
+    expect(byId.get("n_a")?.metrics).toEqual({ qps: "5k" })
+
+    // Zero pairwise overlap among all leaf nodes
+    const leaves = laid.nodes.filter((n) => !n.container)
+    for (let i = 0; i < leaves.length; i += 1) {
+      for (let j = i + 1; j < leaves.length; j += 1) {
+        const a = leaves[i]!
+        const b = leaves[j]!
+        const overlaps = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+        expect(overlaps, `leaves ${a.id} and ${b.id} must not overlap`).toBe(false)
+      }
+    }
+
+    // DAG topological column ordering: n_a -> n_b (x_b > x_a), n_c1 -> n_c2 (x_c2 > x_c1)
+    expect(byId.get("n_b")!.x).toBeGreaterThan(byId.get("n_a")!.x)
+    expect(byId.get("n_c2")!.x).toBeGreaterThan(byId.get("n_c1")!.x)
+
+    // Container encloses its children
+    const box = byId.get("c_box")!
+    for (const childId of ["n_c1", "n_c2"]) {
+      const child = byId.get(childId)!
+      expect(child.x).toBeGreaterThanOrEqual(box.x)
+      expect(child.y).toBeGreaterThanOrEqual(box.y)
+      expect(child.x + child.w).toBeLessThanOrEqual(box.x + box.w)
+      expect(child.y + child.h).toBeLessThanOrEqual(box.y + box.h)
+    }
+
+    // Lane 2 sits to the right of Lane 1 without overlap
+    const laneIn = laid.lanes.find((l) => l.id === "lane_in")!
+    const laneCore = laid.lanes.find((l) => l.id === "lane_core")!
+    expect(laneCore.x).toBeGreaterThanOrEqual(laneIn.x + laneIn.w)
   })
 
   it("sorts nested architecture lanes outer-to-inner and resolves extended arrow colors", () => {

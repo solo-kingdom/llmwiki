@@ -804,4 +804,280 @@ describe.skipIf(!databaseUrl)("postgres store integration", () => {
     await pool.query("DELETE FROM change_sets WHERE space_id = ANY($1::text[])", [[pId, wId, cId]]);
     await pool.query("DELETE FROM spaces WHERE id = ANY($1::text[])", [[pId, wId, cId]]);
   });
+
+  it("preserves unchanged chunk embeddings across edits, keeps sibling embeddings intact on restore, detects dim mismatches, and indexes archives with tags", async () => {
+    const { pageChunks } = await import("../../ingest/dbapply.js");
+    const { rebuildReferencesForChangeSet } = await import("../../ingest/rebuild.js");
+    const sp = `s1-${suffix}`;
+    await store.createSpace!({ id: sp, name: "S1 Kernel Test", kind: "private" });
+    const db = store.forSpace!(sp);
+
+    try {
+      // Verify migration v26 schema artifacts exist on live PG17
+      const idxRows = await pool.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes WHERE tablename IN ('document_chunks', 'chunk_embeddings', 'mirror_items', 'mirror_embeddings', 'archive_files', 'documents')`,
+      );
+      const idxNames = new Set(idxRows.rows.map((r) => r.indexname));
+      expect(idxNames.has("idx_document_chunks_tsv")).toBe(true);
+      expect(idxNames.has("idx_chunk_embeddings_space_model")).toBe(true);
+      expect(idxNames.has("idx_chunk_embeddings_hnsw_1024")).toBe(true);
+      expect(idxNames.has("idx_mirror_items_search_tsv")).toBe(true);
+      expect(idxNames.has("idx_archive_files_search_tsv")).toBe(true);
+      expect(idxNames.has("idx_documents_space_relpath_pattern")).toBe(true);
+
+      const doc1Id = randomUUID();
+      const doc2Id = randomUUID();
+      const doc1Path = `wiki/s1-core/doc1.md`;
+      const doc2Path = `wiki/s1-core/doc2.md`;
+      const v1Content = [
+        "---",
+        "title: 网关限流设计",
+        "type: concept",
+        "---",
+        "",
+        "## 第一节 令牌桶",
+        "",
+        "令牌桶算法允许突发流量并通过固定速率补充令牌，适合网关限流控制。",
+        "",
+        "## 第二节 漏桶",
+        "",
+        "漏桶算法以恒定速率流出请求，适合平滑下游服务负载。",
+      ].join("\n");
+      const doc2Content = "---\ntitle: 缓存穿透\ntype: concept\n---\n\n布隆过滤器拦截无效请求。\n";
+
+      const csCreate = { id: "", kind: "manual", summary: "s1 seed", page_count: 2, created_at: "" };
+      await db.applyChangeSet(csCreate, [
+        {
+          relative_path: doc1Path,
+          document: {
+            id: doc1Id,
+            user_id: "default",
+            filename: "doc1.md",
+            title: "网关限流设计",
+            path: "/wiki/s1-core/",
+            relative_path: doc1Path,
+            source_kind: "wiki",
+            file_type: "md",
+            file_size: v1Content.length,
+            document_number: 0,
+            status: "ready",
+            page_count: 1,
+            content: v1Content,
+            tags: ["gateway"],
+            date: "2026-12-01",
+            metadata: "{}",
+            error_message: "",
+            version: 0,
+            parser: "",
+            content_hash: "h-v1",
+            stale_since: "",
+            highlights: "[]",
+            created_at: "",
+            updated_at: "",
+            page_type: "concept",
+          },
+          operation: "create",
+          chunks: pageChunks(doc1Id, v1Content, { chunkSize: 70, chunkOverlap: 0, minTokens: 10 }),
+          refs: [],
+        },
+        {
+          relative_path: doc2Path,
+          document: {
+            id: doc2Id,
+            user_id: "default",
+            filename: "doc2.md",
+            title: "缓存穿透",
+            path: "/wiki/s1-core/",
+            relative_path: doc2Path,
+            source_kind: "wiki",
+            file_type: "md",
+            file_size: doc2Content.length,
+            document_number: 0,
+            status: "ready",
+            page_count: 1,
+            content: doc2Content,
+            tags: ["cache"],
+            date: "2026-12-01",
+            metadata: "{}",
+            error_message: "",
+            version: 0,
+            parser: "",
+            content_hash: "h-d2",
+            stale_since: "",
+            highlights: "[]",
+            created_at: "",
+            updated_at: "",
+            page_type: "concept",
+          },
+          operation: "create",
+          chunks: pageChunks(doc2Id, doc2Content),
+          refs: [],
+        },
+      ]);
+
+      // Verify materialized content_tsv and content_hash populated, and CJK FTS search hits
+      const ftsHits = await db.searchChunks("令牌桶 限流", 10, "wiki");
+      expect(ftsHits.some((h) => h.document_id === doc1Id)).toBe(true);
+
+      // Embed all chunks with dim=3
+      const missing1 = await db.chunksMissingEmbedding("embed-v1", 20, 3);
+      expect(missing1.length).toBeGreaterThanOrEqual(3);
+      const doc1ChunksBefore = missing1.filter((c) => c.document_id === doc1Id);
+      const doc2ChunksBefore = missing1.filter((c) => c.document_id === doc2Id);
+      expect(doc1ChunksBefore.length).toBe(2);
+      expect(doc2ChunksBefore.length).toBe(1);
+      await db.storeChunkEmbeddings(
+        missing1.map((c) => ({
+          chunk_id: c.id,
+          space_id: sp,
+          model: "embed-v1",
+          dim: 3,
+          embedding: c.document_id === doc1Id ? [1, 0, 0] : [0, 1, 0],
+        })),
+      );
+      expect(await db.chunksMissingEmbedding("embed-v1", 20, 3)).toHaveLength(0);
+
+      // Edit ONLY section 2 of doc1: section 1 chunk_id & embedding MUST be preserved!
+      const v2Content = v1Content.replace(
+        "漏桶算法以恒定速率流出请求，适合平滑下游服务负载。",
+        "滑动窗口计数器可精确统计时间片内的请求次数。",
+      );
+      await db.applyChangeSet(
+        { id: "", kind: "manual", summary: "edit sec2", page_count: 1, created_at: "" },
+        [
+          {
+            relative_path: doc1Path,
+            document: {
+              ...(await db.getDocument(doc1Id))!,
+              content: v2Content,
+              content_hash: "h-v2",
+            },
+            operation: "update",
+            chunks: pageChunks(doc1Id, v2Content, { chunkSize: 70, chunkOverlap: 0, minTokens: 10 }),
+            refs: [],
+          },
+        ],
+      );
+
+      // Only the 1 modified chunk should be missing an embedding; section 1 was reused!
+      const missingAfterEdit = await db.chunksMissingEmbedding("embed-v1", 20, 3);
+      expect(missingAfterEdit).toHaveLength(1);
+      expect(missingAfterEdit[0]?.content).toContain("滑动窗口");
+      const reusedCheck = await pool.query<{ id: string }>(
+        `SELECT id FROM document_chunks WHERE document_id = $1 ORDER BY chunk_index ASC`,
+        [doc1Id],
+      );
+      expect(reusedCheck.rows[0]?.id).toBe(doc1ChunksBefore[0]?.id);
+
+      // Poison-pill markChunkEmbedError excludes failing chunk from chunksMissingEmbedding
+      await db.markChunkEmbedError!(missingAfterEdit[0]!.id, "HTTP 400 invalid input");
+      expect(await db.chunksMissingEmbedding("embed-v1", 20, 3)).toHaveLength(0);
+
+      // Dimension mismatch detection: querying expectedDim=4 surfaces dim=3 chunks and purges stale dim on write
+      const dimMismatchMissing = await db.chunksMissingEmbedding("embed-v1", 20, 4);
+      expect(dimMismatchMissing.length).toBeGreaterThanOrEqual(2);
+      await db.storeChunkEmbeddings(
+        dimMismatchMissing.map((c) => ({
+          chunk_id: c.id,
+          space_id: sp,
+          model: "embed-v1",
+          dim: 4,
+          embedding: c.document_id === doc1Id ? [1, 0, 0, 0] : [0, 1, 0, 0],
+        })),
+      );
+      const staleDimCount = await pool.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM chunk_embeddings WHERE space_id = $1 AND model = 'embed-v1' AND dim != 4`,
+        [sp],
+      );
+      expect(staleDimCount.rows[0]?.cnt).toBe("0");
+
+      // Single-page restoreRevision rebuilds doc1 chunks AND does NOT wipe doc2's embedding!
+      const doc1Revs = await db.listPageRevisions(doc1Path, 10);
+      const initialRev = doc1Revs[doc1Revs.length - 1]!;
+      const restoreCs = await db.restoreRevision(initialRev.id, "test");
+      await rebuildReferencesForChangeSet(db, restoreCs.id);
+      const doc2EmbCount = await pool.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM chunk_embeddings ce JOIN document_chunks dc ON dc.id = ce.chunk_id WHERE dc.document_id = $1`,
+        [doc2Id],
+      );
+      expect(doc2EmbCount.rows[0]?.cnt).toBe("1");
+      const doc1ChunksAfterRestore = await pool.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM document_chunks WHERE document_id = $1`,
+        [doc1Id],
+      );
+      expect(Number(doc1ChunksAfterRestore.rows[0]?.cnt)).toBeGreaterThanOrEqual(1);
+
+      // Archive tags_json search/filter + listUnlinkedArchiveFiles
+      const af1 = await db.createArchiveFile(
+        {
+          id: "",
+          space_id: sp,
+          folder_path: "specs",
+          filename: "rate-limit.md",
+          title: "限流规范",
+          relative_path: "specs/rate-limit.md",
+          media_type: "text/markdown",
+          kind: "markdown",
+          size: 40,
+          sha256: `sha-af1-${suffix}`,
+          storage_backend: "db",
+          storage_key: "",
+          origin: "upload",
+          source_ref: "",
+          ingest_job_id: "",
+          tags: ["gateway", "ratelimit"],
+          sync_policy: "manual",
+          created_at: "",
+          updated_at: "",
+        },
+        null,
+        "令牌桶与漏桶限流策略详细说明",
+      );
+      const afIgnored = await db.createArchiveFile(
+        {
+          id: "",
+          space_id: sp,
+          folder_path: "specs",
+          filename: "scratch.md",
+          title: "草稿",
+          relative_path: "specs/scratch.md",
+          media_type: "text/markdown",
+          kind: "markdown",
+          size: 10,
+          sha256: `sha-af2-${suffix}`,
+          storage_backend: "db",
+          storage_key: "",
+          origin: "upload",
+          source_ref: "",
+          ingest_job_id: "",
+          tags: ["draft"],
+          sync_policy: "ignore",
+          created_at: "",
+          updated_at: "",
+        },
+        null,
+        "草稿内容",
+      );
+
+      const archByTag = await db.searchArchiveFiles("ratelimit", { tags: ["gateway"], tag_mode: "all" });
+      expect(archByTag.map((h) => h.file.id)).toEqual([af1.id]);
+      const archWrongTag = await db.searchArchiveFiles("令牌桶", { tags: ["missing-tag"], tag_mode: "all" });
+      expect(archWrongTag).toHaveLength(0);
+
+      const unlinkedBefore = await db.listUnlinkedArchiveFiles!();
+      expect(unlinkedBefore.map((f) => f.id)).toEqual([af1.id]);
+      expect(unlinkedBefore.some((f) => f.id === afIgnored.id)).toBe(false);
+
+      await db.linkDocumentArchiveSource(doc1Id, af1.id, "", "ingest_source");
+      const unlinkedAfter = await db.listUnlinkedArchiveFiles!();
+      expect(unlinkedAfter).toHaveLength(0);
+    } finally {
+      await pool.query("DELETE FROM archive_files WHERE space_id = $1", [sp]);
+      await pool.query("DELETE FROM archive_folders WHERE space_id = $1", [sp]);
+      await pool.query("DELETE FROM documents WHERE space_id = $1", [sp]);
+      await pool.query("DELETE FROM wiki_folders WHERE space_id = $1", [sp]);
+      await pool.query("DELETE FROM change_sets WHERE space_id = $1", [sp]);
+      await pool.query("DELETE FROM spaces WHERE id = $1", [sp]);
+    }
+  });
 });

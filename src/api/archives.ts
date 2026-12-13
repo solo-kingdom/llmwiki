@@ -5,13 +5,15 @@ import {
   defaultDirectUploadFolder,
   evaluateArchiveFolderPlacement,
   isBareSlugDisplayName,
+  isCanonicalArchiveFolderPath,
   isDefaultSemanticArchiveFolder,
   isSystemAutoArchiveFolder,
   syncArchiveFolderMetaFromWiki,
   validateArchiveFolderEnforceMutation,
   validateCanonicalArchiveFolderPath,
 } from "../archive/path_policy.js";
-import { resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
+import { LEGACY_TYPE_ROOTS, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
+import { folderPathFromWikiRelPath, WIKI_HIDDEN_SUBDIRS } from "../engine/wiki_org.js";
 import { ArchiveStorageService, isTextEditableKind } from "../archive/storage.js";
 import {
   buildFolderPolicyMap,
@@ -208,6 +210,17 @@ export function archivesApi(ctx: ApiContext) {
         c.req.query("unlinked_only") === "true" || c.req.query("unlinked_only") === "1";
       const updatedAfter = (c.req.query("updated_after") ?? "").trim();
       const updatedBefore = (c.req.query("updated_before") ?? "").trim();
+      const rawTags = [...(c.req.queries("tags") ?? []), ...(c.req.queries("tag") ?? [])];
+      const tags = [
+        ...new Set(
+          rawTags
+            .flatMap((v) => v.split(","))
+            .map((v) => v.trim())
+            .filter(Boolean),
+        ),
+      ];
+      const tagMode: "any" | "all" =
+        (c.req.query("tag_mode") ?? "").trim().toLowerCase() === "all" ? "all" : "any";
       const rawMatch = (c.req.query("match") ?? "fuzzy").trim().toLowerCase() as SearchMatchMode;
       if (rawMatch !== "fuzzy" && rawMatch !== "all_terms" && rawMatch !== "phrase" && rawMatch !== "regex") {
         return writeError(c, 400, "match must be fuzzy, all_terms, phrase, or regex");
@@ -236,6 +249,8 @@ export function archivesApi(ctx: ApiContext) {
           unlinked_only: unlinkedOnly || undefined,
           updated_after: updatedAfter || undefined,
           updated_before: updatedBefore || undefined,
+          tags: tags.length > 0 ? tags : undefined,
+          tag_mode: tags.length > 0 ? tagMode : undefined,
           match: rawMatch,
           case_sensitive: caseSensitive,
           limit: Math.min(500, Math.max(offset + limit + 1, 100)),
@@ -763,16 +778,20 @@ export function archivesApi(ctx: ApiContext) {
       try {
         const file = await ctx.db.getArchiveFile(id);
         if (!file || file.deleted_at) return writeError(c, 404, "archive file not found");
-        const [wikiDocuments, effectiveSyncPolicy] = await Promise.all([
+        const [wikiDocuments, effectiveSyncPolicy, mirrorLinks] = await Promise.all([
           typeof ctx.db.listArchiveFileDocuments === "function"
             ? ctx.db.listArchiveFileDocuments(file.id)
             : Promise.resolve([]),
           resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, file),
+          typeof ctx.db.listMirrorLinksByTarget === "function"
+            ? ctx.db.listMirrorLinksByTarget("archive_file", file.id).catch(() => [])
+            : Promise.resolve([]),
         ]);
         return writeJson(c, 200, {
           ...file,
           effective_sync_policy: effectiveSyncPolicy,
           wiki_documents: wikiDocuments,
+          mirror_links: mirrorLinks,
         });
       } catch (error) {
         return mapArchiveError(c, error);
@@ -797,16 +816,20 @@ export function archivesApi(ctx: ApiContext) {
       try {
         const file = await ctx.db.getArchiveFileByRelativePath(rawPath);
         if (!file) return writeError(c, 404, "archive file not found");
-        const [wikiDocuments, effectiveSyncPolicy] = await Promise.all([
+        const [wikiDocuments, effectiveSyncPolicy, mirrorLinks] = await Promise.all([
           typeof ctx.db.listArchiveFileDocuments === "function"
             ? ctx.db.listArchiveFileDocuments(file.id)
             : Promise.resolve([]),
           resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, file),
+          typeof ctx.db.listMirrorLinksByTarget === "function"
+            ? ctx.db.listMirrorLinksByTarget("archive_file", file.id).catch(() => [])
+            : Promise.resolve([]),
         ]);
         return writeJson(c, 200, {
           ...file,
           effective_sync_policy: effectiveSyncPolicy,
           wiki_documents: wikiDocuments,
+          mirror_links: mirrorLinks,
         });
       } catch (error) {
         return mapArchiveError(c, error);
@@ -836,10 +859,15 @@ export function archivesApi(ctx: ApiContext) {
         if (!SUPPORTED_INGEST_EXTENSIONS.has(ext)) {
           return writeError(c, 400, `unsupported file extension for ingest: ${ext || "(none)"}`);
         }
+        const linkedDocs =
+          typeof ctx.db.listArchiveFileDocuments === "function"
+            ? await ctx.db.listArchiveFileDocuments(file.id).catch(() => [])
+            : [];
+        const isUpdate = Boolean(file.ingested_sha256) || linkedDocs.length > 0;
         const job: IngestJob = {
           id: "",
           parent_job_id: "",
-          input_type: "upload",
+          input_type: isUpdate ? "archive_update" : "upload",
           source_path: file.relative_path,
           source_ref: (req.source_ref ?? "").trim() || `archive:${file.relative_path}`,
           archive_file_id: file.id,
@@ -856,9 +884,19 @@ export function archivesApi(ctx: ApiContext) {
           updated_at: "",
         };
         await ctx.db.createIngestJob(job);
+        if (typeof ctx.db.updateArchiveFileSyncState === "function") {
+          await ctx.db
+            .updateArchiveFileSyncState(file.id, { sync_status: "pending", ingest_job_id: job.id })
+            .catch(() => undefined);
+        }
         await recordRulesSnapshot(ctx.db, job.id, ctx.workspace);
         logIngestJob(ctx.db, job, "queued", "api");
-        return writeJson(c, 201, { job, archive_file: file });
+        const latestFile = (await ctx.db.getArchiveFile(file.id).catch(() => null)) ?? {
+          ...file,
+          sync_status: "pending" as const,
+          ingest_job_id: job.id,
+        };
+        return writeJson(c, 201, { job, archive_file: latestFile });
       } catch (error) {
         return mapArchiveError(c, error);
       }
@@ -1134,6 +1172,8 @@ export function archivesApi(ctx: ApiContext) {
           mode: delRes.mode,
           linked_documents: delRes.linked_documents,
           ...(delRes.job_id ? { job_id: delRes.job_id } : {}),
+          ...(delRes.mirror_review_required ? { mirror_review_required: true } : {}),
+          ...(delRes.linked_mirror_items?.length ? { linked_mirror_items: delRes.linked_mirror_items } : {}),
         });
       } catch (error) {
         return mapArchiveError(c, error);
@@ -1356,10 +1396,15 @@ export function archivesApi(ctx: ApiContext) {
             skipped.push({ target: file.relative_path, reason: `unsupported extension: ${ext || "(none)"}` });
             return;
           }
+          const linkedDocs =
+            typeof ctx.db.listArchiveFileDocuments === "function"
+              ? await ctx.db.listArchiveFileDocuments(file.id).catch(() => [])
+              : [];
+          const isUpdate = Boolean(file.ingested_sha256) || linkedDocs.length > 0;
           const job: IngestJob = {
             id: "",
             parent_job_id: "",
-            input_type: "upload",
+            input_type: isUpdate ? "archive_update" : "upload",
             source_path: file.relative_path,
             source_ref: prefix ? `${prefix}:${file.relative_path}` : `archive:${file.relative_path}`,
             archive_file_id: file.id,
@@ -1376,6 +1421,11 @@ export function archivesApi(ctx: ApiContext) {
             updated_at: "",
           };
           await ctx.db.createIngestJob(job);
+          if (typeof ctx.db.updateArchiveFileSyncState === "function") {
+            await ctx.db
+              .updateArchiveFileSyncState(file.id, { sync_status: "pending", ingest_job_id: job.id })
+              .catch(() => undefined);
+          }
           await recordRulesSnapshot(ctx.db, job.id, ctx.workspace);
           logIngestJob(ctx.db, job, "queued", "api");
           jobs.push(job);
@@ -1452,6 +1502,236 @@ export function archivesApi(ctx: ApiContext) {
           processed: results.length,
           results,
           errors,
+        });
+      } catch (error) {
+        return mapArchiveError(c, error);
+      }
+    },
+
+    async reconcileArchivesPlan(c: Context): Promise<Response> {
+      const req =
+        (await readJsonBody<{
+          dry_run?: boolean;
+          source_prefixes?: string[];
+        }>(c)) ?? {};
+      const dryRun = req.dry_run !== false;
+      const rawPrefixes = Array.isArray(req.source_prefixes)
+        ? req.source_prefixes.map((s) => normalizeArchiveFolderPath(String(s))).filter((s) => s !== undefined)
+        : [];
+      const hasExplicitPrefixes = Array.isArray(req.source_prefixes) && req.source_prefixes.length > 0;
+
+      const LEGACY_ARCHIVE_BUCKETS = new Set([
+        "inbox",
+        "uploads",
+        "imports",
+        "ingest",
+        "ingest-uploads",
+        "ingest-text",
+        "experience",
+        "knowledge",
+        "sources",
+        "misc",
+        "unclassified",
+        ...LEGACY_TYPE_ROOTS,
+      ]);
+
+      const isSymmetricDomainFolder = (folder: string): boolean => {
+        if (!folder) return false;
+        const norm = normalizeArchiveFolderPath(folder);
+        if (!norm || !isCanonicalArchiveFolderPath(norm)) return false;
+        const parts = norm.split("/").filter(Boolean);
+        if (parts.length < 2 || parts.length > 4) return false;
+        const top = parts[0]!.toLowerCase();
+        if (LEGACY_ARCHIVE_BUCKETS.has(top) || WIKI_HIDDEN_SUBDIRS.has(top)) return false;
+        return true;
+      };
+
+      try {
+        const allFiles = await ctx.db.listArchiveFiles();
+        const existingPathSet = new Set(allFiles.map((f) => f.relative_path));
+        const items: Array<{
+          file_id: string;
+          from_path: string;
+          from_folder: string;
+          to_folder: string;
+          to_path: string;
+          reason: string;
+          linked_wiki_paths: string[];
+        }> = [];
+        const skipped: Array<{ file_id: string; from_path: string; reason: string }> = [];
+        const conflicts: Array<{ file_id: string; from_path: string; to_path: string; reason: string }> = [];
+        const plannedTargets = new Set<string>();
+        const fileById = new Map(allFiles.map((f) => [f.id, f]));
+
+        let totalScanned = 0;
+        for (const file of allFiles) {
+          if (file.deleted_at) continue;
+          const fp = normalizeArchiveFolderPath(file.folder_path);
+          const topSeg = fp.split("/")[0]?.toLowerCase() ?? "";
+
+          if (hasExplicitPrefixes) {
+            const matched = rawPrefixes.some((p) =>
+              p === "" ? fp === "" : fp === p || fp.startsWith(`${p}/`),
+            );
+            if (!matched) continue;
+          } else {
+            if (topSeg === "blueprint") continue;
+            const isLegacyOrBucket =
+              fp === "" ||
+              LEGACY_ARCHIVE_BUCKETS.has(topSeg) ||
+              isSystemAutoArchiveFolder(fp) ||
+              !isCanonicalArchiveFolderPath(fp) ||
+              fp.split("/").filter(Boolean).length < 2;
+            const isUntracked = (file.sync_status ?? "untracked") === "untracked";
+            if (!isLegacyOrBucket && !isUntracked) continue;
+          }
+
+          totalScanned += 1;
+          const linkedDocs =
+            typeof ctx.db.listArchiveFileDocuments === "function"
+              ? await ctx.db.listArchiveFileDocuments(file.id).catch(() => [])
+              : [];
+
+          const folderCounts = new Map<string, number>();
+          for (const doc of linkedDocs) {
+            const docFolder = folderPathFromWikiRelPath(doc.relative_path);
+            if (docFolder && isSymmetricDomainFolder(docFolder)) {
+              folderCounts.set(docFolder, (folderCounts.get(docFolder) ?? 0) + 1);
+            }
+          }
+
+          let targetFolder = "";
+          let reason = "";
+          if (folderCounts.size > 0) {
+            const ranked = [...folderCounts.entries()].sort((a, b) =>
+              b[1] !== a[1] ? b[1] - a[1] : a[0].length !== b[0].length ? a[0].length - b[0].length : a[0].localeCompare(b[0]),
+            );
+            targetFolder = ranked[0]![0];
+            reason =
+              fp === "" || LEGACY_ARCHIVE_BUCKETS.has(topSeg) || isSystemAutoArchiveFolder(fp)
+                ? "legacy_bucket_to_linked_wiki_domain"
+                : (file.sync_status ?? "untracked") === "untracked"
+                  ? "untracked_to_linked_wiki_domain"
+                  : "non_symmetric_to_linked_wiki_domain";
+          } else {
+            const hint =
+              typeof file.metadata?.wiki_folder_hint === "string"
+                ? normalizeArchiveFolderPath(file.metadata.wiki_folder_hint.replace(/^wiki\//, ""))
+                : "";
+            if (hint && isSymmetricDomainFolder(hint)) {
+              targetFolder = hint;
+              reason = "metadata_wiki_folder_hint";
+            }
+          }
+
+          if (!targetFolder) {
+            skipped.push({
+              file_id: file.id,
+              from_path: file.relative_path,
+              reason: linkedDocs.length > 0 ? "linked_wiki_not_in_symmetric_domain" : "no_linked_wiki_domain",
+            });
+            continue;
+          }
+
+          if (targetFolder === fp) {
+            skipped.push({
+              file_id: file.id,
+              from_path: file.relative_path,
+              reason: "already_symmetric",
+            });
+            continue;
+          }
+
+          const toPath = buildArchiveRelativePath(targetFolder, file.filename);
+          if ((existingPathSet.has(toPath) && toPath !== file.relative_path) || plannedTargets.has(toPath)) {
+            conflicts.push({
+              file_id: file.id,
+              from_path: file.relative_path,
+              to_path: toPath,
+              reason: "target_path_conflict",
+            });
+            continue;
+          }
+
+          plannedTargets.add(toPath);
+          items.push({
+            file_id: file.id,
+            from_path: file.relative_path,
+            from_folder: fp,
+            to_folder: targetFolder,
+            to_path: toPath,
+            reason,
+            linked_wiki_paths: linkedDocs.map((d) => d.relative_path),
+          });
+        }
+
+        if (dryRun) {
+          return writeJson(c, 200, {
+            dry_run: true,
+            total_scanned: totalScanned,
+            planned_count: items.length,
+            moved_count: 0,
+            items,
+            skipped,
+            conflicts,
+          });
+        }
+
+        const refreshedDocuments = new Set<string>();
+        let movedCount = 0;
+        for (const plan of items) {
+          const beforeFile = fileById.get(plan.file_id);
+          if (!beforeFile) continue;
+          await syncArchiveFolderMetaFromWiki(ctx.db, plan.to_folder);
+          if (typeof ctx.db.createArchiveFolder === "function") {
+            for (const anc of ancestorArchiveFolderPaths(plan.to_folder)) {
+              const existingFolder =
+                typeof ctx.db.getArchiveFolder === "function"
+                  ? await ctx.db.getArchiveFolder(anc).catch(() => null)
+                  : null;
+              if (!existingFolder) {
+                await ctx.db.createArchiveFolder({ path: anc }).catch(() => undefined);
+              }
+            }
+          }
+          const beforeEffectivePolicy = await resolveArchiveEffectiveSyncPolicyFromStore(ctx.db, beforeFile);
+          const updated = await ctx.db.updateArchiveFileLocation(
+            beforeFile.id,
+            plan.to_folder,
+            beforeFile.filename,
+          );
+          const moveRes = await handleArchiveMoveOrPolicyChange(
+            ctx.db,
+            ctx.workspace,
+            beforeFile,
+            updated,
+            { beforeEffectivePolicy, actor: "api" },
+          ).catch(() => ({ refreshed_documents: [] as string[] }));
+          for (const p of moveRes.refreshed_documents) refreshedDocuments.add(p);
+          movedCount += 1;
+        }
+
+        if (movedCount > 0) {
+          record(ctx.db, {
+            level: "info",
+            category: "archive",
+            action: "archives_reconciled",
+            message: `对称整理迁移 ${movedCount} 个档案文件`,
+            resourceType: "archive_folder",
+            resourceId: "reconcile-plan",
+            source: "api",
+          });
+        }
+
+        return writeJson(c, 200, {
+          dry_run: false,
+          total_scanned: totalScanned,
+          planned_count: items.length,
+          moved_count: movedCount,
+          items,
+          skipped,
+          conflicts,
+          refreshed_documents: [...refreshedDocuments],
         });
       } catch (error) {
         return mapArchiveError(c, error);

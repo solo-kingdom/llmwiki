@@ -1,7 +1,8 @@
 import path from "node:path";
 import { loadEmbeddingSettings } from "../llm/embeddings.js";
 import type { Store } from "../store/interfaces.js";
-import type { Document } from "../store/types.js";
+import type { Document, SearchChunk } from "../store/types.js";
+import { stripYamlFrontmatter } from "./chunker.js";
 
 export const DEFAULT_SIMILAR_MIN_COSINE = 0.78;
 const DEFAULT_SIMILAR_MIN_KEYWORD_SCORE = 0.3;
@@ -33,6 +34,27 @@ function titleForPath(relativePath: string, docs: Document[]): string {
     if (doc.relative_path === relativePath) return doc.title || doc.filename;
   }
   return path.posix.basename(relativePath);
+}
+
+function resolveResultRelativePath(result: SearchChunk): string {
+  if (result.relative_path && result.relative_path.trim()) {
+    return result.relative_path.trim().replace(/^\/+/, "");
+  }
+  const cleanDir = (result.path ?? "").trim().replace(/^\/+|\/+$/g, "");
+  const cleanFile = (result.filename ?? "").trim().replace(/^\/+/, "");
+  if (!cleanDir) return cleanFile;
+  if (!cleanFile || cleanDir === cleanFile || cleanDir.endsWith(`/${cleanFile}`)) {
+    return cleanDir;
+  }
+  return `${cleanDir}/${cleanFile}`;
+}
+
+async function loadWikiDocsWithContent(db: Store): Promise<Document[]> {
+  const all =
+    typeof db.listDocumentsWithContent === "function"
+      ? await db.listDocumentsWithContent()
+      : await db.listDocuments();
+  return all.filter((doc) => doc.source_kind === "wiki");
 }
 
 /**
@@ -72,18 +94,32 @@ export async function findSimilarWikiPairs(
     }
   }
 
-  const wikiDocs =
-    options.wikiDocs ??
-    (await db.listDocuments()).filter((doc) => doc.source_kind === "wiki");
+  let wikiDocs = options.wikiDocs ?? (await loadWikiDocsWithContent(db));
   if (wikiDocs.length === 0) return [];
-  const candidates = options.candidates ?? wikiDocs;
+  let candidates = options.candidates ?? wikiDocs;
+
+  // Guard against callers that passed metadata-only rows from listDocuments() (content === "").
+  if (
+    candidates.length > 0 &&
+    candidates.every((doc) => !doc.content?.trim()) &&
+    typeof db.listDocumentsWithContent === "function"
+  ) {
+    const loaded = await loadWikiDocsWithContent(db);
+    const byId = new Map(loaded.map((doc) => [doc.id, doc]));
+    const byPath = new Map(loaded.map((doc) => [doc.relative_path, doc]));
+    const hydrate = (doc: Document): Document =>
+      byId.get(doc.id) ?? byPath.get(doc.relative_path) ?? doc;
+    wikiDocs = wikiDocs.map(hydrate);
+    candidates = options.candidates ? options.candidates.map(hydrate) : wikiDocs;
+  }
 
   const pairs: SimilarWikiPair[] = [];
   const seen = new Set<string>();
   for (const doc of candidates) {
-    let query = doc.content;
+    const { body } = stripYamlFrontmatter(doc.content ?? "");
+    let query = (body || doc.content || "").trim();
     if ([...query].length > 500) query = [...query].slice(0, 500).join("");
-    if (!query.trim()) continue;
+    if (!query) continue;
     let results;
     try {
       results = await db.searchChunks(query, 5, "wiki");
@@ -91,9 +127,17 @@ export async function findSimilarWikiPairs(
       continue;
     }
     for (const result of results) {
-      if (result.path === doc.relative_path || result.score < minKeywordScore) continue;
+      const resultPath = resolveResultRelativePath(result);
+      if (
+        !resultPath ||
+        (doc.id && result.document_id && result.document_id === doc.id) ||
+        resultPath === doc.relative_path ||
+        result.score < minKeywordScore
+      ) {
+        continue;
+      }
       let a = doc.relative_path;
-      let b = result.path;
+      let b = resultPath;
       if (a > b) [a, b] = [b, a];
       const key = `${a}|${b}`;
       if (seen.has(key)) continue;

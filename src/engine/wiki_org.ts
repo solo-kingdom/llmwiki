@@ -24,7 +24,7 @@ export const EXPERIENCE_KINDS = ["practice", "pitfall", "pattern"] as const;
 export type ExperienceKind = (typeof EXPERIENCE_KINDS)[number];
 const EXPERIENCE_KIND_SET = new Set<string>(EXPERIENCE_KINDS);
 
-export const EXPERIENCE_STATUSES = ["draft", "validated", "deprecated"] as const;
+export const EXPERIENCE_STATUSES = ["draft", "validated", "active", "deprecated"] as const;
 export type ExperienceStatus = (typeof EXPERIENCE_STATUSES)[number];
 const EXPERIENCE_STATUS_SET = new Set<string>(EXPERIENCE_STATUSES);
 

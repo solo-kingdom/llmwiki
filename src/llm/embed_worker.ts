@@ -32,6 +32,7 @@ export interface EmbeddingWorkerOptions {
 export interface EmbeddingRunOutcome {
   status: "disabled" | "unconfigured" | "backed_off" | "idle" | "embedded" | "error";
   embedded: number;
+  isolated?: number;
   spaces?: string[];
   error?: string;
 }
@@ -170,12 +171,27 @@ export class EmbeddingWorker {
       this.nextRetryAt = 0;
       if (result.total > 0) {
         logger.info(
-          { model: result.model, total: result.total, bySpace: result.bySpace },
+          {
+            model: result.model,
+            total: result.total,
+            isolated: result.isolated,
+            bySpace: result.bySpace,
+          },
           "async embedded missing chunks",
         );
-        return { status: "embedded", embedded: result.total, spaces: result.spaces };
+        return {
+          status: "embedded",
+          embedded: result.total,
+          ...(result.isolated > 0 ? { isolated: result.isolated } : {}),
+          spaces: result.spaces,
+        };
       }
-      return { status: "idle", embedded: 0, spaces: result.spaces };
+      return {
+        status: "idle",
+        embedded: 0,
+        ...(result.isolated > 0 ? { isolated: result.isolated } : {}),
+        spaces: result.spaces,
+      };
     } catch (error) {
       if (controller.signal.aborted) {
         return { status: "idle", embedded: 0 };

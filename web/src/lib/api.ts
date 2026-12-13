@@ -25,6 +25,7 @@ import type {
   ReferenceSummary,
   StalePage,
   KnowledgeGraphResponse,
+  LintReport,
   IngestJob,
   IngestJobList,
   IngestJobResponse,
@@ -52,7 +53,11 @@ import type {
   HistoryDetailResponse,
   PageHistoryResponse,
   RollbackResponse,
+  SearchMatchMode,
   SearchMode,
+  SearchScope,
+  SearchSortMode,
+  TextEdit,
   ProviderCheckResult,
   ProviderDraftTestResult,
   ProviderModelsDiscoveryResult,
@@ -78,8 +83,12 @@ import type {
   ArchiveFolder,
   ArchiveFile,
   ArchiveFileDetail,
+  ArchiveReconcilePlanResponse,
   ArchiveSearchResponse,
   ArchiveStorageCheckResult,
+  BulkArchiveDeleteResponse,
+  BulkArchiveIngestResponse,
+  BulkArchiveMoveResponse,
   HelaNotifyTestResult,
   ApiStatsQuery,
   ApiStatsRouteSort,
@@ -144,11 +153,27 @@ async function fetchApi(url: string, init?: RequestInit): Promise<Response> {
   return res
 }
 
+export class ApiError extends Error {
+  status: number
+  code?: string
+  details?: Record<string, unknown>
+
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+    if (code !== undefined) this.code = code
+    if (details !== undefined) this.details = details
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetchApi(url, init)
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error(body.error || res.statusText)
+    const body = (await res.json().catch(() => ({ error: res.statusText }))) as Record<string, unknown>
+    const msg = typeof body.error === "string" && body.error ? body.error : res.statusText
+    const code = typeof body.code === "string" ? body.code : undefined
+    throw new ApiError(msg, res.status, code, body)
   }
   return res.json()
 }
@@ -263,9 +288,58 @@ export function createDocument(payload: {
   })
 }
 
+export function updateDocumentContent(
+  id: string,
+  content: string,
+  opts?: { expected_version?: number | undefined; expected_content_hash?: string | undefined },
+): Promise<Document> {
+  return request<Document>(`/api/v1/documents/${encodeURIComponent(id)}/content`, {
+    method: "PUT",
+    body: JSON.stringify({
+      content,
+      ...(opts?.expected_version !== undefined ? { expected_version: opts.expected_version } : {}),
+      ...(opts?.expected_content_hash !== undefined ? { expected_content_hash: opts.expected_content_hash } : {}),
+    }),
+  })
+}
+
+export function patchDocumentContent(
+  id: string,
+  payload: {
+    edits?: TextEdit[]
+    frontmatter_merge?: Record<string, unknown>
+    expected_version?: number
+    expected_content_hash?: string
+    dry_run?: boolean
+  },
+): Promise<Document & { applied_edits?: number; changed?: boolean; line_delta?: number }> {
+  return request<Document & { applied_edits?: number; changed?: boolean; line_delta?: number }>(
+    `/api/v1/documents/${encodeURIComponent(id)}/content`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
 export function updateDocumentMetadata(
   id: string,
-  payload: { title?: string; tags?: string[]; date?: string; metadata?: string; page_type?: string },
+  payload: {
+    title?: string
+    tags?: string[]
+    date?: string
+    metadata?: string
+    page_type?: string
+    confidence?: string
+    page_status?: string
+    experience_kind?: string
+    last_verified?: string
+    review_after?: string
+    aliases?: string[]
+    symptoms?: string[]
+    expected_version?: number
+    expected_content_hash?: string
+  },
 ): Promise<Document> {
   return request<Document>(`/api/v1/documents/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -313,6 +387,44 @@ export function reopenDocument(
     method: "POST",
     body: JSON.stringify(payload ?? {}),
   })
+}
+
+export interface UnifiedSearchParams {
+  q: string
+  scope?: SearchScope
+  mode?: SearchMode
+  match?: SearchMatchMode
+  sort?: SearchSortMode
+  spaces?: string[]
+  include_mounts?: boolean
+  types?: string[]
+  archived?: ArchiveFilter
+  folder?: string
+  tags?: string[]
+  mirror_category?: MirrorCategory
+  archive_kind?: string
+  limit?: number
+  offset?: number
+}
+
+export function searchUnified(params: UnifiedSearchParams): Promise<SearchResponse> {
+  const sp = new URLSearchParams({ q: params.q })
+  if (params.scope) sp.set("scope", params.scope)
+  if (params.mode) sp.set("mode", params.mode)
+  if (params.match) sp.set("match", params.match)
+  if (params.sort) sp.set("sort", params.sort)
+  if (params.spaces?.length) sp.set("spaces", params.spaces.join(","))
+  if (params.include_mounts === false) sp.set("include_mounts", "false")
+  else if (params.include_mounts === true) sp.set("include_mounts", "true")
+  for (const t of params.types ?? []) sp.append("types", t)
+  if (params.archived) sp.set("archived", params.archived)
+  if (params.folder) sp.set("folder", params.folder)
+  for (const tag of params.tags ?? []) sp.append("tags", tag)
+  if (params.mirror_category) sp.set("mirror_category", params.mirror_category)
+  if (params.archive_kind && params.archive_kind !== "all") sp.set("archive_kind", params.archive_kind)
+  if (params.limit !== undefined) sp.set("limit", String(params.limit))
+  if (params.offset !== undefined && params.offset > 0) sp.set("offset", String(params.offset))
+  return request<SearchResponse>(`/api/v1/search?${sp.toString()}`)
 }
 
 export function searchDocuments(
@@ -451,9 +563,19 @@ export function getStalePages(): Promise<StalePage[]> {
   return request<StalePage[]>("/api/v1/graph/stale")
 }
 
-export function getKnowledgeGraph(params?: { limit?: number }): Promise<KnowledgeGraphResponse> {
+export function getKnowledgeGraph(params?: {
+  limit?: number
+  folder?: string
+  includeDomains?: Array<"wiki" | "mirror" | "archives">
+  orphansOnly?: boolean
+}): Promise<KnowledgeGraphResponse> {
   const qs = new URLSearchParams()
   if (params?.limit) qs.set("limit", String(params.limit))
+  if (params?.folder) qs.set("folder", params.folder)
+  if (params?.includeDomains && params.includeDomains.length > 0) {
+    qs.set("include_domains", params.includeDomains.join(","))
+  }
+  if (params?.orphansOnly) qs.set("orphans_only", "true")
   const query = qs.toString()
   return request<KnowledgeGraphResponse>("/api/v1/graph" + (query ? `?${query}` : ""))
 }
@@ -478,6 +600,18 @@ export function createTextIngestJob(payload: {
   title?: string
   filename?: string
   source_ref?: string
+  mode?: "full" | "direct"
+  target_path?: string
+  page_type?: string
+  tags?: string[]
+  on_conflict?: "fail" | "update"
+  hints?: {
+    page_type?: string
+    experience_kind?: string
+    target_folder?: string
+    tags?: string[]
+    symptoms?: string[]
+  }
 }): Promise<IngestJobResponse> {
   return request<IngestJobResponse>("/api/v1/ingest/jobs/text", {
     method: "POST",
@@ -551,6 +685,22 @@ export function dismissIngestJob(
 ): Promise<{ job: IngestJob; status: string }> {
   return request<{ job: IngestJob; status: string }>(
     `/api/v1/ingest/jobs/${encodeURIComponent(id)}/dismiss`,
+    { method: "POST", body: JSON.stringify(payload) },
+  )
+}
+
+export function dismissIngestJobsBatch(
+  payload: {
+    job_ids?: string[]
+    status?: "dismissed" | "superseded"
+    reason?: string
+    older_than?: string
+    error_codes?: string[]
+    all_failed?: boolean
+  },
+): Promise<{ updated: number; job_ids: string[] }> {
+  return request<{ updated: number; job_ids: string[] }>(
+    "/api/v1/ingest/jobs/dismiss",
     { method: "POST", body: JSON.stringify(payload) },
   )
 }
@@ -697,6 +847,8 @@ async function consumeSessionSSE(
       parseSSEPart(buffer, onEvent)
     }
   } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") throw e
+    if (typeof DOMException !== "undefined" && e instanceof DOMException && e.name === "AbortError") throw e
     const msg = e instanceof Error ? e.message : String(e)
     if (msg.includes("input stream") || msg.includes("network")) {
       throw new Error(`__i18n:error.connection_interrupted:${msg}`, { cause: e })
@@ -1300,8 +1452,72 @@ export function updateArchiveFileContent(
   })
 }
 
-export function deleteArchiveFile(id: string): Promise<{ deleted: boolean; id: string }> {
+export function deleteArchiveFile(id: string): Promise<{
+  deleted: boolean
+  id: string
+  mode?: string
+  linked_documents?: number
+  job_id?: string
+  mirror_review_required?: boolean
+  linked_mirror_items?: Array<{ item_id: string; category: string; slug: string; title: string; relation: string }>
+}> {
   return request(`/api/v1/archives/files/${encodeURIComponent(id)}`, { method: "DELETE" })
+}
+
+export function triggerArchiveIngest(
+  id: string,
+  sourceRef?: string,
+): Promise<{ job: IngestJob; archive_file: ArchiveFile }> {
+  return request(`/api/v1/archives/files/${encodeURIComponent(id)}/ingest`, {
+    method: "POST",
+    body: JSON.stringify(sourceRef ? { source_ref: sourceRef } : {}),
+  })
+}
+
+export function bulkMoveArchiveFiles(payload: {
+  items: Array<{ id?: string; path?: string; folder_path?: string; filename?: string }>
+  dry_run?: boolean
+}): Promise<BulkArchiveMoveResponse> {
+  return request("/api/v1/archives/files/bulk-move", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function bulkDeleteArchiveFiles(payload: {
+  ids?: string[]
+  paths?: string[]
+  sync?: string
+}): Promise<BulkArchiveDeleteResponse> {
+  return request("/api/v1/archives/files/bulk-delete", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function bulkIngestArchiveFiles(payload: {
+  ids?: string[]
+  paths?: string[]
+  source_ref_prefix?: string
+}): Promise<BulkArchiveIngestResponse> {
+  return request("/api/v1/archives/files/bulk-ingest", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function reconcileArchivesPlan(payload?: {
+  dry_run?: boolean
+  source_prefixes?: string[]
+}): Promise<ArchiveReconcilePlanResponse> {
+  return request("/api/v1/archives/reconcile-plan", {
+    method: "POST",
+    body: JSON.stringify(payload ?? { dry_run: true }),
+  })
+}
+
+export function getLintReport(): Promise<LintReport> {
+  return request<LintReport>("/api/v1/lint")
 }
 
 export function checkArchiveStorage(body?: Record<string, unknown>): Promise<ArchiveStorageCheckResult> {

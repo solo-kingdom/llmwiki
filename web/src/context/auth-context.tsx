@@ -48,6 +48,15 @@ export interface AuthContextValue {
 
 const AuthContext = React.createContext<AuthContextValue | null>(null)
 
+function readUrlSpaceId(): string {
+  try {
+    if (typeof window === "undefined") return ""
+    return new URLSearchParams(window.location.search).get("space")?.trim() ?? ""
+  } catch {
+    return ""
+  }
+}
+
 function readStoredSpaceId(): string {
   try {
     return window.localStorage.getItem(SPACE_STORAGE_KEY) ?? ""
@@ -67,11 +76,31 @@ function writeStoredSpaceId(spaceId: string): void {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient()
-  const [selectedSpaceId, setSelectedSpaceId] = React.useState<string>(() => readStoredSpaceId())
+  const [selectedSpaceId, setSelectedSpaceId] = React.useState<string>(
+    () => readUrlSpaceId() || readStoredSpaceId(),
+  )
 
   const meQuery = useQuery({
     queryKey: ["auth-me"],
-    queryFn: getAuthMe,
+    queryFn: async () => {
+      const result = await getAuthMe()
+      if (result.authenticated) {
+        const preferred = readUrlSpaceId() || readStoredSpaceId()
+        const spaces = result.visible_spaces ?? []
+        const resolved =
+          (preferred && spaces.some((s) => s.id === preferred) ? preferred : "") ||
+          (result.default_space_id && spaces.some((s) => s.id === result.default_space_id)
+            ? result.default_space_id
+            : "") ||
+          spaces[0]?.id ||
+          result.default_space_id ||
+          "default"
+        setActiveSpaceId(resolved)
+      } else {
+        setActiveSpaceId("")
+      }
+      return result
+    },
     retry: false,
     staleTime: 60_000,
   })
@@ -93,7 +122,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return visibleSpaces[0]?.id ?? defaultSpaceId ?? "default"
   }, [authenticated, selectedSpaceId, visibleSpaces, defaultSpaceId])
 
-  setActiveSpaceId(effectiveSpaceId)
+  React.useLayoutEffect(() => {
+    setActiveSpaceId(effectiveSpaceId)
+  }, [effectiveSpaceId])
 
   React.useEffect(() => {
     setUnauthorizedHandler(() => {

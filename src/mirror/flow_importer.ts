@@ -43,6 +43,8 @@ export interface FlowImportOptions {
   conflict_strategy?: FlowImportConflictStrategy;
   dry_run?: boolean;
   allow_warnings?: boolean;
+  /** Optional archive_file_id provenance to link to the imported atlas item. */
+  archive_file_id?: string;
   /** Run built-in deterministic auto-layout when coordinates are omitted (default: true). */
   auto_layout?: boolean;
   /** Force recomputing all coordinates and edge routes even when already present. */
@@ -72,6 +74,7 @@ export interface FlowImportResult {
   layout_applied?: boolean;
   validation: FlowValidationResult;
   flow_item?: MirrorItem;
+  archive_file_id?: string;
   actions: FlowImportPlannedAction[];
   linked_documents?: FlowImportLinkedDocument[];
   summary: {
@@ -726,9 +729,19 @@ export async function importFlowAtlasSpec(
     }
   }
 
+  const archiveFileId = (options.archive_file_id ?? "").trim() || undefined;
   if (!dryRun && flowItem) {
     const derivedLinks = extractDerivedLinksFromFlowSpec(wiredSpec);
     await store.syncAutoMirrorLinks(flowItem.id, derivedLinks);
+    if (archiveFileId && typeof store.createMirrorLink === "function") {
+      await store.createMirrorLink({
+        source_item_id: flowItem.id,
+        target_type: "archive_file",
+        target_id: archiveFileId,
+        relation: "sourced_from",
+        meta: { source: "flow_import" },
+      });
+    }
   }
 
   let linkedDocuments: FlowImportLinkedDocument[] | undefined;
@@ -777,6 +790,7 @@ export async function importFlowAtlasSpec(
     layout_applied: layoutApplied,
     validation,
     flow_item: flowItem,
+    ...(archiveFileId ? { archive_file_id: archiveFileId } : {}),
     actions,
     ...(linkedDocuments ? { linked_documents: linkedDocuments } : {}),
     summary,

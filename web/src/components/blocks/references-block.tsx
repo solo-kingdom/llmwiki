@@ -1,8 +1,8 @@
 import * as React from "react"
-import { FileTextIcon } from "lucide-react"
+import { FileTextIcon, SparklesIcon } from "lucide-react"
 import { cn } from "cn"
 import { filterRedundantSourceEntries, parseInlineMarkdown } from "@/lib/references-format"
-import type { ArchiveSourceSummary, ReferenceEntry } from "@/types"
+import type { ArchiveSourceSummary, ReferenceEntry, ReverseMirrorLinkSummary } from "@/types"
 
 /** 参考资料 — structured reference entries rendered after the page body.
  * Related entries flow as quiet pills; source entries read as rows because
@@ -15,6 +15,7 @@ const LABELS = {
   title: { zh: "参考资料", en: "References" },
   related: { zh: "相关", en: "Related" },
   sources: { zh: "来源", en: "Sources" },
+  blueprints: { zh: "关联蓝图资产", en: "Linked Blueprints" },
   expand: { zh: "展开", en: "Show all" },
 } as const
 
@@ -129,15 +130,19 @@ function Group({
 export function ReferencesBlock({
   entries,
   archiveSources = [],
+  mirrorLinks = [],
   lang,
   onOpen,
   onOpenArchive,
+  onOpenMirror,
 }: {
   entries: ReferenceEntry[]
   archiveSources?: ArchiveSourceSummary[]
+  mirrorLinks?: ReverseMirrorLinkSummary[]
   lang: Lang
   onOpen: (docId: string) => void
   onOpenArchive?: (archiveId: string) => void
+  onOpenMirror?: (itemId: string) => void
 }) {
   const [expanded, setExpanded] = React.useState(false)
   const [sourcesExpanded, setSourcesExpanded] = React.useState(false)
@@ -147,7 +152,7 @@ export function ReferencesBlock({
     archiveSources,
   )
   const totalSources = archiveSources.length + sources.length
-  if (related.length + totalSources === 0) return null
+  if (related.length + totalSources + mirrorLinks.length === 0) return null
 
   const overflow = Math.max(0, related.length - COLLAPSE_AFTER)
   const shownRelated = expanded ? related : related.slice(0, COLLAPSE_AFTER)
@@ -199,6 +204,11 @@ export function ReferencesBlock({
               >
                 {src.relative_path}
               </button>
+              {src.sync_status === "dirty" ? (
+                <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                  {lang === "en" ? "Modified" : "已变更"}
+                </span>
+              ) : null}
               <span className="min-w-0 text-muted-foreground/80">
                 档案源文件 · {src.kind}
               </span>
@@ -239,6 +249,25 @@ export function ReferencesBlock({
             ＋{sourcesOverflow} {LABELS.expand[lang]}
           </button>
         )}
+      </Group>
+      <Group label={LABELS.blueprints[lang]} count={mirrorLinks.length}>
+        <div className="flex flex-wrap gap-2">
+          {mirrorLinks.map((link) => (
+            <button
+              key={link.link_id}
+              type="button"
+              onClick={() => onOpenMirror?.(link.item_id)}
+              title={`${link.category}/${link.slug} (${link.relation})`}
+              className="inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:border-primary/50 hover:text-primary"
+            >
+              <SparklesIcon className="size-3 shrink-0 llmwiki-tone-violet" />
+              <span className="truncate font-medium">{link.title || link.slug}</span>
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                {link.category}/{link.slug}
+              </span>
+            </button>
+          ))}
+        </div>
       </Group>
     </div>
   )

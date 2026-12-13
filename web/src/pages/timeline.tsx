@@ -16,10 +16,10 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 import { DataTable } from "@/components/blocks/data-table"
+import { DiffViewer } from "@/components/blocks/diff-viewer"
 import { Id, Num, Time } from "@/components/blocks/format"
-import { useAppNavigate } from "@/components/blocks/router"
+import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { StatusBadge } from "@/components/blocks/status-badge"
-import { CodeBlock } from "@/components/blocks/code-block"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -33,11 +33,13 @@ import { useAuth } from "@/context/auth-context"
 import {
   getHistory,
   getHistoryDiff,
+  listDocuments,
   listHistory,
   rollbackHistory,
 } from "@/lib/api"
 import { resolveTimelineRange, type TimeRangePreset } from "@/lib/timeline-range"
 import { statusEntry } from "@/lib/vocab"
+import { buildWikiLinkIndex, buildWikiTargetUrl, resolveRefToDocId } from "@/lib/wiki-links"
 import type { ChangeSet, ChangeSetKindCounts } from "@/types"
 
 const DEFAULT_PAGE_SIZE = 20
@@ -134,8 +136,19 @@ const columns: ColumnDef<ChangeSet, unknown>[] = [
 function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: boolean; onOpenChange: (open: boolean) => void }) {
   const queryClient = useQueryClient()
   const confirm = useConfirm()
+  const { activeSpaceId } = useAuth()
   const detail = useQuery({ queryKey: ["history", id], queryFn: () => getHistory(id ?? ""), enabled: id !== null })
   const diff = useQuery({ queryKey: ["history-diff", id], queryFn: () => getHistoryDiff(id ?? ""), enabled: id !== null })
+  const docsQuery = useQuery({
+    queryKey: ["wiki-link-documents", activeSpaceId],
+    queryFn: () => listDocuments({ source_kind: "wiki", archived: "include" }),
+    enabled: open,
+    staleTime: 60_000,
+  })
+  const linkIndex = React.useMemo(
+    () => buildWikiLinkIndex(docsQuery.data ?? []),
+    [docsQuery.data],
+  )
   const rollback = useMutation({
     mutationFn: (changeSetId: string) => rollbackHistory(changeSetId),
     onSuccess: async () => {
@@ -152,7 +165,7 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-2xl">
+      <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-3xl">
         <SheetHeader>
           <SheetTitle>{detail.data?.change_set.summary || "变更详情"}</SheetTitle>
           <SheetDescription>
@@ -182,13 +195,39 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
                 <Panel padding="none">
                   {detail.data.pages.length === 0 ? <EmptyState title="没有页面变更" /> : (
                     <Rows label="页面变更">
-                      {detail.data.pages.map((page) => (
-                        <Row key={page.id}>
-                          <StatusBadge status={page.operation} />
-                          <span className="min-w-0 flex-1 truncate font-mono text-xs">{page.relative_path}</span>
-                          <span className="text-xs text-muted-foreground">#{page.revision_no}</span>
-                        </Row>
-                      ))}
+                      {detail.data.pages.map((page) => {
+                        const targetDocId =
+                          page.operation === "delete"
+                            ? null
+                            : resolveRefToDocId(
+                                {
+                                  document_id: page.document_id,
+                                  relative_path: page.relative_path,
+                                  title: page.title,
+                                },
+                                linkIndex,
+                              )
+                        return (
+                          <Row key={page.id}>
+                            <StatusBadge status={page.operation} />
+                            {targetDocId ? (
+                              <AppLink
+                                to={buildWikiTargetUrl(targetDocId, { spaceId: activeSpaceId })}
+                                onClick={() => onOpenChange(false)}
+                                className="min-w-0 flex-1 truncate font-mono text-xs text-primary hover:underline"
+                                title={page.title || page.relative_path}
+                              >
+                                {page.relative_path}
+                              </AppLink>
+                            ) : (
+                              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                                {page.relative_path}
+                              </span>
+                            )}
+                            <span className="text-xs tabular-nums text-muted-foreground">#{page.revision_no}</span>
+                          </Row>
+                        )
+                      })}
                     </Rows>
                   )}
                 </Panel>
@@ -197,7 +236,11 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
                 {diff.isLoading ? <RowsSkeleton rows={4} /> : null}
                 {diff.isError ? <ErrorState error={diff.error} onRetry={() => void diff.refetch()} /> : null}
                 {diff.data ? (
-                  diff.data.diff.trim() === "" ? <EmptyState title="没有差异" /> : <CodeBlock code={diff.data.diff} language="diff" maxHeight="28rem" />
+                  diff.data.diff.trim() === "" ? (
+                    <EmptyState title="没有差异" />
+                  ) : (
+                    <DiffViewer unifiedDiff={diff.data.diff} maxHeight="30rem" />
+                  )
                 ) : null}
               </Section>
               <Inline>
@@ -228,16 +271,28 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
 export function TimelinePage() {
   const navigate = useAppNavigate()
   const { activeSpaceId } = useAuth()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const legacyReviewId = searchParams.get("review")
-  const [selectedId, setSelectedId] = React.useState<string | null>(null)
+  const selectedId = searchParams.get("change")?.trim() || null
+  const initialDateParam = searchParams.get("date")
+  const validInitialDate = initialDateParam && /^\d{4}-\d{2}-\d{2}$/.test(initialDateParam) ? initialDateParam : ""
   const [search, setSearch] = React.useState("")
   const [kind, setKind] = React.useState<KindFilter>("")
-  const [timePreset, setTimePreset] = React.useState<TimeRangePreset>("all")
-  const [customFrom, setCustomFrom] = React.useState("")
-  const [customTo, setCustomTo] = React.useState("")
+  const [timePreset, setTimePreset] = React.useState<TimeRangePreset>(validInitialDate ? "custom" : "all")
+  const [customFrom, setCustomFrom] = React.useState(validInitialDate)
+  const [customTo, setCustomTo] = React.useState(validInitialDate)
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(DEFAULT_PAGE_SIZE)
+
+  const setSelectedChangeId = React.useCallback(
+    (nextId: string | null) => {
+      const next = new URLSearchParams(searchParams)
+      if (nextId) next.set("change", nextId)
+      else next.delete("change")
+      setSearchParams(next, { replace: true })
+    },
+    [searchParams, setSearchParams],
+  )
 
   const debounced = useDebounced(search.trim(), 300)
   const timeRange = React.useMemo(
@@ -245,19 +300,11 @@ export function TimelinePage() {
     [timePreset, customFrom, customTo],
   )
 
-  const filterKey = `${kind}\0${debounced}\0${timePreset}\0${customFrom}\0${customTo}\0${pageSize}`
-  const [pageFilter, setPageFilter] = React.useState(filterKey)
-  if (pageFilter !== filterKey) {
-    setPageFilter(filterKey)
-    setPage(1)
-  }
-  const effectivePage = pageFilter === filterKey ? page : 1
-
   const history = useQuery({
-    queryKey: ["history", activeSpaceId, kind, debounced, timeRange.from ?? "", timeRange.to ?? "", effectivePage, pageSize],
+    queryKey: ["history", activeSpaceId, kind, debounced, timeRange.from ?? "", timeRange.to ?? "", page, pageSize],
     queryFn: () => listHistory({
       limit: pageSize,
-      offset: (effectivePage - 1) * pageSize,
+      offset: (page - 1) * pageSize,
       ...(kind !== "" ? { kind } : {}),
       ...(debounced !== "" ? { q: debounced } : {}),
       ...(timeRange.from ? { from: timeRange.from } : {}),
@@ -272,14 +319,7 @@ export function TimelinePage() {
   const total = history.data?.total ?? 0
   const knownTotal = counts.ingest + counts.review_apply + counts.manual + counts.delete + counts.rollback + counts.import
   const lastPage = Math.max(1, Math.ceil(total / pageSize))
-  if (
-    history.data !== undefined
-    && !history.isPlaceholderData
-    && pageFilter === filterKey
-    && effectivePage > lastPage
-  ) {
-    setPage(lastPage)
-  }
+  const effectivePage = history.data !== undefined && !history.isPlaceholderData ? Math.min(page, lastPage) : page
 
   const hasActiveFilters = search.trim() !== "" || kind !== "" || timePreset !== "all"
   const clearFilters = () => {
@@ -288,9 +328,11 @@ export function TimelinePage() {
     setTimePreset("all")
     setCustomFrom("")
     setCustomTo("")
+    setPage(1)
   }
   const chooseKind = (next: KindFilter) => {
     setKind((current) => (current === next ? "" : next))
+    setPage(1)
   }
 
   if (legacyReviewId) {
@@ -312,10 +354,19 @@ export function TimelinePage() {
               aria-label="搜索变更"
               placeholder="搜索摘要、页面路径或 ID"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setSearch(event.target.value)
+                setPage(1)
+              }}
             />
           </InputGroup>
-          <Select value={timePreset} onValueChange={(value) => setTimePreset(value as TimeRangePreset)}>
+          <Select
+            value={timePreset}
+            onValueChange={(value) => {
+              setTimePreset(value as TimeRangePreset)
+              setPage(1)
+            }}
+          >
             <SelectTrigger size="sm" aria-label="按时间周期筛选"><SelectValue /></SelectTrigger>
             <SelectContent>
               {TIME_PRESETS.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
@@ -328,7 +379,10 @@ export function TimelinePage() {
                 aria-label="开始日期"
                 className="h-7 w-34"
                 value={customFrom}
-                onChange={(event) => setCustomFrom(event.target.value)}
+                onChange={(event) => {
+                  setCustomFrom(event.target.value)
+                  setPage(1)
+                }}
               />
               <span className="text-xs text-muted-foreground">至</span>
               <Input
@@ -336,7 +390,10 @@ export function TimelinePage() {
                 aria-label="结束日期"
                 className="h-7 w-34"
                 value={customTo}
-                onChange={(event) => setCustomTo(event.target.value)}
+                onChange={(event) => {
+                  setCustomTo(event.target.value)
+                  setPage(1)
+                }}
               />
             </Inline>
           ) : null}
@@ -349,7 +406,16 @@ export function TimelinePage() {
       {history.data !== undefined ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="llmwiki-stat-pills" role="group" aria-label="按变更类型筛选">
-            <KindFilterButton label="全部" count={knownTotal} tone="muted" pressed={kind === ""} onClick={() => setKind("")}>
+            <KindFilterButton
+              label="全部"
+              count={knownTotal}
+              tone="muted"
+              pressed={kind === ""}
+              onClick={() => {
+                setKind("")
+                setPage(1)
+              }}
+            >
               <ListIcon aria-hidden="true" />
             </KindFilterButton>
             <KindFilterButton label="摄入" count={counts.ingest} tone="sky" pressed={kind === "ingest"} onClick={() => chooseKind("ingest")}>
@@ -392,7 +458,7 @@ export function TimelinePage() {
           data={changes}
           getRowId={(item) => item.id}
           selectedId={selectedId ?? undefined}
-          onSelect={(item) => setSelectedId(item.id)}
+          onSelect={(item) => setSelectedChangeId(item.id)}
           paging={{
             mode: "pages",
             page: effectivePage,
@@ -408,7 +474,7 @@ export function TimelinePage() {
           }}
         />
       ) : null}
-      <ChangeSetSheet id={selectedId} open={selectedId !== null} onOpenChange={(open) => { if (!open) setSelectedId(null) }} />
+      <ChangeSetSheet id={selectedId} open={selectedId !== null} onOpenChange={(open) => { if (!open) setSelectedChangeId(null) }} />
     </Page>
   )
 }

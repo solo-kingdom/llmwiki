@@ -39,6 +39,7 @@ export interface Document {
   reference_entries?: ReferenceEntry[]
   wikilinks?: Wikilink[]
   archive_sources?: ArchiveSourceSummary[]
+  mirror_links?: ReverseMirrorLinkSummary[]
 }
 
 export interface DocumentListItem {
@@ -140,6 +141,7 @@ export interface PublicWikiDocument {
   reference_entries?: ReferenceEntry[]
   wikilinks?: Wikilink[]
   archive_sources?: ArchiveSourceSummary[]
+  mirror_links?: ReverseMirrorLinkSummary[]
 }
 
 export interface OverviewPageItem {
@@ -194,33 +196,81 @@ export interface FolderOverviewData {
   total_count: number
 }
 
+export type SearchScope = "all" | "wiki" | "archives" | "mirror"
+export type SearchMatchMode = "fuzzy" | "all_terms" | "phrase" | "regex"
+export type SearchSortMode = "relevance" | "updated_desc" | "updated_asc"
+
 export interface SearchChunk {
   document_id: string
   space_id?: string
   space_name?: string
   content: string
+  snippet?: string
   page: number
   header_breadcrumb: string
   chunk_index: number
   filename: string
   title: string
   path: string
+  relative_path?: string
   file_type: string
   page_type?: string
+  confidence?: string
+  page_status?: string
+  tags?: string[]
+  aliases?: string[]
+  updated_at?: string
   archived_at?: string
   score: number
-  match_type?: "keyword" | "semantic"
+  match_type?: "keyword" | "semantic" | "hybrid"
 }
 
 export type SearchMode = "keyword" | "semantic" | "hybrid"
 
+export interface UnifiedSearchResult {
+  domain: "wiki" | "archives" | "mirror"
+  id: string
+  title: string
+  path: string
+  space_id: string
+  space_name?: string
+  snippet: string
+  score: number
+  domain_score: number
+  match_type: string
+  updated_at?: string
+  item: SearchChunk | ArchiveSearchHit | MirrorSearchHit
+}
+
 export interface SearchResponse {
   query: string
+  scope?: SearchScope
   space_id?: string
   searched_spaces?: string[]
   mode?: SearchMode
+  effective_mode?: string
+  degraded_reason?: string
   results: SearchChunk[]
+  archive_results?: ArchiveSearchHit[]
+  mirror_results?: MirrorSearchHit[]
+  unified_results?: UnifiedSearchResult[]
+  total?: number
+  archive_total?: number
+  mirror_total?: number
+  unified_total?: number
+  limit?: number
+  offset?: number
+  has_more?: boolean
 }
+
+export type TextEdit =
+  | { op: "replace"; old_text: string; new_text: string; replace_all?: boolean }
+  | { op: "replace_lines"; start_line: number; end_line: number; new_text: string }
+  | { op: "append"; text: string }
+  | { op: "prepend"; text: string }
+  | { op: "insert_after"; anchor: string; text: string }
+  | { op: "append_section"; heading: string; text: string; create_if_missing?: boolean }
+  | { op: "replace_section"; heading: string; text: string; create_if_missing?: boolean }
 
 export type ProviderApiFormat = "openai" | "anthropic" | "ollama"
 
@@ -622,8 +672,20 @@ export interface ArchiveLinkedDocument {
   created_at: string
 }
 
+export interface ReverseMirrorLinkSummary {
+  link_id: string
+  item_id: string
+  category: MirrorCategory
+  slug: string
+  title: string
+  status: MirrorItemStatus
+  relation: string
+  auto_derived: boolean
+}
+
 export interface ArchiveFileDetail extends ArchiveFile {
   wiki_documents: ArchiveLinkedDocument[]
+  mirror_links?: ReverseMirrorLinkSummary[]
 }
 
 export interface ArchiveSourceSummary {
@@ -636,7 +698,89 @@ export interface ArchiveSourceSummary {
   size: number
   origin: ArchiveFileOrigin
   relation: string
+  sync_status?: ArchiveSyncStatus
+  updated_at?: string
   created_at: string
+}
+
+export interface LintIssue {
+  severity: "error" | "warning" | "info" | string
+  code: string
+  path: string
+  message: string
+  line?: number
+}
+
+export interface LintStats {
+  page_count: number
+  source_count: number
+  last_updated?: string
+  active: number
+  archived: number
+  draft: number
+  validated: number
+  deprecated: number
+  review_overdue: number
+}
+
+export interface LintReport {
+  issues: LintIssue[]
+  stats: LintStats
+  checked_at: string
+}
+
+export interface ArchiveReconcilePlanItem {
+  file_id: string
+  from_path: string
+  from_folder: string
+  to_folder: string
+  to_path: string
+  reason: string
+  linked_wiki_paths: string[]
+}
+
+export interface ArchiveReconcileSkippedItem {
+  file_id: string
+  from_path: string
+  reason: string
+}
+
+export interface ArchiveReconcileConflictItem {
+  file_id: string
+  from_path: string
+  to_path: string
+  reason: string
+}
+
+export interface ArchiveReconcilePlanResponse {
+  dry_run: boolean
+  total_scanned: number
+  planned_count: number
+  moved_count: number
+  items: ArchiveReconcilePlanItem[]
+  skipped: ArchiveReconcileSkippedItem[]
+  conflicts: ArchiveReconcileConflictItem[]
+  refreshed_documents?: string[]
+}
+
+export interface BulkArchiveMoveResponse {
+  ok: boolean
+  dry_run?: boolean
+  moved?: number
+  count?: number
+  files?: ArchiveFile[]
+}
+
+export interface BulkArchiveDeleteResponse {
+  deleted: number
+  deleted_ids: string[]
+  not_found: string[]
+}
+
+export interface BulkArchiveIngestResponse {
+  queued: number
+  jobs: IngestJob[]
+  skipped: Array<{ target: string; reason: string }>
 }
 
 export interface ArchiveTreeResponse {
@@ -644,10 +788,12 @@ export interface ArchiveTreeResponse {
   files: ArchiveFile[]
 }
 
-export type ArchiveSearchMatchType = "filename" | "path" | "content" | "both"
+export type ArchiveSearchMatchType = "filename" | "title" | "path" | "content" | "both"
 
 export interface ArchiveSearchHit {
   file: ArchiveFile
+  space_id?: string
+  space_name?: string
   match_type: ArchiveSearchMatchType
   snippet: string
   score: number
@@ -953,6 +1099,8 @@ export interface ActivityLog {
 }
 
 export interface ReferenceSummary {
+  document_id?: string
+  space_id?: string
   path: string
   filename: string
   title: string
@@ -960,12 +1108,18 @@ export interface ReferenceSummary {
   page: number
 }
 
+export type GraphNodeDomain = "wiki" | "mirror" | "archive"
+
 export interface GraphNode {
   id: string
   document_id: string
   title: string
   type: string
   link_count: number
+  folder_path?: string
+  in_degree?: number
+  out_degree?: number
+  domain?: GraphNodeDomain
 }
 
 export interface GraphEdge {
@@ -1017,6 +1171,13 @@ export interface IngestJob {
 
 export interface IngestJobResponse {
   job: IngestJob
+  mode?: "full" | "direct"
+  document?: {
+    id: string
+    relative_path: string
+    version: number
+    page_type?: string
+  }
 }
 
 export interface IngestJobStatusCounts {
@@ -1228,7 +1389,7 @@ export interface ChangeSet {
   created_at: string
 }
 
-export type RevisionOperation = "create" | "update" | "delete" | "restore"
+export type RevisionOperation = "create" | "update" | "delete" | "restore" | "move" | "archive" | "reopen"
 
 /** Immutable snapshot of one page within a change set. */
 export interface PageRevision {
@@ -1500,6 +1661,30 @@ export interface DashboardDailyPoint {
   updated: number
 }
 
+export interface DashboardHeatmapPoint {
+  date: string
+  created: number
+  updated: number
+  total: number
+}
+
+export interface DashboardMirrorSummary {
+  enabled: boolean
+  total_items: number
+  verified: number
+  draft: number
+  deprecated: number
+  by_category: Record<string, number>
+}
+
+export interface DashboardHealthSummary {
+  verified_ratio: number
+  overdue_count: number
+  orphan_count: number
+  dirty_archive_count: number
+  untracked_archive_count: number
+}
+
 export interface DashboardPageItem {
   id: string
   title: string
@@ -1580,6 +1765,9 @@ export interface DashboardResponse {
   recent_archives: DashboardArchiveItem[]
   overdue_pages: DashboardPageItem[]
   folder_names: Record<string, string>
+  mirror_summary?: DashboardMirrorSummary
+  health?: DashboardHealthSummary
+  heatmap_90d?: DashboardHeatmapPoint[]
 }
 
 export interface AutoClusterFolderMeta {
@@ -1778,7 +1966,7 @@ export interface MirrorSearchHit {
   tags: string[]
   snippet: string
   score: number
-  match_type?: "keyword" | "semantic"
+  match_type?: "keyword" | "semantic" | "hybrid"
   updated_at: string
 }
 
@@ -1935,6 +2123,8 @@ export interface FlowAtlasNode {
   pseudocode?: string
   details?: string[]
   code?: string
+  icon?: string
+  metrics?: Record<string, string>
   refItemId?: string
   refCategory?: string
   refSlug?: string
@@ -1952,6 +2142,7 @@ export interface FlowAtlasEdge {
   points?: Array<[number, number]>
   color?: string
   dashed?: boolean
+  branchKind?: "normal" | "fallback" | "error" | "async"
   bidirectional?: boolean
   edgeKind?: AtlasEdgeKind
   radius?: number

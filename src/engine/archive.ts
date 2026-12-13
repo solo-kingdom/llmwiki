@@ -3,6 +3,7 @@ import { syncDocumentMetaFromContent, todayIsoDate } from "../store/postgres/doc
 import {
   appendArchiveHistoryEntry,
   isValidIsoDate,
+  parseFrontmatter,
   upsertFrontmatterFields,
 } from "./frontmatter.js";
 import { isValidConfidence } from "./wiki_org.js";
@@ -97,6 +98,13 @@ export function buildReopenedDocument(doc: Document, opts: ReopenOptions): Docum
   if (lastVerified) updates.last_verified = lastVerified;
   if (reviewAfter) updates.review_after = reviewAfter;
 
+  const existingFm = parseFrontmatter(doc.content ?? "");
+  const effectiveStatus = (doc.page_status || existingFm.status || "").trim().toLowerCase();
+  const restoreDeprecatedToActive = effectiveStatus === "deprecated";
+  if (restoreDeprecatedToActive) {
+    updates.status = "active";
+  }
+
   let nextContent = upsertFrontmatterFields(doc.content ?? "", updates, [
     "archived_at",
     "archive_reason",
@@ -112,6 +120,7 @@ export function buildReopenedDocument(doc: Document, opts: ReopenOptions): Docum
     archived_at: "",
     archive_reason: "",
     superseded_by: "",
+    ...(restoreDeprecatedToActive ? { page_status: "active" } : {}),
     ...(confidence ? { confidence } : {}),
     ...(lastVerified ? { last_verified: lastVerified } : {}),
     ...(reviewAfter ? { review_after: reviewAfter } : {}),

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { lintDocuments } from "../engine/lint.js";
 import {
-  LINT_CODE_MIRROR_DEAD_LINK,
+  LINT_CODE_MIRROR_DANGLING_LINK,
   LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
   LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
   LINT_CODE_MIRROR_ORPHAN_FOLDER,
@@ -681,9 +681,9 @@ describe("Mirror folder placement policy, import-spec, MCP parity, space_rules &
     expect(orphan?.severity).toBe("error");
     expect(orphan?.path).toBe("mirror/entities/orphan-folder-entity");
 
-    const deadLink = report.issues.find((i) => i.code === LINT_CODE_MIRROR_DEAD_LINK);
+    const deadLink = report.issues.find((i) => i.code === LINT_CODE_MIRROR_DANGLING_LINK);
     expect(deadLink).toBeDefined();
-    expect(deadLink?.severity).toBe("warning");
+    expect(deadLink?.severity).toBe("error");
     expect(deadLink?.path).toBe("mirror/flows/sample-flow");
 
     const metaMissing = report.issues.find((i) => i.code === LINT_CODE_MIRROR_FOLDER_METADATA_MISSING);

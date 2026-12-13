@@ -2,9 +2,12 @@ import { formatFolderPathLabel, resolveUiLang } from "@/lib/folder-labels"
 import { statusEntry } from "@/lib/vocab"
 import type {
   DashboardChangeItem,
+  DashboardHealthSummary,
+  DashboardHeatmapPoint,
   DashboardJobItem,
   DashboardPageItem,
   DashboardSpaceOverview,
+  DashboardSummary,
   SpaceSummary,
 } from "@/types"
 
@@ -118,4 +121,177 @@ export function dashboardSpaceAlerts(
     out.push({ key: "overdue", label: `逾期 ${space.review_overdue}`, tone: "warning" })
   }
   return out
+}
+
+export type HeatmapLevel = 0 | 1 | 2 | 3 | 4
+
+export interface HeatmapCell {
+  date: string
+  created: number
+  updated: number
+  total: number
+  level: HeatmapLevel
+  weekday: number
+}
+
+export function heatmapIntensityLevel(total: number, maxTotal: number): HeatmapLevel {
+  if (total <= 0) return 0
+  if (maxTotal <= 1) return 2
+  const ratio = total / maxTotal
+  if (ratio <= 0.25) return 1
+  if (ratio <= 0.5) return 2
+  if (ratio <= 0.78) return 3
+  return 4
+}
+
+/** Group chronologically ordered daily points into Sunday-first 7-row week columns for a GitHub-style heatmap. */
+export function buildHeatmapWeeks(points: readonly DashboardHeatmapPoint[]): Array<Array<HeatmapCell | null>> {
+  if (points.length === 0) return []
+  const maxTotal = Math.max(0, ...points.map((p) => p.total))
+  const weeks: Array<Array<HeatmapCell | null>> = []
+  let currentWeek: Array<HeatmapCell | null> = Array.from({ length: 7 }, () => null)
+
+  for (let i = 0; i < points.length; i += 1) {
+    const pt = points[i]!
+    const parsed = new Date(`${pt.date}T00:00:00Z`)
+    const weekday = Number.isNaN(parsed.getTime()) ? i % 7 : parsed.getUTCDay()
+    if (i > 0 && weekday === 0) {
+      weeks.push(currentWeek)
+      currentWeek = Array.from({ length: 7 }, () => null)
+    }
+    currentWeek[weekday] = {
+      date: pt.date,
+      created: pt.created,
+      updated: pt.updated,
+      total: pt.total,
+      level: heatmapIntensityLevel(pt.total, maxTotal),
+      weekday,
+    }
+  }
+  weeks.push(currentWeek)
+  return weeks
+}
+
+export interface DashboardHealthIndicator {
+  key: "verified" | "orphan" | "overdue" | "dirty" | "untracked"
+  label: string
+  valueText: string
+  to: string
+  tone: "ok" | "warning" | "danger" | "neutral"
+}
+
+export function buildHealthIndicators(health: DashboardHealthSummary | undefined): DashboardHealthIndicator[] {
+  if (!health) return []
+  const pct = Math.round(Math.max(0, Math.min(1, health.verified_ratio)) * 100)
+  return [
+    {
+      key: "verified",
+      label: "已验证率",
+      valueText: `${pct}%`,
+      to: "/lint",
+      tone: pct >= 70 ? "ok" : pct >= 40 ? "warning" : "neutral",
+    },
+    {
+      key: "orphan",
+      label: "孤立页",
+      valueText: `${health.orphan_count}`,
+      to: "/wiki/graph?orphans=1",
+      tone: health.orphan_count === 0 ? "ok" : "warning",
+    },
+    {
+      key: "overdue",
+      label: "逾期复审",
+      valueText: `${health.overdue_count}`,
+      to: "/lint?code=review_overdue",
+      tone: health.overdue_count === 0 ? "ok" : "danger",
+    },
+    {
+      key: "dirty",
+      label: "待同步档案",
+      valueText: `${health.dirty_archive_count}`,
+      to: "/archives",
+      tone: health.dirty_archive_count === 0 ? "ok" : "warning",
+    },
+    {
+      key: "untracked",
+      label: "未纳管档案",
+      valueText: `${health.untracked_archive_count}`,
+      to: "/archives",
+      tone: health.untracked_archive_count === 0 ? "ok" : "neutral",
+    },
+  ]
+}
+
+export type DashboardOpsTab = "jobs" | "reviews" | "archives" | "overdue"
+
+export function resolveDefaultOpsTab(reviewsPending: number): DashboardOpsTab {
+  return reviewsPending > 0 ? "reviews" : "jobs"
+}
+
+export function resolveOpsTabAction(tab: DashboardOpsTab): { label: string; to: string } {
+  switch (tab) {
+    case "jobs":
+      return { label: "查看任务", to: "/jobs" }
+    case "reviews":
+      return { label: "查看评审", to: "/reviews" }
+    case "archives":
+      return { label: "查看档案", to: "/archives" }
+    case "overdue":
+      return { label: "查看逾期", to: "/lint?code=review_overdue" }
+  }
+}
+
+export interface DashboardAttentionItem {
+  key: "reviews" | "failed_jobs" | "overdue" | "dirty_archives"
+  label: string
+  count: number
+  to: string
+  tone: "warning" | "danger" | "primary"
+}
+
+export function buildDashboardAttentionItems(
+  summary: Pick<DashboardSummary, "reviews_pending" | "jobs_failed" | "review_overdue"> | undefined,
+  health: Pick<DashboardHealthSummary, "overdue_count" | "dirty_archive_count"> | undefined,
+): DashboardAttentionItem[] {
+  if (!summary) return []
+  const items: DashboardAttentionItem[] = []
+  if (summary.reviews_pending > 0) {
+    items.push({
+      key: "reviews",
+      label: `待评审 ${summary.reviews_pending} 项`,
+      count: summary.reviews_pending,
+      to: "/reviews",
+      tone: "warning",
+    })
+  }
+  if (summary.jobs_failed > 0) {
+    items.push({
+      key: "failed_jobs",
+      label: `失败任务 ${summary.jobs_failed} 项`,
+      count: summary.jobs_failed,
+      to: "/jobs?status=failed",
+      tone: "danger",
+    })
+  }
+  const overdue = Math.max(summary.review_overdue, health?.overdue_count ?? 0)
+  if (overdue > 0) {
+    items.push({
+      key: "overdue",
+      label: `逾期复核 ${overdue} 页`,
+      count: overdue,
+      to: "/lint?code=review_overdue",
+      tone: "warning",
+    })
+  }
+  const dirtyArchives = health?.dirty_archive_count ?? 0
+  if (dirtyArchives > 0) {
+    items.push({
+      key: "dirty_archives",
+      label: `待同步档案 ${dirtyArchives} 份`,
+      count: dirtyArchives,
+      to: "/archives",
+      tone: "primary",
+    })
+  }
+  return items
 }

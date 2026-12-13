@@ -189,6 +189,8 @@ export interface ArchiveSearchOptions {
   origin?: string;
   media_type?: string;
   unlinked_only?: boolean;
+  tags?: string[];
+  tag_mode?: "any" | "all";
   updated_after?: string;
   updated_before?: string;
 }
@@ -202,6 +204,9 @@ export interface Chunk {
   start_char: number;
   token_count: number;
   header_breadcrumb: string;
+  content_hash?: string;
+  document_title?: string;
+  embed_error?: string;
 }
 
 export interface SearchChunk {
@@ -229,6 +234,7 @@ export interface SearchChunk {
   archived_at?: string;
   tags?: string[];
   updated_at?: string;
+  aliases?: string[];
   symptoms?: string[];
   description?: string;
   version?: number;
@@ -243,6 +249,8 @@ export interface Reference {
 }
 
 export interface ReferenceSummary {
+  document_id?: string;
+  space_id?: string;
   path: string;
   filename: string;
   title: string;
@@ -290,12 +298,24 @@ export interface RefEdge {
   page: number | null;
 }
 
+export type GraphNodeDomain = "wiki" | "mirror" | "archive";
+
+export interface BuildKnowledgeGraphOptions {
+  folderPrefix?: string;
+  includeDomains?: Array<"wiki" | "mirror" | "archives">;
+  orphansOnly?: boolean;
+}
+
 export interface GraphNode {
   id: string;
   document_id: string;
   title: string;
   type: string;
   link_count: number;
+  folder_path?: string;
+  in_degree?: number;
+  out_degree?: number;
+  domain?: GraphNodeDomain;
 }
 
 export interface GraphEdge {
@@ -617,6 +637,7 @@ export interface PageRevision {
 
 export interface ChunkEmbedding {
   chunk_id: string;
+  space_id?: string;
   model: string;
   dim: number;
   embedding: number[];
@@ -781,6 +802,8 @@ export interface ArchiveSourceSummary {
   size: number;
   origin: ArchiveFileOrigin;
   relation: string;
+  sync_status?: ArchiveSyncStatus;
+  updated_at?: string;
   created_at: string;
 }
 
@@ -1135,6 +1158,17 @@ export type MirrorItemStatusType = "draft" | "verified" | "deprecated";
 
 export type MirrorLinkTargetType = "mirror_item" | "wiki_document" | "archive_file";
 
+export interface ReverseMirrorLinkSummary {
+  link_id: string;
+  item_id: string;
+  category: MirrorCategoryType;
+  slug: string;
+  title: string;
+  status: MirrorItemStatusType;
+  relation: string;
+  auto_derived: boolean;
+}
+
 export interface MirrorFolder {
   id: string;
   space_id: string;
@@ -1236,11 +1270,12 @@ export interface MirrorSearchHit {
   title: string;
   subtitle: string;
   plain: string;
+  aliases?: string[];
   status: MirrorItemStatusType;
   tags: string[];
   snippet: string;
   score: number;
-  match_type?: "keyword" | "semantic";
+  match_type?: "keyword" | "semantic" | "hybrid";
   updated_at: string;
 }
 

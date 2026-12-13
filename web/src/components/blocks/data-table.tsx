@@ -252,7 +252,7 @@ export function DataTable<T>({
   const total = complete ? data.length : pages !== null ? pages.total : more?.total
   const pageCount = pages === null ? 0 : Math.max(1, Math.ceil(pages.total / pages.pageSize))
   return (
-    <div ref={ref} data-surface={bordered ? "panel" : undefined} className={cn("@container/table min-w-0", bordered && "overflow-clip rounded-lg border bg-card", className)}>
+    <div ref={ref} data-surface={bordered ? "panel" : undefined} className={cn("@container/table min-w-0", bordered && "overflow-clip rounded-xl border bg-card", className)}>
       {stacked ? (
         <ul ref={(el) => { bodyRef.current = el }} aria-label={label} className={cn("divide-y", !bordered && "border-y", win !== null && "[overflow-anchor:none]")}>
           {visible.map(({ row, pos, gap }) => {

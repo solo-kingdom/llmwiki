@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { logIngestJob, logSession, record } from "../activity/index.js";
 import { buildArchivedDocument } from "../engine/archive.js";
+import { loadChunkConfig } from "../engine/chunker.js";
 import {
   applyAutoClusterPlan,
   cleanWikiFolderPath,
@@ -56,7 +57,7 @@ import { Pipeline, type AutoReviewAudit } from "./pipeline.js";
 import { formatFeedbackForPlan, parseReviewIdFromRef, reviewSourceRef } from "./review.js";
 import { createJobRecorder, StoreJobRecorder } from "./job_events.js";
 import { buildPageChunks } from "./dbapply.js";
-import { rebuildDerived } from "./rebuild.js";
+import { rebuildReferencesForChangeSet } from "./rebuild.js";
 import type { ApplyWikiResult } from "./types.js";
 
 const STALE_HEARTBEAT_SECONDS = 120;
@@ -627,6 +628,7 @@ export class JobProcessor {
         structurePolicyMode: resolved.policies.structure_policy_mode,
         ingestReviewMode: resolved.policies.effective_ingest_review_mode,
         redactionTermsCount: resolved.policies.redaction_terms_count,
+        mirrorEnabled: resolved.policies.mirror_enabled,
       });
     }
     return true;
@@ -657,6 +659,7 @@ export class JobProcessor {
         structurePolicyMode: resolved.policies.structure_policy_mode,
         ingestReviewMode: resolved.policies.effective_ingest_review_mode,
         redactionTermsCount: resolved.policies.redaction_terms_count,
+        mirrorEnabled: resolved.policies.mirror_enabled,
       });
     }
     return true;
@@ -1072,6 +1075,9 @@ export class JobProcessor {
       });
 
       const summary = `auto-clustered ${folder}: created ${applied.created_folders.length} folder(s), moved ${applied.moved_count} page(s) (change_set=${applied.change_set_id})`;
+      if (applied.moved_count > 0) {
+        this.onPagesChanged?.();
+      }
       await this.db.markIngestJobSucceeded(job.id, summary);
       const updated = await this.db.getIngestJob(job.id).catch(() => null);
       if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
@@ -1099,11 +1105,12 @@ export class JobProcessor {
       return;
     }
     try {
-      await rebuildDerived(this.db);
+      await rebuildReferencesForChangeSet(this.db, rollback.id);
     } catch (error) {
       await this.failJob(job.id, "rollback_failed", `rebuild index after rollback: ${errorMessage(error)}`, "", "");
       return;
     }
+    this.onPagesChanged?.();
     const summary = `rolled back change set ${changeSetId} (${rollback.page_count} page(s))`;
     await this.db.markIngestJobSucceeded(job.id, summary);
     const updated = await this.db.getIngestJob(job.id);
@@ -1143,6 +1150,7 @@ export class JobProcessor {
         : [];
     const archivedPaths: string[] = [];
     const stalePaths: string[] = [];
+    const chunkConfig = linkedDocs.length > 0 ? await loadChunkConfig(this.db) : undefined;
 
     for (const linked of linkedDocs) {
       const doc = await this.db.getDocument(linked.document_id).catch(() => null);
@@ -1191,7 +1199,7 @@ export class JobProcessor {
               relative_path: archived.relative_path,
               document: archived,
               operation: "archive",
-              chunks: buildPageChunks(archived.id, archived.content),
+              chunks: buildPageChunks(archived.id, archived.content, chunkConfig),
               refs: [],
             },
           ],
@@ -1222,7 +1230,7 @@ export class JobProcessor {
               relative_path: doc.relative_path,
               document: staleDoc,
               operation: "update",
-              chunks: buildPageChunks(staleDoc.id, staleDoc.content),
+              chunks: buildPageChunks(staleDoc.id, staleDoc.content, chunkConfig),
               refs: [],
             },
           ],
@@ -1238,6 +1246,9 @@ export class JobProcessor {
       await new ArchiveStorageService(this.db, this.workspace).deleteFile(archiveRecord.id).catch(() => null);
     }
 
+    if (archivedPaths.length > 0 || stalePaths.length > 0) {
+      this.onPagesChanged?.();
+    }
     const summary = `archive_delete completed: archived ${archivedPaths.length}, stale ${stalePaths.length}, purged ${archiveRecord.relative_path}`;
     await this.db.markIngestJobSucceeded(job.id, summary);
     const updated = await this.db.getIngestJob(job.id).catch(() => null);
@@ -1391,6 +1402,7 @@ export class JobProcessor {
     const summary = `applied ${result.written.length} wiki page(s) from approved plan v${review.approved_plan_version}`;
     await this.markArchiveSyncSucceeded(archiveFileId, undefined, job.id);
     await this.db.markIngestJobSucceeded(job.id, summary);
+    this.onPagesChanged?.();
     if (typeof this.db.supersedeFailedJobsBySource === "function") {
       await this.db
         .supersedeFailedJobsBySource(
@@ -1428,7 +1440,10 @@ export class JobProcessor {
   }
 
   private async collectDeepOrganizeContext(): Promise<string> {
-    const docs = await this.db.listDocuments();
+    const docs =
+      typeof this.db.listDocumentsWithContent === "function"
+        ? await this.db.listDocumentsWithContent()
+        : await this.db.listDocuments();
     const wikiDocs = docs.filter((doc) => doc.source_kind === "wiki");
     if (wikiDocs.length === 0) return "";
     const similarPairs = await findSimilarWikiPairs(this.db, { wikiDocs });

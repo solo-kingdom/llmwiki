@@ -1,5 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { executeLocalSimilar, executeLocalStructure, formatFolderTreeForPrompt } from "./diagnostic_tools.js";
+import {
+  LINT_CODE_MIRROR_DEAD_LINK,
+  LINT_CODE_MIRROR_FOLDER_METADATA_MISSING,
+  LINT_CODE_MIRROR_ITEM_UNCATEGORIZED,
+  LINT_CODE_MIRROR_ORPHAN_FOLDER,
+  LINT_CODE_REDACTION_TERM_HIT,
+} from "../engine/lint_types.js";
+import {
+  executeLocalAudit,
+  executeLocalGaps,
+  executeLocalSimilar,
+  executeLocalStructure,
+  formatFolderTreeForPrompt,
+  matchesFocus,
+} from "./diagnostic_tools.js";
 import type { Store } from "../store/interfaces.js";
 
 describe("diagnostic_tools structure", () => {
@@ -112,5 +126,49 @@ describe("diagnostic_tools structure", () => {
     const out = await executeLocalSimilar(db, {});
     expect(out).toContain("向量相似度: 0.89");
     expect(db.searchChunks).not.toHaveBeenCalled();
+  });
+
+  it("uses listDocumentsWithContent in executeLocalAudit so long pages are not misreported as shortPages", async () => {
+    const longContent = `---\ntitle: Long Page\n---\n\n${"这是一段非常充实的技术文档正文内容。".repeat(30)}`;
+    const shortContent = `---\ntitle: Short Page\ntags: [a, b, c]\n---\n\n太短了。`;
+    const db = {
+      listDocuments: vi.fn().mockResolvedValue([
+        { id: "d1", filename: "long.md", title: "Long", relative_path: "wiki/a/long.md", source_kind: "wiki", content: "", tags: [] },
+      ]),
+      listDocumentsWithContent: vi.fn().mockResolvedValue([
+        { id: "d1", filename: "long.md", title: "Long", relative_path: "wiki/a/long.md", source_kind: "wiki", content: longContent, tags: ["eng"] },
+        { id: "d2", filename: "short.md", title: "Short", relative_path: "wiki/a/short.md", source_kind: "wiki", content: shortContent, tags: [] },
+      ]),
+      listUnlinkedArchiveFiles: vi.fn().mockResolvedValue([
+        { id: "af1", filename: "spec.md", title: "Spec", folder_path: "docs", relative_path: "docs/spec.md", kind: "markdown", sync_policy: "manual" },
+        { id: "af2", filename: "ignored.md", title: "Ignored", folder_path: "ignored-dir", relative_path: "ignored-dir/ignored.md", kind: "markdown", sync_policy: "inherit" },
+      ]),
+      listArchiveFolders: vi.fn().mockResolvedValue([
+        { path: "ignored-dir", display_name: "Ignored", description: "", sort_order: 0, sync_policy: "ignore", direct_count: 1, total_count: 1 },
+      ]),
+      getConfig: vi.fn().mockResolvedValue("manual"),
+    } as unknown as Store;
+
+    const auditOut = await executeLocalAudit("/tmp/ws", db, { focus: "all" });
+    expect(db.listDocumentsWithContent).toHaveBeenCalled();
+    expect(db.listDocuments).not.toHaveBeenCalled();
+    expect(auditOut).toContain("**内容过短** (< 200 字): 1 页");
+    expect(auditOut).toContain("未沉淀的档案源文件 (1)");
+    expect(auditOut).toContain("docs/spec.md");
+    expect(auditOut).not.toContain("ignored-dir/ignored.md");
+
+    const gapsOut = await executeLocalGaps("/tmp/ws", db, { mode: "uncited" });
+    expect(gapsOut).toContain("未沉淀的档案源文件 (1)");
+    expect(gapsOut).toContain("docs/spec.md");
+    expect(gapsOut).not.toContain("ignored-dir/ignored.md");
+  });
+
+  it("matches redaction and mirror lint codes in matchesFocus", () => {
+    expect(matchesFocus(LINT_CODE_REDACTION_TERM_HIT, "content")).toBe(true);
+    expect(matchesFocus(LINT_CODE_MIRROR_ITEM_UNCATEGORIZED, "structure")).toBe(true);
+    expect(matchesFocus(LINT_CODE_MIRROR_FOLDER_METADATA_MISSING, "structure")).toBe(true);
+    expect(matchesFocus(LINT_CODE_MIRROR_FOLDER_METADATA_MISSING, "metadata")).toBe(true);
+    expect(matchesFocus(LINT_CODE_MIRROR_ORPHAN_FOLDER, "structure")).toBe(true);
+    expect(matchesFocus(LINT_CODE_MIRROR_DEAD_LINK, "links")).toBe(true);
   });
 });

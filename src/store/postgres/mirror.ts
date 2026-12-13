@@ -36,9 +36,15 @@ import {
   type MirrorSearchOptions,
   type MirrorTree,
   type MoveMirrorFolderResult,
+  type ReverseMirrorLinkSummary,
 } from "../types.js";
 import { escapeLikePattern, extractSearchSnippet } from "./archives.js";
-import { formatVector } from "./chunks.js";
+import { buildTokenGroupMatchSql, formatVector, tokenizeSearchQuery, vectorDistanceSql } from "./chunks.js";
+import {
+  buildCoverageTermTsqueries,
+  buildSearchTsvectorText,
+  buildTsqueryFromGroups,
+} from "./fts_text.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
 
 export class MirrorValidationError extends Error {
@@ -97,6 +103,30 @@ function parseJsonRecord(raw: unknown): Record<string, unknown> {
 function parentFolderOf(folderPath: string): string {
   const idx = folderPath.lastIndexOf("/");
   return idx < 0 ? "" : folderPath.slice(0, idx);
+}
+
+function buildMirrorSearchTsvInput(input: {
+  title?: string;
+  subtitle?: string;
+  slug?: string;
+  aliases?: string[];
+  tags?: string[];
+  plain?: string;
+  search_text?: string;
+}): string {
+  return buildSearchTsvectorText(
+    [
+      input.title ?? "",
+      input.subtitle ?? "",
+      input.slug ?? "",
+      ...(input.aliases ?? []),
+      ...(input.tags ?? []),
+      input.plain ?? "",
+      input.search_text ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
 }
 
 const FOLDER_SELECT = `id, space_id, category, path, display_name, description, sort_order, created_at, updated_at`;
@@ -724,16 +754,38 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       const parentFlowId = isMirrorAtlasCategory(category) ? input.parent_flow_id?.trim() || null : null;
       const id = input.id?.trim() || randomUUID();
 
+      const cleanSubtitle = (input.subtitle ?? "").trim();
+      const cleanPlain = (input.plain ?? "").trim();
       const searchText = buildMirrorSearchText({
         slug,
         title,
-        subtitle: input.subtitle,
-        plain: input.plain,
+        subtitle: cleanSubtitle,
+        plain: cleanPlain,
         aliases,
         source_ref: input.source_ref,
         tags,
         payload: validatedPayload,
         markdown_body: input.markdown_body,
+      });
+      const embedText = buildMirrorEmbeddingText({
+        category,
+        slug,
+        title,
+        subtitle: cleanSubtitle,
+        plain: cleanPlain,
+        aliases,
+        tags,
+        search_text: searchText,
+      });
+      const embedContentHash = computeMirrorContentHash(embedText);
+      const searchTsvInput = buildMirrorSearchTsvInput({
+        title,
+        subtitle: cleanSubtitle,
+        slug,
+        aliases,
+        tags,
+        plain: cleanPlain,
+        search_text: searchText,
       });
 
       return withTransaction(pool, async (client) => {
@@ -756,11 +808,13 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           `INSERT INTO mirror_items (
             id, space_id, category, folder_path, slug, title, subtitle, plain,
             aliases_json, source_ref, status, verified_at, tags_json, parent_flow_id,
-            sort_order, payload_json, markdown_body, search_text, version, created_at, updated_at
+            sort_order, payload_json, markdown_body, search_text, embed_content_hash, search_tsv,
+            version, created_at, updated_at
           ) VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8,
             $9, $10, $11, $12, $13, $14,
-            $15, $16::jsonb, $17, $18, 1, ${NOW_TEXT}, ${NOW_TEXT}
+            $15, $16::jsonb, $17, $18, $19, to_tsvector('simple', $20),
+            1, ${NOW_TEXT}, ${NOW_TEXT}
           )
           RETURNING ${ITEM_FULL_SELECT}`,
           [
@@ -770,8 +824,8 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
             folderPath,
             slug,
             title,
-            (input.subtitle ?? "").trim(),
-            (input.plain ?? "").trim(),
+            cleanSubtitle,
+            cleanPlain,
             JSON.stringify(aliases),
             (input.source_ref ?? "").trim(),
             status,
@@ -782,6 +836,8 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
             JSON.stringify(validatedPayload),
             input.markdown_body ?? "",
             searchText,
+            embedContentHash,
+            searchTsvInput,
           ],
         );
         if (!row) throw new Error("failed to create mirror item");
@@ -880,6 +936,26 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           payload: nextPayload,
           markdown_body: nextMarkdown,
         });
+        const embedText = buildMirrorEmbeddingText({
+          category: existing.category,
+          slug: nextSlug,
+          title: nextTitle,
+          subtitle: nextSubtitle,
+          plain: nextPlain,
+          aliases: nextAliases,
+          tags: nextTags,
+          search_text: searchText,
+        });
+        const embedContentHash = computeMirrorContentHash(embedText);
+        const searchTsvInput = buildMirrorSearchTsvInput({
+          title: nextTitle,
+          subtitle: nextSubtitle,
+          slug: nextSlug,
+          aliases: nextAliases,
+          tags: nextTags,
+          plain: nextPlain,
+          search_text: searchText,
+        });
 
         const row = await queryOne<unknown[]>(
           client,
@@ -899,9 +975,11 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
             payload_json = $13::jsonb,
             markdown_body = $14,
             search_text = $15,
+            embed_content_hash = $16,
+            search_tsv = to_tsvector('simple', $17),
             version = version + 1,
             updated_at = ${NOW_TEXT}
-          WHERE id = $16 AND space_id = $17 AND deleted_at = ''
+          WHERE id = $18 AND space_id = $19 AND deleted_at = ''
           RETURNING ${ITEM_FULL_SELECT}`,
           [
             nextFolderPath,
@@ -919,6 +997,8 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
             JSON.stringify(nextPayload),
             nextMarkdown,
             searchText,
+            embedContentHash,
+            searchTsvInput,
             id,
             primarySpaceId,
           ],
@@ -978,33 +1058,71 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
 
       let scoreExpr = "1.0";
       if (cleanQuery) {
-        const terms = cleanQuery.split(/\s+/).filter(Boolean).slice(0, 8);
+        const tokens = tokenizeSearchQuery(cleanQuery);
         const exactPattern = `%${escapeLikePattern(cleanQuery)}%`;
+        args.push(cleanQuery);
+        const rawIdx = args.length;
         args.push(exactPattern);
         const exactIdx = args.length;
-        const termClauses: string[] = [];
-        for (const term of terms) {
-          args.push(`%${escapeLikePattern(term)}%`);
-          const tIdx = args.length;
-          termClauses.push(
-            `(title ILIKE $${tIdx} ESCAPE '\\' OR slug ILIKE $${tIdx} ESCAPE '\\' OR plain ILIKE $${tIdx} ESCAPE '\\' OR aliases_json ILIKE $${tIdx} ESCAPE '\\' OR search_text ILIKE $${tIdx} ESCAPE '\\')`,
+
+        const tsq = buildTsqueryFromGroups(tokens.groups, false);
+        const coverageQueries = buildCoverageTermTsqueries(tokens.flatTerms);
+        const legacyCols = ["title", "slug", "plain", "aliases_json", "search_text"];
+        const legacyMatch = buildTokenGroupMatchSql(tokens.groups, legacyCols, args, false);
+        const legacyExpr =
+          legacyMatch.whereSql ||
+          `(title ILIKE $${exactIdx} ESCAPE '\\' OR slug ILIKE $${exactIdx} ESCAPE '\\' OR plain ILIKE $${exactIdx} ESCAPE '\\' OR aliases_json ILIKE $${exactIdx} ESCAPE '\\' OR search_text ILIKE $${exactIdx} ESCAPE '\\')`;
+
+        let tsvRankExpr = "0.0";
+        if (tsq) {
+          args.push(tsq);
+          const tsqIdx = args.length;
+          let coverageExpr = "1.0";
+          if (coverageQueries.length > 1) {
+            const covParts = coverageQueries.map((q) => {
+              args.push(q);
+              return `CASE WHEN search_tsv @@ to_tsquery('simple', $${args.length}) THEN 1.0 ELSE 0.0 END`;
+            });
+            coverageExpr = `(0.25 + 0.75 * (${covParts.join(" + ")}) / ${coverageQueries.length}.0)`;
+          }
+          clauses.push(
+            `(
+              (search_tsv IS NOT NULL AND search_tsv @@ to_tsquery('simple', $${tsqIdx}))
+              OR (search_tsv IS NULL AND (${legacyExpr}))
+              OR title ILIKE $${exactIdx} ESCAPE '\\'
+              OR slug ILIKE $${exactIdx} ESCAPE '\\'
+              OR aliases_json ILIKE $${exactIdx} ESCAPE '\\'
+            )`,
+          );
+          tsvRankExpr = `CASE WHEN search_tsv IS NOT NULL THEN COALESCE(ts_rank_cd(search_tsv, to_tsquery('simple', $${tsqIdx})), 0.0) * 2.0 * ${coverageExpr} ELSE 0.0 END`;
+        } else {
+          clauses.push(
+            `(
+              title ILIKE $${exactIdx} ESCAPE '\\'
+              OR slug ILIKE $${exactIdx} ESCAPE '\\'
+              OR plain ILIKE $${exactIdx} ESCAPE '\\'
+              OR aliases_json ILIKE $${exactIdx} ESCAPE '\\'
+              OR search_text ILIKE $${exactIdx} ESCAPE '\\'
+            )`,
           );
         }
-        clauses.push(`(${termClauses.join(" AND ")})`);
+
         scoreExpr = `(
-          CASE WHEN lower(title) = lower($${exactIdx - 0}) THEN 10.0 ELSE 0.0 END
+          CASE WHEN lower(title) = lower($${rawIdx}) THEN 10.0 ELSE 0.0 END
+          + CASE WHEN lower(slug) = lower($${rawIdx}) THEN 8.0 ELSE 0.0 END
           + CASE WHEN title ILIKE $${exactIdx} ESCAPE '\\' THEN 5.0 ELSE 0.0 END
           + CASE WHEN slug ILIKE $${exactIdx} ESCAPE '\\' THEN 4.0 ELSE 0.0 END
           + CASE WHEN aliases_json ILIKE $${exactIdx} ESCAPE '\\' THEN 3.5 ELSE 0.0 END
           + CASE WHEN plain ILIKE $${exactIdx} ESCAPE '\\' THEN 2.5 ELSE 0.0 END
           + CASE WHEN search_text ILIKE $${exactIdx} ESCAPE '\\' THEN 1.0 ELSE 0.0 END
+          + (${tsvRankExpr})
         )`;
       }
 
       args.push(limit);
       const rows = await queryRows<unknown[]>(
         pool,
-        `SELECT id, space_id, category, folder_path, slug, title, subtitle, plain, status, tags_json, search_text, updated_at, ${scoreExpr} AS score
+        `SELECT id, space_id, category, folder_path, slug, title, subtitle, plain, status, tags_json, search_text, updated_at, aliases_json, ${scoreExpr} AS score
          FROM mirror_items
          WHERE ${clauses.join(" AND ")}
          ORDER BY score DESC, updated_at DESC
@@ -1015,6 +1133,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       return rows.map((r) => {
         const plain = asString(r[7]);
         const searchText = asString(r[10]);
+        const rawScore = Number(r[13]);
         return {
           item_id: asString(r[0]),
           space_id: asString(r[1]),
@@ -1026,8 +1145,9 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           plain,
           status: normalizeMirrorStatus(asString(r[8])),
           tags: parseJsonArray(r[9]),
+          aliases: parseJsonArray(r[12]),
           snippet: extractSearchSnippet(plain || searchText, cleanQuery, 180),
-          score: asNumber(r[12]) || 1,
+          score: Number.isFinite(rawScore) ? rawScore : 0,
           match_type: "keyword",
           updated_at: asUtcTimestamp(r[11]),
         };
@@ -1042,9 +1162,13 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
     ): Promise<MirrorSearchHit[]> {
       if (vector.length === 0 || limit <= 0 || !model.trim()) return [];
       const cappedLimit = Math.min(Math.max(Math.floor(limit), 1), 100);
+      const dim = Math.floor(vector.length);
+      const distExpr = vectorDistanceSql("me.embedding", 1, dim);
       const args: unknown[] = [formatVector(vector), model.trim(), spaceIds];
       const clauses: string[] = [
         `me.model = $2`,
+        `me.space_id = ANY($3::text[])`,
+        `me.dim = ${dim}`,
         `mi.space_id = ANY($3::text[])`,
         `mi.deleted_at = ''`,
       ];
@@ -1072,20 +1196,21 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         clauses.push(`mi.tags_json LIKE $${args.length} ESCAPE '\\'`);
       }
       if (typeof options.min_cosine === "number" && Number.isFinite(options.min_cosine) && options.min_cosine > 0) {
-        args.push(Math.min(1, options.min_cosine));
-        clauses.push(`(1 - (me.embedding <=> $1::vector)) >= $${args.length}`);
+        const maxDist = Math.max(0, 1 - Math.min(1, options.min_cosine));
+        args.push(maxDist);
+        clauses.push(`(${distExpr}) <= $${args.length}`);
       }
 
       args.push(cappedLimit);
       const rows = await queryRows<unknown[]>(
         pool,
         `SELECT mi.id, mi.space_id, mi.category, mi.folder_path, mi.slug, mi.title, mi.subtitle,
-                mi.plain, mi.status, mi.tags_json, mi.search_text, mi.updated_at,
-                (1 - (me.embedding <=> $1::vector)) AS score
+                mi.plain, mi.status, mi.tags_json, mi.search_text, mi.updated_at, mi.aliases_json,
+                (1 - (${distExpr})) AS score
          FROM mirror_embeddings me
          JOIN mirror_items mi ON mi.id = me.item_id
          WHERE ${clauses.join(" AND ")}
-         ORDER BY me.embedding <=> $1::vector ASC
+         ORDER BY ${distExpr} ASC
          LIMIT $${args.length}`,
         args,
       );
@@ -1105,75 +1230,135 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           plain,
           status: normalizeMirrorStatus(asString(r[8])),
           tags: parseJsonArray(r[9]),
+          aliases: parseJsonArray(r[12]),
           snippet: fallbackSnippet,
-          score: Number(r[12] ?? 0),
+          score: Number(r[13] ?? 0),
           match_type: "semantic",
           updated_at: asUtcTimestamp(r[11]),
         };
       });
     },
 
-    async mirrorItemsMissingEmbedding(model: string, limit: number): Promise<MirrorEmbeddingCandidate[]> {
+    async mirrorItemsMissingEmbedding(
+      model: string,
+      limit: number,
+      expectedDim = 0,
+    ): Promise<MirrorEmbeddingCandidate[]> {
       if (limit <= 0 || !model.trim()) return [];
-      const fetchCap = Math.min(Math.max(Math.floor(limit) * 3, 64), 500);
-      const rows = await queryRows<unknown[]>(
-        pool,
-        `SELECT mi.id, mi.space_id, mi.category, mi.slug, mi.title, mi.subtitle, mi.plain,
-                mi.aliases_json, mi.tags_json, mi.search_text, COALESCE(me.content_hash, '')
-         FROM mirror_items mi
-         LEFT JOIN mirror_embeddings me ON me.item_id = mi.id AND me.model = $1
-         WHERE mi.space_id = $2 AND mi.deleted_at = ''
-         ORDER BY (me.item_id IS NULL) DESC, mi.updated_at DESC
-         LIMIT $3`,
-        [model.trim(), primarySpaceId, fetchCap],
-      );
+      const cleanModel = model.trim();
+      const targetLimit = Math.floor(limit);
+      const safeDim = Number.isFinite(expectedDim) && expectedDim > 0 ? Math.floor(expectedDim) : 0;
       const out: MirrorEmbeddingCandidate[] = [];
-      for (const r of rows) {
-        if (out.length >= limit) break;
-        const category = parseMirrorCategory(asString(r[2]));
-        const slug = asString(r[3]);
-        const title = asString(r[4]);
-        const subtitle = asString(r[5]);
-        const plain = asString(r[6]);
-        const aliases = parseJsonArray(r[7]);
-        const tags = parseJsonArray(r[8]);
-        const searchText = asString(r[9]);
-        const existingHash = asString(r[10]);
-        const embedText = buildMirrorEmbeddingText({
-          category,
-          slug,
-          title,
-          subtitle,
-          plain,
-          aliases,
-          tags,
-          search_text: searchText,
-        });
-        const contentHash = computeMirrorContentHash(embedText);
-        if (existingHash && existingHash === contentHash) continue;
-        out.push({
-          item_id: asString(r[0]),
-          space_id: asString(r[1]),
-          category,
-          slug,
-          title,
-          subtitle,
-          plain,
-          aliases,
-          tags,
-          search_text: searchText,
-          embed_text: embedText,
-          content_hash: contentHash,
-        });
+      const seenIds = new Set<string>();
+
+      for (let pass = 0; pass < 20 && out.length < targetLimit; pass += 1) {
+        const remaining = targetLimit - out.length;
+        const fetchLimit = Math.max(remaining, 32);
+        const args: unknown[] = [cleanModel, primarySpaceId, fetchLimit];
+        const dimClause = safeDim > 0 ? (args.push(safeDim), `OR me.dim != $${args.length}`) : "";
+        const rows = await queryRows<unknown[]>(
+          pool,
+          `SELECT mi.id, mi.space_id, mi.category, mi.slug, mi.title, mi.subtitle, mi.plain,
+                  mi.aliases_json, mi.tags_json, mi.search_text,
+                  COALESCE(mi.embed_content_hash, ''), COALESCE(me.content_hash, ''), COALESCE(me.dim, 0)
+           FROM mirror_items mi
+           LEFT JOIN mirror_embeddings me ON me.item_id = mi.id AND me.model = $1
+           WHERE mi.space_id = $2 AND mi.deleted_at = ''
+             AND (
+               me.item_id IS NULL
+               OR me.model != $1
+               ${dimClause}
+               OR COALESCE(mi.embed_content_hash, '') = ''
+               OR me.content_hash != mi.embed_content_hash
+             )
+           ORDER BY (me.item_id IS NULL) DESC, mi.updated_at DESC
+           LIMIT $3`,
+          args,
+        );
+        if (rows.length === 0) break;
+
+        let backfilledLegacyOnly = 0;
+        for (const r of rows) {
+          if (out.length >= targetLimit) break;
+          const itemId = asString(r[0]);
+          if (seenIds.has(itemId)) continue;
+          seenIds.add(itemId);
+
+          const category = parseMirrorCategory(asString(r[2]));
+          const slug = asString(r[3]);
+          const title = asString(r[4]);
+          const subtitle = asString(r[5]);
+          const plain = asString(r[6]);
+          const aliases = parseJsonArray(r[7]);
+          const tags = parseJsonArray(r[8]);
+          const searchText = asString(r[9]);
+          const storedItemHash = asString(r[10]);
+          const existingEmbedHash = asString(r[11]);
+          const existingDim = asNumber(r[12]);
+
+          const embedText = buildMirrorEmbeddingText({
+            category,
+            slug,
+            title,
+            subtitle,
+            plain,
+            aliases,
+            tags,
+            search_text: searchText,
+          });
+          const contentHash = computeMirrorContentHash(embedText);
+
+          if (storedItemHash !== contentHash) {
+            await exec(
+              pool,
+              `UPDATE mirror_items SET embed_content_hash = $1 WHERE id = $2 AND space_id = $3`,
+              [contentHash, itemId, primarySpaceId],
+            );
+          }
+
+          const dimMatches = safeDim <= 0 || existingDim === safeDim;
+          if (existingEmbedHash && existingEmbedHash === contentHash && dimMatches) {
+            backfilledLegacyOnly += 1;
+            continue;
+          }
+
+          out.push({
+            item_id: itemId,
+            space_id: asString(r[1]),
+            category,
+            slug,
+            title,
+            subtitle,
+            plain,
+            aliases,
+            tags,
+            search_text: searchText,
+            embed_text: embedText,
+            content_hash: contentHash,
+          });
+        }
+
+        if (backfilledLegacyOnly === 0) break;
       }
+
       return out;
     },
 
     async storeMirrorEmbeddings(embeddings: MirrorEmbedding[]): Promise<void> {
       if (embeddings.length === 0) return;
       await withTransaction(pool, async (client) => {
+        const cleanedPairs = new Set<string>();
         for (const item of embeddings) {
           const dim = item.dim > 0 ? item.dim : item.embedding.length;
+          const targetSpace = item.space_id || primarySpaceId;
+          const key = `${targetSpace}\0${item.model}\0${dim}`;
+          if (dim > 0 && !cleanedPairs.has(key)) {
+            cleanedPairs.add(key);
+            await client.query(
+              `DELETE FROM mirror_embeddings WHERE space_id = $1 AND model = $2 AND dim != $3`,
+              [targetSpace, item.model, dim],
+            );
+          }
           await client.query(
             `INSERT INTO mirror_embeddings (item_id, space_id, model, dim, content_hash, embedding, created_at)
              VALUES ($1, $2, $3, $4, $5, $6::vector, ${NOW_TEXT})
@@ -1185,7 +1370,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
                  created_at = ${NOW_TEXT}`,
             [
               item.item_id,
-              item.space_id || primarySpaceId,
+              targetSpace,
               item.model,
               dim,
               item.content_hash,
@@ -1205,8 +1390,8 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
                 af.filename, af.relative_path
          FROM mirror_links l
          LEFT JOIN mirror_items mi ON l.target_type = 'mirror_item' AND mi.id = l.target_id AND mi.deleted_at = ''
-         LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = ''
-         LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND af.deleted_at = ''
+          LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = ''
+          LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND COALESCE(af.deleted_at, '') = ''
          WHERE l.space_id = $1 AND l.source_item_id = $2
          ORDER BY l.auto_derived ASC, l.created_at DESC`,
         [primarySpaceId, itemId],
@@ -1283,6 +1468,42 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       if (input.target_type === "mirror_item" && sourceId === targetId) {
         throw new MirrorValidationError("cannot link an item to itself");
       }
+      const sourceRow = await queryOne<[string]>(
+        pool,
+        `SELECT id FROM mirror_items WHERE id = $1 AND space_id = $2 AND deleted_at = ''`,
+        [sourceId, primarySpaceId],
+      );
+      if (!sourceRow) {
+        throw new MirrorNotFoundError(`source mirror item not found: ${sourceId}`);
+      }
+      if (input.target_type === "mirror_item") {
+        const targetRow = await queryOne<[string]>(
+          pool,
+          `SELECT id FROM mirror_items WHERE id = $1 AND space_id = $2 AND deleted_at = ''`,
+          [targetId, primarySpaceId],
+        );
+        if (!targetRow) {
+          throw new MirrorNotFoundError(`target mirror item not found: ${targetId}`);
+        }
+      } else if (input.target_type === "wiki_document") {
+        const targetRow = await queryOne<[string]>(
+          pool,
+          `SELECT id FROM documents WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = ''`,
+          [targetId, primarySpaceId],
+        );
+        if (!targetRow) {
+          throw new MirrorNotFoundError(`target wiki document not found: ${targetId}`);
+        }
+      } else if (input.target_type === "archive_file") {
+        const targetRow = await queryOne<[string]>(
+          pool,
+          `SELECT id FROM archive_files WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = ''`,
+          [targetId, primarySpaceId],
+        );
+        if (!targetRow) {
+          throw new MirrorNotFoundError(`target archive file not found: ${targetId}`);
+        }
+      }
       const relation = (input.relation ?? "references").trim() || "references";
       const existing = await queryOne<unknown[]>(
         pool,
@@ -1313,6 +1534,117 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
       return res > 0;
     },
 
+    async listMirrorLinksByTarget(
+      targetType: MirrorLinkTargetType,
+      targetId: string,
+    ): Promise<ReverseMirrorLinkSummary[]> {
+      const cleanId = targetId.trim();
+      if (!cleanId) return [];
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT l.id, mi.id, mi.category, mi.slug, mi.title, mi.status, l.relation, l.auto_derived
+         FROM mirror_links l
+         JOIN mirror_items mi ON mi.id = l.source_item_id AND mi.space_id = l.space_id AND mi.deleted_at = ''
+         WHERE l.space_id = $1 AND l.target_type = $2 AND l.target_id = $3
+         ORDER BY l.auto_derived ASC, mi.category ASC, mi.title ASC`,
+        [primarySpaceId, targetType, cleanId],
+      );
+      return rows.map((r) => ({
+        link_id: asString(r[0]),
+        item_id: asString(r[1]),
+        category: parseMirrorCategory(asString(r[2])),
+        slug: asString(r[3]),
+        title: asString(r[4]),
+        status: normalizeMirrorStatus(asString(r[5])),
+        relation: asString(r[6]) || "references",
+        auto_derived: Boolean(r[7]),
+      }));
+    },
+
+    async syncWikiDocumentBlueprintLinks(
+      docId: string,
+      sourceItemIds: string[],
+      opts?: { relation?: string; note?: string },
+    ): Promise<{ added: number; removed: number }> {
+      const cleanDocId = docId.trim();
+      if (!cleanDocId) return { added: 0, removed: 0 };
+      const relation = (opts?.relation ?? "documented_by").trim() || "documented_by";
+      const note = (opts?.note ?? "auto:wikilink").trim() || "auto:wikilink";
+      const desiredIds = [...new Set(sourceItemIds.map((s) => s.trim()).filter(Boolean))];
+      const desiredSet = new Set(desiredIds);
+
+      return withTransaction(pool, async (client) => {
+        const existingAutoRows = await queryRows<[string, string]>(
+          client,
+          `SELECT id, source_item_id
+           FROM mirror_links
+           WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2
+             AND auto_derived = TRUE
+             AND (COALESCE(meta_json->>'note', '') = $3 OR COALESCE(meta_json->>'source', '') = 'wikilink')`,
+          [primarySpaceId, cleanDocId, note],
+        );
+
+        const existingAutoBySource = new Map<string, string[]>();
+        for (const [linkId, sourceItemId] of existingAutoRows) {
+          const list = existingAutoBySource.get(sourceItemId) ?? [];
+          list.push(linkId);
+          existingAutoBySource.set(sourceItemId, list);
+        }
+
+        let removed = 0;
+        for (const [sourceItemId, linkIds] of existingAutoBySource) {
+          if (!desiredSet.has(sourceItemId)) {
+            await client.query(
+              `DELETE FROM mirror_links WHERE space_id = $1 AND id = ANY($2::text[])`,
+              [primarySpaceId, linkIds],
+            );
+            removed += linkIds.length;
+          }
+        }
+
+        const existingAnyRows = await queryRows<[string]>(
+          client,
+          `SELECT source_item_id
+           FROM mirror_links
+           WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2 AND relation = $3`,
+          [primarySpaceId, cleanDocId, relation],
+        );
+        const existingAnySources = new Set(existingAnyRows.map(([src]) => src));
+
+        let added = 0;
+        for (const sourceItemId of desiredIds) {
+          if (existingAutoBySource.has(sourceItemId) || existingAnySources.has(sourceItemId)) continue;
+          await client.query(
+            `INSERT INTO mirror_links (id, space_id, source_item_id, target_type, target_id, relation, auto_derived, meta_json, created_at)
+             VALUES ($1, $2, $3, 'wiki_document', $4, $5, TRUE, $6::jsonb, ${NOW_TEXT})`,
+            [
+              randomUUID(),
+              primarySpaceId,
+              sourceItemId,
+              cleanDocId,
+              relation,
+              JSON.stringify({ source: "wikilink", note }),
+            ],
+          );
+          added += 1;
+        }
+        return { added, removed };
+      });
+    },
+
+    async deleteMirrorLinksForTarget(
+      targetType: MirrorLinkTargetType,
+      targetId: string,
+    ): Promise<number> {
+      const cleanId = targetId.trim();
+      if (!cleanId) return 0;
+      return exec(
+        pool,
+        `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = $2 AND target_id = $3`,
+        [primarySpaceId, targetType, cleanId],
+      );
+    },
+
     async syncAutoMirrorLinks(
       sourceItemId: string,
       links: Array<{
@@ -1324,7 +1656,10 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
     ): Promise<void> {
       await withTransaction(pool, async (client) => {
         await client.query(
-          `DELETE FROM mirror_links WHERE space_id = $1 AND source_item_id = $2 AND auto_derived = TRUE`,
+          `DELETE FROM mirror_links
+           WHERE space_id = $1 AND source_item_id = $2 AND auto_derived = TRUE
+             AND COALESCE(meta_json->>'note', '') != 'auto:wikilink'
+             AND COALESCE(meta_json->>'source', '') NOT IN ('wikilink', 'flow_import')`,
           [primarySpaceId, sourceItemId],
         );
         for (const link of links) {
@@ -1365,8 +1700,8 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
          FROM mirror_links l
          JOIN mirror_items s ON s.id = l.source_item_id AND s.deleted_at = ''
          LEFT JOIN mirror_items mi ON l.target_type = 'mirror_item' AND mi.id = l.target_id AND mi.deleted_at = ''
-         LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = ''
-         LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND af.deleted_at = ''
+          LEFT JOIN documents d ON l.target_type = 'wiki_document' AND d.id = l.target_id AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = ''
+          LEFT JOIN archive_files af ON l.target_type = 'archive_file' AND af.id = l.target_id AND COALESCE(af.deleted_at, '') = ''
          WHERE l.space_id = $1
            AND (
              (l.target_type = 'mirror_item' AND mi.id IS NULL)

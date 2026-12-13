@@ -3,7 +3,7 @@
  * Secondary actions fold into an overflow menu when the header container is narrow.
  */
 import * as React from "react"
-import { MoreHorizontalIcon } from "lucide-react"
+import { ArrowLeftIcon, MoreHorizontalIcon } from "lucide-react"
 import { cn } from "cn"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
@@ -25,9 +25,11 @@ export type HeaderAction = {
 }
 
 export function PageHeader({
-  title, icon, breadcrumbs = [], primary, actions = [], inlineMax = 2, sidebarTrigger = true, leading, toolbar, className,
+  title, headingAs = "h1", icon, breadcrumbs = [], primary, actions = [], inlineMax = 2, sidebarTrigger = true, leading, toolbar, className,
 }: {
   title: string
+  /** Render the page header title as `<span>` when the main body already renders the page's sole `<h1>`. */
+  headingAs?: "h1" | "span" | undefined
   /** Optional 16px leading icon beside the page title (for top-level or split detail headers). */
   icon?: React.ReactNode | undefined
   breadcrumbs?: { label: string; to: string }[] | undefined
@@ -89,9 +91,34 @@ export function PageHeader({
     </>
   )
 
+  const parentCrumb = breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1] : undefined
+  const HeadingTag = headingAs === "span" ? "span" : "h1"
+
   const breadcrumbBlock = (
     <Breadcrumb className={cn("min-w-0", !hasToolbar && "flex-1")}>
       <BreadcrumbList className="flex-nowrap">
+        {parentCrumb !== undefined ? (
+          <>
+            <BreadcrumbItem className="inline-flex shrink-0 @lg/header:hidden">
+              <BreadcrumbLink asChild>
+                <AppLink
+                  to={parentCrumb.to}
+                  aria-label={`返回上级：${parentCrumb.label}`}
+                  title={`返回 ${parentCrumb.label}`}
+                  className="inline-flex h-6 max-w-32 items-center gap-1 rounded-md border border-border/75 bg-muted/45 px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <ArrowLeftIcon className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{parentCrumb.label}</span>
+                </AppLink>
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator
+              className={cn(
+                headingAs === "span" ? "hidden" : "inline-flex @lg/header:hidden",
+              )}
+            />
+          </>
+        ) : null}
         {breadcrumbs.map((crumb) => (
           <React.Fragment key={crumb.to}>
             <BreadcrumbItem className="hidden @lg/header:inline-flex">
@@ -100,12 +127,17 @@ export function PageHeader({
             <BreadcrumbSeparator className="hidden @lg/header:inline-flex" />
           </React.Fragment>
         ))}
-        <BreadcrumbItem className="min-w-0">
+        <BreadcrumbItem
+          className={cn(
+            "min-w-0",
+            headingAs === "span" && parentCrumb !== undefined && "hidden @lg/header:inline-flex",
+          )}
+        >
           <BreadcrumbPage>
-            <h1 className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-sm font-medium [&_svg]:size-4 [&_svg]:shrink-0">
+            <HeadingTag className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-sm font-medium [&_svg]:size-4 [&_svg]:shrink-0">
               {icon}
               <span className="truncate">{title}</span>
-            </h1>
+            </HeadingTag>
           </BreadcrumbPage>
         </BreadcrumbItem>
       </BreadcrumbList>

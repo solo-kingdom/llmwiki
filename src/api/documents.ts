@@ -277,16 +277,32 @@ export function documentsApi(ctx: ApiContext) {
           doc = await ctx.db.getDocumentByRelativePath(`wiki/${cleanPath}`);
         }
         if (!doc) return writeError(c, 404, "document not found");
-        const [refs, archiveSources] = await Promise.all([
+        const [refs, archiveSources, mirrorLinks] = await Promise.all([
           buildReferencesPayload(ctx.db, doc),
           typeof ctx.db.listDocumentArchiveSources === "function"
             ? ctx.db.listDocumentArchiveSources(doc.id)
             : Promise.resolve([]),
+          typeof ctx.db.listMirrorLinksByTarget === "function"
+            ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
+            : Promise.resolve([]),
         ]);
         const contentLength = [...(doc.content ?? "")].length;
         const payload = includeContent
-          ? { ...doc, ...refs, archive_sources: archiveSources, content_length: contentLength }
-          : { ...doc, content: "", ...refs, archive_sources: archiveSources, content_length: contentLength };
+          ? {
+              ...doc,
+              ...refs,
+              archive_sources: archiveSources,
+              mirror_links: mirrorLinks,
+              content_length: contentLength,
+            }
+          : {
+              ...doc,
+              content: "",
+              ...refs,
+              archive_sources: archiveSources,
+              mirror_links: mirrorLinks,
+              content_length: contentLength,
+            };
         return writeJson(c, 200, payload);
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
@@ -299,13 +315,21 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const doc = await ctx.db.getDocument(id);
         if (!doc) return writeError(c, 404, "document not found");
-        const [refs, archiveSources] = await Promise.all([
+        const [refs, archiveSources, mirrorLinks] = await Promise.all([
           buildReferencesPayload(ctx.db, doc),
           typeof ctx.db.listDocumentArchiveSources === "function"
             ? ctx.db.listDocumentArchiveSources(doc.id)
             : Promise.resolve([]),
+          typeof ctx.db.listMirrorLinksByTarget === "function"
+            ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
+            : Promise.resolve([]),
         ]);
-        return writeJson(c, 200, { ...doc, ...refs, archive_sources: archiveSources });
+        return writeJson(c, 200, {
+          ...doc,
+          ...refs,
+          archive_sources: archiveSources,
+          mirror_links: mirrorLinks,
+        });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
@@ -423,6 +447,7 @@ export function documentsApi(ctx: ApiContext) {
           if (fm.type) {
             doc.page_type = resolvePageType(fm.type, doc.page_type ?? "", doc.relative_path);
           }
+          syncDocumentMetaFromContent(doc);
         }
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
           applyPageWrite(ctx, "manual", "update page content", doc, "update"),
@@ -750,6 +775,9 @@ export function documentsApi(ctx: ApiContext) {
         if (toRebuild.length > 0) {
           await rebuildReferences(ctx.db, [...new Set(toRebuild)]).catch(() => undefined);
         }
+        if (result.updated_link_paths.length > 0) {
+          ctx.wakeEmbeddingWorker?.();
+        }
         logDocument(ctx.db, "moved", id, result.document.relative_path, "api");
         return writeJson(c, 200, {
           document: result.document,
@@ -829,6 +857,9 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const result = await executeWikiBatch(ctx.db, req, "api");
         if (!result.dry_run) {
+          if (result.affected_pages > 0) {
+            ctx.wakeEmbeddingWorker?.();
+          }
           record(ctx.db, {
             level: "info",
             category: "document",

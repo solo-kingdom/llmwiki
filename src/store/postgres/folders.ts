@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Pool, PoolClient } from "pg";
-import { rewriteWikiPathLinks, type PathRewrite } from "../../engine/link_rewriter.js";
+import { chunkText, type ChunkConfig } from "../../engine/chunker.js";
+import {
+  rewriteReferenceEntryRawText,
+  rewriteWikiPathLinks,
+  type PathRewrite,
+} from "../../engine/link_rewriter.js";
+import { ReferenceParser } from "../../engine/references.js";
 import {
   ancestorFolderPaths,
   folderPathFromWikiRelPath,
@@ -24,6 +30,7 @@ import {
   type WikiFolderWithCounts,
 } from "../types.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, toDbUtcTimestamp, withTransaction } from "./sql.js";
+import { loadChunkConfigTx, replaceChunksInTx } from "./chunks.js";
 import { parseStringArrayJson } from "./doc_meta.js";
 
 export class FolderValidationError extends Error {
@@ -206,6 +213,9 @@ async function rewriteLinksForMovedDocs(
     [spaceId],
   );
   const updatedPaths: string[] = [];
+  const updatedPathSet = new Set<string>();
+  const affectedDocs = new Map<string, { id: string; relPath: string; path: string; filename: string; content: string }>();
+  let chunkConfig: ChunkConfig | null = null;
   for (const row of rows) {
     const id = asString(row[0]);
     const relPath = asString(row[1]);
@@ -238,7 +248,141 @@ async function rewriteLinksForMovedDocs(
       fileType,
       actor,
     );
+    if (!chunkConfig) chunkConfig = await loadChunkConfigTx(client);
+    const builtChunks = nextContent.trim()
+      ? chunkText(nextContent, 1, chunkConfig).map((chunk) => ({
+          id: "",
+          document_id: id,
+          chunk_index: chunk.index,
+          content: chunk.content,
+          page: chunk.page,
+          start_char: chunk.startChar,
+          token_count: chunk.tokenCount,
+          header_breadcrumb: chunk.headerBreadcrumb,
+        }))
+      : [];
+    await replaceChunksInTx(client, id, builtChunks, title || path.posix.basename(relPath));
     updatedPaths.push(relPath);
+    updatedPathSet.add(relPath);
+    affectedDocs.set(id, {
+      id,
+      relPath,
+      path: dirFromRelPath(relPath),
+      filename: path.posix.basename(relPath),
+      content: nextContent,
+    });
+  }
+
+  // Also rewrite moved paths inside structured document_reference_entries.raw_text in the same transaction
+  const refEntryRows = await queryRows(
+    client,
+    `SELECT dre.id, dre.document_id, dre.kind, dre.raw_text, d.relative_path, COALESCE(d.content, '')
+     FROM document_reference_entries dre
+     JOIN documents d ON d.id = dre.document_id
+     WHERE d.space_id = $1 AND COALESCE(d.deleted_at, '') = ''`,
+    [spaceId],
+  );
+  const existingEntryKeysByDoc = new Map<string, Set<string>>();
+  for (const r of refEntryRows) {
+    const docId = asString(r[1]);
+    const key = `${asString(r[2])}|${asString(r[3])}`;
+    let set = existingEntryKeysByDoc.get(docId);
+    if (!set) {
+      set = new Set();
+      existingEntryKeysByDoc.set(docId, set);
+    }
+    set.add(key);
+  }
+  for (const r of refEntryRows) {
+    const entryId = asString(r[0]);
+    const docId = asString(r[1]);
+    const kind = asString(r[2]);
+    const rawText = asString(r[3]);
+    const docRelPath = asString(r[4]);
+    const docContent = asString(r[5]);
+    const { rawText: nextRawText, changed } = rewriteReferenceEntryRawText(rawText, rewrites, docRelPath);
+    if (!changed) continue;
+    const keys = existingEntryKeysByDoc.get(docId) ?? new Set<string>();
+    const nextKey = `${kind}|${nextRawText}`;
+    if (keys.has(nextKey)) {
+      await client.query(`DELETE FROM document_reference_entries WHERE id = $1`, [entryId]);
+    } else {
+      await client.query(`UPDATE document_reference_entries SET raw_text = $2 WHERE id = $1`, [
+        entryId,
+        nextRawText,
+      ]);
+      keys.delete(`${kind}|${rawText}`);
+      keys.add(nextKey);
+    }
+    if (!updatedPathSet.has(docRelPath)) {
+      updatedPaths.push(docRelPath);
+      updatedPathSet.add(docRelPath);
+    }
+    if (!affectedDocs.has(docId)) {
+      affectedDocs.set(docId, {
+        id: docId,
+        relPath: docRelPath,
+        path: dirFromRelPath(docRelPath),
+        filename: path.posix.basename(docRelPath),
+        content: docContent,
+      });
+    }
+  }
+
+  // Rebuild document_references edges for every affected document inside the same transaction
+  if (affectedDocs.size > 0) {
+    const allDocRows = await queryRows(
+      client,
+      `SELECT id, filename, COALESCE(title, ''), COALESCE(path, ''), COALESCE(aliases, '[]')
+       FROM documents
+       WHERE space_id = $1 AND status != 'failed' AND COALESCE(deleted_at, '') = ''`,
+      [spaceId],
+    );
+    const parser = new ReferenceParser(
+      allDocRows.map((d) => ({
+        id: asString(d[0]),
+        filename: asString(d[1]),
+        title: asString(d[2]),
+        path: asString(d[3]),
+        aliases: parseStringArrayJson(asString(d[4])),
+      })),
+    );
+    for (const affected of affectedDocs.values()) {
+      const parsedRefs = parser.parseReferences(affected.content, `${affected.path}${affected.filename}`);
+      const seen = new Set<string>();
+      await client.query(`DELETE FROM document_references WHERE source_document_id = $1`, [affected.id]);
+      for (const ref of parsedRefs) {
+        if (!ref.targetPath || ref.targetPath === affected.id) continue;
+        const edgeKey = `${ref.targetPath}|${ref.refType}`;
+        if (seen.has(edgeKey)) continue;
+        seen.add(edgeKey);
+        await client.query(
+          `INSERT INTO document_references (id, source_document_id, target_document_id, reference_type, page)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (source_document_id, target_document_id, reference_type) DO NOTHING`,
+          [randomUUID(), affected.id, ref.targetPath, ref.refType, ref.page ?? null],
+        );
+      }
+      const entryTargets = await queryRows(
+        client,
+        `SELECT kind, COALESCE(target_document_id, '') FROM document_reference_entries WHERE document_id = $1`,
+        [affected.id],
+      );
+      for (const et of entryTargets) {
+        const targetId = asString(et[1]);
+        if (!targetId || targetId === affected.id) continue;
+        const refType = asString(et[0]) === "source" ? "cites" : "links_to";
+        const edgeKey = `${targetId}|${refType}`;
+        if (seen.has(edgeKey)) continue;
+        seen.add(edgeKey);
+        await client.query(
+          `INSERT INTO document_references (id, source_document_id, target_document_id, reference_type, page)
+           VALUES ($1, $2, $3, $4, NULL)
+           ON CONFLICT (source_document_id, target_document_id, reference_type) DO NOTHING`,
+          [randomUUID(), affected.id, targetId, refType],
+        );
+      }
+    }
   }
   return updatedPaths;
 }
@@ -847,6 +991,10 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
             );
             await client.query(`DELETE FROM document_chunks WHERE document_id = $1`, [doc.id]);
             await client.query(`DELETE FROM document_references WHERE source_document_id = $1`, [doc.id]);
+            await client.query(
+              `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2`,
+              [spaceId, doc.id],
+            );
             await insertRevisionInTx(
               client,
               spaceId,

@@ -585,7 +585,12 @@ export function bearerAuth(
       return c.json({ error: "forbidden: global admin required" }, 403);
     }
 
-    if (isSpaceScopedBusinessRoute(reqPath)) {
+    const isAllSpacesDashboard =
+      reqPath === "/api/v1/dashboard" &&
+      (method === "GET" || method === "HEAD") &&
+      c.req.query("scope")?.trim().toLowerCase() === "all";
+
+    if (isSpaceScopedBusinessRoute(reqPath) && !isAllSpacesDashboard) {
       const targetSpace = resolveTargetSpace(c, auth);
       auth.resolvedSpaceId = targetSpace;
       const required = requiredRoleForRequest(method, reqPath);

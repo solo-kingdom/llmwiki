@@ -27,7 +27,7 @@ import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
-import { getDashboard, listIngestReviews } from "@/lib/api"
+import { getDashboard } from "@/lib/api"
 import {
   buildDashboardAttentionItems,
   buildHealthIndicators,
@@ -40,21 +40,26 @@ import {
   dashboardSpaceRecentLabel,
   formatActivityDateLabel,
   nonZeroPageTypes,
+  resolveDashboardFolderNames,
+  resolveDashboardItemSpaceId,
   resolveDashboardSpaces,
   resolveDefaultOpsTab,
   resolveOpsTabAction,
+  toggleDashboardSpaceSelection,
   type DashboardOpsTab,
   type HeatmapCell,
 } from "@/lib/dashboard"
 import { WikiFileIcon } from "@/lib/file-icons"
-import { isPendingReview, reviewDisplayTitle } from "@/lib/reviews"
+import { reviewDisplayTitle } from "@/lib/reviews"
 import { openGlobalSearch } from "@/lib/shortcuts"
+import { withSpaceQuery } from "@/lib/space-route"
 import { statusEntry } from "@/lib/vocab"
 import "@/styles/dashboard-spaces.css"
 import type {
   DashboardDailyPoint,
   DashboardHeatmapPoint,
   DashboardPageItem,
+  DashboardReviewItem,
   DashboardSpaceOverview,
 } from "@/types"
 
@@ -242,11 +247,23 @@ function ContributionHeatmap90d({
   )
 }
 
+function SpaceTagBadge({ show, spaceName }: { show: boolean; spaceName: string | undefined }) {
+  if (!show || !spaceName) return null
+  return (
+    <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+      {spaceName}
+    </Badge>
+  )
+}
+
 function PageListRows({
   pages,
   timeField,
   uiLanguage,
   folderNames,
+  folderNamesBySpace,
+  showSpaceBadge,
+  scopedTo,
   emptyTitle,
   emptyDescription,
 }: {
@@ -254,6 +271,9 @@ function PageListRows({
   timeField: "created_at" | "updated_at"
   uiLanguage: string | undefined
   folderNames: Record<string, string>
+  folderNamesBySpace: Record<string, Record<string, string>> | undefined
+  showSpaceBadge: boolean
+  scopedTo: (to: string, itemSpaceId?: string) => string
   emptyTitle: string
   emptyDescription: string
 }) {
@@ -262,7 +282,7 @@ function PageListRows({
       <EmptyState
         title={emptyTitle}
         description={emptyDescription}
-        action={<Button variant="outline" size="sm" asChild><AppLink to="/chat">去对话创建</AppLink></Button>}
+        action={<Button variant="outline" size="sm" asChild><AppLink to={scopedTo("/chat")}>去对话创建</AppLink></Button>}
       />
     )
   }
@@ -271,15 +291,20 @@ function PageListRows({
     <Rows>
       {pages.map((page) => {
         const title = dashboardPageTitle(page)
-        const folderLabel = dashboardFolderLabel(page.folder_path, uiLanguage, folderNames)
+        const resolvedFolderNames = resolveDashboardFolderNames(
+          { folder_names: folderNames, ...(folderNamesBySpace ? { folder_names_by_space: folderNamesBySpace } : {}) },
+          page.space_id,
+        )
+        const folderLabel = dashboardFolderLabel(page.folder_path, uiLanguage, resolvedFolderNames)
         const ts = timeField === "created_at" ? page.created_at || page.updated_at : page.updated_at || page.created_at
         return (
-          <li key={page.id} className="llmwiki-dash-row">
-            <RowLink to={`/wiki/${page.id}`} label={title} />
+          <li key={`${page.space_id ?? ""}:${page.id}`} className="llmwiki-dash-row">
+            <RowLink to={scopedTo(`/wiki/${page.id}`, page.space_id)} label={title} />
             <WikiFileIcon doc={{ filename: page.filename, relative_path: page.relative_path, page_type: page.page_type }} />
             <div className="llmwiki-dash-row-main">
               <span className="llmwiki-dash-row-title" title={title}>{title}</span>
               <div className="llmwiki-dash-row-sub">
+                <SpaceTagBadge show={showSpaceBadge} spaceName={page.space_name} />
                 <span>{folderLabel}</span>
                 {page.page_type ? <StatusBadge status={page.page_type} /> : null}
                 {page.page_status ? <StatusBadge status={page.page_status} /> : null}
@@ -297,16 +322,18 @@ function PageListRows({
 
 function SpaceOverviewSection({
   spaces,
-  activeSpaceId,
+  selectedSpaceId,
   windowDays,
   isGlobalAdmin,
-  onSelectSpace,
+  onToggleSpace,
+  onClearSelection,
 }: {
   spaces: DashboardSpaceOverview[]
-  activeSpaceId: string
+  selectedSpaceId: string | null
   windowDays: number
   isGlobalAdmin: boolean
-  onSelectSpace: (spaceId: string) => void
+  onToggleSpace: (spaceId: string) => void
+  onClearSelection: () => void
 }) {
   const stripRef = React.useRef<HTMLDivElement | null>(null)
   const [overflow, setOverflow] = React.useState<{ left: boolean; right: boolean }>({ left: false, right: false })
@@ -331,6 +358,8 @@ function SpaceOverviewSection({
 
   if (spaces.length === 0) return null
 
+  const selectedSpace = selectedSpaceId ? spaces.find((s) => s.id === selectedSpaceId) : undefined
+
   return (
     <section className="llmwiki-dash-spaces" aria-label="知识空间总览">
       <div className="llmwiki-dash-spaces-head">
@@ -340,12 +369,22 @@ function SpaceOverviewSection({
           <span className="llmwiki-dash-spaces-count">
             <Num value={spaces.length} unit="个空间" />
           </span>
+          <span className="llmwiki-dash-scope-hint" data-active={selectedSpace ? "true" : "false"}>
+            · {selectedSpace ? `已选：${selectedSpace.name}` : "全部空间汇总"}
+          </span>
         </div>
-        {isGlobalAdmin ? (
-          <Button variant="ghost" size="sm" asChild>
-            <AppLink to="/settings/spaces">管理空间</AppLink>
-          </Button>
-        ) : null}
+        <div className="llmwiki-dash-spaces-actions">
+          {selectedSpace ? (
+            <Button variant="ghost" size="sm" onClick={onClearSelection}>
+              查看全部
+            </Button>
+          ) : null}
+          {isGlobalAdmin ? (
+            <Button variant="ghost" size="sm" asChild>
+              <AppLink to="/settings/spaces">管理空间</AppLink>
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <div
@@ -355,7 +394,7 @@ function SpaceOverviewSection({
       >
         <div ref={stripRef} className="llmwiki-dash-space-grid">
           {spaces.map((space) => {
-            const isActive = space.id === activeSpaceId
+            const isActive = selectedSpaceId !== null && space.id === selectedSpaceId
             const recentLabel = dashboardSpaceRecentLabel(space, windowDays)
             const alerts = dashboardSpaceAlerts(space)
             return (
@@ -366,13 +405,20 @@ function SpaceOverviewSection({
                 data-space-id={space.id}
                 data-active={isActive ? "true" : "false"}
                 aria-pressed={isActive}
-                title={[space.name, recentLabel, space.description].filter(Boolean).join(" · ")}
-                onClick={() => onSelectSpace(space.id)}
+                title={[
+                  space.name,
+                  recentLabel,
+                  space.description,
+                  isActive ? "再次点击取消选中，查看全部空间" : "点击查看该空间统计",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                onClick={() => onToggleSpace(space.id)}
               >
                 <div className="llmwiki-dash-space-top">
                   <span className="llmwiki-dash-space-name">{space.name}</span>
                   <span className="llmwiki-dash-space-tags">
-                    {isActive ? <span className="size-2 rounded-full bg-primary" aria-label="当前空间" /> : null}
+                    {isActive ? <span className="size-2 rounded-full bg-primary" aria-label="已选中空间" /> : null}
                     {space.kind === "shared" ? <Badge variant="secondary" className="h-4 px-1.5 text-[10.5px]">共享</Badge> : null}
                     {space.role === "r" ? <Badge variant="outline" className="h-4 px-1.5 text-[10.5px]">只读</Badge> : null}
                   </span>
@@ -410,33 +456,45 @@ function SpaceOverviewSection({
 export function DashboardPage() {
   const navigate = useAppNavigate()
   const { settings } = useApp()
-  const { visibleSpaces, activeSpace, activeSpaceId, isGlobalAdmin, switchSpace } = useAuth()
+  const { visibleSpaces, isGlobalAdmin } = useAuth()
   const [days, setDays] = React.useState<7 | 30 | 90>(7)
+  const [selectedSpaceId, setSelectedSpaceId] = React.useState<string | null>(null)
   const [activityChart, setActivityChart] = React.useState<"heatmap" | "bars">("heatmap")
-  const [pickedOpsTab, setPickedOpsTab] = React.useState<{ spaceId: string; tab: DashboardOpsTab } | null>(null)
+  const [pickedOpsTab, setPickedOpsTab] = React.useState<{ scopeKey: string; tab: DashboardOpsTab } | null>(null)
+
+  const effectiveSelectedSpaceId = React.useMemo(() => {
+    if (!selectedSpaceId) return null
+    if (visibleSpaces.length > 0 && !visibleSpaces.some((s) => s.id === selectedSpaceId)) {
+      return null
+    }
+    return selectedSpaceId
+  }, [selectedSpaceId, visibleSpaces])
+
+  const isAllSpacesMode = effectiveSelectedSpaceId === null
+  const scopeKey = effectiveSelectedSpaceId ?? "__all__"
+  const selectedSpace = React.useMemo(
+    () => (effectiveSelectedSpaceId ? visibleSpaces.find((s) => s.id === effectiveSelectedSpaceId) : undefined),
+    [effectiveSelectedSpaceId, visibleSpaces],
+  )
 
   const dashboardQuery = useQuery({
-    queryKey: ["dashboard", activeSpaceId, days],
-    queryFn: () => getDashboard({ limit: 8, days, ...(activeSpaceId ? { spaceId: activeSpaceId } : {}) }),
+    queryKey: ["dashboard", scopeKey, days],
+    queryFn: () =>
+      getDashboard({
+        limit: 8,
+        days,
+        ...(effectiveSelectedSpaceId ? { spaceId: effectiveSelectedSpaceId } : { scope: "all" }),
+      }),
     placeholderData: keepPreviousData,
   })
   const data = dashboardQuery.data
   const opsTab: DashboardOpsTab =
-    pickedOpsTab && pickedOpsTab.spaceId === activeSpaceId
+    pickedOpsTab && pickedOpsTab.scopeKey === scopeKey
       ? pickedOpsTab.tab
       : resolveDefaultOpsTab(data?.summary.reviews_pending ?? 0)
   const opsTabAction = resolveOpsTabAction(opsTab)
 
-  const reviewsQuery = useQuery({
-    queryKey: ["ingest-reviews", activeSpaceId],
-    queryFn: listIngestReviews,
-    enabled: Boolean(activeSpaceId) && (opsTab === "reviews" || (data?.summary.reviews_pending ?? 0) > 0),
-    staleTime: 30_000,
-  })
-  const pendingReviews = React.useMemo(
-    () => (reviewsQuery.data ?? []).filter(isPendingReview),
-    [reviewsQuery.data],
-  )
+  const pendingReviews: DashboardReviewItem[] = React.useMemo(() => data?.recent_reviews ?? [], [data?.recent_reviews])
 
   const uiLanguage = settings?.ui_language
   const typeEntries = React.useMemo(() => nonZeroPageTypes(data?.page_types), [data?.page_types])
@@ -444,12 +502,13 @@ export function DashboardPage() {
     () => resolveDashboardSpaces(data?.spaces, visibleSpaces),
     [data?.spaces, visibleSpaces],
   )
+  const showSpaceBadge = isAllSpacesMode && spaces.length > 1
   const healthIndicators = React.useMemo(() => buildHealthIndicators(data?.health), [data?.health])
   const attentionItems = React.useMemo(
     () => buildDashboardAttentionItems(data?.summary, data?.health),
     [data?.summary, data?.health],
   )
-  const showMirrorCard = Boolean(data?.mirror_summary?.enabled || activeSpace?.mirror_enabled)
+  const showMirrorCard = Boolean(data?.mirror_summary?.enabled || selectedSpace?.mirror_enabled)
 
   const wikiVerifiedPct = data && data.summary.wiki_active > 0
     ? Math.round((data.summary.wiki_validated / data.summary.wiki_active) * 100)
@@ -471,11 +530,25 @@ export function DashboardPage() {
       ? Math.round((archiveSyncedCount / data.summary.archive_files) * 100)
       : 0
 
+  const scopedTo = React.useCallback(
+    (to: string, itemSpaceId?: string) =>
+      withSpaceQuery(to, resolveDashboardItemSpaceId(itemSpaceId, effectiveSelectedSpaceId)),
+    [effectiveSelectedSpaceId],
+  )
+
+  const handleToggleSpace = React.useCallback((spaceId: string) => {
+    setSelectedSpaceId((prev) => toggleDashboardSpaceSelection(prev, spaceId))
+  }, [])
+
+  const handleClearSpaceSelection = React.useCallback(() => {
+    setSelectedSpaceId(null)
+  }, [])
+
   const handleDrillDate = React.useCallback(
     (date: string) => {
-      navigate(`/timeline?date=${encodeURIComponent(date)}`)
+      navigate(scopedTo(`/timeline?date=${encodeURIComponent(date)}`))
     },
-    [navigate],
+    [navigate, scopedTo],
   )
 
   return (
@@ -483,7 +556,7 @@ export function DashboardPage() {
       title="看板"
       primary={
         <Button size="sm" asChild>
-          <AppLink to="/chat">
+          <AppLink to={scopedTo("/chat")}>
             <MessageSquarePlusIcon />
             新建对话
           </AppLink>
@@ -499,7 +572,7 @@ export function DashboardPage() {
         {
           label: "前往知识库",
           icon: <BookOpenIcon />,
-          onSelect: () => navigate("/wiki"),
+          onSelect: () => navigate(scopedTo("/wiki")),
         },
         {
           label: "刷新",
@@ -540,10 +613,11 @@ export function DashboardPage() {
         <Stack gap="lg">
           <SpaceOverviewSection
             spaces={spaces}
-            activeSpaceId={activeSpaceId}
+            selectedSpaceId={effectiveSelectedSpaceId}
             windowDays={data.window_days}
             isGlobalAdmin={isGlobalAdmin}
-            onSelectSpace={switchSpace}
+            onToggleSpace={handleToggleSpace}
+            onClearSelection={handleClearSpaceSelection}
           />
 
           {attentionItems.length > 0 ? (
@@ -556,7 +630,7 @@ export function DashboardPage() {
                 {attentionItems.map((item) => (
                   <AppLink
                     key={item.key}
-                    to={item.to}
+                    to={scopedTo(item.to)}
                     className="llmwiki-dash-attention-chip"
                     data-tone={item.tone}
                   >
@@ -568,11 +642,11 @@ export function DashboardPage() {
             </section>
           ) : null}
 
-          {/* Three-Domain Coverage Overview (Mirror card shown only when enabled for the space) */}
+          {/* Three-Domain Coverage Overview (Mirror card shown only when enabled) */}
           <Grid columns={showMirrorCard ? 3 : 2} gap="md">
             <Panel
               title="Wiki 知识库"
-              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/wiki">打开</AppLink></Button>}
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/wiki")}>打开</AppLink></Button>}
             >
               <Stack gap="sm">
                 <div className="llmwiki-dash-domain-head">
@@ -603,7 +677,7 @@ export function DashboardPage() {
                     {typeEntries.slice(0, 8).map(([type, count]) => (
                       <AppLink
                         key={type}
-                        to={`/wiki?type=${encodeURIComponent(type)}`}
+                        to={scopedTo(`/wiki?type=${encodeURIComponent(type)}`)}
                         className="llmwiki-dash-type-pill llmwiki-dash-type-pill--link"
                         title={`查看「${statusEntry(type).label}」类型的全部页面`}
                       >
@@ -619,7 +693,7 @@ export function DashboardPage() {
             {showMirrorCard ? (
               <Panel
                 title="系统蓝图"
-                actions={<Button variant="ghost" size="sm" asChild><AppLink to="/mirror">打开</AppLink></Button>}
+                actions={<Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/mirror")}>打开</AppLink></Button>}
               >
                 <Stack gap="sm">
                   <div className="llmwiki-dash-domain-head">
@@ -648,7 +722,7 @@ export function DashboardPage() {
                         .map(([cat, count]) => (
                           <AppLink
                             key={cat}
-                            to={`/mirror/${encodeURIComponent(cat)}`}
+                            to={scopedTo(`/mirror/${encodeURIComponent(cat)}`)}
                             className="llmwiki-dash-type-pill llmwiki-dash-type-pill--link"
                           >
                             <span>{MIRROR_CAT_LABELS[cat] ?? cat}</span>
@@ -665,13 +739,13 @@ export function DashboardPage() {
               title="原始档案与摄入"
               actions={
                 <Inline gap="xs">
-                  <Button variant="ghost" size="sm" asChild><AppLink to="/archives">档案</AppLink></Button>
+                  <Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/archives")}>档案</AppLink></Button>
                   <Button variant="ghost" size="sm" asChild>
-                    <AppLink to="/reviews">
+                    <AppLink to={scopedTo("/reviews")}>
                       {data.summary.reviews_pending > 0 ? `待评审 (${data.summary.reviews_pending})` : "评审"}
                     </AppLink>
                   </Button>
-                  <Button variant="ghost" size="sm" asChild><AppLink to="/jobs">任务</AppLink></Button>
+                  <Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/jobs")}>任务</AppLink></Button>
                 </Inline>
               }
             >
@@ -700,12 +774,12 @@ export function DashboardPage() {
                     <StatusBadge status="ok" />
                   )}
                   {data.summary.reviews_pending > 0 ? (
-                    <AppLink to="/reviews?status=pending" aria-label={`查看 ${data.summary.reviews_pending} 项待评审`}>
+                    <AppLink to={scopedTo("/reviews?status=pending")} aria-label={`查看 ${data.summary.reviews_pending} 项待评审`}>
                       <StatusBadge status="ready_for_review" />
                     </AppLink>
                   ) : null}
                   {data.summary.jobs_failed > 0 ? (
-                    <AppLink to="/jobs?status=failed" aria-label={`查看 ${data.summary.jobs_failed} 项失败任务`}>
+                    <AppLink to={scopedTo("/jobs?status=failed")} aria-label={`查看 ${data.summary.jobs_failed} 项失败任务`}>
                       <StatusBadge status="failed" />
                     </AppLink>
                   ) : null}
@@ -721,8 +795,8 @@ export function DashboardPage() {
               description="每项指标均可点击直达治理工作台"
               actions={
                 <Inline gap="xs">
-                  <Button variant="ghost" size="sm" asChild><AppLink to="/lint">治理检查</AppLink></Button>
-                  <Button variant="ghost" size="sm" asChild><AppLink to="/wiki/graph">知识图谱</AppLink></Button>
+                  <Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/lint")}>治理检查</AppLink></Button>
+                  <Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/wiki/graph")}>知识图谱</AppLink></Button>
                 </Inline>
               }
             >
@@ -731,7 +805,7 @@ export function DashboardPage() {
                   {healthIndicators.map((item) => (
                     <AppLink
                       key={item.key}
-                      to={item.to}
+                      to={scopedTo(item.to)}
                       className="llmwiki-dash-health-card"
                       data-tone={item.tone}
                     >
@@ -776,7 +850,7 @@ export function DashboardPage() {
                       <span>趋势柱图</span>
                     </button>
                   </div>
-                  <Button variant="ghost" size="sm" asChild><AppLink to="/timeline">时间线</AppLink></Button>
+                  <Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/timeline")}>时间线</AppLink></Button>
                 </Inline>
               }
             >
@@ -793,13 +867,16 @@ export function DashboardPage() {
               title="新建的页面"
               description="按创建时间倒序展示"
               padding="none"
-              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/wiki">全部页面</AppLink></Button>}
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/wiki")}>全部页面</AppLink></Button>}
             >
               <PageListRows
                 pages={data.recent_created}
                 timeField="created_at"
                 uiLanguage={uiLanguage}
                 folderNames={data.folder_names}
+                folderNamesBySpace={data.folder_names_by_space}
+                showSpaceBadge={showSpaceBadge}
+                scopedTo={scopedTo}
                 emptyTitle="暂无新建 Wiki 页面"
                 emptyDescription="通过对话或上传档案摄入后，新生成的页面会出现在这里。"
               />
@@ -809,13 +886,16 @@ export function DashboardPage() {
               title="最近更新"
               description="按最后更新时间倒序展示"
               padding="none"
-              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/wiki">打开 Wiki</AppLink></Button>}
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/wiki")}>打开 Wiki</AppLink></Button>}
             >
               <PageListRows
                 pages={data.recent_updated}
                 timeField="updated_at"
                 uiLanguage={uiLanguage}
                 folderNames={data.folder_names}
+                folderNamesBySpace={data.folder_names_by_space}
+                showSpaceBadge={showSpaceBadge}
+                scopedTo={scopedTo}
                 emptyTitle="暂无更新动态"
                 emptyDescription="编辑或修订 Wiki 页面后，更新记录会出现在这里。"
               />
@@ -827,7 +907,7 @@ export function DashboardPage() {
               title="近期变更动态"
               description="知识库写入与摄入变更集"
               padding="none"
-              actions={<Button variant="ghost" size="sm" asChild><AppLink to="/timeline">全部时间线</AppLink></Button>}
+              actions={<Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/timeline")}>全部时间线</AppLink></Button>}
             >
               {data.recent_changes.length === 0 ? (
                 <EmptyState
@@ -839,12 +919,13 @@ export function DashboardPage() {
                   {data.recent_changes.map((change) => {
                     const title = dashboardChangeTitle(change)
                     return (
-                      <li key={change.id} className="llmwiki-dash-row">
-                        <RowLink to={`/timeline?change=${encodeURIComponent(change.id)}`} label={title} />
+                      <li key={`${change.space_id ?? ""}:${change.id}`} className="llmwiki-dash-row">
+                        <RowLink to={scopedTo(`/timeline?change=${encodeURIComponent(change.id)}`, change.space_id)} label={title} />
                         <HistoryIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <div className="llmwiki-dash-row-main">
                           <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                           <div className="llmwiki-dash-row-sub">
+                            <SpaceTagBadge show={showSpaceBadge} spaceName={change.space_name} />
                             <StatusBadge status={change.kind} />
                             <span><Num value={change.page_count} unit="页" /></span>
                             {change.source_filename ? <span>{change.source_filename}</span> : null}
@@ -866,13 +947,13 @@ export function DashboardPage() {
               padding="none"
               actions={
                 <Button variant="ghost" size="sm" asChild>
-                  <AppLink to={opsTabAction.to}>{opsTabAction.label}</AppLink>
+                  <AppLink to={scopedTo(opsTabAction.to)}>{opsTabAction.label}</AppLink>
                 </Button>
               }
             >
               <Tabs
                 value={opsTab}
-                onValueChange={(v) => setPickedOpsTab({ spaceId: activeSpaceId, tab: v as DashboardOpsTab })}
+                onValueChange={(v) => setPickedOpsTab({ scopeKey, tab: v as DashboardOpsTab })}
               >
                 <div className="llmwiki-dash-tabs-bar">
                   <TabsList>
@@ -892,19 +973,20 @@ export function DashboardPage() {
                     <EmptyState
                       title="暂无摄入任务"
                       description="上传文档或发起文本摄入后，任务状态会显示在这里。"
-                      action={<Button variant="outline" size="sm" asChild><AppLink to="/chat">去创建摄入</AppLink></Button>}
+                      action={<Button variant="outline" size="sm" asChild><AppLink to={scopedTo("/chat")}>去创建摄入</AppLink></Button>}
                     />
                   ) : (
                     <Rows>
                       {data.recent_jobs.map((job) => {
                         const title = dashboardJobTitle(job)
                         return (
-                          <li key={job.id} className="llmwiki-dash-row">
-                            <RowLink to={`/jobs?job=${encodeURIComponent(job.id)}`} label={title} />
+                          <li key={`${job.space_id ?? ""}:${job.id}`} className="llmwiki-dash-row">
+                            <RowLink to={scopedTo(`/jobs?job=${encodeURIComponent(job.id)}`, job.space_id)} label={title} />
                             <ListChecksIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                             <div className="llmwiki-dash-row-main">
                               <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
+                                <SpaceTagBadge show={showSpaceBadge} spaceName={job.space_name} />
                                 <StatusBadge status={job.status} />
                                 {job.error_message ? (
                                   <span className="text-destructive">{job.error_message}</span>
@@ -924,27 +1006,24 @@ export function DashboardPage() {
                 </TabsContent>
 
                 <TabsContent value="reviews" tabIndex={-1}>
-                  {reviewsQuery.isLoading ? (
-                    <RowsSkeleton rows={4} />
-                  ) : reviewsQuery.isError ? (
-                    <ErrorState error={reviewsQuery.error} onRetry={() => void reviewsQuery.refetch()} />
-                  ) : pendingReviews.length === 0 ? (
+                  {pendingReviews.length === 0 ? (
                     <EmptyState
                       title="暂无待评审项"
                       description="需要人工确认的归档整理计划会显示在这里。"
-                      action={<Button variant="outline" size="sm" asChild><AppLink to="/reviews?status=all">查看全部评审</AppLink></Button>}
+                      action={<Button variant="outline" size="sm" asChild><AppLink to={scopedTo("/reviews?status=all")}>查看全部评审</AppLink></Button>}
                     />
                   ) : (
                     <Rows>
                       {pendingReviews.slice(0, 8).map((review) => {
                         const title = reviewDisplayTitle(review)
                         return (
-                          <li key={review.id} className="llmwiki-dash-row">
-                            <RowLink to={`/reviews/${review.id}`} label={title} />
+                          <li key={`${review.space_id ?? ""}:${review.id}`} className="llmwiki-dash-row">
+                            <RowLink to={scopedTo(`/reviews/${review.id}`, review.space_id)} label={title} />
                             <ClipboardCheckIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                             <div className="llmwiki-dash-row-main">
                               <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
+                                <SpaceTagBadge show={showSpaceBadge} spaceName={review.space_name} />
                                 <StatusBadge status={review.status} />
                                 <span>{review.review_mode === "auto" ? "自动评审" : "人工评审"}</span>
                                 {review.trigger_reason ? <span>{review.trigger_reason}</span> : null}
@@ -965,19 +1044,20 @@ export function DashboardPage() {
                     <EmptyState
                       title="暂无档案文件"
                       description="上传 Markdown、PDF、图片或音视频档案后会展示在这里。"
-                      action={<Button variant="outline" size="sm" asChild><AppLink to="/archives">打开档案</AppLink></Button>}
+                      action={<Button variant="outline" size="sm" asChild><AppLink to={scopedTo("/archives")}>打开档案</AppLink></Button>}
                     />
                   ) : (
                     <Rows>
                       {data.recent_archives.map((file) => {
                         const title = file.title || file.filename
                         return (
-                          <li key={file.id} className="llmwiki-dash-row">
-                            <RowLink to={`/archives/${file.id}`} label={title} />
+                          <li key={`${file.space_id ?? ""}:${file.id}`} className="llmwiki-dash-row">
+                            <RowLink to={scopedTo(`/archives/${file.id}`, file.space_id)} label={title} />
                             <WikiFileIcon doc={{ filename: file.filename, file_type: file.kind, relative_path: file.relative_path }} />
                             <div className="llmwiki-dash-row-main">
                               <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
+                                <SpaceTagBadge show={showSpaceBadge} spaceName={file.space_name} />
                                 <span>{dashboardFolderLabel(file.folder_path, uiLanguage, undefined)}</span>
                                 <span>{formatBytes(file.size)}</span>
                               </div>
@@ -1003,12 +1083,13 @@ export function DashboardPage() {
                       {data.overdue_pages.map((page) => {
                         const title = dashboardPageTitle(page)
                         return (
-                          <li key={page.id} className="llmwiki-dash-row">
-                            <RowLink to={`/wiki/${page.id}`} label={title} />
+                          <li key={`${page.space_id ?? ""}:${page.id}`} className="llmwiki-dash-row">
+                            <RowLink to={scopedTo(`/wiki/${page.id}`, page.space_id)} label={title} />
                             <WikiFileIcon doc={{ filename: page.filename, relative_path: page.relative_path, page_type: page.page_type }} />
                             <div className="llmwiki-dash-row-main">
                               <span className="llmwiki-dash-row-title" title={title}>{title}</span>
                               <div className="llmwiki-dash-row-sub">
+                                <SpaceTagBadge show={showSpaceBadge} spaceName={page.space_name} />
                                 <StatusBadge status="overdue" />
                                 <span>应复审：{page.review_after}</span>
                               </div>

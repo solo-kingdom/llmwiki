@@ -33,6 +33,22 @@
   color: var(--faint-foreground);
 }
 
+.llmwiki-dash-scope-hint {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.llmwiki-dash-scope-hint[data-active="true"] {
+  color: var(--primary);
+}
+
+.llmwiki-dash-spaces-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
 .llmwiki-dash-space-strip {
   position: relative;
   min-width: 0;

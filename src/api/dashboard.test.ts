@@ -2,7 +2,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.js";
 import type { Store } from "../store/interfaces.js";
-import type { ArchiveFile, Document, IngestJob, IngestReview, Space, WikiFolderWithCounts } from "../store/types.js";
+import type { ArchiveFile, Document, GraphEdge, IngestJob, IngestReview, MirrorItemSummary, Space, WikiFolderWithCounts } from "../store/types.js";
 import { hashApiKey } from "./api_keys.js";
 import type { DashboardResponse } from "./dashboard.js";
 
@@ -662,5 +662,446 @@ describe("GET /api/v1/dashboard", () => {
     // 30 days ago falls inside the 90-day heatmap even when days=7
     const totalHeatmapCreated = body.heatmap_90d.reduce((acc, p) => acc + p.created, 0);
     expect(totalHeatmapCreated).toBe(3);
+  });
+
+  it("aggregates all visible spaces when scope=all with merged lists, space metadata, health, and mirror", async () => {
+    const now = new Date();
+    const todayIso = now.toISOString();
+    const yesterdayIso = new Date(now.getTime() - 86_400_000).toISOString();
+    const oldIso = new Date(now.getTime() - 40 * 86_400_000).toISOString();
+
+    const makeSpace = (
+      id: string,
+      name: string,
+      kind: "private" | "shared",
+      sortOrder: number,
+      mirrorEnabled = false,
+    ): Space => ({
+      id,
+      name,
+      description: `${name} 描述`,
+      kind,
+      visibility: "private",
+      allow_public: false,
+      mirror_enabled: mirrorEnabled,
+      sort_order: sortOrder,
+      created_at: oldIso,
+      updated_at: oldIso,
+    });
+
+    const spaces: Space[] = [
+      makeSpace("default", "个人空间", "private", 1, false),
+      makeSpace("work", "工作空间", "private", 2, true),
+      makeSpace("common", "通用开发", "shared", 3, false),
+    ];
+
+    const docsBySpace: Record<string, Document[]> = {
+      default: [
+        makeDoc({
+          id: "def-1",
+          title: "个人概念",
+          relative_path: "wiki/concepts/def-1.md",
+          page_type: "concept",
+          page_status: "validated",
+          created_at: yesterdayIso,
+          updated_at: yesterdayIso,
+          review_after: "2020-01-03",
+        }),
+        makeDoc({
+          id: "def-arch",
+          title: "个人归档页",
+          relative_path: "wiki/concepts/def-arch.md",
+          archived_at: yesterdayIso,
+        }),
+      ],
+      work: [
+        makeDoc({
+          id: "work-1",
+          title: "工作经验",
+          relative_path: "wiki/experiences/work-1.md",
+          page_type: "experience",
+          page_status: "draft",
+          created_at: todayIso,
+          updated_at: todayIso,
+          review_after: "2020-01-01",
+        }),
+        makeDoc({
+          id: "work-2",
+          title: "工作实体",
+          relative_path: "wiki/entities/work-2.md",
+          page_type: "entity",
+          page_status: "validated",
+          created_at: oldIso,
+          updated_at: yesterdayIso,
+        }),
+      ],
+      common: [
+        makeDoc({
+          id: "com-1",
+          title: "共享规范",
+          relative_path: "wiki/concepts/com-1.md",
+          page_type: "concept",
+          page_status: "deprecated",
+          created_at: oldIso,
+          updated_at: todayIso,
+        }),
+      ],
+    };
+
+    const archivesBySpace: Record<string, ArchiveFile[]> = {
+      default: [],
+      work: [
+        {
+          id: "arch-w1",
+          folder_path: "specs",
+          filename: "w.pdf",
+          title: "工作 PDF",
+          relative_path: "specs/w.pdf",
+          media_type: "application/pdf",
+          kind: "pdf",
+          size: 128,
+          sha256: "h1",
+          storage_backend: "local",
+          storage_key: "k1",
+          origin: "upload",
+          source_ref: "",
+          ingest_job_id: "",
+          sync_status: "dirty",
+          created_at: yesterdayIso,
+          updated_at: yesterdayIso,
+        },
+      ],
+      common: [
+        {
+          id: "arch-c1",
+          folder_path: "",
+          filename: "c.md",
+          title: "共享档案",
+          relative_path: "c.md",
+          media_type: "text/markdown",
+          kind: "markdown",
+          size: 64,
+          sha256: "h2",
+          storage_backend: "local",
+          storage_key: "k2",
+          origin: "upload",
+          source_ref: "",
+          ingest_job_id: "",
+          sync_status: "untracked",
+          created_at: todayIso,
+          updated_at: todayIso,
+        },
+      ],
+    };
+
+    const edgesBySpace: Record<string, GraphEdge[]> = {
+      default: [],
+      work: [{ source: "wiki/experiences/work-1.md", target: "wiki/entities/work-2.md", type: "links_to" }],
+      common: [{ source: "wiki/concepts/com-1.md", target: "wiki/concepts/other.md", type: "links_to" }],
+    };
+
+    const mirrorBySpace: Record<string, MirrorItemSummary[]> = {
+      default: [],
+      work: [
+        {
+          id: "m-w1",
+          space_id: "work",
+          category: "flows",
+          folder_path: "",
+          slug: "f1",
+          title: "Flow 1",
+          subtitle: "",
+          plain: "",
+          aliases: [],
+          source_ref: "",
+          status: "verified",
+          verified_at: todayIso,
+          tags: [],
+          parent_flow_id: null,
+          updated_at: todayIso,
+          created_at: todayIso,
+        },
+      ],
+      common: [],
+    };
+
+    const reviewsBySpace: Record<string, IngestReview[]> = {
+      default: [
+        {
+          id: "rev-d1",
+          session_id: "sd1",
+          archive_source_path: "notes/default.md",
+          status: "ready_for_review",
+          current_plan_version: 1,
+          approved_plan_version: 0,
+          deep_organize: false,
+          review_mode: "manual",
+          created_at: yesterdayIso,
+          updated_at: yesterdayIso,
+        },
+      ],
+      work: [
+        {
+          id: "rev-w1",
+          session_id: "sw1",
+          archive_source_path: "specs/work.md",
+          status: "ready_for_review",
+          current_plan_version: 1,
+          approved_plan_version: 0,
+          deep_organize: false,
+          review_mode: "auto",
+          trigger_reason: "高影响变更",
+          created_at: todayIso,
+          updated_at: todayIso,
+        },
+      ],
+      common: [],
+    };
+
+    const foldersBySpace: Record<string, WikiFolderWithCounts[]> = {
+      default: [
+        {
+          path: "concepts",
+          display_name: "个人概念目录",
+          description: "",
+          sort_order: 0,
+          created_at: oldIso,
+          updated_at: oldIso,
+          direct_count: 1,
+          total_count: 1,
+        },
+      ],
+      work: [
+        {
+          path: "experiences",
+          display_name: "工作踩坑",
+          description: "",
+          sort_order: 0,
+          created_at: oldIso,
+          updated_at: oldIso,
+          direct_count: 1,
+          total_count: 1,
+        },
+      ],
+      common: [],
+    };
+
+    const buildSpaceStore = (sid: string): Store =>
+      ({
+        spaceId: sid,
+        listSpaces: async () => spaces,
+        listDocumentsFiltered: async () => docsBySpace[sid] ?? [],
+        listArchiveFiles: async () => archivesBySpace[sid] ?? [],
+        listWikiGraphEdges: async () => edgesBySpace[sid] ?? [],
+        listMirrorItems: async () => mirrorBySpace[sid] ?? [],
+        listFolders: async () => foldersBySpace[sid] ?? [],
+        listChangeSets: async (filter) => ({
+          changes:
+            filter.from || sid === "common"
+              ? []
+              : [
+                  {
+                    id: `cs-${sid}`,
+                    kind: "ingest",
+                    job_id: `job-${sid}`,
+                    review_id: "",
+                    source_blob_id: "",
+                    archive_file_id: "",
+                    source_filename: `${sid}.md`,
+                    normalized_content: "",
+                    summary: `${sid} 变更`,
+                    rollback_of: "",
+                    created_at: sid === "work" ? todayIso : yesterdayIso,
+                    page_count: 1,
+                  },
+                ],
+          total: sid === "work" ? 2 : sid === "default" ? 1 : 0,
+          limit: filter.limit,
+          offset: filter.offset,
+          has_more: false,
+          counts: { ingest: 1, review_apply: 0, rollback: 0, manual: 0, delete: 0, import: 0, promote: 0 },
+        }),
+        listIngestJobs: async () => ({
+          jobs:
+            sid === "work"
+              ? [
+                  {
+                    id: "job-w1",
+                    parent_job_id: "",
+                    input_type: "text",
+                    source_path: "specs/work.md",
+                    source_ref: "",
+                    status: "running",
+                    retries: 0,
+                    max_retries: 3,
+                    error: "",
+                    error_code: "",
+                    error_message: "",
+                    missing_dependency: "",
+                    remediation: "",
+                    result_summary: "",
+                    created_at: todayIso,
+                    updated_at: todayIso,
+                  },
+                ]
+              : [],
+          total: sid === "work" ? 1 : 0,
+          counts:
+            sid === "work"
+              ? { queued: 0, running: 1, succeeded: 0, failed: 1, cancelled: 0 }
+              : { queued: 0, running: 0, succeeded: 1, failed: 0, cancelled: 0 },
+        }),
+        listIngestReviews: async () => reviewsBySpace[sid] ?? [],
+        forSpace: (nextId: string) => buildSpaceStore(nextId),
+      }) as unknown as Store;
+
+    const app = makeApp(buildSpaceStore("default"));
+    const res = await app.request("/api/v1/dashboard?scope=all&days=7&limit=2");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DashboardResponse;
+
+    expect(body.scope).toBe("all");
+    expect(body.space_id).toBe("");
+    expect(body.spaces.map((s) => s.id)).toEqual(["default", "work", "common"]);
+    expect(body.summary).toMatchObject({
+      wiki_active: 4,
+      wiki_archived: 1,
+      wiki_draft: 1,
+      wiki_validated: 2,
+      wiki_deprecated: 1,
+      review_overdue: 2,
+      archive_files: 2,
+      recent_created_pages: 2,
+      recent_updated_pages: 4,
+      recent_changes: 3,
+      jobs_running: 1,
+      jobs_failed: 1,
+      reviews_pending: 2,
+    });
+    expect(body.page_types).toMatchObject({
+      concept: 2,
+      experience: 1,
+      entity: 1,
+    });
+    expect(body.mirror_summary).toMatchObject({
+      enabled: true,
+      total_items: 1,
+      verified: 1,
+      draft: 0,
+      deprecated: 0,
+    });
+    expect(body.health).toEqual({
+      verified_ratio: 0.5,
+      overdue_count: 2,
+      orphan_count: 1,
+      dirty_archive_count: 1,
+      untracked_archive_count: 1,
+    });
+    expect(body.recent_created.map((p) => ({ id: p.id, space_id: p.space_id, space_name: p.space_name }))).toEqual([
+      { id: "work-1", space_id: "work", space_name: "工作空间" },
+      { id: "def-1", space_id: "default", space_name: "个人空间" },
+    ]);
+    expect(body.recent_updated.map((p) => p.id)).toEqual(["work-1", "com-1"]);
+    expect(body.overdue_pages.map((p) => p.id)).toEqual(["work-1", "def-1"]);
+    expect(body.recent_changes.map((c) => ({ id: c.id, space_id: c.space_id }))).toEqual([
+      { id: "cs-work", space_id: "work" },
+      { id: "cs-default", space_id: "default" },
+    ]);
+    expect(body.recent_jobs.map((j) => ({ id: j.id, space_id: j.space_id }))).toEqual([
+      { id: "job-w1", space_id: "work" },
+    ]);
+    expect(body.recent_archives.map((a) => ({ id: a.id, space_id: a.space_id }))).toEqual([
+      { id: "arch-c1", space_id: "common" },
+      { id: "arch-w1", space_id: "work" },
+    ]);
+    expect(body.recent_reviews?.map((r) => ({ id: r.id, space_id: r.space_id, space_name: r.space_name }))).toEqual([
+      { id: "rev-w1", space_id: "work", space_name: "工作空间" },
+      { id: "rev-d1", space_id: "default", space_name: "个人空间" },
+    ]);
+    expect(body.folder_names_by_space).toEqual({
+      default: { concepts: "个人概念目录" },
+      work: { experiences: "工作踩坑" },
+      common: {},
+    });
+  });
+
+  it("isolates scope=all dashboard to spaces readable by scoped API key even without default space access", async () => {
+    const nowIso = new Date().toISOString();
+    const makeSpace = (id: string, name: string, kind: "private" | "shared", sortOrder: number): Space => ({
+      id,
+      name,
+      description: "",
+      kind,
+      visibility: "private",
+      allow_public: false,
+      sort_order: sortOrder,
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    const spaces = [
+      makeSpace("default", "个人空间", "private", 1),
+      makeSpace("work", "工作空间", "private", 2),
+      makeSpace("common", "通用开发", "shared", 3),
+    ];
+    const docsBySpace: Record<string, Document[]> = {
+      default: [makeDoc({ id: "secret-def", title: "Private Default", created_at: nowIso, updated_at: nowIso })],
+      work: [makeDoc({ id: "work-1", title: "Work Page", created_at: nowIso, updated_at: nowIso })],
+      common: [makeDoc({ id: "com-1", title: "Common Page", created_at: nowIso, updated_at: nowIso })],
+    };
+
+    const scopedKeyRaw = "llmwiki_sk_test_dashboard_scope_all_002";
+    const scopedKeyHash = hashApiKey(scopedKeyRaw);
+
+    const buildSpaceStore = (sid: string): Store =>
+      ({
+        spaceId: sid,
+        listSpaces: async () => spaces,
+        listDocumentsFiltered: async () => docsBySpace[sid] ?? [],
+        listArchiveFiles: async () => [],
+        listIngestJobs: async () => ({
+          jobs: [],
+          total: 0,
+          counts: { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 },
+        }),
+        listIngestReviews: async () => [],
+        findApiKeyByHash: async (hash: string) =>
+          hash === scopedKeyHash
+            ? {
+                id: "key-work-only",
+                name: "Work + Common Key",
+                prefix: "test",
+                key_hash: scopedKeyHash,
+                role: "rw",
+                scopes: { spaces: { work: "rw", common: "r" } },
+                default_space_id: "work",
+                created_at: nowIso,
+                last_used_at: null,
+              }
+            : null,
+        touchApiKey: async () => undefined,
+        forSpace: (nextId: string) => buildSpaceStore(nextId),
+      }) as unknown as Store;
+
+    const app = createApp({
+      db: buildSpaceStore("default"),
+      token: "admin-secret-token-for-test",
+      workspace: "",
+      webRoot: "/tmp/nonexistent-web",
+      skillsRoot: path.resolve(process.cwd(), "skills"),
+    });
+
+    // Even if caller sends an unauthorized X-LLMWiki-Space header, scope=all returns 200 and only aggregates authorized spaces
+    const res = await app.request("/api/v1/dashboard?scope=all&days=7", {
+      headers: {
+        Authorization: `Bearer ${scopedKeyRaw}`,
+        "X-LLMWiki-Space": "default",
+      },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DashboardResponse;
+    expect(body.scope).toBe("all");
+    expect(body.spaces.map((s) => s.id)).toEqual(["work", "common"]);
+    expect(body.summary.wiki_active).toBe(2);
+    expect(body.recent_created.map((p) => p.id)).not.toContain("secret-def");
   });
 });

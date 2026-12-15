@@ -1598,10 +1598,16 @@ export function getApiStatsApiKeyDetail(
   return request(`/api/v1/api-stats/api-keys/${encodeURIComponent(keyId)}${buildApiStatsSearch(query)}`)
 }
 
-export function getDashboard(params?: { limit?: number; days?: number; spaceId?: string }): Promise<DashboardResponse> {
+export function getDashboard(params?: {
+  limit?: number
+  days?: number
+  spaceId?: string
+  scope?: "space" | "all"
+}): Promise<DashboardResponse> {
   const q = new URLSearchParams()
   if (params?.limit !== undefined) q.set("limit", String(params.limit))
   if (params?.days !== undefined) q.set("days", String(params.days))
+  if (params?.scope === "all") q.set("scope", "all")
   const qs = q.toString()
   return request<DashboardResponse>(
     `/api/v1/dashboard${qs ? `?${qs}` : ""}`,

@@ -295,3 +295,38 @@ export function buildDashboardAttentionItems(
   }
   return items
 }
+
+/** Toggle dashboard space card selection: clicking the active card clears back to null (all spaces). */
+export function toggleDashboardSpaceSelection(current: string | null, clickedSpaceId: string): string | null {
+  const next = clickedSpaceId.trim()
+  if (!next) return null
+  return current === next ? null : next
+}
+
+/** Resolve target space id for dashboard links, preferring item's own space_id over the selected space. */
+export function resolveDashboardItemSpaceId(
+  itemSpaceId: string | undefined,
+  selectedSpaceId: string | null,
+): string | undefined {
+  const cleanItem = (itemSpaceId ?? "").trim()
+  if (cleanItem) return cleanItem
+  const cleanSelected = (selectedSpaceId ?? "").trim()
+  return cleanSelected || undefined
+}
+
+/** Resolve folder display names for a specific space when available, falling back to flat folder_names. */
+export function resolveDashboardFolderNames(
+  data:
+    | {
+        folder_names?: Record<string, string>
+        folder_names_by_space?: Record<string, Record<string, string>>
+      }
+    | undefined,
+  spaceId: string | undefined,
+): Record<string, string> | undefined {
+  const cleanSpace = (spaceId ?? "").trim()
+  if (cleanSpace && data?.folder_names_by_space && cleanSpace in data.folder_names_by_space) {
+    return data.folder_names_by_space[cleanSpace]
+  }
+  return data?.folder_names
+}

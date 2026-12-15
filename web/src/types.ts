@@ -1697,6 +1697,8 @@ export interface DashboardPageItem {
   created_at: string
   updated_at: string
   review_after: string
+  space_id?: string
+  space_name?: string
 }
 
 export interface DashboardChangeItem {
@@ -1706,6 +1708,8 @@ export interface DashboardChangeItem {
   source_filename: string
   page_count: number
   created_at: string
+  space_id?: string
+  space_name?: string
 }
 
 export interface DashboardJobItem {
@@ -1718,6 +1722,8 @@ export interface DashboardJobItem {
   error_message: string
   created_at: string
   updated_at: string
+  space_id?: string
+  space_name?: string
 }
 
 export interface DashboardArchiveItem {
@@ -1732,6 +1738,21 @@ export interface DashboardArchiveItem {
   origin: string
   created_at: string
   updated_at: string
+  space_id?: string
+  space_name?: string
+}
+
+export interface DashboardReviewItem {
+  id: string
+  session_id: string
+  archive_source_path: string
+  status: string
+  review_mode?: "manual" | "auto"
+  trigger_reason?: string
+  created_at: string
+  updated_at: string
+  space_id?: string
+  space_name?: string
 }
 
 export interface DashboardSpaceOverview {
@@ -1752,6 +1773,7 @@ export interface DashboardSpaceOverview {
 }
 
 export interface DashboardResponse {
+  scope?: "space" | "all"
   space_id?: string
   window_days: number
   summary: DashboardSummary
@@ -1763,8 +1785,10 @@ export interface DashboardResponse {
   recent_changes: DashboardChangeItem[]
   recent_jobs: DashboardJobItem[]
   recent_archives: DashboardArchiveItem[]
+  recent_reviews?: DashboardReviewItem[]
   overdue_pages: DashboardPageItem[]
   folder_names: Record<string, string>
+  folder_names_by_space?: Record<string, Record<string, string>>
   mirror_summary?: DashboardMirrorSummary
   health?: DashboardHealthSummary
   heatmap_90d?: DashboardHeatmapPoint[]

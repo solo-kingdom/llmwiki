@@ -12,9 +12,12 @@ import {
   formatActivityDateLabel,
   heatmapIntensityLevel,
   nonZeroPageTypes,
+  resolveDashboardFolderNames,
+  resolveDashboardItemSpaceId,
   resolveDashboardSpaces,
   resolveDefaultOpsTab,
   resolveOpsTabAction,
+  toggleDashboardSpaceSelection,
 } from "./dashboard"
 
 describe("dashboard helpers", () => {
@@ -166,5 +169,26 @@ describe("dashboard helpers", () => {
     expect(resolveOpsTabAction("reviews")).toEqual({ label: "查看评审", to: "/reviews" })
     expect(resolveOpsTabAction("archives")).toEqual({ label: "查看档案", to: "/archives" })
     expect(resolveOpsTabAction("overdue")).toEqual({ label: "查看逾期", to: "/lint?code=review_overdue" })
+  })
+
+  it("toggles space selection and resolves item space id and folder names", () => {
+    expect(toggleDashboardSpaceSelection(null, "default")).toBe("default")
+    expect(toggleDashboardSpaceSelection("default", "work")).toBe("work")
+    expect(toggleDashboardSpaceSelection("work", "work")).toBeNull()
+    expect(toggleDashboardSpaceSelection("work", "  ")).toBeNull()
+
+    expect(resolveDashboardItemSpaceId("work", null)).toBe("work")
+    expect(resolveDashboardItemSpaceId(undefined, "default")).toBe("default")
+    expect(resolveDashboardItemSpaceId("  ", null)).toBeUndefined()
+
+    const folderData = {
+      folder_names: { concepts: "默认概念" },
+      folder_names_by_space: {
+        work: { concepts: "工作概念" },
+      },
+    }
+    expect(resolveDashboardFolderNames(folderData, "work")).toEqual({ concepts: "工作概念" })
+    expect(resolveDashboardFolderNames(folderData, "other")).toEqual({ concepts: "默认概念" })
+    expect(resolveDashboardFolderNames(folderData, undefined)).toEqual({ concepts: "默认概念" })
   })
 })

@@ -394,4 +394,13 @@ describe("api client", () => {
     expect(new Headers(init.headers).get("X-LLMWiki-Space")).toBe("work");
     expect(JSON.parse(String(init.body))).toEqual({ all_failed: true, status: "dismissed" });
   });
+
+  it("requests /api/v1/dashboard with scope=all when scope is all", async () => {
+    setActiveSpaceId("work");
+    const fetchMock = mockFetch({ window_days: 7, summary: {}, page_types: {}, daily_activity: [], recent_created: [], recent_updated: [], recent_changes: [], recent_jobs: [], recent_archives: [], overdue_pages: [], folder_names: {} });
+    await getDashboard({ limit: 8, days: 7, scope: "all" });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/v1/dashboard?limit=8&days=7&scope=all");
+    expect(init.credentials).toBe("include");
+  });
 });

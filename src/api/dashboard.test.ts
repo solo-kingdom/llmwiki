@@ -229,7 +229,7 @@ describe("GET /api/v1/dashboard", () => {
       recent_changes: 3,
       jobs_running: 2,
       jobs_failed: 2,
-      reviews_pending: 1,
+      reviews_pending: 0,
     });
     expect(body.page_types.concept).toBe(1);
     expect(body.page_types.experience).toBe(1);
@@ -426,7 +426,7 @@ describe("GET /api/v1/dashboard", () => {
       recent_updated_pages: 2,
       jobs_running: 2,
       jobs_failed: 2,
-      reviews_pending: 1,
+      reviews_pending: 0,
     });
     expect(adminBody.spaces[2]).toMatchObject({
       id: "common",
@@ -976,7 +976,7 @@ describe("GET /api/v1/dashboard", () => {
       recent_changes: 3,
       jobs_running: 1,
       jobs_failed: 1,
-      reviews_pending: 2,
+      reviews_pending: 0,
     });
     expect(body.page_types).toMatchObject({
       concept: 2,
@@ -1014,10 +1014,7 @@ describe("GET /api/v1/dashboard", () => {
       { id: "arch-c1", space_id: "common" },
       { id: "arch-w1", space_id: "work" },
     ]);
-    expect(body.recent_reviews?.map((r) => ({ id: r.id, space_id: r.space_id, space_name: r.space_name }))).toEqual([
-      { id: "rev-w1", space_id: "work", space_name: "工作空间" },
-      { id: "rev-d1", space_id: "default", space_name: "个人空间" },
-    ]);
+    expect(body.recent_reviews).toEqual([]);
     expect(body.folder_names_by_space).toEqual({
       default: { concepts: "个人概念目录" },
       work: { experiences: "工作踩坑" },

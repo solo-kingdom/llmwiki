@@ -943,7 +943,7 @@ function ArchiveFileReader({
         <Body width="full" align="start">
           <Stack gap="md">
             {(() => {
-              const syncBanner = resolveArchiveSyncBanner(file.sync_status, Boolean(file.last_review_id))
+              const syncBanner = resolveArchiveSyncBanner(file.sync_status)
               if (!syncBanner && viewMode !== "edit") return null
               return (
                 <Panel padding="md">
@@ -961,15 +961,6 @@ function ArchiveFileReader({
                       )}
                     </Inline>
                     <Actions align="end">
-                      {syncBanner?.showReviewAction && file.last_review_id ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => navigate(`/reviews?review=${encodeURIComponent(file.last_review_id!)}`)}
-                        >
-                          前往审阅
-                        </Button>
-                      ) : null}
                       {syncBanner?.showSyncAction ? (
                         <Button
                           size="xs"

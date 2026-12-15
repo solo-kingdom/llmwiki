@@ -107,7 +107,8 @@ describe("wiki placement policy", () => {
     expect(parseIngestReviewMode("")).toBe("auto");
     expect(parseIngestReviewMode("", { allowEmpty: true })).toBe("");
     expect(parseIngestReviewMode("SKIP")).toBe("skip");
-    expect(parseIngestReviewMode("manual")).toBe("manual");
+    expect(parseIngestReviewMode("AUTO")).toBe("auto");
+    expect(() => parseIngestReviewMode("manual")).toThrow("ingest_review_mode");
     expect(() => parseIngestReviewMode("unknown")).toThrow("ingest_review_mode");
 
     expect(normalizeOpenAutoFolderDomains([" Products ", "dev-tools", "products"])).toEqual([
@@ -152,7 +153,7 @@ describe("wiki placement policy", () => {
     expect(defaultPolicy.structurePolicyModeOwn).toBe("");
     expect(defaultPolicy.globalStructurePolicyMode).toBe("enforce");
     expect(defaultPolicy.openAutoFolderDomains).toEqual([]);
-    expect(defaultPolicy.ingestReviewMode).toBe("manual");
+    expect(defaultPolicy.ingestReviewMode).toBe("auto");
 
     // Non-default space with empty overrides inherits global config (same model as default)
     const devPolicy = await resolveSpaceIngestPolicy({

@@ -1,9 +1,8 @@
 import * as React from "react"
-import { Navigate, useSearchParams } from "react-router"
+import { useSearchParams } from "react-router"
 import type { ColumnDef } from "@tanstack/react-table"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  ClipboardCheckIcon,
   FileInputIcon,
   FilePenLineIcon,
   FilePlus2Icon,
@@ -18,7 +17,7 @@ import { cn } from "cn"
 import { DataTable } from "@/components/blocks/data-table"
 import { DiffViewer } from "@/components/blocks/diff-viewer"
 import { Id, Num, Time } from "@/components/blocks/format"
-import { AppLink, useAppNavigate } from "@/components/blocks/router"
+import { AppLink } from "@/components/blocks/router"
 import { StatusBadge } from "@/components/blocks/status-badge"
 import { useConfirm } from "@/components/blocks/confirm"
 import { notify } from "@/components/blocks/notify"
@@ -269,10 +268,8 @@ function ChangeSetSheet({ id, open, onOpenChange }: { id: string | null; open: b
 }
 
 export function TimelinePage() {
-  const navigate = useAppNavigate()
   const { activeSpaceId } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
-  const legacyReviewId = searchParams.get("review")
   const selectedId = searchParams.get("change")?.trim() || null
   const initialDateParam = searchParams.get("date")
   const validInitialDate = initialDateParam && /^\d{4}-\d{2}-\d{2}$/.test(initialDateParam) ? initialDateParam : ""
@@ -335,16 +332,11 @@ export function TimelinePage() {
     setPage(1)
   }
 
-  if (legacyReviewId) {
-    return <Navigate to={`/reviews?review=${encodeURIComponent(legacyReviewId)}`} replace />
-  }
-
   return (
     <Page
       title="时间线"
       actions={[
         { label: "刷新", icon: <RotateCcwIcon />, iconOnly: true, onSelect: () => void history.refetch() },
-        { label: "归档评审", icon: <ClipboardCheckIcon />, onSelect: () => navigate("/reviews") },
       ]}
       toolbar={
         <Toolbar>

@@ -293,7 +293,7 @@ export function systemContractSummaryMarkdown(
           ]
         : []),
       `- **Page Schema & Writing**: 7 business types (\`entity\` / \`concept\` / \`synthesis\` / \`comparison\` / \`query\` / \`experience\` / \`ledger\`); atomic single proper-noun \`entity\` titles; pyramid writing (conclusion → key points → evidence); required frontmatter (\`title\`, \`type\`, \`date\`, \`confidence\`, \`description\`, \`tags\`, \`sources\`, plus \`experience\`/\`ledger\`/\`last_verified\`/\`review_after\` rules) and H1 \`# <title>\`${
-        skipReview ? "." : "; default review thresholds (≤8 entities, ≤3 non-entity pages, ≤2 concepts, ≤10 total)."
+        skipReview ? "." : "; default non-blocking auto-review thresholds (≤8 entities, ≤3 non-entity pages, ≤2 concepts, ≤10 total)."
       }`,
       `- **Security Baseline**: Never write plaintext secrets/tokens/keys/private credentials (use \`<REDACTED>\`)${
         policies.redaction_terms_count > 0
@@ -320,7 +320,7 @@ export function systemContractSummaryMarkdown(
         ]
       : []),
     `- **页面模型与金字塔写法**：7 类业务页（\`entity\` / \`concept\` / \`synthesis\` / \`comparison\` / \`query\` / \`experience\` / \`ledger\`），\`page_type\` 与 \`tags\` 不决定目录；实体标题须为单个具象专名；正文先结论与适用范围、再要点、最后证据；必填 frontmatter 与 \`# <title>\` 首行${
-      skipReview ? "。" : "；默认单源审阅阈值（≤8 entity / ≤3 非 entity / ≤2 concept / ≤10 总页）。"
+      skipReview ? "。" : "；默认单源无阻塞自动评审阈值（≤8 entity / ≤3 非 entity / ≤2 concept / ≤10 总页）。"
     }`,
     `- **安全与脱敏红线**：严禁明文写入密码、Token、API Key、私钥与个人凭据（统一写 \`<REDACTED>\`）${
       policies.redaction_terms_count > 0

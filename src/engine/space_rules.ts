@@ -133,7 +133,7 @@ export function formatSpaceRulesMarkdown(view: Omit<SpaceRulesView, "rendered_ma
       ? "`*`（允许自动建目录）"
       : effectiveOpen.length > 0
         ? effectiveOpen.join(", ")
-        : "（无，新目录需经审阅）";
+        : "（无，新目录需经自动评审放行）";
   lines.push(`- **允许自动建目录的顶层域（\`effective_open_auto_folder_domains\`）**：${openLabel}`);
   lines.push(
     `- **自动摄入审阅模式（\`effective_ingest_review_mode\`）**：\`${view.write_policies.effective_ingest_review_mode}\`${view.write_policies.ingest_review_mode ? "（空间覆盖）" : "（继承全局）"}`,
@@ -349,6 +349,9 @@ export function buildSpaceRulesView(
       : structureMode === "enforce"
         ? []
         : "*");
+  const rawOwnReview = (space?.ingest_review_mode ?? "").trim().toLowerCase();
+  const normalizedOwnReview: "" | "skip" | "auto" =
+    rawOwnReview === "skip" ? "skip" : rawOwnReview === "auto" || rawOwnReview === "manual" ? "auto" : "";
   const policies: EffectiveSpacePolicies = {
     space_id: space?.id ?? spaceId,
     effective_doc_language: resolved.effectiveDocLang,
@@ -357,9 +360,9 @@ export function buildSpaceRulesView(
     structure_policy_mode_own: (space?.structure_policy_mode ?? "") as EffectiveSpacePolicies["structure_policy_mode_own"],
     open_auto_folder_domains: space?.open_auto_folder_domains ?? null,
     effective_open_auto_folder_domains: effectiveOpen,
-    ingest_review_mode: space?.ingest_review_mode ?? "",
+    ingest_review_mode: normalizedOwnReview,
     effective_ingest_review_mode:
-      space?.ingest_review_mode || resolved.effectiveIngestReviewMode || DEFAULT_INGEST_REVIEW_MODE,
+      normalizedOwnReview || resolved.effectiveIngestReviewMode || DEFAULT_INGEST_REVIEW_MODE,
     archive_default_sync_policy:
       space?.archive_default_sync_policy ||
       resolved.effectiveArchiveSyncPolicy ||

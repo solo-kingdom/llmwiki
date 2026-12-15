@@ -8,7 +8,7 @@ import { resetHelaNotifyDedupeForTests } from "../notify/hela.js";
 import { PageLockManager } from "./lock.js";
 import { Pipeline } from "./pipeline.js";
 import { JobProcessor, classifyPipelineError, remediationForCode } from "./processor.js";
-import { GenerationPlanMismatchError, PagePlanReviewRequiredError } from "./page_plan.js";
+import { GenerationPlanMismatchError } from "./page_plan.js";
 
 const POLL_MS = 5;
 
@@ -311,9 +311,7 @@ describe("JobProcessor scheduling", () => {
 
 
 describe("pipeline structure failures", () => {
-  it("routes excessive page creation to review and invalid plans to analysis correction", () => {
-    expect(classifyPipelineError(new PagePlanReviewRequiredError("too many pages"))).toBe("review_required");
-    expect(remediationForCode("review_required")).toContain("review");
+  it("routes invalid plans to analysis correction without manual review error code", () => {
     expect(classifyPipelineError(new Error("analysis is empty; refusing generation and apply"))).toBe("invalid_page_plan");
     expect(remediationForCode("invalid_page_plan")).toContain("not attempted");
     expect(
@@ -330,7 +328,7 @@ describe("pipeline structure failures", () => {
     ).toBe("analysis_failed");
   });
 
-  it("dispatches Hela notifications for ingest_failed and review_required without blocking on Hela 500", async () => {
+  it("dispatches Hela notifications for ingest_failed without blocking on Hela 500", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("hela down", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -357,7 +355,7 @@ describe("pipeline structure failures", () => {
           currentRecorder: () => null,
           ingestNormalized: async (source: NormalizedSource) => {
             if (source.canonicalPath.includes("job-01")) {
-              throw new PagePlanReviewRequiredError("exceeded threshold");
+              throw new Error("analysis: model error");
             }
             throw new Error("generation: failed");
           },
@@ -370,13 +368,76 @@ describe("pipeline structure failures", () => {
     await processor.idle();
     await sleep(20);
 
-    expect(fake.jobs.find((j) => j.id === "job-01")?.error_code).toBe("review_required");
+    expect(fake.jobs.find((j) => j.id === "job-01")?.error_code).toBe("analysis_failed");
     expect(fake.jobs.find((j) => j.id === "job-02")?.error_code).toBe("generation_failed");
     expect(fetchMock).toHaveBeenCalled();
     const bodies = fetchMock.mock.calls.map(([, init]) =>
       JSON.parse(String((init as RequestInit).body)) as { title: string; content: string },
     );
-    expect(bodies.some((b) => b.title.includes("审阅"))).toBe(true);
+    expect(bodies.some((b) => b.title.includes("审阅"))).toBe(false);
     expect(bodies.some((b) => b.title.includes("失败"))).toBe(true);
+  });
+
+  it("executes session_archive with deep_organize=true in a single job without manual review", async () => {
+    const workspace = await tempWorkspace(1);
+    const fake = fakeStore({ parallel: false, maxConcurrent: 1, count: 0 });
+    const planOnly = vi.fn(async () => ({
+      planMarkdown: "# Plan",
+      planJson: JSON.stringify({ summary: "deep merge", changes: [] }),
+    }));
+    const applyFromPlan = vi.fn(async () => ({
+      written: ["wiki/system-network/proxy-dns/merged.md"],
+      deleted: [],
+    }));
+    (fake.store as unknown as Record<string, unknown>).getIngestSession = vi.fn(async () => null);
+    (fake.store as unknown as Record<string, unknown>).listDocuments = vi.fn(async () => []);
+    (fake.store as unknown as Record<string, unknown>).listDocumentsWithContent = vi.fn(async () => []);
+    (fake.store as unknown as Record<string, unknown>).listFolders = vi.fn(async () => []);
+    fake.jobs.push({
+      id: "job-arch-1",
+      parent_job_id: "",
+      input_type: "session_archive",
+      source_path: "job-01.md",
+      source_ref: "session:sess-1",
+      status: "queued",
+      retries: 0,
+      max_retries: 3,
+      error: "",
+      error_code: "",
+      error_message: "",
+      missing_dependency: "",
+      remediation: "",
+      result_summary: "",
+      hints_json: JSON.stringify({ deep_organize: true }),
+      created_at: "",
+      updated_at: "",
+    });
+
+    const processor = new JobProcessor(fake.store, workspace, {
+      createPipeline: (lockManager) =>
+        ({
+          setJobRecorder: () => undefined,
+          setToolLoopConfig: () => undefined,
+          setIngestRunner: () => undefined,
+          setAutoReviewRunner: () => undefined,
+          setMcpRouter: () => undefined,
+          setDocLanguage: () => undefined,
+          setWorkspaceRules: () => undefined,
+          setPolicyHints: () => undefined,
+          setArchiveContext: () => undefined,
+          setIngestHints: () => undefined,
+          setChangeSetMeta: () => undefined,
+          lastChangeSetId: () => "cs-1",
+          currentRecorder: () => null,
+          planOnly,
+          applyFromPlan,
+          lockManager: () => lockManager,
+        }) as unknown as Pipeline,
+    });
+    processors.push(processor);
+    await processor.processNext();
+    expect(planOnly).toHaveBeenCalledTimes(1);
+    expect(applyFromPlan).toHaveBeenCalledTimes(1);
+    expect(fake.jobs[0]?.status).toBe("succeeded");
   });
 });

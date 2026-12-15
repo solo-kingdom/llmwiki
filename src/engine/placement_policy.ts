@@ -79,8 +79,8 @@ export function parseIngestReviewMode(
     if (options.allowEmpty) return "";
     return DEFAULT_INGEST_REVIEW_MODE;
   }
-  if (value === "skip" || value === "manual" || value === "auto") return value;
-  throw new Error(`ingest_review_mode must be skip, manual, or auto; got "${raw}"`);
+  if (value === "skip" || value === "auto") return value;
+  throw new Error(`ingest_review_mode must be auto or skip; got "${raw}"`);
 }
 
 export function parseDocLanguage(
@@ -221,16 +221,24 @@ export async function resolveSpaceIngestPolicy(
   }
 
   let globalIngestReviewMode: IngestReviewMode = DEFAULT_INGEST_REVIEW_MODE;
-  try {
-    globalIngestReviewMode = (parseIngestReviewMode(rawGlobalReview) || DEFAULT_INGEST_REVIEW_MODE) as IngestReviewMode;
-  } catch {
-    globalIngestReviewMode = DEFAULT_INGEST_REVIEW_MODE;
+  const trimmedGlobalReview = rawGlobalReview.trim().toLowerCase();
+  if (trimmedGlobalReview === "manual") {
+    globalIngestReviewMode = "auto";
+  } else {
+    try {
+      globalIngestReviewMode = (parseIngestReviewMode(rawGlobalReview) || DEFAULT_INGEST_REVIEW_MODE) as IngestReviewMode;
+    } catch {
+      globalIngestReviewMode = DEFAULT_INGEST_REVIEW_MODE;
+    }
   }
 
   let ingestReviewModeOwn: "" | IngestReviewMode = "";
-  if (space?.ingest_review_mode?.trim()) {
+  const trimmedSpaceReview = space?.ingest_review_mode?.trim().toLowerCase() ?? "";
+  if (trimmedSpaceReview === "manual") {
+    ingestReviewModeOwn = "auto";
+  } else if (trimmedSpaceReview) {
     try {
-      ingestReviewModeOwn = parseIngestReviewMode(space.ingest_review_mode, { allowEmpty: true });
+      ingestReviewModeOwn = parseIngestReviewMode(trimmedSpaceReview, { allowEmpty: true });
     } catch {
       ingestReviewModeOwn = "";
     }

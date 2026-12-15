@@ -47,14 +47,6 @@ export function resolveSpaceSwitchTarget(
     return "/chat"
   }
 
-  if (normalized === "/reviews" || normalized.startsWith("/reviews/")) {
-    const params = new URLSearchParams(search)
-    if (normalized !== "/reviews" || params.has("review")) {
-      return stripSearchParams("/reviews", search, ["review"])
-    }
-    return null
-  }
-
   if (normalized === "/jobs") {
     const params = new URLSearchParams(search)
     if (params.has("job")) {
@@ -65,8 +57,8 @@ export function resolveSpaceSwitchTarget(
 
   if (normalized === "/timeline") {
     const params = new URLSearchParams(search)
-    if (params.has("review") || params.has("change")) {
-      return stripSearchParams("/timeline", search, ["review", "change"])
+    if (params.has("change")) {
+      return stripSearchParams("/timeline", search, ["change"])
     }
     return null
   }
@@ -89,7 +81,6 @@ const SPACE_ISOLATED_PREFIXES = [
   "/lint",
   "/chat",
   "/jobs",
-  "/reviews",
   "/timeline",
   "/logs",
 ] as const

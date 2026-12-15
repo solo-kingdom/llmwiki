@@ -52,7 +52,6 @@ export interface ArchiveSyncBannerSpec {
 /** Determine whether the archive reader should display a top sync status banner. */
 export function resolveArchiveSyncBanner(
   status?: ArchiveSyncStatus,
-  hasReviewId = false,
 ): ArchiveSyncBannerSpec | null {
   switch (status ?? "untracked") {
     case "dirty":
@@ -82,10 +81,10 @@ export function resolveArchiveSyncBanner(
     case "review_pending":
       return {
         tone: "warning",
-        badge: "待审阅",
-        message: "同步变更计划已生成，等待审阅批准后应用到 Wiki。",
-        showSyncAction: false,
-        showReviewAction: hasReviewId,
+        badge: "待重同步",
+        message: "存在历史待审状态记录，现已改为全自动同步，点击「同步到 Wiki」即可重新入库。",
+        showSyncAction: true,
+        showReviewAction: false,
       }
     case "failed":
       return {

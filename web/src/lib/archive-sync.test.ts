@@ -44,10 +44,10 @@ describe("archive sync status helpers", () => {
       tone: "warning",
       showSyncAction: false,
     })
-    expect(resolveArchiveSyncBanner("review_pending", true)).toMatchObject({
+    expect(resolveArchiveSyncBanner("review_pending")).toMatchObject({
       tone: "warning",
-      showSyncAction: false,
-      showReviewAction: true,
+      showSyncAction: true,
+      showReviewAction: false,
     })
     expect(resolveArchiveSyncBanner("failed")).toMatchObject({
       tone: "destructive",

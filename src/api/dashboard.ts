@@ -15,7 +15,6 @@ import {
   type ArchiveFile,
   type Document,
   type GraphEdge,
-  type IngestReview,
   type MirrorItemSummary,
   type Space,
   type SpaceKind,
@@ -319,7 +318,6 @@ async function collectSpaceDashboardData(
     changeResult,
     windowChangeResult,
     jobResult,
-    reviews,
     folders,
     wikiGraphEdges,
     mirrorItems,
@@ -345,9 +343,6 @@ async function collectSpaceDashboardData(
           .listIngestJobs({ statuses: [], inputType: "", query: "", limit, offset: 0 })
           .catch(() => emptyJobResult)
       : Promise.resolve(emptyJobResult),
-    typeof spaceDb.listIngestReviews === "function"
-      ? spaceDb.listIngestReviews(50).catch(() => [] as IngestReview[])
-      : Promise.resolve([] as IngestReview[]),
     typeof spaceDb.listFolders === "function"
       ? spaceDb.listFolders().catch(() => [] as WikiFolderWithCounts[])
       : Promise.resolve([] as WikiFolderWithCounts[]),
@@ -479,21 +474,7 @@ async function collectSpaceDashboardData(
       ...spaceMeta,
     }));
 
-  const pendingReviews = reviews.filter((r) => r.status === "ready_for_review");
-  const recentReviews: DashboardReviewItem[] = [...pendingReviews]
-    .sort((a, b) => compareTimeDesc(a.updated_at || a.created_at, b.updated_at || b.created_at))
-    .slice(0, limit)
-    .map((review) => ({
-      id: review.id,
-      session_id: review.session_id ?? "",
-      archive_source_path: review.archive_source_path ?? "",
-      status: review.status,
-      ...(review.review_mode ? { review_mode: review.review_mode } : {}),
-      ...(review.trigger_reason ? { trigger_reason: review.trigger_reason } : {}),
-      created_at: review.created_at ?? "",
-      updated_at: review.updated_at ?? "",
-      ...spaceMeta,
-    }));
+  const recentReviews: DashboardReviewItem[] = [];
 
   for (const file of archiveFiles) {
     const ts = file.updated_at || file.created_at;
@@ -510,7 +491,7 @@ async function collectSpaceDashboardData(
     }
   }
 
-  const reviewsPending = pendingReviews.length;
+  const reviewsPending = 0;
   const jobsRunning = (jobResult.counts.queued ?? 0) + (jobResult.counts.running ?? 0);
   const jobsFailed = jobResult.counts.failed ?? 0;
 
@@ -668,7 +649,7 @@ async function buildSpaceOverview(
     total: 0,
     counts: { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 },
   };
-  const [docs, archiveFiles, jobResult, reviews] = await Promise.all([
+  const [docs, archiveFiles, jobResult] = await Promise.all([
     typeof spaceDb.listDocumentsFiltered === "function"
       ? spaceDb.listDocumentsFiltered({ source_kind: "wiki", archived: "exclude" }).catch(() => [] as Document[])
       : Promise.resolve([] as Document[]),
@@ -680,9 +661,6 @@ async function buildSpaceOverview(
           .listIngestJobs({ statuses: [], inputType: "", query: "", limit: 1, offset: 0 })
           .catch(() => emptyJobResult)
       : Promise.resolve(emptyJobResult),
-    typeof spaceDb.listIngestReviews === "function"
-      ? spaceDb.listIngestReviews(50).catch(() => [] as IngestReview[])
-      : Promise.resolve([] as IngestReview[]),
   ]);
 
   let wikiActive = 0;
@@ -725,7 +703,7 @@ async function buildSpaceOverview(
     recent_updated_pages: recentUpdatedPages,
     jobs_running: (jobResult.counts.queued ?? 0) + (jobResult.counts.running ?? 0),
     jobs_failed: jobResult.counts.failed ?? 0,
-    reviews_pending: reviews.filter((r) => r.status === "ready_for_review").length,
+    reviews_pending: 0,
     review_overdue: reviewOverdue,
     last_updated: lastUpdated,
   };

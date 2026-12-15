@@ -104,9 +104,11 @@ function scanSpace(row: unknown[]): Space {
   const notifyRaw = asString(row[14]);
   const reviewModeRaw = asString(row[20]).trim().toLowerCase();
   const ingestReviewMode: "" | IngestReviewMode =
-    reviewModeRaw === "skip" || reviewModeRaw === "manual" || reviewModeRaw === "auto"
-      ? reviewModeRaw
-      : "";
+    reviewModeRaw === "skip"
+      ? "skip"
+      : reviewModeRaw === "auto" || reviewModeRaw === "manual"
+        ? "auto"
+        : "";
   const archiveDefaultSyncPolicy = parseArchiveDefaultPolicyValue(asString(row[21]));
   const docLangRaw = asString(row[22]).trim().toLowerCase();
   const docLanguage = docLangRaw === "zh" || docLangRaw === "en" ? docLangRaw : "";

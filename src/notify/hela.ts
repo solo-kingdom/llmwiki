@@ -8,13 +8,14 @@ import {
   DEFAULT_HELA_NOTIFY_EVENTS,
 } from "../store/types.js";
 
-export type HelaNotifyEventType = "ingest_failed" | "review_required" | "server_error";
+export type HelaNotifyEventType = "ingest_failed" | "server_error";
 
 export const ALL_HELA_NOTIFY_EVENTS: readonly HelaNotifyEventType[] = [
   "ingest_failed",
-  "review_required",
   "server_error",
 ];
+
+const RETIRED_HELA_NOTIFY_EVENTS = new Set<string>(["review_required"]);
 
 const VALID_EVENT_SET = new Set<string>(ALL_HELA_NOTIFY_EVENTS);
 const DEDUPE_WINDOW_MS = 60_000;
@@ -95,7 +96,7 @@ export function parseHelaNotifyEvents(raw: string): HelaNotifyEventType[] {
   const result: HelaNotifyEventType[] = [];
   for (const part of trimmed.split(",")) {
     const token = part.trim().toLowerCase();
-    if (!token) continue;
+    if (!token || RETIRED_HELA_NOTIFY_EVENTS.has(token)) continue;
     if (!VALID_EVENT_SET.has(token)) {
       throw new Error(`unsupported hela_notify_events item: "${token}"`);
     }

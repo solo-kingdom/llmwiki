@@ -192,7 +192,7 @@ describe("Pipeline page plan gate", () => {
     expect(prompts[1]).toContain("请修复以下 analysis 输出中的 JSON page plan");
   });
 
-  it("does not trigger JSON repair retry when PagePlanReviewRequiredError is thrown", async () => {
+  it("does not trigger JSON repair retry when threshold triggers auto review", async () => {
     let repairCalled = false;
     const manyPages = JSON.stringify({
       summary: "too many pages",
@@ -204,14 +204,23 @@ describe("Pipeline page plan gate", () => {
         reuse_reason: "可复用",
       })),
     });
+    const genBlocks = [1, 2, 3, 4]
+      .map(
+        (index) =>
+          `---FILE: wiki/system-network/proxy-dns/exp-${index}.md\n---\ntitle: 经验${index}\ntype: experience\nkind: practice\nstatus: draft\n---\n# 经验${index}\n正文\n---END FILE---`,
+      )
+      .join("\n");
     const customRunner = makeRunner((input) => {
       if (input.purpose === "repair") repairCalled = true;
+      if (input.purpose === "review") return '{"decision":"approve","reason":"ok"}';
+      if (input.purpose === "generation") return genBlocks;
       return manyPages;
     });
     const pipeline = new Pipeline("", mockStore(), customRunner);
     pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
 
-    await expect(pipeline.ingestNormalized(source)).rejects.toThrow("必须转入 review");
+    const written = await pipeline.ingestNormalized(source);
+    expect(written).toHaveLength(4);
     expect(repairCalled).toBe(false);
   });
 
@@ -467,7 +476,7 @@ describe("Pipeline page plan gate", () => {
     expect(folders.some((f) => f.path === "dev-tools/grepom")).toBe(true);
   });
 
-  it("supports ingest_review_mode=skip and ingest_review_mode=auto (approve & escalate)", async () => {
+  it("supports ingest_review_mode=skip and ingest_review_mode=auto (approve & non-blocking fallback)", async () => {
     const folderPlan = JSON.stringify({
       summary: "新建目录与页面",
       proposed_folders: [
@@ -535,28 +544,33 @@ describe("Pipeline page plan gate", () => {
     expect(audit?.decision).toBe("approve");
     expect(audit?.triggerCode).toBe("folder_review");
 
-    // 3. auto mode escalate falls back to PagePlanReviewRequiredError with autoReviewNote
+    // 3. auto mode fallback (legacy escalate or invalid review output) approves original plan without blocking
+    const escFolders: string[] = [];
     const escDb = {
       ...mockStore(),
       getConfig: async (key: string) =>
         key === "ingest_review_mode" ? "auto" : key === "structure_policy_mode" ? "enforce" : "",
-      listFolders: async () => [],
-      createFolder: async () => undefined,
+      listFolders: async () => escFolders.map((p) => ({ path: p, display_name: p, description: "", sort_order: 0 })),
+      createFolder: async (f: { path: string }) => {
+        escFolders.push(f.path);
+      },
     } as unknown as Store;
     const escPipeline = new Pipeline(
       "",
       escDb,
       makeRunner((input) => {
-        if (input.purpose === "review") return '```json\n{"decision":"escalate","reason":"需人工确认域归属"}\n```';
+        if (input.purpose === "review") return '```json\n{"decision":"escalate","reason":"旧模式返回值"}\n```';
+        if (input.purpose === "generation") return genFile;
         return `\`\`\`json\n${folderPlan}\n\`\`\``;
       }),
     );
     escPipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
-    await expect(escPipeline.ingestNormalized(source)).rejects.toMatchObject({
-      name: "PagePlanReviewRequiredError",
-      reasonCode: "folder_review",
-      autoReviewNote: "需人工确认域归属",
-    });
+    const escWritten = await escPipeline.ingestNormalized(source);
+    expect(escWritten).toEqual(["wiki/dev-tools/grepom/grepom-semantics.md"]);
+    expect(escFolders).toContain("dev-tools/grepom");
+    const escAudit = escPipeline.consumeLastAutoReviewAudit();
+    expect(escAudit?.decision).toBe("approve");
+    expect(escAudit?.reason).toContain("非标准裁决");
   });
 
   it("injects archive metadata hints and linked documents into analysis prompt on archive_update", async () => {

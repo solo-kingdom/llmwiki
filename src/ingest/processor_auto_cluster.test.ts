@@ -193,7 +193,7 @@ describe("JobProcessor auto_cluster", () => {
     expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/commerce/order-sync/oms-"))).toBe(true);
   });
 
-  it("creates an ingest_review in suggest mode without moving files", async () => {
+  it("treats legacy suggest mode in DB as auto and executes auto_cluster directly", async () => {
     const { db, docs, jobs, reviews, reviewPlans, changeSets } = makeMockStore("suggest");
     const processor = new JobProcessor(db, "/tmp/ws");
 
@@ -207,11 +207,10 @@ describe("JobProcessor auto_cluster", () => {
 
     await processor.processNext();
     expect(jobs[0]?.status).toBe("succeeded");
-    expect(changeSets).toHaveLength(0);
-    expect(reviews).toHaveLength(1);
-    expect(reviews[0]?.trigger_code).toBe("auto_cluster");
-    expect(reviewPlans).toHaveLength(1);
-    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/commerce/order-sync/") && d.relative_path.split("/").length === 4)).toBe(true);
+    expect(changeSets).toHaveLength(1);
+    expect(reviews).toHaveLength(0);
+    expect(reviewPlans).toHaveLength(0);
+    expect([...docs.values()].every((d) => d.relative_path.startsWith("wiki/commerce/order-sync/oms-"))).toBe(true);
   });
 
   it("skips scheduling when auto_cluster_mode is off", async () => {

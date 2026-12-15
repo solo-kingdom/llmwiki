@@ -11,7 +11,7 @@
 
 1. Open **Ingest** (Chat mode)
 2. Chat to explore materials, or use **Add context** to paste notes/text
-3. When satisfied, click **Archive** → review plan → confirm
+3. When satisfied, click **Archive** to save the conversation and write to Wiki automatically (non-blocking auto-review)
 4. Monitor execution on **Jobs**, read results on **Wiki**
 
 ### Periodic Maintenance (monthly)
@@ -19,7 +19,7 @@
 1. Run Lint checks — prioritize error-level issues
 2. Switch to Organize mode, describe your restructuring goals
 3. AI diagnoses with audit + structure, then proposes optimizations
-4. Confirm plan → archive to execute
+4. Click **Archive** to apply changes automatically (roll back anytime on **Timeline**)
 
 ### Deep Q&A
 

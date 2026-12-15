@@ -15,6 +15,6 @@ llmwiki serve ~/research
 
 3. **Configure a Provider**: add an LLM provider instance on **Settings** and pick a model.
 
-4. **Ingest knowledge**: chat on **Ingest**, or use **Add context** to paste materials, then **Archive** when ready (review gate before writing to the wiki).
+4. **Ingest knowledge**: chat on **Ingest**, or use **Add context** to paste materials, then **Archive** when ready to write automatically into the wiki.
 
 5. **Read the wiki**: click **Wiki** in the header to browse structured pages.

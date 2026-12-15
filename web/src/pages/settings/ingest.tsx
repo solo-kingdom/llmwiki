@@ -88,16 +88,15 @@ export function IngestSection() {
             />
             <SettingRow
               label="自动摄入审阅模式"
-              description="默认 auto（命中阈值时自动评审，异常安全降级人工）；评审模型可在「模型与 Harness」中单独指定"
+              description="默认 auto（命中阈值时自动评审并直接入库，异常自动放行）；评审模型可在「模型与 Harness」中单独指定"
               control={
                 <Select
                   value={settings.ingest_review_mode ?? "auto"}
-                  onValueChange={(value: "skip" | "manual" | "auto") => save.mutate({ ingest_review_mode: value })}
+                  onValueChange={(value: "skip" | "auto") => save.mutate({ ingest_review_mode: value })}
                 >
                   <SelectTrigger aria-label="全局自动摄入审阅模式" className="w-full sm:max-w-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto">自动评审（auto，推荐）</SelectItem>
-                    <SelectItem value="manual">人工评审（manual）</SelectItem>
                     <SelectItem value="skip">直接落库（skip）</SelectItem>
                   </SelectContent>
                 </Select>
@@ -129,16 +128,15 @@ export function IngestSection() {
             />
             <SettingRow
               label="同主题自动聚类"
-              description="Wiki 摄入后若检测到同主题文档聚集或目录过载，自动建立子目录或生成审阅建议"
+              description="Wiki 摄入后若检测到同主题文档聚集或目录过载，自动建立子目录整理归类（可于时间线回滚）"
               control={
                 <Select
                   value={settings.auto_cluster_mode ?? "auto"}
-                  onValueChange={(value: "auto" | "suggest" | "off") => save.mutate({ auto_cluster_mode: value })}
+                  onValueChange={(value: "auto" | "off") => save.mutate({ auto_cluster_mode: value })}
                 >
                   <SelectTrigger aria-label="同主题自动聚类" className="w-full sm:max-w-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto">自动聚类（可于时间线回滚）</SelectItem>
-                    <SelectItem value="suggest">生成待审建议（suggest）</SelectItem>
                     <SelectItem value="off">关闭（off）</SelectItem>
                   </SelectContent>
                 </Select>

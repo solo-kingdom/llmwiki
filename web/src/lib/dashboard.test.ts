@@ -81,15 +81,14 @@ describe("dashboard helpers", () => {
     expect(dashboardSpaceRecentLabel({ recent_created_pages: 0, recent_updated_pages: 0 }, 7)).toBe("")
 
     expect(
-      dashboardSpaceAlerts({ jobs_running: 1, reviews_pending: 2, jobs_failed: 1, review_overdue: 3 }),
+      dashboardSpaceAlerts({ jobs_running: 1, jobs_failed: 1, review_overdue: 3 }),
     ).toEqual([
       { key: "running", label: "摄入中 1", tone: "primary" },
-      { key: "pending", label: "待评审 2", tone: "warning" },
       { key: "failed", label: "失败 1", tone: "danger" },
       { key: "overdue", label: "逾期 3", tone: "warning" },
     ])
     expect(
-      dashboardSpaceAlerts({ jobs_running: 0, reviews_pending: 0, jobs_failed: 0, review_overdue: 0 }),
+      dashboardSpaceAlerts({ jobs_running: 0, jobs_failed: 0, review_overdue: 0 }),
     ).toEqual([])
   })
 
@@ -147,26 +146,23 @@ describe("dashboard helpers", () => {
     expect(buildDashboardAttentionItems(undefined, undefined)).toEqual([])
     expect(
       buildDashboardAttentionItems(
-        { reviews_pending: 0, jobs_failed: 0, review_overdue: 0 },
+        { jobs_failed: 0, review_overdue: 0 },
         { overdue_count: 0, dirty_archive_count: 0 },
       ),
     ).toEqual([])
     expect(
       buildDashboardAttentionItems(
-        { reviews_pending: 2, jobs_failed: 1, review_overdue: 3 },
+        { jobs_failed: 1, review_overdue: 3 },
         { overdue_count: 3, dirty_archive_count: 4 },
       ),
     ).toEqual([
-      { key: "reviews", label: "待评审 2 项", count: 2, to: "/reviews", tone: "warning" },
       { key: "failed_jobs", label: "失败任务 1 项", count: 1, to: "/jobs?status=failed", tone: "danger" },
       { key: "overdue", label: "逾期复核 3 页", count: 3, to: "/lint?code=review_overdue", tone: "warning" },
       { key: "dirty_archives", label: "待同步档案 4 份", count: 4, to: "/archives", tone: "primary" },
     ])
 
-    expect(resolveDefaultOpsTab(0)).toBe("jobs")
-    expect(resolveDefaultOpsTab(2)).toBe("reviews")
+    expect(resolveDefaultOpsTab()).toBe("jobs")
     expect(resolveOpsTabAction("jobs")).toEqual({ label: "查看任务", to: "/jobs" })
-    expect(resolveOpsTabAction("reviews")).toEqual({ label: "查看评审", to: "/reviews" })
     expect(resolveOpsTabAction("archives")).toEqual({ label: "查看档案", to: "/archives" })
     expect(resolveOpsTabAction("overdue")).toEqual({ label: "查看逾期", to: "/lint?code=review_overdue" })
   })

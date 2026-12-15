@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { lookPath } from "harnix";
-import { logSession, record } from "../activity/index.js";
+import { logIngestJob, logSession, record } from "../activity/index.js";
 import { notifyHelaEventAsync } from "../notify/hela.js";
 import {
   defaultSessionAttachmentsFolder,
@@ -36,11 +36,10 @@ import {
   wikiRefsJsonFromInputs,
 } from "../ingest/tools.js";
 import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
-import { enqueueReviewPlanJob } from "../ingest/processor.js";
-import { reviewSourceRef } from "../ingest/review.js";
-import { INPUT_KIND_REVIEW_PLAN } from "../ingest/types.js";
+import { recordRulesSnapshot } from "../ingest/processor.js";
+import { INPUT_KIND_SESSION_ARCHIVE } from "../ingest/types.js";
 import { createIngestRunnerFromInstance } from "../harness/ingest_runner.js";
-import type { IngestReview, IngestSession, IngestSessionMessage } from "../store/types.js";
+import type { IngestJob, IngestSession, IngestSessionMessage } from "../store/types.js";
 import {
   getID,
   getIntQuery,
@@ -376,33 +375,41 @@ export function ingestSessionsApi(ctx: ApiContext) {
     );
   }
 
-  function archiveResponseForReview(review: IngestReview) {
+  function archiveResponseForJob(job: IngestJob, sessionId: string) {
     return {
-      review_id: review.id,
-      status: review.status,
-      source_path: review.archive_source_path,
-      session_id: review.session_id,
-      plan_job_id: "",
+      job_id: job.id,
+      status: job.status,
+      source_path: job.source_path,
+      archive_file_id: job.archive_file_id ?? "",
+      session_id: sessionId,
     };
   }
 
-  async function archiveResponseWithJob(review: IngestReview) {
-    const response = archiveResponseForReview(review);
-    const job = await ctx.db.getIngestJobBySourceRef(reviewSourceRef(review.id), INPUT_KIND_REVIEW_PLAN);
-    if (job) response.plan_job_id = job.id;
-    return response;
-  }
-
   async function tryReturnExistingArchive(c: Context, session: IngestSession): Promise<Response | null> {
-    const existing = await ctx.db.getLatestIngestReviewBySessionID(session.id);
+    const existingJob =
+      typeof ctx.db.getIngestJobBySourceRef === "function"
+        ? await ctx.db.getIngestJobBySourceRef(`session:${session.id}`, INPUT_KIND_SESSION_ARCHIVE).catch(() => null)
+        : null;
     if (session.status === "archived") {
-      if (!existing) return writeError(c, 409, "session already archived");
-      return writeJson(c, 200, await archiveResponseWithJob(existing));
+      if (existingJob) return writeJson(c, 200, archiveResponseForJob(existingJob, session.id));
+      const legacyReview =
+        typeof ctx.db.getLatestIngestReviewBySessionID === "function"
+          ? await ctx.db.getLatestIngestReviewBySessionID(session.id).catch(() => null)
+          : null;
+      if (legacyReview) {
+        return writeJson(c, 200, {
+          job_id: legacyReview.final_job_id || "",
+          review_id: legacyReview.id,
+          status: legacyReview.status,
+          source_path: legacyReview.archive_source_path,
+          archive_file_id: legacyReview.archive_file_id ?? "",
+          session_id: legacyReview.session_id,
+        });
+      }
+      return writeError(c, 409, "session already archived");
     }
-    if (existing && ["planning", "ready_for_review", "revising", "approved", "applying"].includes(existing.status)) {
-      const job = await ctx.db.getIngestJobBySourceRef(reviewSourceRef(existing.id), INPUT_KIND_REVIEW_PLAN);
-      if (!job) await enqueueReviewPlanJob(ctx.db, ctx.workspace, existing);
-      return writeJson(c, 200, await archiveResponseWithJob(existing));
+    if (existingJob && ["queued", "running"].includes(existingJob.status)) {
+      return writeJson(c, 200, archiveResponseForJob(existingJob, session.id));
     }
     return null;
   }
@@ -472,17 +479,23 @@ export function ingestSessionsApi(ctx: ApiContext) {
       const session = await loadSession(c);
       if (session instanceof Response) return session;
       try {
-        const review = await ctx.db.getLatestIngestReviewBySessionID(session.id);
-        const activeReview =
-          review && review.id && review.status !== "cancelled"
-            ? {
-                review_id: review.id,
-                status: review.status,
-                current_plan_version: review.current_plan_version,
-                change_set_id: review.change_set_id,
-              }
-            : undefined;
-        return writeJson(c, 200, { session, active_review: activeReview });
+        const job =
+          typeof ctx.db.getIngestJobBySourceRef === "function"
+            ? await ctx.db
+                .getIngestJobBySourceRef(`session:${session.id}`, INPUT_KIND_SESSION_ARCHIVE)
+                .catch(() => null)
+            : null;
+        const archiveJob = job
+          ? {
+              job_id: job.id,
+              status: job.status,
+              archive_file_id: job.archive_file_id ?? "",
+              source_path: job.source_path,
+              result_summary: job.result_summary,
+              error_message: job.error_message,
+            }
+          : undefined;
+        return writeJson(c, 200, { session, archive_job: archiveJob });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
@@ -840,45 +853,63 @@ export function ingestSessionsApi(ctx: ApiContext) {
           dedup: "reuse",
         });
 
-        const review: IngestReview = {
+        const deepOrganize = Boolean(req.deep_organize);
+        const job: IngestJob = {
           id: "",
-          session_id: session.id,
-          archive_source_path: archiveFile.relative_path,
+          parent_job_id: "",
+          input_type: INPUT_KIND_SESSION_ARCHIVE,
+          source_path: archiveFile.relative_path,
+          source_ref: `session:${session.id}`,
           archive_file_id: archiveFile.id,
-          status: "planning",
-          current_plan_version: 0,
-          approved_plan_version: 0,
+          status: "queued",
+          retries: 0,
+          max_retries: 3,
+          error: "",
+          error_code: "",
+          error_message: "",
+          missing_dependency: "",
+          remediation: "",
+          result_summary: "",
+          hints_json: deepOrganize ? JSON.stringify({ deep_organize: true }) : "",
           created_at: "",
           updated_at: "",
-          deep_organize: Boolean(req.deep_organize),
         };
         try {
-          await ctx.db.createIngestReview(review);
-          const planJob = await enqueueReviewPlanJob(ctx.db, ctx.workspace, review);
+          await ctx.db.createIngestJob(job);
+          await recordRulesSnapshot(ctx.db, job.id, ctx.workspace);
+          logIngestJob(ctx.db, job, "queued", "api");
+          if (typeof ctx.db.updateArchiveFileSyncState === "function") {
+            await ctx.db
+              .updateArchiveFileSyncState(archiveFile.id, {
+                sync_status: "pending",
+                ingest_job_id: job.id,
+              })
+              .catch(() => undefined);
+          }
           await ctx.db.updateIngestSessionStatusAndTitle(session.id, "archived", title);
           record(ctx.db, {
             level: "info",
             category: "ingest",
-            action: "review_created",
-            message: "归档审阅已创建，等待计划生成",
-            resourceType: "review",
-            resourceId: review.id,
+            action: "session_archived",
+            message: deepOrganize ? "会话已归档，已入队深度整理写入作业" : "会话已归档，已入队自动写入作业",
+            resourceType: "session",
+            resourceId: session.id,
             status: "pending",
             source: "api",
             details: {
               session_id: session.id,
-              plan_job_id: planJob.id,
+              job_id: job.id,
               archive_file_id: archiveFile.id,
+              deep_organize: deepOrganize,
             },
           });
           if (ctx.harnessMgr) await ctx.harnessMgr.closeSession(session.id);
           return writeJson(c, 201, {
-            review_id: review.id,
-            status: review.status,
+            job_id: job.id,
+            status: job.status,
             source_path: archiveFile.relative_path,
             archive_file_id: archiveFile.id,
             session_id: session.id,
-            plan_job_id: planJob.id,
           });
         } catch (error) {
           await storage.deleteFile(archiveFile.id).catch(() => undefined);

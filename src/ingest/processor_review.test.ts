@@ -1,66 +1,121 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Store } from "../store/interfaces.js";
-import { PagePlanReviewRequiredError } from "./page_plan.js";
+import type { IngestJob, IngestReview } from "../store/types.js";
+import type { Pipeline } from "./pipeline.js";
 import { JobProcessor } from "./processor.js";
 
 describe("JobProcessor review & archive alignment helpers", () => {
-  it("auto-creates IngestReview when PagePlanReviewRequiredError carries a plan", async () => {
-    const createIngestReview = vi.fn(async (r) => {
-      r.id = "rev-1";
-      return r;
-    });
-    const createIngestReviewPlan = vi.fn(async (p) => p);
+  it("auto-approves and queues review_apply for any legacy review_plan job without stopping at ready_for_review", async () => {
+    const review: IngestReview = {
+      id: "rev-legacy",
+      session_id: "sess-1",
+      archive_source_path: "ingest/sessions/2026-12/sess.md",
+      archive_file_id: "arch-legacy",
+      status: "planning",
+      current_plan_version: 0,
+      approved_plan_version: 0,
+      created_at: "",
+      updated_at: "",
+      deep_organize: false,
+    };
+    const jobs: IngestJob[] = [];
     const db = {
-      createIngestReview,
-      createIngestReviewPlan,
+      spaceId: "default",
+      getConfig: vi.fn(async (key: string) =>
+        key === "job_instance_id" ? "inst-1" : key === "job_model" ? "test-model" : "",
+      ),
+      getProviderInstance: vi.fn(async () => ({
+        id: "inst-1",
+        name: "test",
+        catalog_id: "openai",
+        api_format: "openai",
+        api_key: "test-key",
+        base_url: "http://127.0.0.1:9/v1",
+        models: ["test-model"],
+        created_at: "",
+        updated_at: "",
+      })),
+      getProviderInfo: vi.fn(async () => null),
+      getIngestSession: vi.fn(async () => null),
+      getIngestReview: vi.fn(async () => ({ ...review })),
+      getArchiveFile: vi.fn(async () => ({
+        id: "arch-legacy",
+        folder_path: "ingest/sessions/2026-12",
+        filename: "sess.md",
+        relative_path: "ingest/sessions/2026-12/sess.md",
+        storage_backend: "db",
+        size: 18,
+      })),
+      getArchiveFileInlineBytes: vi.fn(async () => Buffer.from("# Session\ncontent", "utf8")),
+      listIngestReviewMessages: vi.fn(async () => []),
+      listIngestJobEvents: vi.fn(async () => []),
+      listFolders: vi.fn(async () => []),
+      nextIngestReviewPlanVersion: vi.fn(async () => 1),
+      createIngestReviewPlan: vi.fn(async () => undefined),
+      setIngestReviewPlanVersion: vi.fn(async (_id: string, v: number) => {
+        review.current_plan_version = v;
+      }),
+      setIngestReviewApprovedPlan: vi.fn(async (_id: string, v: number) => {
+        review.approved_plan_version = v;
+      }),
+      updateIngestReviewStatus: vi.fn(async (_id: string, s: string) => {
+        review.status = s;
+      }),
+      createIngestReviewMessage: vi.fn(async () => undefined),
+      createIngestJob: vi.fn(async (job: IngestJob) => {
+        job.id = `job-${jobs.length + 1}`;
+        jobs.push(job);
+      }),
+      getJobEventsMaxCount: vi.fn(async () => 200),
+      insertIngestJobEvent: vi.fn(async () => undefined),
+      markIngestJobSucceeded: vi.fn(async () => undefined),
+      getIngestJob: vi.fn(async () => null),
+      insertActivityLog: vi.fn(async () => undefined),
     } as unknown as Store;
 
-    const processor = new JobProcessor(db, "/tmp/unused");
-    const err = new PagePlanReviewRequiredError("too many pages", {
-      summary: "拆分 4 个经验页",
-      pages: [
-        {
-          path: "wiki/system-network/proxy-dns/a.md",
-          action: "create",
-          type: "experience",
-          title: "A",
-          reuse_reason: "reason",
-        },
-      ],
-    });
-    const reviewId = await (
-      processor as unknown as {
-        createAutoReviewFromPlan: (
-          job: { id: string; source_kind: string; source_ref: string; source_path: string; original_name: string; archive_file_id: string },
-          plan: NonNullable<PagePlanReviewRequiredError["plan"]>,
-        ) => Promise<string>;
-      }
-    ).createAutoReviewFromPlan(
-      {
-        id: "job-1",
-        source_kind: "markdown",
-        source_ref: "source.md",
-        source_path: "/tmp/source.md",
-        original_name: "source.md",
-        archive_file_id: "arch-1",
-      },
-      err.plan!,
-    );
+    const fakePipeline = {
+      setIngestRunner: vi.fn(),
+      setMcpRouter: vi.fn(),
+      setDocLanguage: vi.fn(),
+      setWorkspaceRules: vi.fn(),
+      setPolicyHints: vi.fn(),
+      currentRecorder: () => null,
+      planOnly: vi.fn(async () => ({
+        planMarkdown: "# Plan",
+        planJson: JSON.stringify({ summary: "ok", changes: [] }),
+      })),
+    } as unknown as Pipeline;
 
-    expect(reviewId).toBe("rev-1");
-    expect(createIngestReview).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "rev-1",
-        archive_file_id: "arch-1",
-        status: "ready_for_review",
-      }),
-    );
-    expect(createIngestReviewPlan).toHaveBeenCalledWith(
-      expect.objectContaining({
-        review_id: "rev-1",
-        version: 1,
-      }),
-    );
+    const processor = new JobProcessor(db, "/tmp/unused");
+    await (
+      processor as unknown as {
+        processReviewPlanJob: (pipeline: Pipeline, job: IngestJob) => Promise<void>;
+      }
+    ).processReviewPlanJob(fakePipeline, {
+      id: "plan-job-1",
+      parent_job_id: "",
+      input_type: "review_plan",
+      source_path: "ingest/sessions/2026-12/sess.md",
+      source_ref: "review:rev-legacy",
+      archive_file_id: "arch-legacy",
+      status: "running",
+      retries: 0,
+      max_retries: 3,
+      error: "",
+      error_code: "",
+      error_message: "",
+      missing_dependency: "",
+      remediation: "",
+      result_summary: "",
+      created_at: "",
+      updated_at: "",
+    });
+
+    expect(review.status).toBe("approved");
+    expect(review.approved_plan_version).toBe(1);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.input_type).toBe("review_apply");
+    expect(jobs[0]?.source_ref).toBe("review:rev-legacy");
   });
 
   it("preserves archive file location and folder metadata on finalizeWikiApply", async () => {
@@ -121,7 +176,7 @@ describe("JobProcessor review & archive alignment helpers", () => {
     expect(updateArchiveFolder).not.toHaveBeenCalled();
   });
 
-  it("updates archive sync_status to review_pending on review creation and synced on markArchiveSyncSucceeded", async () => {
+  it("updates archive sync_status to synced on markArchiveSyncSucceeded", async () => {
     const updateArchiveFileSyncState = vi.fn(async () => null);
     const db = {
       getArchiveFile: vi.fn(async () => ({ id: "arch-3", sha256: "sha-3" })),
@@ -129,18 +184,6 @@ describe("JobProcessor review & archive alignment helpers", () => {
     } as unknown as Store;
 
     const processor = new JobProcessor(db, "/tmp/unused");
-    await (
-      processor as unknown as {
-        markArchiveSyncReviewPending: (archiveFileId: string, reviewId: string, jobId: string) => Promise<void>;
-      }
-    ).markArchiveSyncReviewPending("arch-3", "rev-3", "job-3");
-
-    expect(updateArchiveFileSyncState).toHaveBeenCalledWith("arch-3", {
-      sync_status: "review_pending",
-      last_review_id: "rev-3",
-      ingest_job_id: "job-3",
-    });
-
     await (
       processor as unknown as {
         markArchiveSyncSucceeded: (archiveFileId: string, knownSha: string | undefined, jobId: string) => Promise<void>;

@@ -365,7 +365,12 @@ export function settingsApi(ctx: ApiContext) {
       effective_archive_default_sync_policy: archiveSyncInfo.effective,
       archive_sync_debounce_seconds:
         value(CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS).trim() || String(DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS),
-      auto_cluster_mode: value(CONFIG_AUTO_CLUSTER_MODE).trim() || DEFAULT_AUTO_CLUSTER_MODE,
+      auto_cluster_mode: (() => {
+        const raw = value(CONFIG_AUTO_CLUSTER_MODE).trim().toLowerCase();
+        if (raw === "off") return "off";
+        if (raw === "auto" || raw === "suggest") return "auto";
+        return DEFAULT_AUTO_CLUSTER_MODE;
+      })(),
       auto_cluster_min_size:
         value(CONFIG_AUTO_CLUSTER_MIN_SIZE).trim() || String(DEFAULT_AUTO_CLUSTER_MIN_SIZE_CONFIG),
       auto_cluster_overcrowded_threshold:
@@ -626,8 +631,8 @@ export function settingsApi(ctx: ApiContext) {
           }
           if (key === CONFIG_AUTO_CLUSTER_MODE) {
             const clean = value.trim().toLowerCase() || DEFAULT_AUTO_CLUSTER_MODE;
-            if (clean !== "off" && clean !== "suggest" && clean !== "auto") {
-              throw new Error("auto_cluster_mode must be 'off', 'suggest', or 'auto'");
+            if (clean !== "off" && clean !== "auto") {
+              throw new Error("auto_cluster_mode must be 'off' or 'auto'");
             }
             value = clean;
           }

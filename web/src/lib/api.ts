@@ -34,13 +34,10 @@ import type {
   CapabilitiesResponse,
   IngestSession,
   IngestSessionMessage,
-  ActiveReviewSummary,
+  SessionArchiveJobSummary,
   ArchiveSessionResponse,
   WikiRefPayload,
   SessionWikiReference,
-  IngestReview,
-  IngestReviewMessage,
-  IngestReviewPlan,
   Provider,
   ProviderInstance,
   ModelInfo,
@@ -757,11 +754,11 @@ export function updateSessionMode(id: string, mode: string): Promise<{ session: 
 
 export function getIngestSession(id: string): Promise<{
   session: IngestSession
-  active_review?: ActiveReviewSummary | null
+  archive_job?: SessionArchiveJobSummary | null
 }> {
   return request<{
     session: IngestSession
-    active_review?: ActiveReviewSummary | null
+    archive_job?: SessionArchiveJobSummary | null
   }>(
     `/api/v1/ingest/sessions/${encodeURIComponent(id)}`,
   )
@@ -949,71 +946,6 @@ export function archiveIngestSession(
         ...(deepOrganize != null ? { deep_organize: deepOrganize } : {}),
       }),
     },
-  )
-}
-
-export function listIngestReviews(): Promise<IngestReview[]> {
-  return request<{ reviews: IngestReview[] }>("/api/v1/ingest/reviews").then(
-    (r) => r.reviews ?? [],
-  )
-}
-
-export function getIngestReview(id: string): Promise<IngestReview> {
-  return request<{ review: IngestReview }>(
-    `/api/v1/ingest/reviews/${encodeURIComponent(id)}`,
-  ).then((r) => r.review)
-}
-
-export function getIngestReviewDetail(
-  id: string,
-): Promise<{ review: IngestReview; messages: IngestReviewMessage[] }> {
-  return request<{ review: IngestReview; messages?: IngestReviewMessage[] }>(
-    `/api/v1/ingest/reviews/${encodeURIComponent(id)}`,
-  ).then((r) => ({ review: r.review, messages: r.messages ?? [] }))
-}
-
-export function rejectIngestReview(reviewId: string, reason?: string): Promise<void> {
-  return request(
-    `/api/v1/ingest/reviews/${encodeURIComponent(reviewId)}/reject`,
-    {
-      method: "POST",
-      body: JSON.stringify(reason ? { reason } : {}),
-    },
-  )
-}
-
-export function listIngestReviewPlans(
-  reviewId: string,
-): Promise<IngestReviewPlan[]> {
-  return request<{ plans: IngestReviewPlan[] }>(
-    `/api/v1/ingest/reviews/${encodeURIComponent(reviewId)}/plans`,
-  ).then((r) => r.plans ?? [])
-}
-
-export function addIngestReviewFeedback(
-  reviewId: string,
-  content: string,
-): Promise<void> {
-  return request(
-    `/api/v1/ingest/reviews/${encodeURIComponent(reviewId)}/feedback`,
-    {
-      method: "POST",
-      body: JSON.stringify({ content }),
-    },
-  )
-}
-
-export function replanIngestReview(reviewId: string): Promise<void> {
-  return request(
-    `/api/v1/ingest/reviews/${encodeURIComponent(reviewId)}/replan`,
-    { method: "POST" },
-  )
-}
-
-export function approveIngestReview(reviewId: string): Promise<void> {
-  return request(
-    `/api/v1/ingest/reviews/${encodeURIComponent(reviewId)}/approve`,
-    { method: "POST" },
   )
 }
 

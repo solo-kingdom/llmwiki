@@ -88,7 +88,7 @@ describe("runAutoReview", () => {
     );
   });
 
-  it("safely escalates when LLM throws or returns invalid JSON or invalid revised_plan", async () => {
+  it("safely falls back to approve when LLM throws, returns invalid JSON, missing revised_plan, or legacy escalate", async () => {
     const errRes = await runAutoReview({
       runner: makeRunner(new Error("timeout")),
       sourceName: "grepom.md",
@@ -98,7 +98,8 @@ describe("runAutoReview", () => {
       triggerCode: "folder_review",
       triggerReason: "reason",
     });
-    expect(errRes.decision).toBe("escalate");
+    expect(errRes.decision).toBe("approve");
+    expect(errRes.fallback).toBe(true);
     expect(errRes.reason).toContain("timeout");
 
     const badJsonRes = await runAutoReview({
@@ -110,7 +111,8 @@ describe("runAutoReview", () => {
       triggerCode: "folder_review",
       triggerReason: "reason",
     });
-    expect(badJsonRes.decision).toBe("escalate");
+    expect(badJsonRes.decision).toBe("approve");
+    expect(badJsonRes.fallback).toBe(true);
 
     const missingRevisedRes = await runAutoReview({
       runner: makeRunner('{"decision":"revise","reason":"missing plan"}'),
@@ -121,7 +123,20 @@ describe("runAutoReview", () => {
       triggerCode: "folder_review",
       triggerReason: "reason",
     });
-    expect(missingRevisedRes.decision).toBe("escalate");
+    expect(missingRevisedRes.decision).toBe("approve");
+    expect(missingRevisedRes.fallback).toBe(true);
+
+    const legacyEscalateRes = await runAutoReview({
+      runner: makeRunner('{"decision":"escalate","reason":"uncertain"}'),
+      sourceName: "grepom.md",
+      sourceContent: "content",
+      folderTreeContext: "",
+      plan: samplePlan,
+      triggerCode: "folder_review",
+      triggerReason: "reason",
+    });
+    expect(legacyEscalateRes.decision).toBe("approve");
+    expect(legacyEscalateRes.fallback).toBe(true);
   });
 
   it("uses English system and user prompts when docLang is en", async () => {

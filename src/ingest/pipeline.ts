@@ -28,7 +28,6 @@ import { PageLockManager, withPageLocks } from "./lock.js";
 import { normalizeUpload } from "./normalize.js";
 import {
   GenerationPlanMismatchError,
-  PagePlanReviewRequiredError,
   assertBlocksMatchApprovedPlan,
   assertGenerationMatchesPagePlan,
   detectPagePlanThresholdIssue,
@@ -551,7 +550,6 @@ export class Pipeline {
     } catch (error) {
       if (
         !analysis.trim() ||
-        error instanceof PagePlanReviewRequiredError ||
         !this.runner
       ) {
         throw error;
@@ -708,83 +706,87 @@ export class Pipeline {
       return pagePlan;
     }
 
-    if (policy.ingestReviewMode === "auto") {
-      const reviewRunner = this.autoReviewRunner ?? this.runner;
-      if (reviewRunner) {
-        const treeCtx = await this.folderTreeContext();
-        const reviewResult = await runAutoReview({
-          runner: reviewRunner,
-          sourceName: sourceName || this.sourceFilename || "unknown",
-          sourceContent: sourceContent || this.normalizedContent || "",
-          folderTreeContext: treeCtx,
-          plan: pagePlan,
+    const reviewRunner = this.autoReviewRunner ?? this.runner;
+    if (!reviewRunner) {
+      await ensureProposedFolders(this.db, pagePlan.proposed_folders, this.recorder);
+      this.lastAutoReviewAudit = {
+        triggerCode,
+        triggerReason,
+        decision: "approve",
+        reason: "自动评审模型未就绪，已直接放行原计划",
+        finalPlan: pagePlan,
+      };
+      this.recorder?.record("auto_review", "info", "auto review runner unavailable; approved original plan", {
+        trigger_code: triggerCode,
+      });
+      return pagePlan;
+    }
+
+    const treeCtx = await this.folderTreeContext();
+    const reviewResult = await runAutoReview({
+      runner: reviewRunner,
+      sourceName: sourceName || this.sourceFilename || "unknown",
+      sourceContent: sourceContent || this.normalizedContent || "",
+      folderTreeContext: treeCtx,
+      plan: pagePlan,
+      triggerCode,
+      triggerReason,
+      docLang: this.docLang,
+      globalRules: this.globalRules,
+      spacePurpose: this.workspacePurpose,
+      spaceRules: this.workspaceRules,
+      structurePolicyMode: policy.structurePolicyMode,
+      recorder: this.recorder,
+    });
+
+    if (reviewResult.decision === "revise" && reviewResult.revisedPlan) {
+      try {
+        await validateAnalysisPagePlanAgainstStore(reviewResult.revisedPlan, this.db);
+        await ensureProposedFolders(this.db, reviewResult.revisedPlan.proposed_folders, this.recorder);
+        this.lastAutoReviewAudit = {
           triggerCode,
           triggerReason,
-          docLang: this.docLang,
-          globalRules: this.globalRules,
-          spacePurpose: this.workspacePurpose,
-          spaceRules: this.workspaceRules,
-          structurePolicyMode: policy.structurePolicyMode,
-          recorder: this.recorder,
-        });
-        if (reviewResult.decision === "approve") {
-          await ensureProposedFolders(this.db, pagePlan.proposed_folders, this.recorder);
-          this.lastAutoReviewAudit = {
-            triggerCode,
-            triggerReason,
-            decision: "approve",
-            reason: reviewResult.reason,
-            finalPlan: pagePlan,
-          };
-          this.recorder?.record("auto_review", "complete", `auto review approved: ${reviewResult.reason}`, {
-            trigger_code: triggerCode,
-          });
-          return pagePlan;
-        }
-        if (reviewResult.decision === "revise" && reviewResult.revisedPlan) {
-          try {
-            await validateAnalysisPagePlanAgainstStore(reviewResult.revisedPlan, this.db);
-            await ensureProposedFolders(this.db, reviewResult.revisedPlan.proposed_folders, this.recorder);
-            this.lastAutoReviewAudit = {
-              triggerCode,
-              triggerReason,
-              decision: "revise",
-              reason: reviewResult.reason,
-              finalPlan: reviewResult.revisedPlan,
-            };
-            this.recorder?.record("auto_review", "complete", `auto review revised: ${reviewResult.reason}`, {
-              trigger_code: triggerCode,
-              page_count: reviewResult.revisedPlan.pages.length,
-            });
-            return reviewResult.revisedPlan;
-          } catch (error) {
-            const msg = `自动评审修订计划未通过校验，已转人工审阅：${errorMessage(error)}`;
-            this.recorder?.record("auto_review", "warn", msg, null);
-            throw new PagePlanReviewRequiredError(triggerReason, pagePlan, {
-              reasonCode: triggerCode,
-              reasonDetail: triggerReason,
-              autoReviewNote: msg,
-            });
-          }
-        }
-        this.recorder?.record("auto_review", "info", `auto review escalated: ${reviewResult.reason}`, {
+          decision: "revise",
+          reason: reviewResult.reason,
+          finalPlan: reviewResult.revisedPlan,
+        };
+        this.recorder?.record("auto_review", "complete", `auto review revised: ${reviewResult.reason}`, {
           trigger_code: triggerCode,
+          page_count: reviewResult.revisedPlan.pages.length,
         });
-        throw new PagePlanReviewRequiredError(triggerReason, pagePlan, {
-          reasonCode: triggerCode,
-          reasonDetail: triggerReason,
-          autoReviewNote: reviewResult.reason,
-        });
+        return reviewResult.revisedPlan;
+      } catch (error) {
+        const msg = `自动评审修订计划未通过校验，已自动放行原计划：${errorMessage(error)}`;
+        this.recorder?.record("auto_review", "warn", msg, { trigger_code: triggerCode });
+        await ensureProposedFolders(this.db, pagePlan.proposed_folders, this.recorder);
+        this.lastAutoReviewAudit = {
+          triggerCode,
+          triggerReason,
+          decision: "approve",
+          reason: msg,
+          finalPlan: pagePlan,
+        };
+        return pagePlan;
       }
     }
 
-    if (!thresholdIssue) {
-      await ensureProposedFolders(this.db, openFolders, this.recorder);
-    }
-    throw new PagePlanReviewRequiredError(triggerReason, pagePlan, {
-      reasonCode: triggerCode,
-      reasonDetail: triggerReason,
-    });
+    await ensureProposedFolders(this.db, pagePlan.proposed_folders, this.recorder);
+    this.lastAutoReviewAudit = {
+      triggerCode,
+      triggerReason,
+      decision: "approve",
+      reason: reviewResult.reason,
+      finalPlan: pagePlan,
+    };
+    this.recorder?.record(
+      "auto_review",
+      reviewResult.fallback ? "warn" : "complete",
+      reviewResult.fallback ? reviewResult.reason : `auto review approved: ${reviewResult.reason}`,
+      {
+        trigger_code: triggerCode,
+      },
+    );
+    return pagePlan;
   }
 
   private async generate(

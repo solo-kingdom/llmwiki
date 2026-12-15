@@ -581,12 +581,12 @@ function SpacePoliciesTab({
             />
             <SettingRow
               label="自动摄入审阅模式"
-              description="覆写本空间的自动摄入审阅模式；选择继承时使用系统全局默认"
+              description="覆写本空间的自动摄入审阅模式（auto 为无阻塞自动评审，skip 为跳过自动评审）；选择继承时使用系统全局默认"
               control={
                 <Select
                   disabled={!canEdit}
                   value={reviewMode || "__inherit__"}
-                  onValueChange={(v) => setReviewMode(v === "__inherit__" ? "" : (v as "skip" | "manual" | "auto"))}
+                  onValueChange={(v) => setReviewMode(v === "__inherit__" ? "" : (v as "skip" | "auto"))}
                 >
                   <SelectTrigger aria-label="空间自动摄入审阅模式" className="w-full sm:max-w-sm">
                     <SelectValue />
@@ -594,7 +594,6 @@ function SpacePoliciesTab({
                   <SelectContent>
                     <SelectItem value="__inherit__">继承全局默认（{globalReviewLabel}）</SelectItem>
                     <SelectItem value="auto">自动评审（auto）</SelectItem>
-                    <SelectItem value="manual">人工评审（manual）</SelectItem>
                     <SelectItem value="skip">直接落库（skip）</SelectItem>
                   </SelectContent>
                 </Select>

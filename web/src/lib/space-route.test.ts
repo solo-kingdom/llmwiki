@@ -62,16 +62,9 @@ describe("resolveSpaceSwitchTarget", () => {
     expect(resolveSpaceSwitchTarget("/chat")).toBeNull()
   })
 
-  it("strips space-scoped IDs from /reviews, /jobs, and /timeline while preserving filters", () => {
-    expect(resolveSpaceSwitchTarget("/reviews/rev-123")).toBe("/reviews")
-    expect(resolveSpaceSwitchTarget("/reviews/rev-123", "?status=all&review=rev-123")).toBe("/reviews?status=all")
-    expect(resolveSpaceSwitchTarget("/reviews", "?review=rev-123")).toBe("/reviews")
-    expect(resolveSpaceSwitchTarget("/reviews", "?review=rev-123&status=pending")).toBe("/reviews?status=pending")
-    expect(resolveSpaceSwitchTarget("/reviews", "?status=pending")).toBeNull()
-    expect(resolveSpaceSwitchTarget("/reviews")).toBeNull()
+  it("strips space-scoped IDs from /jobs and /timeline while preserving filters", () => {
     expect(resolveSpaceSwitchTarget("/jobs", "?job=job-123&status=failed")).toBe("/jobs?status=failed")
     expect(resolveSpaceSwitchTarget("/jobs", "?status=failed")).toBeNull()
-    expect(resolveSpaceSwitchTarget("/timeline", "?review=rev-123")).toBe("/timeline")
     expect(resolveSpaceSwitchTarget("/timeline", "?change=cs-9&date=2026-12-12")).toBe("/timeline?date=2026-12-12")
     expect(resolveSpaceSwitchTarget("/timeline")).toBeNull()
   })
@@ -104,8 +97,6 @@ describe("isSpaceIsolatedRoute", () => {
     expect(isSpaceIsolatedRoute("/chat")).toBe(true)
     expect(isSpaceIsolatedRoute("/chat/sess-1")).toBe(true)
     expect(isSpaceIsolatedRoute("/jobs")).toBe(true)
-    expect(isSpaceIsolatedRoute("/reviews")).toBe(true)
-    expect(isSpaceIsolatedRoute("/reviews/rev-1")).toBe(true)
     expect(isSpaceIsolatedRoute("/timeline")).toBe(true)
     expect(isSpaceIsolatedRoute("/logs")).toBe(true)
   })
@@ -130,7 +121,7 @@ describe("space URL helpers", () => {
   it("builds space switch URLs carrying target space query on space-isolated routes", () => {
     expect(buildSpaceSwitchUrl("/wiki/doc-1", "?space=a", "b")).toBe("/wiki?space=b")
     expect(buildSpaceSwitchUrl("/wiki", "?space=a", "b")).toBe("/wiki?space=b")
-    expect(buildSpaceSwitchUrl("/reviews/rev-1", "?status=all&space=a", "b")).toBe("/reviews?status=all&space=b")
+    expect(buildSpaceSwitchUrl("/jobs", "?job=job-1&status=failed&space=a", "b")).toBe("/jobs?status=failed&space=b")
     expect(buildSpaceSwitchUrl("/", "", "b")).toBeNull()
   })
 

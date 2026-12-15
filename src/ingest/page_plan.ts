@@ -50,8 +50,7 @@ export interface AnalysisPagePlan {
 export type ReviewTriggerCode =
   | "page_threshold"
   | "concept_threshold"
-  | "folder_review"
-  | "auto_review_escalated";
+  | "folder_review";
 
 export interface PagePlanReviewMeta {
   reasonCode?: ReviewTriggerCode;

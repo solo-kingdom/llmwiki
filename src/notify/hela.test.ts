@@ -30,12 +30,13 @@ describe("hela notify", () => {
   it("validates URL and event lists", () => {
     expect(normalizeHelaBaseUrl("http://hela.example.com/")).toBe("http://hela.example.com");
     expect(() => normalizeHelaBaseUrl("ftp://hela.example.com")).toThrow("http:// or https://");
-    expect(parseHelaNotifyEvents("")).toEqual(["ingest_failed", "review_required", "server_error"]);
+    expect(parseHelaNotifyEvents("")).toEqual(["ingest_failed", "server_error"]);
     expect(parseHelaNotifyEvents("none")).toEqual([]);
-    expect(parseHelaNotifyEvents("ingest_failed, server_error, ingest_failed")).toEqual([
+    expect(parseHelaNotifyEvents("ingest_failed, review_required, server_error, ingest_failed")).toEqual([
       "ingest_failed",
       "server_error",
     ]);
+    expect(parseHelaNotifyEvents("review_required")).toEqual([]);
     expect(() => parseHelaNotifyEvents("unknown_event")).toThrow("unsupported");
   });
 
@@ -181,7 +182,7 @@ describe("hela notify", () => {
 
     const skipped = await notifyHelaEvent(
       db,
-      { type: "review_required", title: "需审阅", content: "review" },
+      { type: "server_error", title: "服务告警", content: "err" },
       { fetchImpl: fetchMock as unknown as typeof fetch, env: {} },
     );
     expect(skipped).toBe(false);

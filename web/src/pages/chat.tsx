@@ -11,7 +11,6 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   CircleIcon,
-  ClipboardCheckIcon,
   Clock3Icon,
   CompassIcon,
   CopyIcon,
@@ -105,10 +104,10 @@ import {
 } from "@/lib/wiki-links"
 import type {
   ACPPlanEntry,
-  ActiveReviewSummary,
   AgentKind,
   IngestSession,
   IngestSessionMessage,
+  SessionArchiveJobSummary,
   SessionListItem,
   SessionWikiReference,
 } from "@/types"
@@ -707,10 +706,10 @@ function MessageView({
 
 function Conversation({
   session,
-  activeReview,
+  archiveJob,
 }: {
   session: IngestSession
-  activeReview?: ActiveReviewSummary | null | undefined
+  archiveJob?: SessionArchiveJobSummary | null | undefined
 }) {
   const { settings } = useApp()
   const { activeSpace, activeSpaceId } = useAuth()
@@ -977,12 +976,12 @@ function Conversation({
       setArchiveDialog(null)
       void queryClient.invalidateQueries({ queryKey: ["ingest-sessions"] })
       void queryClient.invalidateQueries({ queryKey: ["ingest-session", session.id] })
-      void queryClient.invalidateQueries({ queryKey: ["ingest-reviews"] })
-      const reviewUrl = `/reviews/${encodeURIComponent(result.review_id)}`
-      notify.success("已归档并创建评审计划", {
+      void queryClient.invalidateQueries({ queryKey: ["ingest-jobs"] })
+      const jobUrl = result.job_id ? `/jobs?job=${encodeURIComponent(result.job_id)}` : "/jobs"
+      notify.success("已归档并提交后台自动写入 Wiki", {
         action: {
-          label: "前往评审",
-          onClick: () => void navigate(reviewUrl),
+          label: "查看任务",
+          onClick: () => void navigate(jobUrl),
         },
         duration: 8000,
       })
@@ -1047,7 +1046,7 @@ function Conversation({
           onSelect: () => void (async () => {
             const ok = await confirm({
               title: `删除会话「${session.title || "未命名对话"}」？`,
-              description: "会话消息会一并删除，已归档的评审不受影响。",
+              description: "会话消息会一并删除，已归档的档案与知识页不受影响。",
               confirmLabel: "删除",
               destructive: true,
             })
@@ -1056,22 +1055,22 @@ function Conversation({
         },
       ]}
     >
-      {activeReview ? (
+      {archiveJob ? (
         <div className="llmwiki-chat-review-banner">
           <div className="llmwiki-chat-review-banner-inner">
             <Inline gap="sm">
-              <ClipboardCheckIcon className="size-4 shrink-0 llmwiki-tone-amber" aria-hidden="true" />
-              <span className="text-xs font-medium text-foreground">已关联归档评审</span>
-              <StatusBadge status={activeReview.status} />
-              {activeReview.current_plan_version > 0 ? (
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  方案 v{activeReview.current_plan_version}
+              <ArchiveIcon className="size-4 shrink-0 llmwiki-tone-amber" aria-hidden="true" />
+              <span className="text-xs font-medium text-foreground">已归档并入库</span>
+              <StatusBadge status={archiveJob.status} />
+              {archiveJob.result_summary ? (
+                <span className="text-xs text-muted-foreground truncate max-w-xs">
+                  {archiveJob.result_summary}
                 </span>
               ) : null}
             </Inline>
             <Button size="xs" variant="outline" asChild>
-              <AppLink to={`/reviews/${encodeURIComponent(activeReview.review_id)}`}>
-                前往评审
+              <AppLink to={`/jobs?job=${encodeURIComponent(archiveJob.job_id)}`}>
+                查看任务
               </AppLink>
             </Button>
           </div>
@@ -1235,9 +1234,9 @@ function Conversation({
       <Dialog open={archiveDialog !== null} onOpenChange={(open) => { if (!open) setArchiveDialog(null) }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>归档对话并生成评审计划</DialogTitle>
+            <DialogTitle>归档对话并自动写入 Wiki</DialogTitle>
             <DialogDescription>
-              将未被排除的消息保存至档案并触发知识摄入评审（可在评审页预览并批准写入 Wiki）。
+              将未被排除的消息保存至档案，并由后台自动提炼与写入 Wiki（无需人工审核，可在时间线查看与回滚）。
             </DialogDescription>
           </DialogHeader>
           <Stack gap="md">
@@ -1257,7 +1256,7 @@ function Conversation({
                 <Stack gap="xs">
                   <Label htmlFor="archive-deep-organize" className="text-sm font-medium">深度整理（deep_organize）</Label>
                   <span className="text-xs text-muted-foreground">
-                    归档评审时同时检查相关页面的合并、目录归类与索引更新。
+                    归档写入时同时检查相关页面的合并、目录归类与索引更新。
                   </span>
                 </Stack>
                 <Switch
@@ -1449,7 +1448,7 @@ export function ChatPage() {
   })
 
   const session = sessionQuery.data?.session
-  const activeReview = sessionQuery.data?.active_review
+  const archiveJob = sessionQuery.data?.archive_job
   return (
     <ListDetailLayout
       label="会话列表"
@@ -1457,7 +1456,7 @@ export function ChatPage() {
       pane={<ChatPane sessionId={id} creating={create.isPending} onCreate={() => create.mutate({})} />}
     >
       {session !== undefined ? (
-        <Conversation key={session.id} session={session} activeReview={activeReview} />
+        <Conversation key={session.id} session={session} archiveJob={archiveJob} />
       ) : id === undefined ? (
         <EmptyChatStarter
           creating={create.isPending}

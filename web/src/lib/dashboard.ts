@@ -105,14 +105,11 @@ export function dashboardSpaceRecentLabel(
 }
 
 export function dashboardSpaceAlerts(
-  space: Pick<DashboardSpaceOverview, "jobs_running" | "reviews_pending" | "jobs_failed" | "review_overdue">,
+  space: Pick<DashboardSpaceOverview, "jobs_running" | "jobs_failed" | "review_overdue">,
 ): DashboardSpaceAlert[] {
   const out: DashboardSpaceAlert[] = []
   if (space.jobs_running > 0) {
     out.push({ key: "running", label: `摄入中 ${space.jobs_running}`, tone: "primary" })
-  }
-  if (space.reviews_pending > 0) {
-    out.push({ key: "pending", label: `待评审 ${space.reviews_pending}`, tone: "warning" })
   }
   if (space.jobs_failed > 0) {
     out.push({ key: "failed", label: `失败 ${space.jobs_failed}`, tone: "danger" })
@@ -222,18 +219,16 @@ export function buildHealthIndicators(health: DashboardHealthSummary | undefined
   ]
 }
 
-export type DashboardOpsTab = "jobs" | "reviews" | "archives" | "overdue"
+export type DashboardOpsTab = "jobs" | "archives" | "overdue"
 
-export function resolveDefaultOpsTab(reviewsPending: number): DashboardOpsTab {
-  return reviewsPending > 0 ? "reviews" : "jobs"
+export function resolveDefaultOpsTab(): DashboardOpsTab {
+  return "jobs"
 }
 
 export function resolveOpsTabAction(tab: DashboardOpsTab): { label: string; to: string } {
   switch (tab) {
     case "jobs":
       return { label: "查看任务", to: "/jobs" }
-    case "reviews":
-      return { label: "查看评审", to: "/reviews" }
     case "archives":
       return { label: "查看档案", to: "/archives" }
     case "overdue":
@@ -242,7 +237,7 @@ export function resolveOpsTabAction(tab: DashboardOpsTab): { label: string; to: 
 }
 
 export interface DashboardAttentionItem {
-  key: "reviews" | "failed_jobs" | "overdue" | "dirty_archives"
+  key: "failed_jobs" | "overdue" | "dirty_archives"
   label: string
   count: number
   to: string
@@ -250,20 +245,11 @@ export interface DashboardAttentionItem {
 }
 
 export function buildDashboardAttentionItems(
-  summary: Pick<DashboardSummary, "reviews_pending" | "jobs_failed" | "review_overdue"> | undefined,
+  summary: Pick<DashboardSummary, "jobs_failed" | "review_overdue"> | undefined,
   health: Pick<DashboardHealthSummary, "overdue_count" | "dirty_archive_count"> | undefined,
 ): DashboardAttentionItem[] {
   if (!summary) return []
   const items: DashboardAttentionItem[] = []
-  if (summary.reviews_pending > 0) {
-    items.push({
-      key: "reviews",
-      label: `待评审 ${summary.reviews_pending} 项`,
-      count: summary.reviews_pending,
-      to: "/reviews",
-      tone: "warning",
-    })
-  }
   if (summary.jobs_failed > 0) {
     items.push({
       key: "failed_jobs",

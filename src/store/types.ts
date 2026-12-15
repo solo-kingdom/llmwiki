@@ -337,6 +337,7 @@ export interface IngestJobHints {
   target_folder?: string;
   tags?: string[];
   symptoms?: string[];
+  deep_organize?: boolean;
 }
 
 export interface IngestJob {
@@ -651,7 +652,7 @@ export interface PageWrite {
   refs: RefEdge[];
 }
 
-export type IngestReviewMode = "skip" | "manual" | "auto";
+export type IngestReviewMode = "skip" | "auto";
 
 export const CONFIG_INGEST_REVIEW_MODE = "ingest_review_mode";
 export const DEFAULT_INGEST_REVIEW_MODE: IngestReviewMode = "auto";
@@ -671,7 +672,7 @@ export const CONFIG_HELA_NOTIFY_ENABLED = "hela_notify_enabled";
 export const CONFIG_HELA_NOTIFY_BASE_URL = "hela_notify_base_url";
 export const CONFIG_HELA_NOTIFY_API_KEY = "hela_notify_api_key";
 export const CONFIG_HELA_NOTIFY_EVENTS = "hela_notify_events";
-export const DEFAULT_HELA_NOTIFY_EVENTS = "ingest_failed,review_required,server_error";
+export const DEFAULT_HELA_NOTIFY_EVENTS = "ingest_failed,server_error";
 
 export const DEFAULT_ARCHIVE_INLINE_MAX_BYTES = 131072; // 128 KB
 export const CONFIG_ARCHIVE_DEFAULT_SYNC_POLICY = "archive_default_sync_policy";
@@ -679,7 +680,7 @@ export const DEFAULT_ARCHIVE_DEFAULT_SYNC_POLICY: ArchiveDefaultSyncPolicy = "au
 export const CONFIG_ARCHIVE_SYNC_DEBOUNCE_SECONDS = "archive_sync_debounce_seconds";
 export const DEFAULT_ARCHIVE_SYNC_DEBOUNCE_SECONDS = 20;
 
-export type AutoClusterMode = "off" | "suggest" | "auto";
+export type AutoClusterMode = "off" | "auto";
 export const CONFIG_AUTO_CLUSTER_MODE = "auto_cluster_mode";
 export const DEFAULT_AUTO_CLUSTER_MODE: AutoClusterMode = "auto";
 export const CONFIG_AUTO_CLUSTER_MIN_SIZE = "auto_cluster_min_size";

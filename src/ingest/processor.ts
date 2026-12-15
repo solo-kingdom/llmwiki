@@ -49,7 +49,6 @@ import { computeRulesHash, loadWorkspaceRules } from "./prompts.js";
 import { normalizeJobSource } from "./normalize.js";
 import {
   GenerationPlanMismatchError,
-  PagePlanReviewRequiredError,
   ensureApprovedPlanFolders,
 } from "./page_plan.js";
 import { PageLockManager } from "./lock.js";
@@ -262,7 +261,8 @@ export class JobProcessor {
             }
           : null,
       );
-      pipeline.setIngestHints?.(parseJobHints(job.hints_json));
+      const hints = parseJobHints(job.hints_json);
+      pipeline.setIngestHints?.(hints);
       pipeline.setChangeSetMeta(
         "ingest",
         job.id,
@@ -275,32 +275,34 @@ export class JobProcessor {
       await this.checkRulesDrift(pipeline, job.id);
 
       try {
-        const files = await pipeline.ingestNormalized(normalized);
-        const autoReviewAudit = pipeline.consumeLastAutoReviewAudit?.() ?? null;
-        if (autoReviewAudit) {
-          await this.createAutoReviewedAuditRecord(job, autoReviewAudit, pipeline.lastChangeSetId()).catch((err) => {
-            logger.warn({ error: err, jobId: job.id }, "processor: failed to record auto review audit");
-          });
+        if (job.input_type === "session_archive" && hints?.deep_organize) {
+          const deepFeedback = await this.collectDeepOrganizeContext();
+          const plan = await pipeline.planOnly(normalized, deepFeedback);
+          await ensureApprovedPlanFolders(this.db, plan.planJson, pipeline.currentRecorder());
+          const applyResult = await pipeline.applyFromPlan(normalized, plan.planJson);
+          if (applyResult.written.length === 0 && applyResult.deleted.length === 0) {
+            throw new NoWikiFilesWrittenError();
+          }
+          await this.finalizeWikiApply(job.id, job.source_path, plan.planJson, applyResult);
+          await this.markArchiveSyncSucceeded(archiveRecord?.id || job.archive_file_id || "", archiveRecord?.sha256, job.id);
+          await this.markJobSucceeded(job.id, applyResult.written);
+        } else {
+          const files = await pipeline.ingestNormalized(normalized);
+          const autoReviewAudit = pipeline.consumeLastAutoReviewAudit?.() ?? null;
+          if (autoReviewAudit) {
+            await this.createAutoReviewedAuditRecord(job, autoReviewAudit, pipeline.lastChangeSetId()).catch((err) => {
+              logger.warn({ error: err, jobId: job.id }, "processor: failed to record auto review audit");
+            });
+          }
+          await this.finalizeWikiApply(job.id, job.source_path, "", { written: files, deleted: [] });
+          await this.markArchiveSyncSucceeded(archiveRecord?.id || job.archive_file_id || "", archiveRecord?.sha256, job.id);
+          await this.markJobSucceeded(job.id, files);
         }
-        await this.finalizeWikiApply(job.id, job.source_path, "", { written: files, deleted: [] });
-        await this.markArchiveSyncSucceeded(archiveRecord?.id || job.archive_file_id || "", archiveRecord?.sha256, job.id);
-        await this.markJobSucceeded(job.id, files);
       } catch (error) {
         const code = classifyPipelineError(error);
-        let remediation = remediationForCode(code);
-        let message = errorMessage(error);
-        if (error instanceof PagePlanReviewRequiredError && error.plan) {
-          const reviewId = await this.createAutoReviewFromPlan(job, error.plan, error).catch(() => "");
-          if (reviewId) {
-            remediation = `review ${reviewId} created; inspect and approve it via /reviews?review=${reviewId} (API: /api/v1/ingest/reviews/${reviewId})`;
-            message = `${message} (review_id=${reviewId})`;
-            await this.markArchiveSyncReviewPending(job.archive_file_id ?? "", reviewId, job.id);
-          } else {
-            await this.markArchiveSyncFailed(job.archive_file_id ?? "", job.id);
-          }
-        } else {
-          await this.markArchiveSyncFailed(job.archive_file_id ?? "", job.id);
-        }
+        const remediation = remediationForCode(code);
+        const message = errorMessage(error);
+        await this.markArchiveSyncFailed(job.archive_file_id ?? "", job.id);
         await this.failJob(job.id, code, message, "", remediation);
       }
     } finally {
@@ -308,81 +310,6 @@ export class JobProcessor {
       await this.db.clearIngestJobLease(job.id).catch(() => undefined);
       pipeline.setJobRecorder(null);
     }
-  }
-
-  private async createAutoReviewFromPlan(
-    job: IngestJob,
-    plan: import("./page_plan.js").AnalysisPagePlan,
-    err?: PagePlanReviewRequiredError,
-  ): Promise<string> {
-    if (
-      typeof this.db.createIngestReview !== "function" ||
-      typeof this.db.createIngestReviewPlan !== "function"
-    ) {
-      return "";
-    }
-    const triggerCode = err?.reasonCode || "folder_review";
-    const triggerReason = err?.reasonDetail || err?.message || "触发审阅门禁";
-    const review: IngestReview = {
-      id: "",
-      session_id: "",
-      archive_source_path: job.source_path,
-      archive_file_id: job.archive_file_id ?? "",
-      status: "ready_for_review",
-      current_plan_version: 1,
-      approved_plan_version: 0,
-      created_at: "",
-      updated_at: "",
-      deep_organize: false,
-      trigger_code: triggerCode,
-      trigger_reason: triggerReason,
-      source_job_id: job.id,
-      review_mode: "manual",
-    };
-    await this.db.createIngestReview(review);
-    const changes = plan.pages.map((p) => ({
-      path: p.path,
-      action: p.action,
-      rationale: p.reuse_reason || `${p.type}: ${p.title}`,
-    }));
-    const lines = [
-      `# 自动转入审阅：${plan.summary || job.source_path}`,
-      "",
-      `来源作业 \`${job.id}\`（\`${triggerCode}\`）：${triggerReason}`,
-      "",
-      ...plan.pages.map(
-        (p) => `- **${p.action}** \`${p.path}\` [${p.type}] — ${p.title}${p.reuse_reason ? `（复用理由：${p.reuse_reason}）` : ""}`,
-      ),
-    ];
-    if (plan.proposed_folders && plan.proposed_folders.length > 0) {
-      lines.push("", "## 提议新建目录", "");
-      for (const f of plan.proposed_folders) {
-        lines.push(`- \`wiki/${f.path}/\` (${f.display_name}) — ${f.description}`);
-      }
-    }
-    if (err?.autoReviewNote) {
-      lines.push("", "## 自动评审说明", "", err.autoReviewNote);
-    }
-    await this.db.createIngestReviewPlan({
-      id: "",
-      review_id: review.id,
-      version: 1,
-      plan_markdown: lines.join("\n"),
-      plan_json: JSON.stringify({ summary: plan.summary, changes, proposed_folders: plan.proposed_folders ?? [] }),
-      created_at: "",
-    });
-    if (err?.autoReviewNote && typeof this.db.createIngestReviewMessage === "function") {
-      await this.db.createIngestReviewMessage({
-        id: "",
-        review_id: review.id,
-        role: "assistant",
-        message_type: "auto_review",
-        content: `自动评审转人工：${err.autoReviewNote}`,
-        created_at: "",
-      });
-    }
-    this.logReviewEvent(review.id, "", "review_ready", `auto-created review from job ${job.id}`, "success");
-    return review.id;
   }
 
   private async createAutoReviewedAuditRecord(
@@ -551,27 +478,20 @@ export class JobProcessor {
     if (!failed) return;
     logIngestJob(this.db, failed, "failed", "processor");
     this.logSessionArchiveOutcome(failed, "archive_failed", "failure");
-    const isReviewRequired = failed.error_code === "review_required";
-    const reviewMatch = /review_id=([a-f0-9-]+)/i.exec(failed.error_message || "") ??
-      /\/reviews\/([a-f0-9-]+)/i.exec(failed.remediation || "");
-    const reviewId = reviewMatch?.[1] ?? "";
     const summaryLines = [
       `- 任务 ID：\`${failed.id}\``,
       `- 类型：\`${failed.input_type}\``,
       failed.source_path ? `- 来源：\`${failed.source_path}\`` : "",
       failed.error_code ? `- 错误码：\`${failed.error_code}\`` : "",
       failed.error_message ? `- 详情：${failed.error_message}` : "",
-      reviewId ? `- 审阅页面：\`/reviews?review=${reviewId}\`` : "",
       failed.remediation ? `- 建议：${failed.remediation}` : "",
     ].filter(Boolean);
     notifyHelaEventAsync(this.db, {
-      type: isReviewRequired ? "review_required" : "ingest_failed",
+      type: "ingest_failed",
       spaceId: failed.space_id || this.db.spaceId || undefined,
-      title: isReviewRequired
-        ? `[llmwiki] 摄入转入人工审阅：${failed.source_path || failed.id}`
-        : `[llmwiki] 摄入任务失败：${failed.source_path || failed.id}`,
+      title: `[llmwiki] 摄入任务失败：${failed.source_path || failed.id}`,
       content: summaryLines.join("\n"),
-      dedupeKey: `${isReviewRequired ? "review" : "ingest"}:${failed.id}:${failed.error_code || "failed"}`,
+      dedupeKey: `ingest:${failed.id}:${failed.error_code || "failed"}`,
     });
     if (failed.input_type === "rollback") {
       const changeSetId = failed.source_ref;
@@ -698,7 +618,11 @@ export class JobProcessor {
   }
 
   private async resolveRunnerForJob(job: IngestJob): Promise<IngestRunner> {
-    if (job.input_type === "session_archive" && job.source_ref.startsWith("session:")) {
+    if (
+      job.input_type === "session_archive" &&
+      job.source_ref.startsWith("session:") &&
+      typeof this.db.getIngestSession === "function"
+    ) {
       const session = await this.db.getIngestSession(job.source_ref.slice("session:".length));
       if (session?.llm_instance_id && session.llm_model) {
         return createIngestRunnerFromInstance(this.db, session.llm_instance_id, session.llm_model);
@@ -783,7 +707,8 @@ export class JobProcessor {
     if (typeof this.db.getConfig !== "function") return DEFAULT_AUTO_CLUSTER_MODE;
     try {
       const raw = (await this.db.getConfig(CONFIG_AUTO_CLUSTER_MODE)).trim().toLowerCase();
-      if (raw === "off" || raw === "suggest" || raw === "auto") return raw;
+      if (raw === "off") return "off";
+      if (raw === "auto" || raw === "suggest") return "auto";
       return DEFAULT_AUTO_CLUSTER_MODE;
     } catch {
       return DEFAULT_AUTO_CLUSTER_MODE;
@@ -977,67 +902,6 @@ export class JobProcessor {
       if (plan.clusters.length === 0 || plan.entries.length === 0) {
         const msg = `no clusters meeting min_size=${minClusterSize} under ${folder}`;
         await this.db.markIngestJobSucceeded(job.id, msg);
-        const updated = await this.db.getIngestJob(job.id).catch(() => null);
-        if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
-        return;
-      }
-
-      if (mode === "suggest") {
-        if (
-          typeof this.db.createIngestReview !== "function" ||
-          typeof this.db.createIngestReviewPlan !== "function"
-        ) {
-          await this.db.markIngestJobSucceeded(job.id, "suggest mode unavailable (review store missing)");
-          return;
-        }
-        const review: IngestReview = {
-          id: "",
-          session_id: "",
-          archive_source_path: `wiki/${folder}`,
-          status: "ready_for_review",
-          current_plan_version: 1,
-          approved_plan_version: 0,
-          created_at: "",
-          updated_at: "",
-          deep_organize: true,
-          trigger_code: "auto_cluster",
-          trigger_reason: `目录 wiki/${folder}/ 检测到 ${plan.clusters.length} 个可聚类专题（${plan.entries.length} 页）`,
-          source_job_id: job.id,
-          review_mode: "manual",
-        };
-        await this.db.createIngestReview(review);
-        const changes = plan.entries.map((e) => ({
-          path: e.new_path,
-          action: "move" as const,
-          from_path: e.old_path,
-          to_path: e.new_path,
-          rationale: e.rationale,
-        }));
-        const mdLines = [
-          `# 自动聚类建议：\`wiki/${folder}/\``,
-          "",
-          `检测模式：${plan.mode === "llm" ? "LLM 语义聚类" : "确定性规则聚类"}；共 ${plan.clusters.length} 个子目录、${plan.entries.length} 页待归类。`,
-          "",
-          ...plan.clusters.map((c) => `- **\`wiki/${c.path}/\` (${c.display_name})**：${c.description}`),
-        ];
-        await this.db.createIngestReviewPlan({
-          id: "",
-          review_id: review.id,
-          version: 1,
-          plan_markdown: mdLines.join("\n"),
-          plan_json: JSON.stringify({
-            summary: `自动聚类建议：wiki/${folder}/ → ${plan.clusters.length} 个子目录`,
-            proposed_folders: plan.clusters.map((c) => ({
-              path: c.path,
-              display_name: c.display_name,
-              description: c.description,
-            })),
-            changes,
-          }),
-          created_at: "",
-        });
-        const summary = `created cluster review ${review.id} (${plan.clusters.length} clusters, ${plan.entries.length} pages)`;
-        await this.db.markIngestJobSucceeded(job.id, summary);
         const updated = await this.db.getIngestJob(job.id).catch(() => null);
         if (updated) logIngestJob(this.db, updated, "succeeded", "processor");
         return;
@@ -1317,19 +1181,27 @@ export class JobProcessor {
         created_at: "",
       });
       await this.db.setIngestReviewPlanVersion(reviewId, version);
+      if (typeof this.db.setIngestReviewApprovedPlan === "function") {
+        await this.db.setIngestReviewApprovedPlan(reviewId, version);
+      }
+      await this.db.updateIngestReviewStatus(reviewId, "approved");
+      const updatedReview = (await this.db.getIngestReview(reviewId)) ?? {
+        ...review,
+        status: "approved",
+        current_plan_version: version,
+        approved_plan_version: version,
+      };
+      const applyJob = await enqueueReviewApplyJob(this.db, this.workspace, updatedReview);
       await this.db.createIngestReviewMessage({
         id: "",
         review_id: reviewId,
         role: "assistant",
-        message_type: "plan_summary",
-        content: `Plan v${version} ready for review.`,
+        message_type: "auto_review",
+        content: `Plan v${version} auto-approved (apply job ${applyJob.id}).`,
         created_at: "",
       });
-      if (review.status === "revising" || review.status === "failed" || review.status === "planning") {
-        await this.db.updateIngestReviewStatus(reviewId, "ready_for_review");
-      }
-      this.logReviewEvent(reviewId, review.session_id, "review_ready", "plan ready for review", "success");
-      await this.db.markIngestJobSucceeded(job.id, `plan v${version} generated`);
+      this.logReviewEvent(reviewId, review.session_id, "review_approved", `auto-approved plan v${version}`, "success");
+      await this.db.markIngestJobSucceeded(job.id, `plan v${version} generated and queued apply (${applyJob.id})`);
     } catch (error) {
       await this.failReviewPlanFailed(reviewId, job.id, "pipeline_error", error);
     }
@@ -1503,17 +1375,6 @@ export class JobProcessor {
       .catch(() => undefined);
   }
 
-  private async markArchiveSyncReviewPending(archiveFileId: string, reviewId: string, jobId: string): Promise<void> {
-    if (!archiveFileId || typeof this.db.updateArchiveFileSyncState !== "function") return;
-    await this.db
-      .updateArchiveFileSyncState(archiveFileId, {
-        sync_status: "review_pending",
-        last_review_id: reviewId,
-        ingest_job_id: jobId,
-      })
-      .catch(() => undefined);
-  }
-
   private async markArchiveSyncFailed(archiveFileId: string, jobId: string): Promise<void> {
     if (!archiveFileId || typeof this.db.updateArchiveFileSyncState !== "function") return;
     await this.db
@@ -1647,7 +1508,6 @@ export async function resolveDocLang(db: Store): Promise<string> {
 
 export function classifyPipelineError(error: unknown): string {
   if (!error) return "";
-  if (error instanceof PagePlanReviewRequiredError) return "review_required";
   if (error instanceof CanonicalPageConflictError) return "canonical_duplicate";
   if (error instanceof GenerationPlanMismatchError) return "generation_plan_mismatch";
   const message = errorMessage(error);
@@ -1679,8 +1539,6 @@ export function classifyPipelineError(error: unknown): string {
 
 export function remediationForCode(code: string): string {
   switch (code) {
-    case "review_required":
-      return "create a reviewed ingest session, confirm each page's reuse_reason, then apply the approved plan";
     case "canonical_duplicate":
       return "update the existing canonical page identified in the error instead of creating another path";
     case "invalid_page_plan":

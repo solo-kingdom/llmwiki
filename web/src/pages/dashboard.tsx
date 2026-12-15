@@ -5,7 +5,6 @@ import {
   AlertCircleIcon,
   ArrowRightIcon,
   BookOpenIcon,
-  ClipboardCheckIcon,
   FolderArchiveIcon,
   HeartPulseIcon,
   HistoryIcon,
@@ -50,7 +49,6 @@ import {
   type HeatmapCell,
 } from "@/lib/dashboard"
 import { WikiFileIcon } from "@/lib/file-icons"
-import { reviewDisplayTitle } from "@/lib/reviews"
 import { openGlobalSearch } from "@/lib/shortcuts"
 import { withSpaceQuery } from "@/lib/space-route"
 import { statusEntry } from "@/lib/vocab"
@@ -59,7 +57,6 @@ import type {
   DashboardDailyPoint,
   DashboardHeatmapPoint,
   DashboardPageItem,
-  DashboardReviewItem,
   DashboardSpaceOverview,
 } from "@/types"
 
@@ -491,10 +488,8 @@ export function DashboardPage() {
   const opsTab: DashboardOpsTab =
     pickedOpsTab && pickedOpsTab.scopeKey === scopeKey
       ? pickedOpsTab.tab
-      : resolveDefaultOpsTab(data?.summary.reviews_pending ?? 0)
+      : resolveDefaultOpsTab()
   const opsTabAction = resolveOpsTabAction(opsTab)
-
-  const pendingReviews: DashboardReviewItem[] = React.useMemo(() => data?.recent_reviews ?? [], [data?.recent_reviews])
 
   const uiLanguage = settings?.ui_language
   const typeEntries = React.useMemo(() => nonZeroPageTypes(data?.page_types), [data?.page_types])
@@ -740,11 +735,6 @@ export function DashboardPage() {
               actions={
                 <Inline gap="xs">
                   <Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/archives")}>档案</AppLink></Button>
-                  <Button variant="ghost" size="sm" asChild>
-                    <AppLink to={scopedTo("/reviews")}>
-                      {data.summary.reviews_pending > 0 ? `待评审 (${data.summary.reviews_pending})` : "评审"}
-                    </AppLink>
-                  </Button>
                   <Button variant="ghost" size="sm" asChild><AppLink to={scopedTo("/jobs")}>任务</AppLink></Button>
                 </Inline>
               }
@@ -765,7 +755,6 @@ export function DashboardPage() {
                 <div className="llmwiki-dash-kpi-meta">
                   <span>进行中任务 <Num value={data.summary.jobs_running} /></span>
                   <span>失败 <Num value={data.summary.jobs_failed} /></span>
-                  <span>待评审 <Num value={data.summary.reviews_pending} /></span>
                 </div>
                 <Inline gap="xs" wrap>
                   {data.summary.jobs_running > 0 ? (
@@ -773,11 +762,6 @@ export function DashboardPage() {
                   ) : (
                     <StatusBadge status="ok" />
                   )}
-                  {data.summary.reviews_pending > 0 ? (
-                    <AppLink to={scopedTo("/reviews?status=pending")} aria-label={`查看 ${data.summary.reviews_pending} 项待评审`}>
-                      <StatusBadge status="ready_for_review" />
-                    </AppLink>
-                  ) : null}
                   {data.summary.jobs_failed > 0 ? (
                     <AppLink to={scopedTo("/jobs?status=failed")} aria-label={`查看 ${data.summary.jobs_failed} 项失败任务`}>
                       <StatusBadge status="failed" />
@@ -943,7 +927,7 @@ export function DashboardPage() {
 
             <Panel
               title="运行与待关注"
-              description="近期摄入任务、待评审计划、最新档案与待复核页面"
+              description="近期摄入任务、最新档案与待复核页面"
               padding="none"
               actions={
                 <Button variant="ghost" size="sm" asChild>
@@ -958,9 +942,6 @@ export function DashboardPage() {
                 <div className="llmwiki-dash-tabs-bar">
                   <TabsList>
                     <TabsTrigger value="jobs">摄入任务</TabsTrigger>
-                    <TabsTrigger value="reviews">
-                      待评审{data.summary.reviews_pending > 0 ? ` (${data.summary.reviews_pending})` : ""}
-                    </TabsTrigger>
                     <TabsTrigger value="archives">最新档案</TabsTrigger>
                     <TabsTrigger value="overdue">
                       待复核{data.summary.review_overdue > 0 ? ` (${data.summary.review_overdue})` : ""}
@@ -997,40 +978,6 @@ export function DashboardPage() {
                             </div>
                             <div className="llmwiki-dash-row-meta">
                               <Time value={job.updated_at || job.created_at} />
-                            </div>
-                          </li>
-                        )
-                      })}
-                    </Rows>
-                  )}
-                </TabsContent>
-
-                <TabsContent value="reviews" tabIndex={-1}>
-                  {pendingReviews.length === 0 ? (
-                    <EmptyState
-                      title="暂无待评审项"
-                      description="需要人工确认的归档整理计划会显示在这里。"
-                      action={<Button variant="outline" size="sm" asChild><AppLink to={scopedTo("/reviews?status=all")}>查看全部评审</AppLink></Button>}
-                    />
-                  ) : (
-                    <Rows>
-                      {pendingReviews.slice(0, 8).map((review) => {
-                        const title = reviewDisplayTitle(review)
-                        return (
-                          <li key={`${review.space_id ?? ""}:${review.id}`} className="llmwiki-dash-row">
-                            <RowLink to={scopedTo(`/reviews/${review.id}`, review.space_id)} label={title} />
-                            <ClipboardCheckIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            <div className="llmwiki-dash-row-main">
-                              <span className="llmwiki-dash-row-title" title={title}>{title}</span>
-                              <div className="llmwiki-dash-row-sub">
-                                <SpaceTagBadge show={showSpaceBadge} spaceName={review.space_name} />
-                                <StatusBadge status={review.status} />
-                                <span>{review.review_mode === "auto" ? "自动评审" : "人工评审"}</span>
-                                {review.trigger_reason ? <span>{review.trigger_reason}</span> : null}
-                              </div>
-                            </div>
-                            <div className="llmwiki-dash-row-meta">
-                              <Time value={review.updated_at} />
                             </div>
                           </li>
                         )

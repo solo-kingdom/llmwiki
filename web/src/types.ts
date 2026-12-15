@@ -517,17 +517,17 @@ export interface Settings {
   effective_structure_policy_mode?: "legacy" | "report" | "enforce"
   open_auto_folder_domains?: string[] | null
   open_auto_folder_domains_own?: string[] | null
-  space_ingest_review_mode?: "" | "skip" | "manual" | "auto"
-  effective_ingest_review_mode?: "skip" | "manual" | "auto"
+  space_ingest_review_mode?: "" | "skip" | "auto"
+  effective_ingest_review_mode?: "skip" | "auto"
   archive_default_sync_policy?: ArchiveDefaultSyncPolicy
   space_archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy
   effective_archive_default_sync_policy?: ArchiveDefaultSyncPolicy
   archive_sync_debounce_seconds?: string | number
-  auto_cluster_mode?: "off" | "suggest" | "auto"
+  auto_cluster_mode?: "off" | "auto"
   auto_cluster_min_size?: string | number
   auto_cluster_overcrowded_threshold?: string | number
   auto_cluster_debounce_seconds?: string | number
-  ingest_review_mode?: "skip" | "manual" | "auto"
+  ingest_review_mode?: "skip" | "auto"
   auto_review_instance_id?: string
   auto_review_model?: string
   session_tool_loop_max_rounds_ingest?: number
@@ -858,7 +858,7 @@ export interface SpaceRecord extends SpaceSummary {
   rules_supplement: string
   structure_policy_mode: string
   open_auto_folder_domains?: string[] | null | null
-  ingest_review_mode?: "" | "skip" | "manual" | "auto"
+  ingest_review_mode?: "" | "skip" | "auto"
   archive_default_sync_policy?: "" | ArchiveDefaultSyncPolicy
   doc_language?: "" | "zh" | "en"
   storage_config: {
@@ -1030,8 +1030,8 @@ export interface SpaceWritePoliciesView {
   structure_policy_mode: string
   open_auto_folder_domains: string[] | null
   effective_open_auto_folder_domains?: string[] | "*"
-  ingest_review_mode: "" | "skip" | "manual" | "auto"
-  effective_ingest_review_mode?: "skip" | "manual" | "auto"
+  ingest_review_mode: "" | "skip" | "auto"
+  effective_ingest_review_mode?: "skip" | "auto"
   archive_default_sync_policy: ArchiveDefaultSyncPolicy
   mirror_enabled: boolean
   redaction_terms_count: number
@@ -1251,11 +1251,13 @@ export interface CapabilitiesResponse {
   access_model: string
 }
 
-export interface ActiveReviewSummary {
-  review_id: string
-  status: IngestReview["status"]
-  current_plan_version: number
-  change_set_id?: string
+export interface SessionArchiveJobSummary {
+  job_id: string
+  status: string
+  archive_file_id: string
+  source_path: string
+  result_summary?: string
+  error_message?: string
 }
 
 export interface IngestSession {
@@ -1319,11 +1321,12 @@ export interface SessionWikiReference {
 }
 
 export interface ArchiveSessionResponse {
-  review_id: string
+  job_id: string
+  review_id?: string
   status: string
   source_path: string
+  archive_file_id?: string
   session_id: string
-  plan_job_id?: string
 }
 
 export interface IngestReview {

@@ -5,7 +5,6 @@ import {
   AlertTriangleIcon,
   ArchiveIcon,
   BookOpenIcon,
-  ClipboardCheckIcon,
   ClockIcon,
   FilePlusIcon,
   FileSearchIcon,
@@ -613,15 +612,6 @@ export function GlobalSearchDialog({
                   <NetworkIcon className="size-3.5 llmwiki-tone-violet" />
                   <span className="min-w-0 flex-1 truncate">图谱</span>
                   <span className="text-xs text-muted-foreground">/wiki/graph</span>
-                </CommandItem>
-                <CommandItem
-                  value="nav-reviews"
-                  className="llmwiki-global-cmd-item"
-                  onSelect={() => runNavigation(withSpaceQuery("/reviews", activeSpaceId))}
-                >
-                  <ClipboardCheckIcon className="size-3.5 llmwiki-tone-amber" />
-                  <span className="min-w-0 flex-1 truncate">评审</span>
-                  <span className="text-xs text-muted-foreground">/reviews</span>
                 </CommandItem>
                 <CommandItem
                   value="nav-jobs"

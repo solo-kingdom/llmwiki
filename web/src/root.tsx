@@ -1,11 +1,9 @@
 import * as React from "react"
 import { Outlet, useLocation, useNavigate } from "react-router"
-import { useQuery } from "@tanstack/react-query"
 import {
   BookOpenIcon,
   ChevronsUpDownIcon,
   CircleHelpIcon,
-  ClipboardCheckIcon,
   FolderArchiveIcon,
   HistoryIcon,
   KeyboardIcon,
@@ -47,9 +45,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useAuth } from "@/context/auth-context"
-import { listIngestReviews } from "@/lib/api"
 import { isImeComposingEvent } from "@/lib/global-search-helpers"
-import { isPendingReview } from "@/lib/reviews"
 import {
   GLOBAL_SEARCH_EVENT,
   SHORTCUTS_DIALOG_EVENT,
@@ -67,7 +63,7 @@ function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   return TintedIcon
 }
 
-function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
+function buildNav(mirrorEnabled: boolean): NavGroup[] {
   return [
     {
       items: [
@@ -90,16 +86,6 @@ function buildNav(pendingReviews: number, mirrorEnabled: boolean): NavGroup[] {
       label: "工作台",
       items: [
         { label: "对话", to: "/chat", icon: tinted(MessageSquareIcon, "llmwiki-tone-sky") },
-        {
-          label: "评审",
-          to: "/reviews",
-          icon: tinted(ClipboardCheckIcon, "llmwiki-tone-amber"),
-          badge: pendingReviews > 0 ? (
-            <span className="llmwiki-tone-amber font-medium" aria-label={`${pendingReviews} 项待评审`}>
-              {pendingReviews}
-            </span>
-          ) : undefined,
-        },
         { label: "任务", to: "/jobs", icon: tinted(ListChecksIcon, "llmwiki-tone-emerald") },
       ],
     },
@@ -439,20 +425,10 @@ export function Root() {
     [activeSpaceId, visibleSpaces, location.pathname, location.search, switchSpace, navigate],
   )
 
-  const reviewsQuery = useQuery({
-    queryKey: ["ingest-reviews", activeSpaceId],
-    queryFn: listIngestReviews,
-    enabled: !isLoading && (!authRequired || authenticated) && Boolean(activeSpaceId) && !pendingUrlSpaceSync,
-    staleTime: 30_000,
-  })
-  const pendingReviews = React.useMemo(
-    () => (reviewsQuery.data ?? []).filter(isPendingReview).length,
-    [reviewsQuery.data],
-  )
   const mirrorEnabled = Boolean(activeSpace?.mirror_enabled)
   const nav = React.useMemo(
-    () => buildNav(pendingReviews, mirrorEnabled),
-    [pendingReviews, mirrorEnabled],
+    () => buildNav(mirrorEnabled),
+    [mirrorEnabled],
   )
   const outletKey = isSpaceIsolatedRoute(location.pathname) ? `space:${activeSpaceId}` : "global"
   if (isLoading) return <RowsSkeleton rows={6} />

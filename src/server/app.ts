@@ -449,10 +449,6 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/api/v1/ingest/reviews", api.listIngestReviews);
   app.get("/api/v1/ingest/reviews/:id", api.getIngestReview);
   app.get("/api/v1/ingest/reviews/:id/plans", api.listIngestReviewPlans);
-  app.post("/api/v1/ingest/reviews/:id/feedback", api.addIngestReviewFeedback);
-  app.post("/api/v1/ingest/reviews/:id/replan", api.replanIngestReview);
-  app.post("/api/v1/ingest/reviews/:id/approve", api.approveIngestReview);
-  app.post("/api/v1/ingest/reviews/:id/reject", api.rejectIngestReview);
 
   // MCP RPC
   app.post("/mcp", async (c) => {

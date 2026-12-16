@@ -660,4 +660,221 @@ describe("atlas_layout dual-engine deterministic layout & validation", () => {
     expect(savedSpec.meta.diagramType).toBe("architecture");
     expect(savedSpec.meta.width).toBeGreaterThan(800);
   });
+
+  it("validates, lays out (pass-through), hydrates, and imports Wide Matrix Atlas (diagramType=matrix)", async () => {
+    const matrixSpec = {
+      meta: {
+        title: "Order Fulfillment Logical Wide Matrix",
+        subtitle: "Channel Input -> Allocation -> Settlement",
+        diagramType: "matrix" as const,
+        mode: "standard" as const,
+      },
+      configs: {
+        routing_rules: {
+          title: "Warehouse Routing Rules",
+          source: "config/routing_rules.json",
+          format: "json" as const,
+          content: JSON.stringify([{ channel: "web", warehouse: "WH-EAST" }, { channel: "app", warehouse: "WH-WEST" }]),
+        },
+        settlement_policy: {
+          title: "Settlement Policy",
+          source: "config/settlement.json",
+          format: "json" as const,
+          content: JSON.stringify({ standard: { ttlDays: 7 }, digital: { ttlDays: 1 } }),
+        },
+      },
+      concepts: [
+        { id: "c_order", cat: "entity", name: "OrderDraft", plain: "Normalized customer order draft" },
+      ],
+      matrix: {
+        mergeCols: [0],
+        columns: [
+          { id: "col_ch", num: "1", title: "Order Channel", entity: "OrderDraft", phase: "Intake", phaseTone: "indigo" as const },
+          { id: "col_wh", num: "2", title: "Warehouse Split", entity: "FulfillmentPlan", phase: "Fulfillment", phaseTone: "emerald" as const },
+          { id: "col_set", num: "3", title: "Settlement", entity: "LedgerEntry", phase: "Finance", phaseTone: "rose" as const },
+        ],
+        bridges: [
+          {
+            id: "br_route",
+            afterCol: 0,
+            short: "routing",
+            hopTag: "1->2",
+            fromLabel: "OrderDraft",
+            toLabel: "FulfillmentPlan",
+            title: "Route Order to Warehouse",
+            rules: ["Match channel against routing_rules.json"],
+            configKeys: ["routing_rules"],
+          },
+          {
+            id: "br_settle",
+            afterCol: 1,
+            short: "settle",
+            hopTag: "2->3",
+            fromLabel: "FulfillmentPlan",
+            toLabel: "LedgerEntry",
+            title: "Post Settlement Ledger",
+            rules: ["Apply settlement_policy TTL by fulfillment mode"],
+            configKeys: ["settlement_policy"],
+          },
+        ],
+        rows: [
+          {
+            id: "row_web_phys",
+            group: "Physical",
+            mergeKey: "web",
+            cells: ["Web Storefront", "WH-EAST {{pool:skus}}", "T+7 Ledger"],
+            bridgeNotes: { br_route: "Web physical orders route to WH-EAST." },
+            pools: {
+              skus: {
+                label: "2 SKUs",
+                title: "Eligible SKUs",
+                headers: ["SKU", "Type"],
+                rows: [["SKU-001", "Physical"], ["SKU-002", "Bundle"]],
+              },
+            },
+            configMatchers: { routing_rules: ["web"], settlement_policy: ["standard"] },
+          },
+          {
+            id: "row_legacy_dead",
+            group: "Legacy",
+            isDead: true,
+            cells: ["Fax Order (Deprecated)", "-", "-"],
+          },
+        ],
+        steps: [
+          {
+            id: "st_1",
+            phase: "Intake",
+            step: "1. Order Intake",
+            entities: "Client -> OrderDraft",
+            vars: "orderId",
+            enumRefs: [{ id: "eg_ch", label: "ChannelEnum (2)" }],
+            configKeys: ["routing_rules"],
+          },
+        ],
+        enumGroups: [
+          {
+            id: "eg_ch",
+            step: "1. Order Intake",
+            title: "ChannelEnum",
+            headers: ["Code", "Name"],
+            rows: [["web", "Web Storefront"], ["app", "Mobile App"]],
+          },
+        ],
+        linkage: {
+          columns: [
+            {
+              id: "lc_ch",
+              title: "Channel",
+              entity: "OrderDraft",
+              items: [{ id: "li_web", label: "web", configKeys: ["routing_rules"] }],
+            },
+            {
+              id: "lc_wh",
+              title: "Warehouse",
+              entity: "FulfillmentPlan",
+              items: [{ id: "li_east", label: "WH-EAST" }],
+            },
+          ],
+          links: [{ from: "li_web", to: "li_east", role: "primary" as const }],
+        },
+      },
+    };
+
+    expect(needsAutoLayout(matrixSpec)).toBe(false);
+    const laidOut = layoutAtlasSpec(matrixSpec, { force: true });
+    expect(laidOut.meta.diagramType).toBe("matrix");
+    expect(laidOut.matrix?.columns.length).toBe(3);
+
+    const validation = validateFlowAtlasSpec(laidOut, { category: "flows" });
+    expect(validation.valid).toBe(true);
+    expect(validation.diagramType).toBe("matrix");
+    expect(validation.errors).toEqual([]);
+    expect(validation.warnings).toEqual([]);
+    expect(validation.stats.nodes).toBe(3);
+    expect(validation.stats.edges).toBe(2);
+    expect(validation.stats.lanes).toBe(2);
+
+    // Negative checks: dangling config, missing pool, cell count mismatch, secret leak
+    const broken = JSON.parse(JSON.stringify(matrixSpec));
+    broken.matrix.bridges[0].configKeys.push("missing_cfg");
+    broken.matrix.rows[0].cells = ["only_one_cell"];
+    broken.configs.routing_rules.content = '{"password": "supersecretpassword123"}';
+    const brokenRes = validateFlowAtlasSpec(broken, { category: "flows" });
+    expect(brokenRes.valid).toBe(false);
+    const codes = new Set(brokenRes.errors.map((e) => e.code));
+    expect(codes.has("DANGLING_CONFIG_REF")).toBe(true);
+    expect(codes.has("MATRIX_CELL_COUNT_MISMATCH")).toBe(true);
+    expect(codes.has("SECRET_LEAK")).toBe(true);
+
+    // Import into Mirror store -> auto-extracts configs/entities & binds matrix column refItemId
+    const items = new Map<string, MirrorItem>();
+    let seq = 0;
+    const store: FlowImportStore = {
+      getMirrorItemBySlug: async (category, slug) => {
+        for (const it of items.values()) {
+          if (it.category === category && it.slug === slug) return it;
+        }
+        return null;
+      },
+      createMirrorItem: async (input) => {
+        seq += 1;
+        const item: MirrorItem = {
+          id: `item-${seq}`,
+          space_id: "default",
+          category: input.category,
+          folder_path: input.folder_path ?? "",
+          slug: input.slug,
+          title: input.title,
+          subtitle: input.subtitle ?? "",
+          plain: input.plain ?? "",
+          aliases: input.aliases ?? [],
+          source_ref: input.source_ref ?? "",
+          status: input.status ?? "verified",
+          verified_at: input.verified_at ?? "",
+          tags: input.tags ?? [],
+          parent_flow_id: input.parent_flow_id ?? null,
+          sort_order: input.sort_order ?? 0,
+          version: 1,
+          created_at: "2026-12-16T00:00:00Z",
+          updated_at: "2026-12-16T00:00:00Z",
+          payload: input.payload ?? {},
+          markdown_body: input.markdown_body ?? "",
+        };
+        items.set(item.id, item);
+        return item;
+      },
+      updateMirrorItem: async (id, patch) => {
+        const existing = items.get(id);
+        if (!existing) return null;
+        const next = { ...existing, ...patch, version: existing.version + 1 };
+        items.set(id, next);
+        return next;
+      },
+      syncAutoMirrorLinks: async () => 0,
+      createMirrorFolder: async () => ({
+        space_id: "default",
+        category: "entities",
+        path: "commerce",
+        display_name: "电商域",
+        description: "",
+        sort_order: 0,
+        created_at: "2026-12-16T00:00:00Z",
+        updated_at: "2026-12-16T00:00:00Z",
+      }),
+    };
+
+    const imported = await importFlowAtlasSpec(store, {
+      spec: matrixSpec,
+      target_category: "flows",
+      slug: "order-fulfillment-wide-matrix",
+      folder_path: "commerce",
+      dry_run: false,
+    });
+    expect(imported.validation.valid).toBe(true);
+    expect(imported.flow_item?.slug).toBe("order-fulfillment-wide-matrix");
+    const savedSpec = (imported.flow_item?.payload as { spec: typeof matrixSpec & { matrix: { columns: Array<{ refItemId?: string }> } } }).spec;
+    expect(savedSpec.meta.diagramType).toBe("matrix");
+    expect(savedSpec.matrix.columns[0]?.refItemId).toBeTruthy();
+  });
 });

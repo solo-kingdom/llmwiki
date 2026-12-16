@@ -359,6 +359,10 @@ function hasCompleteRect(obj: { x?: number; y?: number; w?: number; h?: number }
 export function needsAutoLayout(raw: unknown): boolean {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const rec = raw as Record<string, unknown>;
+  const meta = rec.meta && typeof rec.meta === "object" ? (rec.meta as Record<string, unknown>) : undefined;
+  if (meta?.diagramType === "matrix" || (rec.matrix && !Array.isArray(rec.matrix) && (!Array.isArray(rec.nodes) || rec.nodes.length === 0))) {
+    return false;
+  }
   const lanes = Array.isArray(rec.lanes) ? rec.lanes : [];
   const nodes = Array.isArray(rec.nodes) ? rec.nodes : [];
   if (nodes.length === 0) return false;
@@ -393,8 +397,12 @@ export function needsAutoLayout(raw: unknown): boolean {
   return false;
 }
 
-export function resolveDiagramType(spec: { meta?: { diagramType?: AtlasDiagramType } }): AtlasDiagramType {
-  return spec.meta?.diagramType === "architecture" ? "architecture" : "flow";
+export function resolveDiagramType(spec: { meta?: { diagramType?: AtlasDiagramType }; matrix?: unknown }): AtlasDiagramType {
+  if (spec.meta?.diagramType === "matrix") return "matrix";
+  if (spec.meta?.diagramType === "architecture") return "architecture";
+  if (spec.meta?.diagramType === "flow") return "flow";
+  if (spec.matrix && typeof spec.matrix === "object") return "matrix";
+  return "flow";
 }
 
 function placeEdgeLabels(
@@ -2376,15 +2384,30 @@ export function layoutArchAtlas(rawSpec: unknown, options: { force?: boolean } =
 }
 
 /**
- * Unified deterministic auto-layout entry point for both Flow Atlas (1D) and
- * Architecture Atlas (2D layered & nested-zone) specs.
+ * Unified deterministic auto-layout entry point for Flow Atlas (1D),
+ * Architecture Atlas (2D layered & nested-zone), and Wide Matrix Atlas (table pass-through).
  */
 export function layoutAtlasSpec(
   rawSpec: unknown,
   options: { force?: boolean } = {},
 ): FlowAtlasSpec {
   const parsed = FlowAtlasLogicalSpecSchema.parse(rawSpec);
-  if (resolveDiagramType(parsed) === "architecture") {
+  const diagramType = resolveDiagramType(parsed);
+  if (diagramType === "matrix") {
+    return {
+      ...parsed,
+      meta: {
+        ...parsed.meta,
+        diagramType: "matrix",
+        width: parsed.meta.width ?? 1680,
+        height: parsed.meta.height ?? 720,
+      },
+      lanes: [],
+      nodes: [],
+      edges: [],
+    };
+  }
+  if (diagramType === "architecture") {
     return layoutArchAtlas(parsed, options);
   }
   return layoutFlowAtlas(parsed, options);

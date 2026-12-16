@@ -515,14 +515,14 @@ export function registerMirrorTools(
     {
       name: "mirror_import_flow_spec",
       description:
-        "Import a Flow Atlas (meta.diagramType='flow') or 2D Architecture Atlas (meta.diagramType='architecture') spec into Mirror (target_category: flows or architecture). Accepts logical specs without pixel coordinates and runs built-in server-side deterministic auto-layout by default (auto_layout=true; set force_layout=true to recompute coordinates). Before importing with extract_assets=true (default), call mirror_tree (and space_rules) first and pass a registered folder_path (or asset_folder_path / asset_folders) for extracted entities/enums/configs/data/interfaces.",
+        "Import a Flow Atlas (meta.diagramType='flow'), 2D Architecture Atlas (meta.diagramType='architecture'), or Wide Matrix Atlas (meta.diagramType='matrix') spec into Mirror (target_category: flows or architecture). Accepts logical specs without pixel coordinates and runs built-in server-side deterministic auto-layout by default for flow/architecture (auto_layout=true; set force_layout=true to recompute coordinates). Before importing with extract_assets=true (default), call mirror_tree (and space_rules) first and pass a registered folder_path (or asset_folder_path / asset_folders) for extracted entities/enums/configs/data/interfaces.",
       inputSchema: {
         type: "object",
         properties: {
           spec: {
             type: "object",
             description:
-              "Logical or coordinate-materialized atlas spec JSON (meta.diagramType: 'flow' | 'architecture'; x/y/w/h are computed automatically when omitted).",
+              "Logical or coordinate-materialized atlas spec JSON (meta.diagramType: 'flow' | 'architecture' | 'matrix'; x/y/w/h are computed automatically for flow/architecture when omitted).",
           },
           target_category: {
             type: "string",

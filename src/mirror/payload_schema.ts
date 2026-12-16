@@ -2,9 +2,10 @@ import { z } from "zod";
 import type { MirrorCategory } from "./categories.js";
 
 // ---------------------------------------------------------------------------
-// Shared sub-schemas (Flow steps, uses, samples, myths, dual-diagram Atlas spec)
-// Self-contained in llmwiki: supports both 1D Flow Atlas ("flow") and 2D layered
-// & nested-zone Architecture Atlas ("architecture") with Mirror twin refs.
+// Shared sub-schemas (Flow steps, uses, samples, myths, tri-diagram Atlas spec)
+// Self-contained in llmwiki: supports 1D Flow Atlas ("flow"), 2D layered &
+// nested-zone Architecture Atlas ("architecture"), and Left->Right Logical
+// Wide Matrix Atlas ("matrix") with Mirror twin refs.
 // ---------------------------------------------------------------------------
 
 export const FlowSampleBlockSchema = z.object({
@@ -54,7 +55,7 @@ export const EntityStorageLocationSchema = z.object({
 // Flow Atlas Spec schema (compatible with flow-atlas spec-schema.md + twin refs)
 // ---------------------------------------------------------------------------
 
-export const AtlasDiagramTypeSchema = z.enum(["flow", "architecture"]);
+export const AtlasDiagramTypeSchema = z.enum(["flow", "architecture", "matrix"]);
 export type AtlasDiagramType = z.infer<typeof AtlasDiagramTypeSchema>;
 
 export const AtlasLaneRoleSchema = z.enum(["stage", "layer", "zone", "infra"]);
@@ -326,6 +327,206 @@ export const FlowAtlasLogicExplainerSchema = z.object({
     .optional(),
 });
 
+// ---------------------------------------------------------------------------
+// Wide Matrix Atlas schema (meta.diagramType === "matrix")
+// Left-to-right logical wide table with frozen source column, slim clickable
+// conversion bridges, per-row ID pools, step/enum dictionaries, and optional
+// cross-column interactive linkage & governance overlays.
+// ---------------------------------------------------------------------------
+
+export const WideMatrixToneSchema = z.enum(["slate", "indigo", "teal", "emerald", "amber", "rose"]);
+export type WideMatrixTone = z.infer<typeof WideMatrixToneSchema>;
+
+export const WideMatrixColumnSchema = z.object({
+  id: z.string().min(1),
+  num: z.string().optional(),
+  title: z.string().min(1),
+  entity: z.string().min(1),
+  sub: z.string().optional(),
+  phase: z.string().optional(),
+  phaseTone: WideMatrixToneSchema.optional(),
+  width: z.number().int().min(90).max(520).optional(),
+  freeze: z.boolean().optional(),
+  configKeys: z.array(z.string()).optional(),
+  refItemId: z.string().optional(),
+  refCategory: z.string().optional(),
+  refSlug: z.string().optional(),
+  drillDownFlowId: z.string().optional(),
+  drillDownFlowSlug: z.string().optional(),
+});
+
+export const WideMatrixBridgeSchema = z.object({
+  id: z.string().min(1),
+  afterCol: z.number().int().min(0),
+  short: z.string().min(1),
+  hopTag: z.string().optional(),
+  fromCol: z.number().int().min(0).optional(),
+  fromLabel: z.string().min(1),
+  toLabel: z.string().min(1),
+  title: z.string().min(1),
+  rules: z.array(z.string()).default([]),
+  configKeys: z.array(z.string()).default([]),
+});
+
+export const WideMatrixPoolSchema = z.object({
+  label: z.string().min(1),
+  title: z.string().min(1),
+  headers: z.array(z.string()).min(1),
+  rows: z.array(z.array(z.string())).default([]),
+});
+
+export const WideMatrixRowSchema = z.object({
+  id: z.string().min(1),
+  group: z.string().min(1),
+  mergeKey: z.string().optional(),
+  isDead: z.boolean().optional(),
+  stopAfterBridge: z.number().int().min(0).optional(),
+  cells: z.array(z.string()),
+  bridgeNotes: z.record(z.string(), z.string()).optional(),
+  pools: z.record(z.string(), WideMatrixPoolSchema).optional(),
+  configMatchers: z.record(z.string(), z.array(z.string())).optional(),
+});
+
+export const WideMatrixStepEnumRefSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+});
+
+export const WideMatrixStepSchema = z.object({
+  id: z.string().min(1),
+  phase: z.string().min(1),
+  phaseTone: WideMatrixToneSchema.optional(),
+  step: z.string().min(1),
+  entities: z.string().min(1),
+  vars: z.string().optional(),
+  enumRefs: z.array(WideMatrixStepEnumRefSchema).default([]),
+  configKeys: z.array(z.string()).default([]),
+  coupling: z.string().optional(),
+  sop: z.string().optional(),
+  refactor: z.string().optional(),
+});
+
+export const WideMatrixEnumGroupSchema = z.object({
+  id: z.string().min(1),
+  step: z.string().optional(),
+  title: z.string().min(1),
+  headers: z.array(z.string()).min(1),
+  rows: z.array(z.array(z.string())).default([]),
+});
+
+export const WideMatrixLinkageItemSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  sub: z.string().optional(),
+  tone: z.enum(["default", "warn", "dead"]).optional(),
+  configKeys: z.array(z.string()).optional(),
+  matchTokens: z.array(z.string()).optional(),
+});
+
+export const WideMatrixLinkageColumnSchema = z.object({
+  id: z.string().min(1),
+  num: z.string().optional(),
+  title: z.string().min(1),
+  entity: z.string().min(1),
+  field: z.string().optional(),
+  accent: z.string().optional(),
+  width: z.number().int().min(120).max(360).optional(),
+  configKeys: z.array(z.string()).optional(),
+  refItemId: z.string().optional(),
+  refCategory: z.string().optional(),
+  refSlug: z.string().optional(),
+  items: z.array(WideMatrixLinkageItemSchema).default([]),
+});
+
+export const WideMatrixLinkageEdgeSchema = z.object({
+  from: z.string().min(1),
+  to: z.string().min(1),
+  role: z.enum(["primary", "companion", "global_req"]).default("primary"),
+});
+
+export const WideMatrixLinkageSchema = z.object({
+  columns: z.array(WideMatrixLinkageColumnSchema).default([]),
+  links: z.array(WideMatrixLinkageEdgeSchema).default([]),
+});
+
+export const WideMatrixGovernanceSchema = z.object({
+  configMeta: z
+    .record(
+      z.string(),
+      z.object({
+        disposition: z.enum(["core", "consolidate", "retire"]).optional(),
+        target: z.string().optional(),
+        reason: z.string().optional(),
+        drift: z.string().optional(),
+        cluster: z.string().optional(),
+        step: z.string().optional(),
+      }),
+    )
+    .optional(),
+  driftNotes: z
+    .array(
+      z.object({
+        severity: z.enum(["error", "warn", "info"]).default("warn"),
+        title: z.string().min(1),
+        detail: z.string().default(""),
+        configKeys: z.array(z.string()).optional(),
+      }),
+    )
+    .optional(),
+  couplingClusters: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        title: z.string().min(1),
+        severity: z.string().optional(),
+        configKeys: z.array(z.string()).default([]),
+        pain: z.string().default(""),
+        target: z.string().default(""),
+      }),
+    )
+    .optional(),
+  playbooks: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        title: z.string().min(1),
+        kind: z.enum(["onboard", "sunset", "change"]).default("change"),
+        steps: z
+          .array(
+            z.object({
+              step: z.string().min(1),
+              action: z.string().min(1),
+              configKeys: z.array(z.string()).optional(),
+              pitfall: z.string().optional(),
+            }),
+          )
+          .default([]),
+      }),
+    )
+    .optional(),
+  refactorSummary: z
+    .object({
+      before: z.string().default(""),
+      after: z.string().default(""),
+      coreDomains: z.array(z.object({ name: z.string(), desc: z.string().default("") })).default([]),
+      quickWins: z.array(z.string()).default([]),
+    })
+    .optional(),
+});
+
+export const WideMatrixSpecSchema = z.object({
+  mergeCols: z.array(z.number().int().min(0)).optional(),
+  mergeBridges: z.array(z.number().int().min(0)).optional(),
+  defaultTab: z.enum(["flow", "steps", "configs", "enums", "linkage", "governance"]).optional(),
+  columns: z.array(WideMatrixColumnSchema).default([]),
+  bridges: z.array(WideMatrixBridgeSchema).default([]),
+  rows: z.array(WideMatrixRowSchema).default([]),
+  steps: z.array(WideMatrixStepSchema).optional(),
+  enumGroups: z.array(WideMatrixEnumGroupSchema).optional(),
+  linkage: WideMatrixLinkageSchema.optional(),
+  governance: WideMatrixGovernanceSchema.optional(),
+});
+
 export const FlowAtlasSpecSchema = z.object({
   meta: FlowAtlasMetaSchema.default({ title: "", width: 1680, height: 720 }),
   categories: z.record(z.string(), FlowAtlasCategoryStyleSchema).optional(),
@@ -337,6 +538,7 @@ export const FlowAtlasSpecSchema = z.object({
   edges: z.array(FlowAtlasEdgeSchema).default([]),
   concepts: z.array(FlowAtlasConceptSchema).default([]),
   logicExplainers: z.array(FlowAtlasLogicExplainerSchema).optional(),
+  matrix: WideMatrixSpecSchema.optional(),
 });
 
 export const FlowAtlasLogicalMetaSchema = FlowAtlasMetaSchema.extend({
@@ -369,7 +571,18 @@ export const FlowAtlasLogicalSpecSchema = z.object({
   edges: z.array(FlowAtlasEdgeSchema).default([]),
   concepts: z.array(FlowAtlasConceptSchema).default([]),
   logicExplainers: z.array(FlowAtlasLogicExplainerSchema).optional(),
+  matrix: WideMatrixSpecSchema.optional(),
 });
+
+export type WideMatrixSpec = z.infer<typeof WideMatrixSpecSchema>;
+export type WideMatrixColumn = z.infer<typeof WideMatrixColumnSchema>;
+export type WideMatrixBridge = z.infer<typeof WideMatrixBridgeSchema>;
+export type WideMatrixPool = z.infer<typeof WideMatrixPoolSchema>;
+export type WideMatrixRow = z.infer<typeof WideMatrixRowSchema>;
+export type WideMatrixStep = z.infer<typeof WideMatrixStepSchema>;
+export type WideMatrixEnumGroup = z.infer<typeof WideMatrixEnumGroupSchema>;
+export type WideMatrixLinkage = z.infer<typeof WideMatrixLinkageSchema>;
+export type WideMatrixGovernance = z.infer<typeof WideMatrixGovernanceSchema>;
 
 export type FlowAtlasSpec = z.infer<typeof FlowAtlasSpecSchema>;
 export type FlowAtlasLogicalSpec = z.infer<typeof FlowAtlasLogicalSpecSchema>;

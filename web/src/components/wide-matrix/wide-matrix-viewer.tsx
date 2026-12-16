@@ -544,7 +544,9 @@ export function WideMatrixViewer({
           ? `${filteredConfigKeys.length} / ${configKeysAll.length} 配置`
           : activeTab === "enums"
             ? `${filteredEnumRows.length} / ${flatEnumRows.length} 条`
-            : `${matrix.linkage?.columns.length ?? 0} 列`
+            : activeTab === "governance"
+              ? `${(matrix.governance?.driftNotes?.length ?? 0) + (matrix.governance?.couplingClusters?.length ?? 0) + (matrix.governance?.playbooks?.length ?? 0)} 项治理`
+              : `${matrix.linkage?.columns.length ?? 0} 列`
 
   return (
     <div className="wm-root" data-testid="wide-matrix-viewer">
@@ -1040,7 +1042,7 @@ export function WideMatrixViewer({
             <thead>
               <tr>
                 {matrix.linkage.columns.map((lcol) => {
-                  const w = lcol.width ?? 192
+                  const w = lcol.width ?? 214
                   const colCfgs = (lcol.configKeys ?? []).filter((ck) => Boolean(configs[ck]))
                   return (
                     <th
@@ -1350,7 +1352,7 @@ export function WideMatrixViewer({
                 </div>
                 {matrix.governance.driftNotes.map((d, i) => (
                   <div key={i} className="wm-gov-item">
-                    <div style={{ fontWeight: 700, color: d.severity === "error" ? "#dc2626" : "#b45309" }}>
+                    <div className={d.severity === "error" ? "wm-gov-err" : "wm-gov-warn"} style={{ fontWeight: 700 }}>
                       {d.title}
                     </div>
                     <div style={{ marginTop: 3 }}>{d.detail}</div>
@@ -1372,7 +1374,7 @@ export function WideMatrixViewer({
                       {cl.title}
                     </div>
                     <div style={{ marginTop: 3 }}>痛点：{cl.pain}</div>
-                    <div style={{ marginTop: 2, color: "#047857", fontWeight: 600 }}>收敛目标：{cl.target}</div>
+                    <div className="wm-gov-ok" style={{ marginTop: 2, fontWeight: 600 }}>收敛目标：{cl.target}</div>
                     {cl.configKeys.length > 0 ? (
                       <div className="wm-chip-wrap" style={{ marginTop: 5 }}>
                         {cl.configKeys
@@ -1414,7 +1416,7 @@ export function WideMatrixViewer({
                     {pb.steps.map((st, idx) => (
                       <div key={idx} style={{ marginTop: 3 }}>
                         <strong>{st.step}</strong>：{st.action}
-                        {st.pitfall ? <span style={{ color: "#dc2626" }}>（避坑：{st.pitfall}）</span> : null}
+                        {st.pitfall ? <span className="wm-gov-err">（避坑：{st.pitfall}）</span> : null}
                       </div>
                     ))}
                   </div>
@@ -1432,7 +1434,7 @@ export function WideMatrixViewer({
                 </div>
                 {matrix.governance.refactorSummary.coreDomains.map((dom, i) => (
                   <div key={i} className="wm-gov-item">
-                    <div style={{ fontWeight: 700, color: "#047857" }}>{dom.name}</div>
+                    <div className="wm-gov-ok" style={{ fontWeight: 700 }}>{dom.name}</div>
                     <div style={{ marginTop: 2 }}>{dom.desc}</div>
                   </div>
                 ))}

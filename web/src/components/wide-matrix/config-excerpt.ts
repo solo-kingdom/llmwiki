@@ -211,7 +211,7 @@ export function computeLinkageHighlight(
   const inPrimary = new Map<string, string[]>()
   const adjSide = new Map<string, Array<{ id: string; role: "companion" | "global_req" }>>()
 
-  for (const edge of linkage.links) {
+  for (const edge of linkage.links ?? []) {
     const role = edge.role ?? "primary"
     if (role === "primary") {
       const o = outPrimary.get(edge.from) ?? []

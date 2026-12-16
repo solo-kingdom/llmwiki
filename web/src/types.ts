@@ -2057,7 +2057,7 @@ export interface FlowAtlasSpineItem {
   border?: string
 }
 
-export type AtlasDiagramType = "flow" | "architecture"
+export type AtlasDiagramType = "flow" | "architecture" | "matrix"
 export type AtlasLaneRole = "stage" | "layer" | "zone" | "infra"
 export type AtlasLaneDirection = "horizontal" | "vertical" | "grid"
 export type AtlasNodeArchRole =
@@ -2239,6 +2239,168 @@ export interface FlowAtlasLogicExplainer {
   jumps?: Array<{ type: "node" | "concept" | "tab"; id: string; label: string }>
 }
 
+export type WideMatrixTone = "slate" | "indigo" | "teal" | "emerald" | "amber" | "rose"
+
+export interface WideMatrixColumn {
+  id: string
+  num?: string
+  title: string
+  entity: string
+  sub?: string
+  phase?: string
+  phaseTone?: WideMatrixTone
+  width?: number
+  freeze?: boolean
+  configKeys?: string[]
+  refItemId?: string
+  refCategory?: string
+  refSlug?: string
+  drillDownFlowId?: string
+  drillDownFlowSlug?: string
+}
+
+export interface WideMatrixBridge {
+  id: string
+  afterCol: number
+  short: string
+  hopTag?: string
+  fromCol?: number
+  fromLabel: string
+  toLabel: string
+  title: string
+  rules: string[]
+  configKeys: string[]
+}
+
+export interface WideMatrixPool {
+  label: string
+  title: string
+  headers: string[]
+  rows: string[][]
+}
+
+export interface WideMatrixRow {
+  id: string
+  group: string
+  mergeKey?: string
+  isDead?: boolean
+  stopAfterBridge?: number
+  cells: string[]
+  bridgeNotes?: Record<string, string>
+  pools?: Record<string, WideMatrixPool>
+  configMatchers?: Record<string, string[]>
+}
+
+export interface WideMatrixStep {
+  id: string
+  phase: string
+  phaseTone?: WideMatrixTone
+  step: string
+  entities: string
+  vars?: string
+  enumRefs: Array<{ id: string; label: string }>
+  configKeys: string[]
+  coupling?: string
+  sop?: string
+  refactor?: string
+}
+
+export interface WideMatrixEnumGroup {
+  id: string
+  step?: string
+  title: string
+  headers: string[]
+  rows: string[][]
+}
+
+export interface WideMatrixLinkageItem {
+  id: string
+  label: string
+  sub?: string
+  tone?: "default" | "warn" | "dead"
+  configKeys?: string[]
+  matchTokens?: string[]
+}
+
+export interface WideMatrixLinkageColumn {
+  id: string
+  num?: string
+  title: string
+  entity: string
+  field?: string
+  accent?: string
+  width?: number
+  configKeys?: string[]
+  refItemId?: string
+  refCategory?: string
+  refSlug?: string
+  items: WideMatrixLinkageItem[]
+}
+
+export interface WideMatrixLinkageEdge {
+  from: string
+  to: string
+  role?: "primary" | "companion" | "global_req"
+}
+
+export interface WideMatrixLinkage {
+  columns: WideMatrixLinkageColumn[]
+  links: WideMatrixLinkageEdge[]
+}
+
+export interface WideMatrixGovernance {
+  configMeta?: Record<
+    string,
+    {
+      disposition?: "core" | "consolidate" | "retire"
+      target?: string
+      reason?: string
+      drift?: string
+      cluster?: string
+      step?: string
+    }
+  >
+  driftNotes?: Array<{
+    severity: "error" | "warn" | "info"
+    title: string
+    detail: string
+    configKeys?: string[]
+  }>
+  couplingClusters?: Array<{
+    id: string
+    title: string
+    severity?: string
+    configKeys: string[]
+    pain: string
+    target: string
+  }>
+  playbooks?: Array<{
+    id: string
+    title: string
+    kind?: "onboard" | "sunset" | "change"
+    steps: Array<{ step: string; action: string; configKeys?: string[]; pitfall?: string }>
+  }>
+  refactorSummary?: {
+    before: string
+    after: string
+    coreDomains: Array<{ name: string; desc: string }>
+    quickWins: string[]
+  }
+}
+
+export interface WideMatrixSpec {
+  mergeCols?: number[]
+  mergeBridges?: number[]
+  defaultTab?: "flow" | "steps" | "configs" | "enums" | "linkage" | "governance"
+  columns: WideMatrixColumn[]
+  bridges: WideMatrixBridge[]
+  rows: WideMatrixRow[]
+  steps?: WideMatrixStep[]
+  enumGroups?: WideMatrixEnumGroup[]
+  linkage?: WideMatrixLinkage
+  governance?: WideMatrixGovernance
+}
+
 export interface FlowAtlasSpec {
   meta: {
     title: string
@@ -2257,6 +2419,7 @@ export interface FlowAtlasSpec {
   edges: FlowAtlasEdge[]
   concepts: FlowAtlasConcept[]
   logicExplainers?: FlowAtlasLogicExplainer[]
+  matrix?: WideMatrixSpec
 }
 
 export interface FlowValidationResponse {
@@ -2278,7 +2441,7 @@ export interface FlowValidationResponse {
 export interface FlowLayoutResponse {
   spec: FlowAtlasSpec
   layout_applied?: boolean
-  diagram_type?: "flow" | "architecture"
+  diagram_type?: AtlasDiagramType
   validation: FlowValidationResponse
 }
 

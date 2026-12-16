@@ -1,6 +1,6 @@
 ---
 name: llmwiki-mirror
-description: 操作 llmwiki「蓝图」（Mirror）结构化系统域（1 空间 = 1 蓝图）：围绕 2 类交互图谱（架构、流程，原生支持 2D 分层 Architecture Atlas 与 1D 流程 Flow Atlas 双范式）与 5 类强结构化字典（实体、枚举、配置、数据、接口）维护系统现行态规格，内置服务端确定性自动布局与校验、一键拆解导入、层级下钻、向量混合检索与 Chat 对话联动。
+description: 操作 llmwiki「蓝图」（Mirror）结构化系统域（1 空间 = 1 蓝图）：围绕 2 类交互图谱（架构、流程，原生支持 2D 分层 Architecture Atlas、1D 流程 Flow Atlas 与左→右逻辑宽表 Wide Matrix Atlas 三范式）与 5 类强结构化字典（实体、枚举、配置、数据、接口）维护系统现行态规格，内置服务端确定性自动布局与校验、一键拆解导入、层级下钻、向量混合检索与 Chat 对话联动。
 license: MIT
 metadata:
   author: llmwiki
@@ -46,14 +46,15 @@ metadata:
 
 ## 图谱范式选择路由（智能选图）
 
-编写 spec 前，必须根据系统真实形态在 llmwiki **内置的两套作图规范**中选型——不要把多维分层复杂系统硬塞进一维横向长条流程，也不要把端到端请求执行步骤简化成静态模块框：
+编写 spec 前，必须根据系统真实形态在 llmwiki **内置的三套作图规范**中选型——不要把多维分层复杂系统硬塞进一维横向长条流程，不要把端到端请求执行步骤简化成静态模块框，也不要把多输入形态 × 多配置 × 多枚举的对照映射堆成大段文字卡片：
 
 | 场景特征与表达目标 | 范式（`meta.diagramType`） | 内置作图规范 Skill | 典型 `target_category` |
 | --- | --- | --- | --- |
 | 可按**正交多维**切分的复杂系统全景：如运行态分层（在线 / 近线 / 离线、控制面 / 数据面 / 底座）× 业务域嵌套分区（供给 / 核心引擎 / 追踪 / 数仓 / MLOps）、多入口、双向 RPC 与跨层回流闭环 | **`"architecture"`**（2D 分层与嵌套分区沙盘图） | **`llmwiki-arch-atlas`**（`GET /skills/llmwiki-arch-atlas.zh.md`） | `architecture` |
 | 沿**单一主干从左到右**推进的端到端请求链、数据流水线或状态机，重点表达嵌套步骤 `flow[]`、三色 `uses[]`、伪代码与输入输出数据样例 | **`"flow"`**（1D 阶段泳道 + 单服务虚线框） | **`llmwiki-flow-atlas`**（`GET /skills/llmwiki-flow-atlas.zh.md`） | `flows`（或线性子系统链路） |
+| 多种源输入形态 × 多环节实体 × 大量配置/枚举/模板池，需要**从左到右按行一眼拉通**映射关系、点列间 `⇄` 图标弹窗看转换规则与按行切片配置原文，并按需附带环节总表、跨列联动与漂移/耦合/SOP/重构治理 | **`"matrix"`**（冻结首列逻辑宽表 + 转换桥弹窗） | **`llmwiki-matrix-atlas`**（`GET /skills/llmwiki-matrix-atlas.zh.md`） | `flows`（常与端到端流程图互链并列） |
 
-**选型原则**：画 L0/L1 系统全景或子域架构先读 `llmwiki-arch-atlas`；画端到端业务/数据执行流程先读 `llmwiki-flow-atlas`。两者共享同一份基础 JSON 契约、字典实时水合（`refItemId`）、节点/连线详情抽屉、`logicExplainers` 与 `drillDownFlowId` 层级下钻（L0 2D 架构节点可直接下钻至 L1 1D 流程图或 L1 局部架构图）。
+**选型原则**：画 L0/L1 系统全景或子域架构先读 `llmwiki-arch-atlas`；画端到端执行步骤与伪代码先读 `llmwiki-flow-atlas`；梳理多源形态到终端产出的实体/配置/枚举逻辑宽表先读 `llmwiki-matrix-atlas`。三者共享同一份基础 JSON 契约、字典实时水合（`refItemId`）、去重配置与 `drillDownFlowId` 层级下钻。
 
 ## 自包含作图与内置自动布局工作流
 
@@ -65,6 +66,7 @@ llmwiki 已将 1D 流程与 2D 架构的规范、确定性自动布局与校验�
 2. **按场景选定范式并阅读对应内置 Skill**：
    - 复杂多维分层架构 → 读 `GET /skills/llmwiki-arch-atlas.zh.md`（设置 `meta.diagramType: "architecture"`）；
    - 端到端执行/数据流 → 读 `GET /skills/llmwiki-flow-atlas.zh.md`（设置 `meta.diagramType: "flow"`）；
+   - 左→右实体/配置/枚举逻辑宽表 → 读 `GET /skills/llmwiki-matrix-atlas.zh.md`（设置 `meta.diagramType: "matrix"`）；
    - 同步确定 `meta.mode`：`standard`（默认，精炼全景）或 `deep`（详尽蓝图归档）。
 3. **只写逻辑拓扑，不手算像素坐标**：
    - 默认省略 `meta.width`/`height`、`lanes[]`/`nodes[]` 的 `x`/`y`/`w`/`h` 与 `edges[]` 的 `points`/`labelPos`。

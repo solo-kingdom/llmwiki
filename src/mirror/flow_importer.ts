@@ -631,14 +631,42 @@ export async function importFlowAtlasSpec(
         node.refSlug = match.slug;
       }
     }
+
+    // 3a. Auto-bind matrix columns & linkage columns to matching extracted entities
+    for (const col of wiredSpec.matrix?.columns ?? []) {
+      if (col.refItemId) continue;
+      const match = slugLookup.get(col.entity.toLowerCase());
+      if (match) {
+        col.refItemId = match.id;
+        col.refCategory = match.category;
+        col.refSlug = match.slug;
+      }
+    }
+    for (const lcol of wiredSpec.matrix?.linkage?.columns ?? []) {
+      if (lcol.refItemId) continue;
+      const match = slugLookup.get(lcol.entity.toLowerCase());
+      if (match) {
+        lcol.refItemId = match.id;
+        lcol.refCategory = match.category;
+        lcol.refSlug = match.slug;
+      }
+    }
   }
 
-  // 3b. Resolve node drillDownFlowSlug -> drillDownFlowId when target already exists in this space
+  // 3b. Resolve node & matrix column drillDownFlowSlug -> drillDownFlowId when target already exists in this space
   for (const node of wiredSpec.nodes ?? []) {
     if (!node.drillDownFlowId && node.drillDownFlowSlug?.trim()) {
       const target = await resolveAtlasItemBySlug(store, node.drillDownFlowSlug, "flows");
       if (target) {
         node.drillDownFlowId = target.id;
+      }
+    }
+  }
+  for (const col of wiredSpec.matrix?.columns ?? []) {
+    if (!col.drillDownFlowId && col.drillDownFlowSlug?.trim()) {
+      const target = await resolveAtlasItemBySlug(store, col.drillDownFlowSlug, "flows");
+      if (target) {
+        col.drillDownFlowId = target.id;
       }
     }
   }

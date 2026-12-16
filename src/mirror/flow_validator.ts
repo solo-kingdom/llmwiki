@@ -133,6 +133,251 @@ export function validateFlowAtlasSpec(
   const configs = spec.configs ?? {};
   const explainers = spec.logicExplainers ?? [];
 
+  if (diagramType === "matrix") {
+    for (const [cfgKey, cfg] of Object.entries(configs)) {
+      checkSecretLeak(`config "${cfgKey}"`, cfg.content, errors, cfgKey);
+    }
+    const matrix = spec.matrix;
+    if (!matrix) {
+      errors.push({
+        severity: "error",
+        code: "MATRIX_SPEC_REQUIRED",
+        message: 'matrix diagram (meta.diagramType="matrix") requires a non-empty matrix object with columns[], bridges[], and rows[]',
+      });
+      return {
+        valid: false,
+        diagramType,
+        errors,
+        warnings,
+        stats: { lanes: 0, services: 0, nodes: 0, edges: 0, concepts: concepts.length, configs: Object.keys(configs).length, logicExplainers: explainers.length },
+      };
+    }
+
+    const columns = matrix.columns ?? [];
+    const bridges = matrix.bridges ?? [];
+    const rows = matrix.rows ?? [];
+    const steps = matrix.steps ?? [];
+    const enumGroups = matrix.enumGroups ?? [];
+
+    if (columns.length < 2) {
+      errors.push({
+        severity: "error",
+        code: "MATRIX_TOO_FEW_COLUMNS",
+        message: `matrix requires at least 2 entity columns (found ${columns.length})`,
+      });
+    }
+    if (rows.length < 1) {
+      errors.push({
+        severity: "error",
+        code: "MATRIX_EMPTY_ROWS",
+        message: "matrix requires at least 1 logical row in matrix.rows[]",
+      });
+    }
+
+    const colIds = new Set<string>();
+    for (const col of columns) {
+      if (colIds.has(col.id)) {
+        errors.push({ severity: "error", code: "DUPLICATE_MATRIX_COLUMN_ID", message: `duplicate matrix column id "${col.id}"`, target: col.id });
+      }
+      colIds.add(col.id);
+      for (const ck of col.configKeys ?? []) {
+        if (!configs[ck]) {
+          errors.push({ severity: "error", code: "DANGLING_CONFIG_REF", message: `matrix column "${col.id}" references missing config "${ck}"`, target: col.id });
+        }
+      }
+    }
+
+    const bridgeIds = new Set<string>();
+    const seenAfterCols = new Set<number>();
+    for (const br of bridges) {
+      if (bridgeIds.has(br.id)) {
+        errors.push({ severity: "error", code: "DUPLICATE_MATRIX_BRIDGE_ID", message: `duplicate matrix bridge id "${br.id}"`, target: br.id });
+      }
+      bridgeIds.add(br.id);
+      if (columns.length >= 2 && (br.afterCol < 0 || br.afterCol >= columns.length - 1)) {
+        errors.push({
+          severity: "error",
+          code: "MATRIX_BRIDGE_OUT_OF_RANGE",
+          message: `matrix bridge "${br.id}" afterCol=${br.afterCol} must be in [0, ${columns.length - 2}]`,
+          target: br.id,
+        });
+      }
+      if (seenAfterCols.has(br.afterCol)) {
+        warnings.push({
+          severity: "warning",
+          code: "DUPLICATE_BRIDGE_POSITION",
+          message: `multiple bridges share afterCol=${br.afterCol}; only the first bridge at each boundary is rendered inline`,
+          target: br.id,
+        });
+      }
+      seenAfterCols.add(br.afterCol);
+      if (br.fromCol !== undefined && (br.fromCol < 0 || br.fromCol >= columns.length)) {
+        errors.push({
+          severity: "error",
+          code: "MATRIX_BRIDGE_OUT_OF_RANGE",
+          message: `matrix bridge "${br.id}" fromCol=${br.fromCol} must be in [0, ${Math.max(0, columns.length - 1)}]`,
+          target: br.id,
+        });
+      }
+      for (const rule of br.rules ?? []) {
+        checkSecretLeak(`matrix bridge "${br.id}" rule`, rule, errors, br.id);
+      }
+      for (const ck of br.configKeys ?? []) {
+        if (!configs[ck]) {
+          errors.push({ severity: "error", code: "DANGLING_CONFIG_REF", message: `matrix bridge "${br.id}" references missing config "${ck}"`, target: br.id });
+        }
+      }
+    }
+
+    const POOL_TOKEN_RE = /\{\{pool:([a-zA-Z0-9_.-]+)\}\}/g;
+    const rowIds = new Set<string>();
+    for (const row of rows) {
+      if (rowIds.has(row.id)) {
+        errors.push({ severity: "error", code: "DUPLICATE_MATRIX_ROW_ID", message: `duplicate matrix row id "${row.id}"`, target: row.id });
+      }
+      rowIds.add(row.id);
+      if (row.cells.length !== columns.length) {
+        errors.push({
+          severity: "error",
+          code: "MATRIX_CELL_COUNT_MISMATCH",
+          message: `matrix row "${row.id}" has ${row.cells.length} cells, expected ${columns.length} to match matrix.columns[]`,
+          target: row.id,
+        });
+      }
+      const pools = row.pools ?? {};
+      for (let ci = 0; ci < row.cells.length; ci += 1) {
+        const cell = row.cells[ci] ?? "";
+        checkSecretLeak(`matrix row "${row.id}" cell[${ci}]`, cell, errors, row.id);
+        for (const match of cell.matchAll(POOL_TOKEN_RE)) {
+          const poolId = match[1]!;
+          if (!pools[poolId]) {
+            errors.push({
+              severity: "error",
+              code: "DANGLING_MATRIX_POOL",
+              message: `matrix row "${row.id}" cell[${ci}] references missing pool "${poolId}"`,
+              target: row.id,
+            });
+          }
+        }
+      }
+      for (const [bId, note] of Object.entries(row.bridgeNotes ?? {})) {
+        checkSecretLeak(`matrix row "${row.id}" bridgeNote "${bId}"`, note, errors, row.id);
+        if (!bridgeIds.has(bId)) {
+          warnings.push({
+            severity: "warning",
+            code: "DANGLING_BRIDGE_NOTE",
+            message: `matrix row "${row.id}" bridgeNotes references unknown bridge "${bId}"`,
+            target: row.id,
+          });
+        }
+      }
+      for (const ck of Object.keys(row.configMatchers ?? {})) {
+        if (!configs[ck]) {
+          warnings.push({
+            severity: "warning",
+            code: "DANGLING_CONFIG_MATCHER",
+            message: `matrix row "${row.id}" configMatchers references unknown config "${ck}"`,
+            target: row.id,
+          });
+        }
+      }
+    }
+
+    const enumGroupIds = new Set<string>();
+    for (const eg of enumGroups) {
+      if (enumGroupIds.has(eg.id)) {
+        errors.push({ severity: "error", code: "DUPLICATE_ENUM_GROUP_ID", message: `duplicate matrix enumGroup id "${eg.id}"`, target: eg.id });
+      }
+      enumGroupIds.add(eg.id);
+    }
+
+    const stepIds = new Set<string>();
+    for (const st of steps) {
+      if (stepIds.has(st.id)) {
+        errors.push({ severity: "error", code: "DUPLICATE_STEP_ID", message: `duplicate matrix step id "${st.id}"`, target: st.id });
+      }
+      stepIds.add(st.id);
+      for (const ck of st.configKeys ?? []) {
+        if (!configs[ck]) {
+          errors.push({ severity: "error", code: "DANGLING_CONFIG_REF", message: `matrix step "${st.id}" references missing config "${ck}"`, target: st.id });
+        }
+      }
+      for (const er of st.enumRefs ?? []) {
+        if (!enumGroupIds.has(er.id)) {
+          errors.push({ severity: "error", code: "DANGLING_MATRIX_ENUM_GROUP", message: `matrix step "${st.id}" enumRef "${er.id}" not found in matrix.enumGroups[]`, target: st.id });
+        }
+      }
+    }
+
+    if (matrix.linkage) {
+      const linkageItemIds = new Set<string>();
+      for (const lcol of matrix.linkage.columns ?? []) {
+        for (const ck of lcol.configKeys ?? []) {
+          if (!configs[ck]) {
+            errors.push({ severity: "error", code: "DANGLING_CONFIG_REF", message: `matrix linkage column "${lcol.id}" references missing config "${ck}"`, target: lcol.id });
+          }
+        }
+        for (const item of lcol.items ?? []) {
+          if (linkageItemIds.has(item.id)) {
+            errors.push({ severity: "error", code: "DUPLICATE_LINKAGE_ITEM_ID", message: `duplicate linkage item id "${item.id}"`, target: item.id });
+          }
+          linkageItemIds.add(item.id);
+          for (const ck of item.configKeys ?? []) {
+            if (!configs[ck]) {
+              errors.push({ severity: "error", code: "DANGLING_CONFIG_REF", message: `matrix linkage item "${item.id}" references missing config "${ck}"`, target: item.id });
+            }
+          }
+        }
+      }
+      for (const link of matrix.linkage.links ?? []) {
+        if (!linkageItemIds.has(link.from) || !linkageItemIds.has(link.to)) {
+          errors.push({
+            severity: "error",
+            code: "DANGLING_LINKAGE_REF",
+            message: `matrix linkage edge "${link.from}" -> "${link.to}" references missing item id`,
+            target: `${link.from}->${link.to}`,
+          });
+        }
+      }
+    }
+
+    // Warn on unreferenced top-level configs (orphan config drift)
+    const referencedCfgs = new Set<string>();
+    for (const col of columns) for (const ck of col.configKeys ?? []) referencedCfgs.add(ck);
+    for (const br of bridges) for (const ck of br.configKeys ?? []) referencedCfgs.add(ck);
+    for (const st of steps) for (const ck of st.configKeys ?? []) referencedCfgs.add(ck);
+    for (const lcol of matrix.linkage?.columns ?? []) {
+      for (const ck of lcol.configKeys ?? []) referencedCfgs.add(ck);
+      for (const it of lcol.items ?? []) for (const ck of it.configKeys ?? []) referencedCfgs.add(ck);
+    }
+    for (const ck of Object.keys(configs)) {
+      if (!referencedCfgs.has(ck)) {
+        warnings.push({
+          severity: "warning",
+          code: "MATRIX_ORPHAN_CONFIG",
+          message: `config "${ck}" is declared in configs{} but not attached to any matrix column, bridge, step, or linkage item`,
+          target: ck,
+        });
+      }
+    }
+
+    return {
+      valid: errors.length === 0,
+      diagramType,
+      errors,
+      warnings,
+      stats: {
+        lanes: rows.length,
+        services: steps.length,
+        nodes: columns.length,
+        edges: bridges.length,
+        concepts: concepts.length,
+        configs: Object.keys(configs).length,
+        logicExplainers: explainers.length,
+      },
+    };
+  }
+
   // Diagram essence checks: ensure the item actually represents a diagram (not an empty shell,
   // legacy migration stub, or single-service / prose card placed into architecture/flows).
   const hasLegacyPlaceholder = nodes.some((n) => n.id === "node_legacy");

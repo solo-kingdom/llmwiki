@@ -21,6 +21,7 @@ import type {
   MirrorHydratedRefSummary,
 } from "@/types"
 import { FlowAtlasViewer } from "./flow-atlas-viewer"
+import { WideMatrixViewer } from "@/components/wide-matrix/wide-matrix-viewer"
 
 export interface FlowAtlasSpecEditorProps {
   spec: FlowAtlasSpec
@@ -117,8 +118,16 @@ export function FlowAtlasSpecEditor({
     onSuccess: (res) => {
       commitRawJson(JSON.stringify(res.spec, null, 2))
       setValidation(res.validation)
+      const typeLabel =
+        res.spec.meta.diagramType === "architecture"
+          ? "2D 架构"
+          : res.spec.meta.diagramType === "matrix"
+            ? "宽表矩阵"
+            : "1D 流程"
       notify.success(
-        `已重新自动布局（${res.spec.meta.diagramType === "architecture" ? "2D 架构" : "1D 流程"} · ${res.spec.meta.width}×${res.spec.meta.height}）`,
+        res.spec.meta.diagramType === "matrix"
+          ? `宽表矩阵规格已校验规范化（${typeLabel}）`
+          : `已重新自动布局（${typeLabel} · ${res.spec.meta.width}×${res.spec.meta.height}）`,
       )
     },
     onError: (err: Error) => notify.error(err, "自动布局失败"),
@@ -388,24 +397,42 @@ export function FlowAtlasSpecEditor({
           </div>
         ) : null}
 
-        {layoutMode !== "json" ? (
-          <div className="fa-spec-preview-pane">
-            <div className="fa-spec-preview-hint">
-              <span>实时画布预览 · 可直接拖拽节点微调坐标（12px 网格吸附并回写左侧 JSON）</span>
+        {layoutMode !== "json" ? (() => {
+          const isWideMatrix =
+            previewSpec.meta?.diagramType === "matrix" ||
+            (Boolean(previewSpec.matrix) && (!previewSpec.nodes || previewSpec.nodes.length === 0))
+          return (
+            <div className="fa-spec-preview-pane">
+              <div className="fa-spec-preview-hint">
+                <span>
+                  {isWideMatrix
+                    ? "实时宽表矩阵预览 · 修改左侧 JSON 即时刷新右侧逻辑宽表与转换桥"
+                    : "实时画布预览 · 可直接拖拽节点微调坐标（12px 网格吸附并回写左侧 JSON）"}
+                </span>
+              </div>
+              <div className="fa-spec-preview-canvas">
+                {isWideMatrix ? (
+                  <WideMatrixViewer
+                    spec={previewSpec}
+                    resolvedItems={resolvedItems}
+                    drillDownFlows={drillDownFlows}
+                    compact={layoutMode === "split"}
+                  />
+                ) : (
+                  <FlowAtlasViewer
+                    spec={previewSpec}
+                    resolvedItems={resolvedItems}
+                    drillDownFlows={drillDownFlows}
+                    initialFocusNodeId={focusTarget}
+                    compact={layoutMode === "split"}
+                    editable
+                    onNodeMove={handleNodeMove}
+                  />
+                )}
+              </div>
             </div>
-            <div className="fa-spec-preview-canvas">
-              <FlowAtlasViewer
-                spec={previewSpec}
-                resolvedItems={resolvedItems}
-                drillDownFlows={drillDownFlows}
-                initialFocusNodeId={focusTarget}
-                compact={layoutMode === "split"}
-                editable
-                onNodeMove={handleNodeMove}
-              />
-            </div>
-          </div>
-        ) : null}
+          )
+        })() : null}
       </div>
     </div>
   )

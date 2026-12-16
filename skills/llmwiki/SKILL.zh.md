@@ -94,6 +94,7 @@ PostgreSQL             页面、目录树、版本、规则、搜索、图谱、
 | 维护系统蓝图、图谱范式路由与结构化字典 | `llmwiki-mirror` | `GET /skills/llmwiki-mirror.zh.md` |
 | 编写 2D 分层嵌套复杂系统架构图（`diagramType: "architecture"`） | `llmwiki-arch-atlas` | `GET /skills/llmwiki-arch-atlas.zh.md` |
 | 编写 1D 端到端业务/数据流程图（`diagramType: "flow"`） | `llmwiki-flow-atlas` | `GET /skills/llmwiki-flow-atlas.zh.md` |
+| 编写左→右实体/配置/枚举逻辑宽表矩阵（`diagramType: "matrix"`） | `llmwiki-matrix-atlas` | `GET /skills/llmwiki-matrix-atlas.zh.md` |
 | 发现并修复知识库问题 | `llmwiki-lint` | `GET /skills/llmwiki-lint.zh.md` |
 
 动手前先读对应阶段 skill，里面写了准确的请求体和验证步骤。

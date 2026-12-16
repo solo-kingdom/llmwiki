@@ -576,7 +576,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(searchData.mirror_total).toBeGreaterThanOrEqual(1);
     expect(searchData.mirror_results[0]?.slug).toBe("order-status");
 
-    // 7. Built-in skills llmwiki-mirror, llmwiki-arch-atlas, llmwiki-flow-atlas are served (self-contained, zero external scripts)
+    // 7. Built-in skills llmwiki-mirror, llmwiki-arch-atlas, llmwiki-flow-atlas, llmwiki-matrix-atlas are served (self-contained, zero external scripts)
     const skillsIndexRes = await app.request("/api/v1/skills");
     expect(skillsIndexRes.status).toBe(200);
     const skillsIndex = (await skillsIndexRes.json()) as {
@@ -586,6 +586,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(skillNames).toContain("llmwiki-mirror");
     expect(skillNames).toContain("llmwiki-arch-atlas");
     expect(skillNames).toContain("llmwiki-flow-atlas");
+    expect(skillNames).toContain("llmwiki-matrix-atlas");
 
     const skillRes = await app.request("/skills/llmwiki-mirror.zh.md");
     expect(skillRes.status).toBe(200);
@@ -594,6 +595,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(skillZh).toContain("meta.mode");
     expect(skillZh).toContain("llmwiki-arch-atlas");
     expect(skillZh).toContain("llmwiki-flow-atlas");
+    expect(skillZh).toContain("llmwiki-matrix-atlas");
     expect(skillZh).toContain("/api/v1/mirror/flows/layout");
     expect(skillZh).toContain("语义准入判断门");
     expect(skillZh).not.toContain("build_atlas.py");
@@ -605,6 +607,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(skillEn).toContain("meta.mode");
     expect(skillEn).toContain("llmwiki-arch-atlas");
     expect(skillEn).toContain("llmwiki-flow-atlas");
+    expect(skillEn).toContain("llmwiki-matrix-atlas");
     expect(skillEn).toContain("/api/v1/mirror/flows/layout");
     expect(skillEn).toContain("Semantic Admission Gate");
     expect(skillEn).not.toContain("build_atlas.py");
@@ -615,6 +618,8 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
       "/skills/llmwiki-arch-atlas.zh.md",
       "/skills/llmwiki-flow-atlas.md",
       "/skills/llmwiki-flow-atlas.zh.md",
+      "/skills/llmwiki-matrix-atlas.md",
+      "/skills/llmwiki-matrix-atlas.zh.md",
     ]) {
       const r = await app.request(path);
       expect(r.status, `expected 200 for ${path}`).toBe(200);
@@ -629,6 +634,7 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(entryZhText).toContain("llmwiki-mirror.zh.md");
     expect(entryZhText).toContain("llmwiki-arch-atlas.zh.md");
     expect(entryZhText).toContain("llmwiki-flow-atlas.zh.md");
+    expect(entryZhText).toContain("llmwiki-matrix-atlas.zh.md");
 
     const entryEnRes = await app.request("/skill.md");
     expect(entryEnRes.status).toBe(200);
@@ -636,6 +642,83 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     expect(entryEnText).toContain("llmwiki-mirror.md");
     expect(entryEnText).toContain("llmwiki-arch-atlas.md");
     expect(entryEnText).toContain("llmwiki-flow-atlas.md");
+    expect(entryEnText).toContain("llmwiki-matrix-atlas.md");
+
+    // 7b. Validate, layout (pass-through), import, and resolve a Wide Matrix Atlas (diagramType="matrix") over HTTP
+    const matrixSpec = {
+      meta: {
+        title: "Order Fulfillment Wide Matrix",
+        subtitle: "Channel -> Warehouse -> Settlement",
+        diagramType: "matrix",
+        mode: "standard",
+      },
+      configs: {
+        order_routing_rules: {
+          title: "Order Routing Rules",
+          source: "config/order_routing.json",
+          format: "json",
+          content: JSON.stringify([{ channel: "web", warehouse: "WH-EAST" }]),
+        },
+      },
+      concepts: [
+        { id: "c_order_draft", cat: "entity", name: "OrderDraft", plain: "Customer order draft" },
+      ],
+      matrix: {
+        mergeCols: [0],
+        columns: [
+          { id: "c_in", num: "1", title: "Channel", entity: "OrderDraft", phase: "Intake", phaseTone: "indigo" },
+          { id: "c_wh", num: "2", title: "Warehouse", entity: "FulfillmentPlan", phase: "Fulfillment", phaseTone: "emerald" },
+        ],
+        bridges: [
+          {
+            id: "b_route",
+            afterCol: 0,
+            short: "route",
+            hopTag: "1->2",
+            fromLabel: "OrderDraft",
+            toLabel: "FulfillmentPlan",
+            title: "Route to Warehouse",
+            rules: ["Lookup warehouse via order_routing_rules"],
+            configKeys: ["order_routing_rules"],
+          },
+        ],
+        rows: [
+          {
+            id: "r_web",
+            group: "Web",
+            mergeKey: "web",
+            cells: ["Web Storefront", "WH-EAST"],
+            configMatchers: { order_routing_rules: ["web"] },
+          },
+        ],
+      },
+    };
+    const matrixValRes = await app.request("/api/v1/mirror/flows/validate", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({ category: "flows", spec: matrixSpec }),
+    });
+    expect(matrixValRes.status).toBe(200);
+    const matrixValBody = (await matrixValRes.json()) as { valid: boolean; diagramType: string };
+    expect(matrixValBody.valid).toBe(true);
+    expect(matrixValBody.diagramType).toBe("matrix");
+
+    const matrixImportRes = await app.request("/api/v1/mirror/flows/import-spec", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        target_category: "flows",
+        slug: "order-fulfillment-matrix",
+        spec: matrixSpec,
+      }),
+    });
+    expect(matrixImportRes.status).toBe(201);
+    const matrixImported = (await matrixImportRes.json()) as { flow_item: MirrorItem };
+    const matrixReadRes = await app.request(`/api/v1/mirror/items/${matrixImported.flow_item.id}?resolve=1`, { headers: hdr });
+    expect(matrixReadRes.status).toBe(200);
+    const matrixResolved = (await matrixReadRes.json()) as { hydrated?: { spec?: { meta?: { diagramType?: string }; matrix?: { columns?: Array<{ refItemId?: string }> } } } };
+    expect(matrixResolved.hydrated?.spec?.meta?.diagramType).toBe("matrix");
+    expect(matrixResolved.hydrated?.spec?.matrix?.columns?.[0]?.refItemId).toBeTruthy();
 
     // 8. Import an architecture Flow Atlas with hierarchy and verify resolve=1
     const archParentRes = await app.request("/api/v1/mirror/flows/import-spec", {

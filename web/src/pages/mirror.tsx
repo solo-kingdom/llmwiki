@@ -44,6 +44,7 @@ import {
 } from "@/components/blocks/surfaces"
 import { FlowAtlasSpecEditor } from "@/components/flow-atlas/flow-atlas-spec-editor"
 import { FlowAtlasViewer } from "@/components/flow-atlas/flow-atlas-viewer"
+import { WideMatrixViewer } from "@/components/wide-matrix/wide-matrix-viewer"
 import { MirrorSearchDialog } from "@/components/search-modal"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -1071,17 +1072,31 @@ export function MirrorPage() {
       const hasNotes = Boolean(item.markdown_body.trim())
       const currentTab = flowViewTab === "notes" && !hasNotes ? "canvas" : flowViewTab
 
+      const isWideMatrix =
+        spec.meta?.diagramType === "matrix" ||
+        (Boolean(spec.matrix) && (!spec.nodes || spec.nodes.length === 0))
+
       if (currentTab === "canvas") {
         return (
           <div className="mirror-flow-canvas-stage">
-            <FlowAtlasViewer
-              spec={spec}
-              resolvedItems={item.hydrated?.resolved_items}
-              drillDownFlows={item.hydrated?.drill_down_flows}
-              initialFocusNodeId={focusNodeParam}
-              onOpenMirrorItem={(targetId) => navigate(`/mirror/item/${targetId}`)}
-              onDrillDownFlow={(targetFlowId) => navigate(`/mirror/item/${targetFlowId}`)}
-            />
+            {isWideMatrix ? (
+              <WideMatrixViewer
+                spec={spec}
+                resolvedItems={item.hydrated?.resolved_items}
+                drillDownFlows={item.hydrated?.drill_down_flows}
+                onOpenMirrorItem={(targetId) => navigate(`/mirror/item/${targetId}`)}
+                onDrillDownFlow={(targetFlowId) => navigate(`/mirror/item/${targetFlowId}`)}
+              />
+            ) : (
+              <FlowAtlasViewer
+                spec={spec}
+                resolvedItems={item.hydrated?.resolved_items}
+                drillDownFlows={item.hydrated?.drill_down_flows}
+                initialFocusNodeId={focusNodeParam}
+                onOpenMirrorItem={(targetId) => navigate(`/mirror/item/${targetId}`)}
+                onDrillDownFlow={(targetFlowId) => navigate(`/mirror/item/${targetFlowId}`)}
+              />
+            )}
           </div>
         )
       }

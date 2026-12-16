@@ -105,6 +105,28 @@ export function extractDerivedLinksFromFlowSpec(spec: FlowAtlasSpec): DerivedMir
       });
     }
   }
+  for (const col of spec.matrix?.columns ?? []) {
+    if (col.refItemId) {
+      add(col.refItemId, relationForCategory(col.refCategory ?? "entities"), {
+        matrixColumnId: col.id,
+        matrixEntity: col.entity,
+      });
+    }
+    if (col.drillDownFlowId) {
+      add(col.drillDownFlowId, "drill_down", {
+        matrixColumnId: col.id,
+        matrixEntity: col.entity,
+      });
+    }
+  }
+  for (const lcol of spec.matrix?.linkage?.columns ?? []) {
+    if (lcol.refItemId) {
+      add(lcol.refItemId, relationForCategory(lcol.refCategory ?? "entities"), {
+        linkageColumnId: lcol.id,
+        linkageEntity: lcol.entity,
+      });
+    }
+  }
   return out;
 }
 
@@ -126,6 +148,13 @@ export function collectFlowSpecRefIds(spec: FlowAtlasSpec): string[] {
   for (const c of spec.concepts ?? []) {
     if (c.refItemId) ids.add(c.refItemId);
   }
+  for (const col of spec.matrix?.columns ?? []) {
+    if (col.refItemId) ids.add(col.refItemId);
+    if (col.drillDownFlowId) ids.add(col.drillDownFlowId);
+  }
+  for (const lcol of spec.matrix?.linkage?.columns ?? []) {
+    if (lcol.refItemId) ids.add(lcol.refItemId);
+  }
   return [...ids];
 }
 
@@ -138,6 +167,12 @@ export function collectFlowSpecDrillDownSlugs(spec: FlowAtlasSpec): string[] {
   for (const node of spec.nodes ?? []) {
     if (!node.drillDownFlowId && node.drillDownFlowSlug?.trim()) {
       const clean = normalizeMirrorSlug(node.drillDownFlowSlug);
+      if (clean) slugs.add(clean);
+    }
+  }
+  for (const col of spec.matrix?.columns ?? []) {
+    if (!col.drillDownFlowId && col.drillDownFlowSlug?.trim()) {
+      const clean = normalizeMirrorSlug(col.drillDownFlowSlug);
       if (clean) slugs.add(clean);
     }
   }
@@ -289,6 +324,50 @@ export function hydrateFlowSpec(
     return base;
   });
 
+  const hydratedMatrix = spec.matrix
+    ? {
+        ...spec.matrix,
+        columns: spec.matrix.columns.map((col) => {
+          let next = col;
+          const refItem = col.refItemId ? itemsById.get(col.refItemId) : undefined;
+          if (refItem) {
+            recordResolved(refItem);
+            next = { ...next, refCategory: refItem.category, refSlug: refItem.slug };
+          }
+          let drillTarget = col.drillDownFlowId ? itemsById.get(col.drillDownFlowId) : undefined;
+          if (!drillTarget && col.drillDownFlowSlug?.trim() && itemsBySlug) {
+            drillTarget = itemsBySlug.get(normalizeMirrorSlug(col.drillDownFlowSlug));
+          }
+          if (drillTarget && isMirrorAtlasCategory(drillTarget.category)) {
+            if (!next.drillDownFlowId) {
+              next = { ...next, drillDownFlowId: drillTarget.id };
+            }
+            drillDownFlows[drillTarget.id] = {
+              id: drillTarget.id,
+              category: drillTarget.category,
+              slug: drillTarget.slug,
+              title: drillTarget.title,
+              subtitle: drillTarget.subtitle,
+            };
+          }
+          return next;
+        }),
+        ...(spec.matrix.linkage
+          ? {
+              linkage: {
+                ...spec.matrix.linkage,
+                columns: spec.matrix.linkage.columns.map((lcol) => {
+                  const refItem = lcol.refItemId ? itemsById.get(lcol.refItemId) : undefined;
+                  if (!refItem) return lcol;
+                  recordResolved(refItem);
+                  return { ...lcol, refCategory: refItem.category, refSlug: refItem.slug };
+                }),
+              },
+            }
+          : {}),
+      }
+    : undefined;
+
   return {
     spec: {
       ...spec,
@@ -296,6 +375,7 @@ export function hydrateFlowSpec(
       services: hydratedServices,
       nodes: hydratedNodes,
       concepts: hydratedConcepts,
+      ...(hydratedMatrix ? { matrix: hydratedMatrix } : {}),
     },
     resolvedItems,
     drillDownFlows,

@@ -93,6 +93,7 @@ PostgreSQL             pages, folders, revisions, rules, search, graph, lint —
 | Build or maintain system blueprints, choose diagram paradigm & manage structured registries | `llmwiki-mirror` | `GET /skills/llmwiki-mirror.md` |
 | Author a 2D layered & nested-zone system Architecture Atlas (`diagramType: "architecture"`) | `llmwiki-arch-atlas` | `GET /skills/llmwiki-arch-atlas.md` |
 | Author a 1D end-to-end execution/data Flow Atlas (`diagramType: "flow"`) | `llmwiki-flow-atlas` | `GET /skills/llmwiki-flow-atlas.md` |
+| Author a Left-to-Right Logical Wide Matrix Atlas (`diagramType: "matrix"`) | `llmwiki-matrix-atlas` | `GET /skills/llmwiki-matrix-atlas.md` |
 | Find and repair vault defects | `llmwiki-lint` | `GET /skills/llmwiki-lint.md` |
 
 Read the stage skill before starting its task; each one lists the exact payloads and the verification step.

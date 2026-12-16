@@ -1,6 +1,6 @@
 ---
 name: llmwiki-mirror
-description: Build and maintain a system digital twin in llmwiki Mirror (1 Space = 1 Mirror): 2 interactive Atlas dimensions (architecture, flows) supporting both 2D layered Architecture Atlas and 1D Flow Atlas paradigms + 5 structured spec registries (entities, enums, configs, data, interfaces), built-in server-side auto-layout & validation, dedup import, semantic/hybrid search, and Chat integration.
+description: Build and maintain a system digital twin in llmwiki Mirror (1 Space = 1 Mirror): 2 interactive Atlas dimensions (architecture, flows) supporting 2D layered Architecture Atlas, 1D Flow Atlas, and Left-to-Right Wide Matrix Atlas paradigms + 5 structured spec registries (entities, enums, configs, data, interfaces), built-in server-side auto-layout & validation, dedup import, semantic/hybrid search, and Chat integration.
 license: MIT
 metadata:
   author: llmwiki
@@ -45,14 +45,15 @@ Before writing to `architecture`, **verify that the content genuinely belongs in
 
 ## Choosing the Right Diagram Paradigm (Smart Router)
 
-Before drafting a spec, choose between llmwiki's **two built-in authoring skills** based on the actual shape of the system — never force a multi-axis architecture into a 1D ribbon, and never flatten a step-by-step execution pipeline into static boxes:
+Before drafting a spec, choose among llmwiki's **three built-in authoring skills** based on the actual shape of the system — never force a multi-axis architecture into a 1D ribbon, never flatten a step-by-step execution pipeline into static boxes, and never cram dozens of input-type × config × enum combinations into unreadable prose cards:
 
 | Scenario / Visual Goal | Paradigm (`meta.diagramType`) | Built-in Authoring Skill | Typical `target_category` |
 | --- | --- | --- | --- |
 | Complex multi-axis system panorama divisible by runtime layers (Online / Nearline / Offline, Control / Data / Infra) × business domains (e.g., Supply / Core Engine / Tracking / DW / MLOps), multi-entry topology, bidirectional RPCs & cross-layer feedback loops | **`"architecture"`** (2D layered & nested-zone sand-table) | **`llmwiki-arch-atlas`** (`GET /skills/llmwiki-arch-atlas.md`) | `architecture` |
 | Single-spine left→right end-to-end request, data pipeline, or state machine where indented `flow[]` steps, tri-color `uses[]`, pseudocode, and before/after data samples matter most | **`"flow"`** (1D stage swimlanes + single-service boxes) | **`llmwiki-flow-atlas`** (`GET /skills/llmwiki-flow-atlas.md`) | `flows` (or linear pipeline under `architecture`) |
+| Many input types × stages × configs × enum/template pools where readers must trace **left-to-right across a row**, inspect conversion rules & matched config excerpts via `⇄` bridge modals, and optionally explore cross-column linkage or PM governance (drift/coupling/SOP/refactor) | **`"matrix"`** (Frozen-column Logical Wide Matrix + conversion bridges) | **`llmwiki-matrix-atlas`** (`GET /skills/llmwiki-matrix-atlas.md`) | `flows` (companion to an E2E Flow Atlas) |
 
-**Rule of thumb**: Read `llmwiki-arch-atlas` first for L0/L1 system & subdomain architectures; read `llmwiki-flow-atlas` first for end-to-end business/data flows. Both share the exact same JSON base contract, live asset hydration (`refItemId`), detail drawers, `logicExplainers`, and `drillDownFlowId` navigation (an L0 2D Architecture node drills straight into an L1 1D Flow or L1 sub-architecture).
+**Rule of thumb**: Read `llmwiki-arch-atlas` for L0/L1 system architectures; `llmwiki-flow-atlas` for step-by-step execution flows; `llmwiki-matrix-atlas` for wide entity/config/enum transformation tables. All three share the exact same JSON base contract, live asset hydration (`refItemId`), `configs{}` deduplication, and `drillDownFlowId` navigation.
 
 ## Self-Contained Authoring & Built-In Auto-Layout Workflow
 
@@ -64,6 +65,7 @@ llmwiki is completely self-contained — **no external scripts or layout tools a
 2. **Pick paradigm & read its built-in skill**:
    - Multi-axis layered architecture → `GET /skills/llmwiki-arch-atlas.md` (`meta.diagramType: "architecture"`).
    - End-to-end execution/data pipeline → `GET /skills/llmwiki-flow-atlas.md` (`meta.diagramType: "flow"`).
+   - Left-to-right entity/config/enum logical wide matrix → `GET /skills/llmwiki-matrix-atlas.md` (`meta.diagramType: "matrix"`).
    - Choose `meta.mode`: `standard` (default, crisp overview) or `deep` (exhaustive archive).
 3. **Author logical topology only (omit pixel coordinates)**:
    - Omit `meta.width`/`height`, `lanes[].x/y/w/h`, `nodes[].x/y/w/h`, and `edges[].points/labelPos`.

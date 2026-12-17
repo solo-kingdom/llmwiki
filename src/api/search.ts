@@ -91,6 +91,61 @@ export interface UnifiedSearchResult {
   item: SearchChunk | ArchiveSearchHit | MirrorSearchHit;
 }
 
+const QUERY_EMBEDDING_CACHE_TTL_MS = 5 * 60_000;
+const QUERY_EMBEDDING_CACHE_MAX = 256;
+const SPACE_NAMES_CACHE_TTL_MS = 30_000;
+
+interface QueryEmbeddingCacheEntry {
+  expiresAt: number;
+  vector: number[];
+  model: string;
+}
+
+const queryEmbeddingCacheByDb = new WeakMap<object, Map<string, QueryEmbeddingCacheEntry>>();
+const spaceNamesCacheByDb = new WeakMap<object, { expiresAt: number; names: Map<string, string> }>();
+
+export function clearQueryEmbeddingCache(db?: Store): void {
+  if (db && typeof db === "object") {
+    queryEmbeddingCacheByDb.delete(db);
+  }
+}
+
+function readQueryEmbeddingCache(db: Store, key: string): QueryEmbeddingCacheEntry | null {
+  if (!db || typeof db !== "object") return null;
+  const cache = queryEmbeddingCacheByDb.get(db);
+  if (!cache) return null;
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    cache.delete(key);
+    return null;
+  }
+  // Refresh LRU recency
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry;
+}
+
+function writeQueryEmbeddingCache(db: Store, key: string, vector: number[], model: string): void {
+  if (!db || typeof db !== "object") return;
+  let cache = queryEmbeddingCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    queryEmbeddingCacheByDb.set(db, cache);
+  }
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= QUERY_EMBEDDING_CACHE_MAX) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, {
+    expiresAt: Date.now() + QUERY_EMBEDDING_CACHE_TTL_MS,
+    vector,
+    model,
+  });
+}
+
 export async function computeQueryEmbedding(
   db: Store,
   query: string,
@@ -105,6 +160,7 @@ export async function computeQueryEmbedding(
     typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
       : DEFAULT_SEARCH_EMBEDDING_TIMEOUT_MS;
+  const cacheQuery = query.trim();
 
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
@@ -123,6 +179,13 @@ export async function computeQueryEmbedding(
         options.minCosineOverride !== undefined
           ? options.minCosineOverride
           : (settings.minCosine ?? DEFAULT_EMBEDDING_MIN_COSINE);
+      const cacheKey = cacheQuery ? `${settings.model}\0${cacheQuery}` : "";
+      if (cacheKey) {
+        const cached = readQueryEmbeddingCache(db, cacheKey);
+        if (cached) {
+          return { ok: true, vector: cached.vector, model: cached.model, minCosine };
+        }
+      }
       const vectors = await client.embeddings(settings.model, [query], controller.signal, {
         timeoutMs,
         maxRetries: 0,
@@ -130,6 +193,9 @@ export async function computeQueryEmbedding(
       const vector = vectors[0];
       if (!vector || vector.length === 0) {
         return { ok: false, reason: "embedding returned empty vectors" };
+      }
+      if (cacheKey) {
+        writeQueryEmbeddingCache(db, cacheKey, vector, settings.model);
       }
       return { ok: true, vector, model: settings.model, minCosine };
     })();
@@ -917,10 +983,19 @@ export function searchApi(ctx: ApiContext) {
         effectiveSpaceIds = [...new Set([currentSpaceId, ...mountedIds])];
       }
 
-      const spaceNames = new Map<string, string>();
+      let spaceNames = new Map<string, string>();
       if (typeof rootDb.listSpaces === "function") {
-        const allSpaces = await rootDb.listSpaces(false).catch(() => []);
-        for (const s of allSpaces) spaceNames.set(s.id, s.name);
+        const now = Date.now();
+        const cachedNames = typeof rootDb === "object" && rootDb ? spaceNamesCacheByDb.get(rootDb) : undefined;
+        if (cachedNames && cachedNames.expiresAt > now) {
+          spaceNames = cachedNames.names;
+        } else {
+          const allSpaces = await rootDb.listSpaces(false).catch(() => []);
+          for (const s of allSpaces) spaceNames.set(s.id, s.name);
+          if (typeof rootDb === "object" && rootDb && allSpaces.length > 0) {
+            spaceNamesCacheByDb.set(rootDb, { expiresAt: now + SPACE_NAMES_CACHE_TTL_MS, names: spaceNames });
+          }
+        }
       }
 
       let searchReader: SearchReaderPort = ctx.db;

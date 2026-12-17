@@ -109,9 +109,11 @@ import type {
 export interface DocumentStore {
   createDocument(doc: Document): Promise<void>;
   getDocument(id: string): Promise<Document | null>;
+  getDocumentsByIds?(ids: string[]): Promise<Document[]>;
   findDocumentByName(name: string): Promise<Document | null>;
   getDocumentByPath(filename: string, dirPath: string): Promise<Document | null>;
   getDocumentByRelativePath(relativePath: string): Promise<Document | null>;
+  getDocumentsByRelativePaths?(relativePaths: string[]): Promise<Document[]>;
   getWikiDocumentByID(id: string): Promise<Document | null>;
   updateDocument(
     id: string,
@@ -458,7 +460,9 @@ export interface ArchiveStore {
     include_deleted?: boolean;
   }): Promise<ArchiveFile[]>;
   getArchiveFile(id: string): Promise<ArchiveFile | null>;
+  getArchiveFilesByIds?(ids: string[]): Promise<ArchiveFile[]>;
   getArchiveFileByRelativePath(relativePath: string): Promise<ArchiveFile | null>;
+  getArchiveFilesByRelativePaths?(relativePaths: string[]): Promise<ArchiveFile[]>;
   findArchiveFileBySha256?(sha256: string, folderPath?: string): Promise<ArchiveFile | null>;
   getArchiveFileInlineBytes(id: string): Promise<Uint8Array | null>;
   createArchiveFile(

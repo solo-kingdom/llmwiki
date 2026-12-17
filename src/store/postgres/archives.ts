@@ -716,6 +716,18 @@ export function archivesRepo(
       return row ? scanArchiveFile(row) : null;
     },
 
+    async getArchiveFilesByIds(ids: string[]): Promise<ArchiveFile[]> {
+      const clean = [...new Set(ids.map((s) => s.trim()).filter(Boolean))];
+      if (clean.length === 0) return [];
+      const rows = await queryRows(
+        pool,
+        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
+         WHERE space_id = $2 AND id = ANY($1::text[])`,
+        [clean, spaceId],
+      );
+      return rows.map(scanArchiveFile);
+    },
+
     async getArchiveFileByRelativePath(relativePath: string): Promise<ArchiveFile | null> {
       const cleaned = relativePath.trim().replace(/^\/+/, "");
       if (!cleaned) return null;
@@ -726,6 +738,18 @@ export function archivesRepo(
         [spaceId, cleaned],
       );
       return row ? scanArchiveFile(row) : null;
+    },
+
+    async getArchiveFilesByRelativePaths(relativePaths: string[]): Promise<ArchiveFile[]> {
+      const clean = [...new Set(relativePaths.map((s) => s.trim().replace(/^\/+/, "")).filter(Boolean))];
+      if (clean.length === 0) return [];
+      const rows = await queryRows(
+        pool,
+        `SELECT ${ARCHIVE_FILE_COLUMNS} FROM archive_files
+         WHERE space_id = $1 AND relative_path = ANY($2::text[]) AND COALESCE(deleted_at, '') = ''`,
+        [spaceId, clean],
+      );
+      return rows.map(scanArchiveFile);
     },
 
     async findArchiveFileBySha256(sha256: string, folderPath?: string): Promise<ArchiveFile | null> {

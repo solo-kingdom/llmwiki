@@ -55,7 +55,7 @@ import type {
   IngestJob,
   SearchMatchMode,
 } from "../store/types.js";
-import { getID, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
+import { getID, matchesIfNoneMatch, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 import { SUPPORTED_INGEST_EXTENSIONS } from "./ingest_jobs.js";
 
 function mapArchiveError(c: Context, error: unknown): Response {
@@ -122,12 +122,20 @@ export function archivesApi(ctx: ApiContext) {
   async function serveArchiveRaw(c: Context, file: ArchiveFile): Promise<Response> {
     const download = c.req.query("download") === "1" || c.req.query("download") === "true";
     const rangeHeader = c.req.header("range");
+    const etag = file.sha256 ? `"${file.sha256}"` : "";
+    if (etag && !rangeHeader && matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      const notModHeaders = new Headers();
+      notModHeaders.set("ETag", etag);
+      notModHeaders.set("Cache-Control", "private, max-age=60");
+      return new Response(null, { status: 304, headers: notModHeaders });
+    }
     const res = await storage().openRangeStream(file, rangeHeader);
 
     const headers = new Headers();
     headers.set("Accept-Ranges", "bytes");
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Cache-Control", "private, max-age=60");
+    if (etag) headers.set("ETag", etag);
 
     if (isSandboxedMedia(file)) {
       headers.set("Content-Security-Policy", download ? "sandbox" : "sandbox allow-scripts");
@@ -1198,30 +1206,59 @@ export function archivesApi(ctx: ApiContext) {
       const includeText = req.include_text === true;
       try {
         const seenIds = new Set<string>();
-        const files: Array<Record<string, unknown>> = [];
+        const orderedFiles: ArchiveFile[] = [];
         const notFound: string[] = [];
 
-        const pushFile = async (file: ArchiveFile) => {
-          if (seenIds.has(file.id)) return;
-          seenIds.add(file.id);
-          if (includeText && isTextEditableKind(file.kind) && file.size <= MAX_BATCH_TEXT_BYTES) {
-            const bytes = await storage().readFullBytes(file);
-            files.push({ ...file, text: new TextDecoder("utf-8", { fatal: false }).decode(bytes) });
-          } else {
-            files.push({ ...file });
-          }
-        };
+        const cleanPaths = paths.map((p) => p.replace(/^\/+/, ""));
+        const [byIdRows, byPathRows] = await Promise.all([
+          ids.length === 0
+            ? Promise.resolve<ArchiveFile[]>([])
+            : typeof ctx.db.getArchiveFilesByIds === "function"
+              ? ctx.db.getArchiveFilesByIds(ids)
+              : Promise.all(ids.map((id) => ctx.db.getArchiveFile(id))).then((arr) =>
+                  arr.filter((f): f is ArchiveFile => f !== null),
+                ),
+          cleanPaths.length === 0
+            ? Promise.resolve<ArchiveFile[]>([])
+            : typeof ctx.db.getArchiveFilesByRelativePaths === "function"
+              ? ctx.db.getArchiveFilesByRelativePaths(cleanPaths)
+              : Promise.all(cleanPaths.map((p) => ctx.db.getArchiveFileByRelativePath(p))).then((arr) =>
+                  arr.filter((f): f is ArchiveFile => f !== null),
+                ),
+        ]);
+
+        const byId = new Map(byIdRows.map((f) => [f.id, f]));
+        const byPath = new Map(byPathRows.map((f) => [f.relative_path, f]));
 
         for (const id of ids) {
-          const f = await ctx.db.getArchiveFile(id);
+          const f = byId.get(id);
           if (!f) notFound.push(id);
-          else await pushFile(f);
+          else if (!seenIds.has(f.id)) {
+            seenIds.add(f.id);
+            orderedFiles.push(f);
+          }
         }
-        for (const rawPath of paths) {
-          const f = await ctx.db.getArchiveFileByRelativePath(rawPath.replace(/^\/+/, ""));
+        for (let i = 0; i < paths.length; i += 1) {
+          const rawPath = paths[i]!;
+          const clean = cleanPaths[i]!;
+          const f = byPath.get(clean);
           if (!f) notFound.push(rawPath);
-          else await pushFile(f);
+          else if (!seenIds.has(f.id)) {
+            seenIds.add(f.id);
+            orderedFiles.push(f);
+          }
         }
+
+        const archiveStorage = storage();
+        const files: Array<Record<string, unknown>> = await Promise.all(
+          orderedFiles.map(async (file) => {
+            if (includeText && isTextEditableKind(file.kind) && file.size <= MAX_BATCH_TEXT_BYTES) {
+              const bytes = await archiveStorage.readFullBytes(file);
+              return { ...file, text: new TextDecoder("utf-8", { fatal: false }).decode(bytes) };
+            }
+            return { ...file };
+          }),
+        );
         return writeJson(c, 200, { files, not_found: notFound });
       } catch (error) {
         return mapArchiveError(c, error);

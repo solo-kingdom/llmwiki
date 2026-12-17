@@ -49,6 +49,7 @@ import {
   executeLocalRead,
   executeLocalSearch,
   extractMarkdownOutline,
+  extractMarkdownSection,
   resolveDocumentByIdOrPath,
 } from "./local_tools.js";
 import { registerArchiveTools } from "./archive_tools.js";
@@ -283,7 +284,7 @@ export function registerTools(
     {
       name: "read",
       description:
-        "Read a document from the knowledge vault by path or document ID. Supports optional line range (line_start/line_end) and outline_only mode.",
+        "Read a document from the knowledge vault by path or document ID. Supports optional line range (line_start/line_end), heading section extraction, and outline_only mode.",
       inputSchema: {
         type: "object",
         properties: {
@@ -296,6 +297,7 @@ export function registerTools(
           path: { type: "string", description: "Path or document ID to read" },
           line_start: { type: "integer", description: "Optional 1-based start line (inclusive)" },
           line_end: { type: "integer", description: "Optional 1-based end line (inclusive)" },
+          heading: { type: "string", description: "Optional Markdown heading title to extract just that section" },
           outline_only: { type: "boolean", description: "Return only Markdown headings with line numbers" },
         },
         required: ["path"],
@@ -482,13 +484,17 @@ export function registerTools(
     {
       name: "batch_read",
       description:
-        "Batch read multiple wiki documents by IDs or relative paths (fields: meta, content, or outline).",
+        "Batch read multiple wiki documents by IDs, relative paths, or folder prefix (fields: meta, content, or outline; optional heading section slice).",
       inputSchema: {
         type: "object",
         properties: {
           space: { type: "string", description: "Optional target space ID" },
           ids: { type: "array", items: { type: "string" } },
           paths: { type: "array", items: { type: "string" } },
+          folder: { type: "string", description: "Optional wiki subfolder filter (e.g. ops/devices)" },
+          limit: { type: "integer", description: "Maximum documents to return when reading by folder (1..50)" },
+          exclude_index: { type: "boolean", description: "Exclude index.md pages from results" },
+          heading: { type: "string", description: "Optional Markdown heading title to extract only that section when fields=content" },
           fields: { type: "string", enum: ["meta", "content", "outline"], default: "content" },
         },
         required: [],
@@ -1462,9 +1468,15 @@ async function batchReadToolHandler(db: Store, args: Record<string, unknown>): P
   if (!db) return "Error: database not connected";
   const ids = Array.isArray(args["ids"]) ? (args["ids"] as unknown[]).map((v) => String(v).trim()).filter(Boolean) : [];
   const paths = Array.isArray(args["paths"]) ? (args["paths"] as unknown[]).map((v) => String(v).trim()).filter(Boolean) : [];
-  if (ids.length === 0 && paths.length === 0) return "Error: ids or paths is required";
+  const folder = typeof args["folder"] === "string" ? args["folder"].trim() : "";
+  const excludeIndex = args["exclude_index"] === true;
+  const heading = typeof args["heading"] === "string" ? args["heading"].trim() : "";
+  if (ids.length === 0 && paths.length === 0 && !folder) return "Error: ids, paths, or folder is required";
   if (ids.length + paths.length > MAX_BATCH_GET) return `Error: total items exceeds ${MAX_BATCH_GET}`;
   const fields = typeof args["fields"] === "string" ? args["fields"] : "content";
+  const rawLimit =
+    typeof args["limit"] === "number" && Number.isFinite(args["limit"]) ? Math.floor(args["limit"]) : MAX_BATCH_GET;
+  const folderLimit = Math.max(1, Math.min(MAX_BATCH_GET, rawLimit));
 
   const seen = new Set<string>();
   const lines: string[] = [];
@@ -1472,6 +1484,7 @@ async function batchReadToolHandler(db: Store, args: Record<string, unknown>): P
 
   const appendDoc = (doc: Document) => {
     if (seen.has(doc.id)) return;
+    if (excludeIndex && doc.filename.toLowerCase().endsWith("index.md")) return;
     seen.add(doc.id);
     const content = doc.content ?? "";
     if (fields === "meta") {
@@ -1479,22 +1492,90 @@ async function batchReadToolHandler(db: Store, args: Record<string, unknown>): P
     } else if (fields === "outline") {
       const headings = extractMarkdownOutline(content);
       lines.push(`## [${doc.id}] ${doc.relative_path}\n${headings.join("\n") || "(no headings)"}`);
+    } else if (heading) {
+      const sec = extractMarkdownSection(content, heading);
+      lines.push(
+        `## [${doc.id}] ${doc.relative_path} (v${doc.version}) — ${heading}${sec.matched ? "" : " (not found)"}\n\n${sec.text}`,
+      );
     } else {
       lines.push(`## [${doc.id}] ${doc.relative_path} (v${doc.version})\n\n${content}`);
     }
   };
 
-  for (const id of ids) {
-    const doc = await db.getDocument(id);
-    if (!doc) notFound.push(id);
-    else appendDoc(doc);
+  if (ids.length > 0) {
+    const byId = new Map<string, Document>();
+    if (typeof db.getDocumentsByIds === "function") {
+      const fetched = await db.getDocumentsByIds(ids);
+      for (const d of fetched) byId.set(d.id, d);
+    } else {
+      const fetched = await Promise.all(ids.map((id) => db.getDocument(id)));
+      for (const d of fetched) {
+        if (d) byId.set(d.id, d);
+      }
+    }
+    for (const id of ids) {
+      const doc = byId.get(id);
+      if (!doc) notFound.push(id);
+      else appendDoc(doc);
+    }
   }
-  for (const p of paths) {
-    const clean = p.replace(/^\/+/, "");
-    let doc = await db.getDocumentByRelativePath(clean);
-    if (!doc && !clean.startsWith("wiki/")) doc = await db.getDocumentByRelativePath(`wiki/${clean}`);
-    if (!doc) notFound.push(p);
-    else appendDoc(doc);
+
+  if (paths.length > 0) {
+    const candidatePaths: string[] = [];
+    const perInput = paths.map((p) => {
+      const clean = p.replace(/^\/+/, "");
+      const variants = clean.startsWith("wiki/") ? [clean] : [clean, `wiki/${clean}`];
+      for (const v of variants) candidatePaths.push(v);
+      return { raw: p, variants };
+    });
+    const byPath = new Map<string, Document>();
+    if (typeof db.getDocumentsByRelativePaths === "function") {
+      const fetched = await db.getDocumentsByRelativePaths(candidatePaths);
+      for (const d of fetched) byPath.set(d.relative_path, d);
+    } else {
+      const uniqueCandidates = [...new Set(candidatePaths)];
+      const fetched = await Promise.all(uniqueCandidates.map((c) => db.getDocumentByRelativePath(c)));
+      for (const d of fetched) {
+        if (d) byPath.set(d.relative_path, d);
+      }
+    }
+    for (const entry of perInput) {
+      const doc = entry.variants.map((v) => byPath.get(v)).find((d): d is Document => Boolean(d));
+      if (!doc) notFound.push(entry.raw);
+      else appendDoc(doc);
+    }
+  }
+
+  if (folder) {
+    const cleanFolder = folder.replace(/^\/+|\/+$/g, "").replace(/^wiki\//, "");
+    const listed = await db.listDocumentsFiltered({
+      source_kind: "wiki",
+      exclude_hidden: true,
+      archived: "exclude",
+      ...(cleanFolder ? { folder: cleanFolder } : {}),
+    });
+    const matched = listed
+      .filter((d) => !isOverviewPseudoPath(d.relative_path))
+      .filter((d) => !cleanFolder || d.relative_path.startsWith(`wiki/${cleanFolder}/`))
+      .filter((d) => !excludeIndex || !d.filename.toLowerCase().endsWith("index.md"))
+      .slice(0, folderLimit);
+    const folderIds = matched.map((d) => d.id).filter((id) => !seen.has(id));
+    if (folderIds.length > 0) {
+      const byId = new Map<string, Document>();
+      if (typeof db.getDocumentsByIds === "function") {
+        const fetched = await db.getDocumentsByIds(folderIds);
+        for (const d of fetched) byId.set(d.id, d);
+      } else {
+        const fetched = await Promise.all(folderIds.map((id) => db.getDocument(id)));
+        for (const d of fetched) {
+          if (d) byId.set(d.id, d);
+        }
+      }
+      for (const id of folderIds) {
+        const doc = byId.get(id);
+        if (doc) appendDoc(doc);
+      }
+    }
   }
 
   return [

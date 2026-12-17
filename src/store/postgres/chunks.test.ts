@@ -96,6 +96,18 @@ describe("chunksRepo.searchVector min_cosine filter", () => {
     expect(config.values).toContain(0.5);
   });
 
+  it("casts 3072-dim embeddings to halfvec(3072) to match partial HNSW halfvec indexes", async () => {
+    const query = vi.fn(async () => ({ rows: [] }));
+    const repo = chunksRepo({ query } as unknown as Pool, "default");
+    const vec3072 = Array.from({ length: 3072 }, () => 0.01);
+    await repo.searchVector(vec3072, "text-embedding-3-large", 10, "wiki", { min_cosine: 0.5 });
+
+    const [config] = query.mock.calls[0] as unknown as [{ text: string; values: unknown[] }];
+    expect(config.text).toContain("(ce.embedding::halfvec(3072) <=> $1::halfvec(3072))");
+    expect(config.text).toContain("ce.dim = 3072");
+    expect(config.values).toContain(0.5);
+  });
+
   it("omits distance threshold predicate when min_cosine is 0 or undefined", async () => {
     const query = vi.fn(async () => ({ rows: [] }));
     const repo = chunksRepo({ query } as unknown as Pool, "default");

@@ -47,6 +47,10 @@ export interface AuthOptions {
   getUserById?: (id: string) => Promise<UserRecord | null>;
   listUserSpaceRoles?: (userId: string) => Promise<Record<string, SpaceRole>>;
   cookieSecretFallback?: string;
+  /** Short TTL (ms) for caching resolved API-key AuthContext in memory. 0 disables caching. */
+  cacheTtlMs?: number;
+  /** Minimum interval (ms) between best-effort touchApiKey writes for the same key. */
+  touchThrottleMs?: number;
 }
 
 export type SessionCookiePayload =
@@ -408,8 +412,45 @@ function requiredRoleForRequest(method: string, reqPath: string): SpaceRole {
   return "rw";
 }
 
-function touchBestEffort(options: AuthOptions, id: string): void {
+interface ApiKeyAuthCacheEntry {
+  auth: AuthContext;
+  keyId: string;
+  expiresAt: number;
+}
+
+interface AuthRuntimeCache {
+  ttlMs: number;
+  touchThrottleMs: number;
+  byKeyHash: Map<string, ApiKeyAuthCacheEntry>;
+  lastTouchedByKeyId: Map<string, number>;
+}
+
+const MAX_AUTH_CACHE_ENTRIES = 256;
+
+function isAuthStateMutationPath(method: string, reqPath: string): boolean {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+  return (
+    reqPath === "/api/v1/api-keys" ||
+    reqPath.startsWith("/api/v1/api-keys/") ||
+    reqPath === "/api/v1/users" ||
+    reqPath.startsWith("/api/v1/users/") ||
+    reqPath === "/api/v1/spaces" ||
+    reqPath.startsWith("/api/v1/spaces/") ||
+    reqPath.startsWith("/api/v1/auth/")
+  );
+}
+
+function touchBestEffort(options: AuthOptions, id: string, cache?: AuthRuntimeCache): void {
   if (!options.touchApiKey) return;
+  if (cache && cache.touchThrottleMs > 0) {
+    const now = Date.now();
+    const last = cache.lastTouchedByKeyId.get(id) ?? 0;
+    if (now - last < cache.touchThrottleMs) return;
+    if (cache.lastTouchedByKeyId.size >= MAX_AUTH_CACHE_ENTRIES) {
+      cache.lastTouchedByKeyId.clear();
+    }
+    cache.lastTouchedByKeyId.set(id, now);
+  }
   void options.touchApiKey(id).catch(() => {
     // last_used_at is best-effort display metadata
   });
@@ -419,6 +460,7 @@ async function resolveRequestAuth(
   c: Context,
   resolveToken: () => Promise<string> | string,
   options: AuthOptions,
+  cache?: AuthRuntimeCache,
 ): Promise<{ auth: AuthContext; rejected401: boolean }> {
   const header = c.req.header("authorization") ?? "";
   if (header) {
@@ -435,10 +477,23 @@ async function resolveRequestAuth(
       if (provided.length < API_KEY_PREFIX.length + 20 || !options.findApiKeyByHash) {
         return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
       }
-      const record = await options.findApiKeyByHash(hashApiKey(provided));
+      const keyHash = hashApiKey(provided);
+      if (cache && cache.ttlMs > 0) {
+        const hit = cache.byKeyHash.get(keyHash);
+        if (hit && hit.expiresAt > Date.now()) {
+          touchBestEffort(options, hit.keyId, cache);
+          return {
+            auth: { ...hit.auth, spaceRoles: { ...hit.auth.spaceRoles } },
+            rejected401: false,
+          };
+        }
+        if (hit) cache.byKeyHash.delete(keyHash);
+      }
+      const record = await options.findApiKeyByHash(keyHash);
       if (!record) {
         return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
       }
+      let resolvedAuth: AuthContext;
       if (record.user_id) {
         if (!options.getUserById) {
           return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
@@ -457,11 +512,23 @@ async function resolveRequestAuth(
         if (!effectiveAuth) {
           return { auth: makeUnauthenticatedContext("invalid_key", keyPrefix), rejected401: true };
         }
-        touchBestEffort(options, record.id);
-        return { auth: effectiveAuth, rejected401: false };
+        resolvedAuth = effectiveAuth;
+      } else {
+        resolvedAuth = authContextFromApiKey(record, "api_key");
       }
-      touchBestEffort(options, record.id);
-      return { auth: authContextFromApiKey(record, "api_key"), rejected401: false };
+      if (cache && cache.ttlMs > 0) {
+        if (cache.byKeyHash.size >= MAX_AUTH_CACHE_ENTRIES) {
+          const oldest = cache.byKeyHash.keys().next().value;
+          if (oldest) cache.byKeyHash.delete(oldest);
+        }
+        cache.byKeyHash.set(keyHash, {
+          auth: { ...resolvedAuth, spaceRoles: { ...resolvedAuth.spaceRoles } },
+          keyId: record.id,
+          expiresAt: Date.now() + cache.ttlMs,
+        });
+      }
+      touchBestEffort(options, record.id, cache);
+      return { auth: resolvedAuth, rejected401: false };
     }
 
     const token = await resolveToken();
@@ -548,6 +615,16 @@ export function bearerAuth(
   resolveToken: () => Promise<string> | string,
   options: AuthOptions,
 ): MiddlewareHandler {
+  const cache: AuthRuntimeCache | undefined =
+    (options.cacheTtlMs ?? 0) > 0 || (options.touchThrottleMs ?? 0) > 0
+      ? {
+          ttlMs: Math.max(0, options.cacheTtlMs ?? 0),
+          touchThrottleMs: Math.max(0, options.touchThrottleMs ?? 0),
+          byKeyHash: new Map(),
+          lastTouchedByKeyId: new Map(),
+        }
+      : undefined;
+
   return async (c, next) => {
     const reqPath = c.req.path;
     if (isAlwaysPublicPath(reqPath)) {
@@ -556,7 +633,7 @@ export function bearerAuth(
       return;
     }
 
-    const { auth, rejected401 } = await resolveRequestAuth(c, resolveToken, options);
+    const { auth, rejected401 } = await resolveRequestAuth(c, resolveToken, options, cache);
     requestAuthMap.set(c.req.raw, auth);
 
     if (
@@ -600,5 +677,8 @@ export function bearerAuth(
     }
 
     await next();
+    if (cache && isAuthStateMutationPath(method, reqPath)) {
+      cache.byKeyHash.clear();
+    }
   };
 }

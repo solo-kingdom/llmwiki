@@ -170,6 +170,18 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
       return row ? scanDocument(row) : null;
     },
 
+    async getDocumentsByIds(ids: string[]): Promise<Document[]> {
+      const clean = [...new Set(ids.map((s) => s.trim()).filter(Boolean))];
+      if (clean.length === 0) return [];
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT ${DOCUMENT_SELECT} FROM documents d
+         WHERE d.space_id = $2 AND d.id = ANY($1::text[]) AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = ''`,
+        [clean, spaceId],
+      );
+      return rows.map(scanDocument);
+    },
+
     async getWikiDocumentByID(id: string): Promise<Document | null> {
       const doc = await this.getDocument(id);
       if (!doc || doc.source_kind !== "wiki" || doc.status === "failed") return null;
@@ -198,6 +210,18 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
         [relativePath, spaceId],
       );
       return row ? scanDocument(row) : null;
+    },
+
+    async getDocumentsByRelativePaths(relativePaths: string[]): Promise<Document[]> {
+      const clean = [...new Set(relativePaths.map((s) => s.trim().replace(/^\/+/, "")).filter(Boolean))];
+      if (clean.length === 0) return [];
+      const rows = await queryRows<unknown[]>(
+        pool,
+        `SELECT ${DOCUMENT_SELECT} FROM documents d
+         WHERE d.space_id = $2 AND d.relative_path = ANY($1::text[]) AND COALESCE(d.deleted_at, '') = ''`,
+        [clean, spaceId],
+      );
+      return rows.map(scanDocument);
     },
 
     async getDocumentByPath(filename: string, dirPath: string): Promise<Document | null> {
@@ -314,7 +338,7 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
           COALESCE(last_verified, ''), COALESCE(review_after, ''), COALESCE(archived_at, ''),
           COALESCE(archive_reason, ''), COALESCE(superseded_by, ''),
           COALESCE(aliases, '[]'), COALESCE(symptoms, '[]'), COALESCE(tags, '[]'),
-          COALESCE(created_at, '')
+          COALESCE(created_at, ''), COALESCE(version, 0)
         FROM documents WHERE space_id = $1 AND status != 'failed' AND COALESCE(deleted_at, '') = '' `;
       const args: unknown[] = [spaceId];
 
@@ -351,6 +375,17 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
         args.push(filter.confidences);
         sql += `AND confidence = ANY($${args.length}::text[]) `;
       }
+      const filterTags = (filter.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+      const tagMode = filter.tag_mode === "all" ? "all" : "any";
+      if (filterTags.length > 0) {
+        if (tagMode === "all") {
+          args.push(filterTags, filterTags.length);
+          sql += `AND (SELECT COUNT(DISTINCT lower(t.val)) FROM jsonb_array_elements_text(CASE WHEN COALESCE(tags, '') ~ '^\\s*\\[' THEN tags::jsonb ELSE '[]'::jsonb END) AS t(val) WHERE lower(t.val) = ANY($${args.length - 1}::text[])) >= $${args.length} `;
+        } else {
+          args.push(filterTags);
+          sql += `AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN COALESCE(tags, '') ~ '^\\s*\\[' THEN tags::jsonb ELSE '[]'::jsonb END) AS t(val) WHERE lower(t.val) = ANY($${args.length}::text[])) `;
+        }
+      }
       if (filter.review_overdue) {
         args.push(filter.today || todayIsoDate());
         sql += `AND COALESCE(archived_at, '') = '' AND COALESCE(review_after, '') != '' AND review_after < $${args.length} `;
@@ -365,8 +400,22 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
       }
       sql += "ORDER BY path, filename";
 
-      const filterTags = (filter.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
-      const tagMode = filter.tag_mode === "all" ? "all" : "any";
+      const offset =
+        typeof filter.offset === "number" && Number.isFinite(filter.offset) && filter.offset > 0
+          ? Math.floor(filter.offset)
+          : 0;
+      const hasLimit = typeof filter.limit === "number" && Number.isFinite(filter.limit) && filter.limit > 0;
+      const canPushPagination = !filter.page_types?.length;
+      if (canPushPagination) {
+        if (hasLimit) {
+          args.push(Math.floor(filter.limit!));
+          sql += ` LIMIT $${args.length}`;
+        }
+        if (offset > 0) {
+          args.push(offset);
+          sql += ` OFFSET $${args.length}`;
+        }
+      }
 
       const rows = await queryRows(pool, sql, args);
       const docs: Document[] = [];
@@ -392,7 +441,7 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
           date: "",
           metadata: "",
           error_message: "",
-          version: 0,
+          version: row.length > 22 ? asNumber(row[22]) : 0,
           parser: "",
           content_hash: "",
           stale_since: "",
@@ -412,20 +461,10 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
         };
         doc.page_type = storedType || wikiPageTypeFromPaths(doc.relative_path, doc.path);
         if (filter.page_types?.length && !filter.page_types.includes(doc.page_type)) continue;
-        if (filterTags.length > 0) {
-          const docTagSet = new Set(tags.map((t) => t.trim().toLowerCase()));
-          const matched =
-            tagMode === "all"
-              ? filterTags.every((t) => docTagSet.has(t))
-              : filterTags.some((t) => docTagSet.has(t));
-          if (!matched) continue;
-        }
         docs.push(doc);
       }
 
-      const offset = typeof filter.offset === "number" && Number.isFinite(filter.offset) && filter.offset > 0 ? Math.floor(filter.offset) : 0;
-      const hasLimit = typeof filter.limit === "number" && Number.isFinite(filter.limit) && filter.limit > 0;
-      if (offset > 0 || hasLimit) {
+      if (!canPushPagination && (offset > 0 || hasLimit)) {
         const end = hasLimit ? offset + Math.floor(filter.limit!) : undefined;
         return docs.slice(offset, end);
       }

@@ -42,6 +42,10 @@ export function foldersApi(ctx: ApiContext) {
       const experienceKinds = c.req.queries("kinds") ?? c.req.queries("kind") ?? [];
       const statuses = c.req.queries("statuses") ?? c.req.queries("status") ?? [];
       const confidences = c.req.queries("confidences") ?? c.req.queries("confidence") ?? [];
+      const rawFolder = (c.req.query("folder") ?? "").trim();
+      const cleanFolder = rawFolder.replace(/^\/+|\/+$/g, "").replace(/^wiki\//, "");
+      const compactRaw = (c.req.query("compact") ?? "").trim().toLowerCase();
+      const compact = compactRaw === "true" || compactRaw === "1";
       const rawArchived = (c.req.query("archived") ?? "").trim().toLowerCase();
       const archived: ArchiveFilter =
         rawArchived === "include" || rawArchived === "only" || rawArchived === "exclude"
@@ -52,7 +56,7 @@ export function foldersApi(ctx: ApiContext) {
       const includeArchived = archived !== "exclude";
       const reviewOverdue = c.req.query("review_overdue") === "true";
       try {
-        const [folders, documents] = await Promise.all([
+        const [allFolders, allDocuments] = await Promise.all([
           ctx.db.listFolders(excludeHidden, includeArchived),
           ctx.db.listDocumentsFiltered({
             source_kind: "wiki",
@@ -63,11 +67,33 @@ export function foldersApi(ctx: ApiContext) {
             confidences,
             archived,
             review_overdue: reviewOverdue,
+            ...(cleanFolder ? { folder: cleanFolder } : {}),
           }),
         ]);
+        const folders = cleanFolder
+          ? allFolders.filter((f) => f.path === cleanFolder || f.path.startsWith(`${cleanFolder}/`))
+          : allFolders;
+        let docs = allDocuments.filter((d) => !isOverviewPseudoPath(d.relative_path));
+        if (cleanFolder) {
+          docs = docs.filter((d) => d.relative_path.startsWith(`wiki/${cleanFolder}/`));
+        }
+        const documents = compact
+          ? docs.map((d) => ({
+              id: d.id,
+              filename: d.filename,
+              title: d.title,
+              path: d.path,
+              relative_path: d.relative_path,
+              page_type: d.page_type,
+              page_status: d.page_status,
+              version: d.version,
+              updated_at: d.updated_at,
+              tags: d.tags,
+            }))
+          : docs;
         return writeJson(c, 200, {
           folders,
-          documents: documents.filter((d) => !isOverviewPseudoPath(d.relative_path)),
+          documents,
         });
       } catch (error) {
         return mapFolderError(c, error);

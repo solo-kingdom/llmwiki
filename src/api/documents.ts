@@ -23,7 +23,8 @@ import {
   MAX_BATCH_GET,
   type BatchDocOp,
 } from "../engine/wiki_batch.js";
-import { extractMarkdownOutline } from "../mcp/local_tools.js";
+import { extractMarkdownOutline, extractMarkdownSection } from "../mcp/local_tools.js";
+export { extractMarkdownSection };
 import {
   isValidConfidence,
   isValidExperienceKind,
@@ -48,9 +49,12 @@ import {
   applyPageDeletes,
   applyPageWrite,
   buildReferencesPayload,
+  computeWeakEtag,
   contentHash,
   docRelativePath,
   getID,
+  invalidateReferencesIndexCache,
+  matchesIfNoneMatch,
   readJsonBody,
   writeError,
   writeJson,
@@ -180,6 +184,80 @@ async function withPageLock<T>(ctx: ApiContext, relPath: string, fn: () => Promi
   }
 }
 
+function parseOptionalPositiveInt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const n = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(n) && n >= 1 ? n : undefined;
+}
+
+function sliceMarkdownLines(content: string, lineStart?: number, lineEnd?: number): { text: string; lineCount: number } {
+  const lines = content.split(/\r?\n/);
+  const total = lines.length;
+  const start = Math.max(1, lineStart ?? 1);
+  const end = Math.min(total, lineEnd ?? total);
+  const text = start <= end ? lines.slice(start - 1, end).join("\n") : "";
+  return { text, lineCount: total };
+}
+
+function parseReadViewOptions(c: Context, defaultIncludeContent: boolean) {
+  const includeContentRaw = c.req.query("include_content");
+  const includeContent =
+    includeContentRaw !== undefined ? includeContentRaw !== "false" && includeContentRaw !== "0" : defaultIncludeContent;
+  const includeRefsRaw = (c.req.query("include_refs") ?? "").trim().toLowerCase();
+  const includeRefs = includeRefsRaw !== "false" && includeRefsRaw !== "0";
+  const outlineOnlyRaw = (c.req.query("outline_only") ?? "").trim().toLowerCase();
+  const outlineOnly = outlineOnlyRaw === "true" || outlineOnlyRaw === "1";
+  const heading = (c.req.query("heading") ?? "").trim();
+  const lineStart = parseOptionalPositiveInt(c.req.query("line_start"));
+  const lineEnd = parseOptionalPositiveInt(c.req.query("line_end"));
+  return { includeContent, includeRefs, outlineOnly, heading, lineStart, lineEnd };
+}
+
+function applyReadViewToContent(
+  content: string,
+  opts: { includeContent: boolean; outlineOnly: boolean; heading: string; lineStart?: number; lineEnd?: number },
+): Record<string, unknown> {
+  const contentLength = [...content].length;
+  const lineCount = content ? content.split(/\r?\n/).length : 0;
+  if (opts.outlineOnly) {
+    return {
+      content: "",
+      content_length: contentLength,
+      line_count: lineCount,
+      outline: extractMarkdownOutline(content),
+    };
+  }
+  if (!opts.includeContent) {
+    return {
+      content: "",
+      content_length: contentLength,
+    };
+  }
+  if (opts.heading) {
+    const sec = extractMarkdownSection(content, opts.heading);
+    return {
+      content: sec.text,
+      content_length: contentLength,
+      line_count: lineCount,
+      section_heading: opts.heading,
+      section_matched: sec.matched,
+    };
+  }
+  if (opts.lineStart !== undefined || opts.lineEnd !== undefined) {
+    const sliced = sliceMarkdownLines(content, opts.lineStart, opts.lineEnd);
+    return {
+      content: sliced.text,
+      content_length: contentLength,
+      line_count: sliced.lineCount,
+      line_sliced: true,
+    };
+  }
+  return {
+    content,
+    content_length: contentLength,
+  };
+}
+
 export function documentsApi(ctx: ApiContext) {
   return {
     async listDocuments(c: Context): Promise<Response> {
@@ -270,40 +348,50 @@ export function documentsApi(ctx: ApiContext) {
       const rawPath = (c.req.query("path") ?? "").trim();
       if (!rawPath) return writeError(c, 400, "query parameter 'path' is required");
       const cleanPath = rawPath.replace(/^\/+/, "");
-      const includeContent = c.req.query("include_content") !== "false";
+      const view = parseReadViewOptions(c, true);
       try {
         let doc = await ctx.db.getDocumentByRelativePath(cleanPath);
         if (!doc && !cleanPath.startsWith("wiki/")) {
           doc = await ctx.db.getDocumentByRelativePath(`wiki/${cleanPath}`);
         }
         if (!doc) return writeError(c, 404, "document not found");
-        const [refs, archiveSources, mirrorLinks] = await Promise.all([
-          buildReferencesPayload(ctx.db, doc),
-          typeof ctx.db.listDocumentArchiveSources === "function"
-            ? ctx.db.listDocumentArchiveSources(doc.id)
-            : Promise.resolve([]),
-          typeof ctx.db.listMirrorLinksByTarget === "function"
-            ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
-            : Promise.resolve([]),
+
+        const etag = computeWeakEtag([
+          doc.id,
+          doc.version,
+          doc.content_hash,
+          view.includeContent,
+          view.includeRefs,
+          view.outlineOnly,
+          view.heading,
+          view.lineStart,
+          view.lineEnd,
         ]);
-        const contentLength = [...(doc.content ?? "")].length;
-        const payload = includeContent
-          ? {
-              ...doc,
-              ...refs,
-              archive_sources: archiveSources,
-              mirror_links: mirrorLinks,
-              content_length: contentLength,
-            }
-          : {
-              ...doc,
-              content: "",
-              ...refs,
-              archive_sources: archiveSources,
-              mirror_links: mirrorLinks,
-              content_length: contentLength,
-            };
-        return writeJson(c, 200, payload);
+        if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+          return new Response(null, { status: 304, headers: { ETag: etag } });
+        }
+
+        const [refs, archiveSources, mirrorLinks] = view.includeRefs
+          ? await Promise.all([
+              buildReferencesPayload(ctx.db, doc, ctx.globalDb ?? ctx.db),
+              typeof ctx.db.listDocumentArchiveSources === "function"
+                ? ctx.db.listDocumentArchiveSources(doc.id)
+                : Promise.resolve([]),
+              typeof ctx.db.listMirrorLinksByTarget === "function"
+                ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
+                : Promise.resolve([]),
+            ])
+          : [{ reference_entries: [], wikilinks: [] }, [], []];
+
+        const viewPatch = applyReadViewToContent(doc.content ?? "", view);
+        c.header("ETag", etag);
+        return writeJson(c, 200, {
+          ...doc,
+          ...viewPatch,
+          ...refs,
+          archive_sources: archiveSources,
+          mirror_links: mirrorLinks,
+        });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }
@@ -312,20 +400,43 @@ export function documentsApi(ctx: ApiContext) {
     async getDocument(c: Context): Promise<Response> {
       const id = getID(c);
       if (!id) return writeError(c, 400, "missing document id");
+      const view = parseReadViewOptions(c, true);
       try {
         const doc = await ctx.db.getDocument(id);
         if (!doc) return writeError(c, 404, "document not found");
-        const [refs, archiveSources, mirrorLinks] = await Promise.all([
-          buildReferencesPayload(ctx.db, doc),
-          typeof ctx.db.listDocumentArchiveSources === "function"
-            ? ctx.db.listDocumentArchiveSources(doc.id)
-            : Promise.resolve([]),
-          typeof ctx.db.listMirrorLinksByTarget === "function"
-            ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
-            : Promise.resolve([]),
+
+        const etag = computeWeakEtag([
+          doc.id,
+          doc.version,
+          doc.content_hash,
+          view.includeContent,
+          view.includeRefs,
+          view.outlineOnly,
+          view.heading,
+          view.lineStart,
+          view.lineEnd,
         ]);
+        if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+          return new Response(null, { status: 304, headers: { ETag: etag } });
+        }
+
+        const [refs, archiveSources, mirrorLinks] = view.includeRefs
+          ? await Promise.all([
+              buildReferencesPayload(ctx.db, doc, ctx.globalDb ?? ctx.db),
+              typeof ctx.db.listDocumentArchiveSources === "function"
+                ? ctx.db.listDocumentArchiveSources(doc.id)
+                : Promise.resolve([]),
+              typeof ctx.db.listMirrorLinksByTarget === "function"
+                ? ctx.db.listMirrorLinksByTarget("wiki_document", doc.id).catch(() => [])
+                : Promise.resolve([]),
+            ])
+          : [{ reference_entries: [], wikilinks: [] }, [], []];
+
+        const viewPatch = applyReadViewToContent(doc.content ?? "", view);
+        c.header("ETag", etag);
         return writeJson(c, 200, {
           ...doc,
+          ...viewPatch,
           ...refs,
           archive_sources: archiveSources,
           mirror_links: mirrorLinks,
@@ -341,6 +452,11 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const doc = await ctx.db.getDocument(id);
         if (!doc) return writeError(c, 404, "document not found");
+        const etag = computeWeakEtag([doc.id, doc.version, doc.content_hash, "content"]);
+        if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+          return new Response(null, { status: 304, headers: { ETag: etag } });
+        }
+        c.header("ETag", etag);
         return writeJson(c, 200, { content: doc.content });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
@@ -779,6 +895,7 @@ export function documentsApi(ctx: ApiContext) {
           ctx.wakeEmbeddingWorker?.();
         }
         logDocument(ctx.db, "moved", id, result.document.relative_path, "api");
+        invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId);
         return writeJson(c, 200, {
           document: result.document,
           old_relative_path: result.old_relative_path,
@@ -858,6 +975,7 @@ export function documentsApi(ctx: ApiContext) {
         const result = await executeWikiBatch(ctx.db, req, "api");
         if (!result.dry_run) {
           if (result.affected_pages > 0) {
+            invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId ?? ctx.db.spaceId);
             ctx.wakeEmbeddingWorker?.();
           }
           record(ctx.db, {
@@ -894,13 +1012,20 @@ export function documentsApi(ctx: ApiContext) {
       const req = await readJsonBody<{
         ids?: string[];
         paths?: string[];
+        folder?: string;
+        limit?: number;
+        exclude_index?: boolean;
         fields?: "meta" | "content" | "outline";
+        heading?: string;
       }>(c);
       if (!req) return writeError(c, 400, "invalid request body");
       const ids = Array.isArray(req.ids) ? req.ids.map((s) => String(s).trim()).filter(Boolean) : [];
       const paths = Array.isArray(req.paths) ? req.paths.map((s) => String(s).trim()).filter(Boolean) : [];
-      if (ids.length === 0 && paths.length === 0) {
-        return writeError(c, 400, "ids or paths is required");
+      const folder = typeof req.folder === "string" ? req.folder.trim() : "";
+      const excludeIndex = req.exclude_index === true;
+      const heading = typeof req.heading === "string" ? req.heading.trim() : "";
+      if (ids.length === 0 && paths.length === 0 && !folder) {
+        return writeError(c, 400, "ids, paths, or folder is required");
       }
       if (ids.length + paths.length > MAX_BATCH_GET) {
         return writeError(c, 400, `batch-get total items exceeds maximum ${MAX_BATCH_GET}`);
@@ -909,6 +1034,9 @@ export function documentsApi(ctx: ApiContext) {
       if (fields !== "meta" && fields !== "content" && fields !== "outline") {
         return writeError(c, 400, "fields must be meta, content, or outline");
       }
+      const rawLimit = typeof req.limit === "number" && Number.isFinite(req.limit) ? Math.floor(req.limit) : MAX_BATCH_GET;
+      const folderLimit = Math.max(1, Math.min(MAX_BATCH_GET, rawLimit));
+
       try {
         const seenIds = new Set<string>();
         const documents: Array<Record<string, unknown>> = [];
@@ -916,6 +1044,7 @@ export function documentsApi(ctx: ApiContext) {
 
         const pushDoc = (doc: Document) => {
           if (seenIds.has(doc.id)) return;
+          if (excludeIndex && doc.filename.toLowerCase().endsWith("index.md")) return;
           seenIds.add(doc.id);
           const content = doc.content ?? "";
           const contentLength = [...content].length;
@@ -929,22 +1058,84 @@ export function documentsApi(ctx: ApiContext) {
               line_count: content.split(/\r?\n/).length,
               outline: extractMarkdownOutline(content),
             });
+          } else if (heading) {
+            const sec = extractMarkdownSection(content, heading);
+            documents.push({
+              ...doc,
+              content: sec.text,
+              content_length: contentLength,
+              section_heading: heading,
+              section_matched: sec.matched,
+            });
           } else {
             documents.push({ ...doc, content_length: contentLength });
           }
         };
 
-        for (const id of ids) {
-          const doc = await ctx.db.getDocument(id);
-          if (!doc) notFound.push(id);
-          else pushDoc(doc);
+        const effectiveIds = [...ids];
+        if (folder) {
+          const cleanFolder = folder.replace(/^\/+|\/+$/g, "").replace(/^wiki\//, "");
+          let listed = await ctx.db.listDocumentsFiltered({
+            source_kind: "wiki",
+            folder,
+            archived: "exclude",
+          });
+          if (cleanFolder) {
+            listed = listed.filter((d) => d.relative_path.startsWith(`wiki/${cleanFolder}/`));
+          }
+          if (excludeIndex) {
+            listed = listed.filter((d) => !d.filename.toLowerCase().endsWith("index.md"));
+          }
+          const remaining = Math.max(0, MAX_BATCH_GET - effectiveIds.length - paths.length);
+          const capped = listed.slice(0, Math.min(folderLimit, remaining));
+          if (fields === "meta") {
+            for (const d of capped) pushDoc(d);
+          } else {
+            for (const d of capped) effectiveIds.push(d.id);
+          }
+        }
+
+        // Batch fetch IDs and paths in parallel (single SQL ANY($1::text[]) on PostgresStore)
+        const pathCandidates = new Set<string>();
+        for (const rawPath of paths) {
+          const clean = rawPath.replace(/^\/+/, "");
+          if (!clean) continue;
+          pathCandidates.add(clean);
+          if (!clean.startsWith("wiki/")) pathCandidates.add(`wiki/${clean}`);
+        }
+        const candidatePathList = [...pathCandidates];
+
+        const [byIdRows, byPathRows] = await Promise.all([
+          effectiveIds.length === 0
+            ? Promise.resolve<Document[]>([])
+            : typeof ctx.db.getDocumentsByIds === "function"
+              ? ctx.db.getDocumentsByIds(effectiveIds)
+              : Promise.all(effectiveIds.map((id) => ctx.db.getDocument(id))).then((arr) =>
+                  arr.filter((d): d is Document => d !== null),
+                ),
+          candidatePathList.length === 0
+            ? Promise.resolve<Document[]>([])
+            : typeof ctx.db.getDocumentsByRelativePaths === "function"
+              ? ctx.db.getDocumentsByRelativePaths(candidatePathList)
+              : Promise.all(candidatePathList.map((p) => ctx.db.getDocumentByRelativePath(p))).then((arr) =>
+                  arr.filter((d): d is Document => d !== null),
+                ),
+        ]);
+
+        const docById = new Map(byIdRows.map((d) => [d.id, d]));
+        const docByPath = new Map(byPathRows.map((d) => [d.relative_path, d]));
+
+        for (const id of effectiveIds) {
+          const doc = docById.get(id);
+          if (!doc) {
+            if (ids.includes(id)) notFound.push(id);
+          } else {
+            pushDoc(doc);
+          }
         }
         for (const rawPath of paths) {
           const clean = rawPath.replace(/^\/+/, "");
-          let doc = await ctx.db.getDocumentByRelativePath(clean);
-          if (!doc && !clean.startsWith("wiki/")) {
-            doc = await ctx.db.getDocumentByRelativePath(`wiki/${clean}`);
-          }
+          const doc = docByPath.get(clean) ?? (!clean.startsWith("wiki/") ? docByPath.get(`wiki/${clean}`) : undefined);
           if (!doc) notFound.push(rawPath);
           else pushDoc(doc);
         }

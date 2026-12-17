@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { Hono, type Context } from "hono";
+import { compress, COMPRESSIBLE_CONTENT_TYPE_REGEX } from "hono/compress";
 import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { resolveAllOAuthProviders } from "../auth/oauth.js";
@@ -122,10 +123,19 @@ export function createApp(deps: AppDeps): Hono {
     cors({
       origin: "*",
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowHeaders: ["Accept", "Authorization", "Content-Type", "Range", "X-LLMWiki-Space"],
-      exposeHeaders: ["Link", "Content-Range", "Accept-Ranges", "Content-Disposition"],
+      allowHeaders: ["Accept", "Authorization", "Content-Type", "If-Match", "If-None-Match", "Range", "X-LLMWiki-Space"],
+      exposeHeaders: ["ETag", "Link", "Content-Range", "Accept-Ranges", "Content-Disposition"],
       credentials: true,
       maxAge: 300,
+    }),
+  );
+
+  app.use(
+    "*",
+    compress({
+      threshold: 1024,
+      contentTypeFilter: (contentType) =>
+        !contentType.includes("text/event-stream") && COMPRESSIBLE_CONTENT_TYPE_REGEX.test(contentType),
     }),
   );
 
@@ -146,6 +156,8 @@ export function createApp(deps: AppDeps): Hono {
       getUserById: deps.db.getUserById ? (id) => deps.db.getUserById!(id) : undefined,
       listUserSpaceRoles: deps.db.listUserSpaceRoles ? (uid) => deps.db.listUserSpaceRoles!(uid) : undefined,
       cookieSecretFallback,
+      cacheTtlMs: 30_000,
+      touchThrottleMs: 60_000,
     }),
   );
 

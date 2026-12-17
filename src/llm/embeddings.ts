@@ -54,10 +54,14 @@ export function isEmbeddingNotConfiguredError(error: unknown): boolean {
 
 export async function loadEmbeddingSettings(db: Store | null): Promise<EmbeddingSettings> {
   if (!db) throw new Error("no database");
-  const instanceId = (await db.getConfig(CONFIG_EMBEDDING_INSTANCE_ID)).trim();
-  const model = (await db.getConfig(CONFIG_EMBEDDING_MODEL)).trim();
-  const dimRaw = await db.getConfig(CONFIG_EMBEDDING_DIM);
-  const minCosineRaw = await db.getConfig(CONFIG_EMBEDDING_MIN_COSINE);
+  const [rawInstanceId, rawModel, dimRaw, minCosineRaw] = await Promise.all([
+    db.getConfig(CONFIG_EMBEDDING_INSTANCE_ID),
+    db.getConfig(CONFIG_EMBEDDING_MODEL),
+    db.getConfig(CONFIG_EMBEDDING_DIM),
+    db.getConfig(CONFIG_EMBEDDING_MIN_COSINE),
+  ]);
+  const instanceId = rawInstanceId.trim();
+  const model = rawModel.trim();
   const settings: EmbeddingSettings = {
     instanceId,
     model,

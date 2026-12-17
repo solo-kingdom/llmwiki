@@ -34,6 +34,7 @@ const CJK_SEQ_RE = /[\u4e00-\u9fff]+/g;
 // Split on whitespace, symbols, and punctuation except underscore so snake_case identifiers stay intact.
 const SEGMENT_SPLIT_RE = /(?:[\s\p{S}]|(?!_)\p{P})+/u;
 const HNSW_VECTOR_DIMS = new Set([768, 1024, 1536]);
+const HNSW_HALFVEC_DIMS = new Set([3072]);
 
 export class SearchValidationError extends Error {
   public readonly status = 400;
@@ -610,6 +611,9 @@ function filterBySearchOptions(results: SearchChunk[], options: SearchOptions): 
 export function vectorDistanceSql(column: string, paramIndex: number, dim: number): string {
   if (HNSW_VECTOR_DIMS.has(dim)) {
     return `(${column}::vector(${dim}) <=> $${paramIndex}::vector(${dim}))`;
+  }
+  if (HNSW_HALFVEC_DIMS.has(dim)) {
+    return `(${column}::halfvec(${dim}) <=> $${paramIndex}::halfvec(${dim}))`;
   }
   return `(${column} <=> $${paramIndex}::vector)`;
 }

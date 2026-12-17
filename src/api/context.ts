@@ -132,6 +132,31 @@ export function contentHash(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
+export function computeWeakEtag(parts: Array<string | number | boolean | undefined>): string {
+  const hash = createHash("sha256")
+    .update(parts.map((p) => (p === undefined ? "" : String(p))).join("\0"), "utf8")
+    .digest("hex")
+    .slice(0, 24);
+  return `W/"${hash}"`;
+}
+
+export function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (!header || !etag) return false;
+  const normalize = (raw: string) => {
+    let s = raw.trim();
+    if (s.startsWith("W/")) s = s.slice(2).trim();
+    if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) s = s.slice(1, -1);
+    return s;
+  };
+  const target = normalize(etag);
+  if (!target) return false;
+  for (const part of header.split(",")) {
+    const cleaned = part.trim();
+    if (cleaned === "*" || normalize(cleaned) === target) return true;
+  }
+  return false;
+}
+
 export function maskKey(key: string): string {
   if (!key) return "";
   if (key.length <= 8) return "****";
@@ -176,6 +201,7 @@ export async function applyPageWrite(
     refs: [],
   };
   await ctx.db.applyChangeSet(changeSet, [write]);
+  invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId ?? doc.space_id);
   if (!doc.id && doc.relative_path) {
     const persisted = await ctx.db.getDocumentByRelativePath(doc.relative_path).catch(() => null);
     if (persisted?.id) doc.id = persisted.id;
@@ -219,6 +245,7 @@ export async function applyPageDeletes(
     { id: randomUUID(), kind, summary, page_count: writes.length, created_at: "" },
     writes,
   );
+  invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId);
   if (docIdsToClean.length > 0 && typeof ctx.db.deleteMirrorLinksForTarget === "function") {
     for (const docId of docIdsToClean) {
       await ctx.db.deleteMirrorLinksForTarget("wiki_document", docId).catch(() => undefined);
@@ -272,31 +299,98 @@ export interface WikilinkPayload {
   title: string;
 }
 
+interface CachedRefIndex {
+  expiresAt: number;
+  parser: ReferenceParser;
+  docById: Map<string, { title: string; filename: string }>;
+}
+
+const REF_INDEX_CACHE_TTL_MS = 5_000;
+const refIndexCacheByRoot = new WeakMap<object, Map<string, CachedRefIndex>>();
+
+export function invalidateReferencesIndexCache(rootDb?: Store, spaceId?: string): void {
+  if (!rootDb) return;
+  const bySpace = refIndexCacheByRoot.get(rootDb);
+  if (!bySpace) return;
+  if (spaceId) bySpace.delete(spaceId);
+  else bySpace.clear();
+}
+
 /** Reference payload appended to document responses: structured entries plus a
  * resolution map for inline [[..]] links so the web can render them clickable. */
 export async function buildReferencesPayload(
   db: Store,
   doc: Document,
+  cacheRoot?: Store,
 ): Promise<{ reference_entries: ReferenceEntryPayload[]; wikilinks: WikilinkPayload[] }> {
-  const entries = await db.listReferenceEntries(doc.id);
-  const docs = await db.listDocumentsFiltered({ archived: "include" });
-  const parser = new ReferenceParser(
-    docs.map((d) => ({
-      id: d.id,
-      filename: d.filename,
-      title: d.title,
-      path: d.path,
-      aliases: d.aliases ?? [],
-    })),
-  );
-  const docPath = `${doc.path}${doc.filename}`;
-  const byText = new Map<string, WikilinkPayload>();
+  // Scan inline [[..]] tokens first: documents without inline wikilinks skip the full-space document scan entirely.
+  const wikiTokens: string[] = [];
+  const seenTokens = new Set<string>();
   for (const match of doc.content?.matchAll(WIKI_DOUBLE_BRACKET_RE) ?? []) {
     const text = (match[1] ?? "").trim();
-    if (!text || isBlueprintLinkTarget(text) || byText.has(text)) continue;
-    const docId = parser.resolveLink(text, docPath);
-    const target = docId ? docs.find((d) => d.id === docId) : undefined;
-    byText.set(text, {
+    if (!text || isBlueprintLinkTarget(text) || seenTokens.has(text)) continue;
+    seenTokens.add(text);
+    wikiTokens.push(text);
+  }
+
+  const entriesPromise = db.listReferenceEntries(doc.id);
+  if (wikiTokens.length === 0) {
+    const entries = await entriesPromise;
+    return {
+      reference_entries: entries.map((entry) => ({
+        kind: entry.kind,
+        raw_text: entry.rawText,
+        target_document_id: entry.targetDocumentId,
+        annotation: entry.annotation,
+        target_title: entry.targetTitle || entry.targetFilename,
+      })),
+      wikilinks: [],
+    };
+  }
+
+  const loadIndex = async (): Promise<CachedRefIndex> => {
+    const spaceKey = db.spaceId ?? doc.space_id ?? DEFAULT_SPACE_ID;
+    const now = Date.now();
+    if (cacheRoot) {
+      const bySpace = refIndexCacheByRoot.get(cacheRoot);
+      const cached = bySpace?.get(spaceKey);
+      if (cached && cached.expiresAt > now) {
+        return cached;
+      }
+    }
+    const docs = await db.listDocumentsFiltered({ archived: "include" });
+    const parser = new ReferenceParser(
+      docs.map((d) => ({
+        id: d.id,
+        filename: d.filename,
+        title: d.title,
+        path: d.path,
+        aliases: d.aliases ?? [],
+      })),
+    );
+    const docById = new Map<string, { title: string; filename: string }>();
+    for (const d of docs) {
+      docById.set(d.id, { title: d.title, filename: d.filename });
+    }
+    const built: CachedRefIndex = { expiresAt: now + REF_INDEX_CACHE_TTL_MS, parser, docById };
+    if (cacheRoot) {
+      let bySpace = refIndexCacheByRoot.get(cacheRoot);
+      if (!bySpace) {
+        bySpace = new Map();
+        refIndexCacheByRoot.set(cacheRoot, bySpace);
+      }
+      bySpace.set(spaceKey, built);
+    }
+    return built;
+  };
+
+  const [entries, index] = await Promise.all([entriesPromise, loadIndex()]);
+  const docPath = `${doc.path}${doc.filename}`;
+  const wikilinks: WikilinkPayload[] = [];
+  for (const text of wikiTokens) {
+    const docId = index.parser.resolveLink(text, docPath);
+    const target = docId ? index.docById.get(docId) : undefined;
+    wikilinks.push({
       text,
       doc_id: docId,
       title: target?.title ?? target?.filename ?? "",
@@ -310,6 +404,6 @@ export async function buildReferencesPayload(
       annotation: entry.annotation,
       target_title: entry.targetTitle || entry.targetFilename,
     })),
-    wikilinks: [...byText.values()],
+    wikilinks,
   };
 }

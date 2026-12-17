@@ -101,13 +101,14 @@ export const searchTool: Tool = {
 export const readTool: Tool = {
   name: "read",
   description:
-    "Read a document from the knowledge vault by path or document id. Supports optional line range (line_start/line_end) and outline_only mode.",
+    "Read a document from the knowledge vault by path or document id. Supports optional line range (line_start/line_end), heading section extraction, and outline_only mode.",
   inputSchema: {
     type: "object",
     properties: {
       path: { type: "string", description: "Path or document ID to read" },
       line_start: { type: "integer", description: "Optional 1-based start line (inclusive)" },
       line_end: { type: "integer", description: "Optional 1-based end line (inclusive)" },
+      heading: { type: "string", description: "Optional Markdown heading title to extract just that section" },
       outline_only: { type: "boolean", description: "Return only Markdown headings with line numbers" },
     },
     required: ["path"],
@@ -578,6 +579,7 @@ export async function executeLocalReferences(
 export interface ReadFormatOptions {
   lineStart?: number;
   lineEnd?: number;
+  heading?: string;
   outlineOnly?: boolean;
 }
 
@@ -610,6 +612,57 @@ export function extractMarkdownOutline(content: string): string[] {
   return headings;
 }
 
+export function extractMarkdownSection(content: string, heading: string): { text: string; matched: boolean } {
+  const needle = heading.trim().replace(/^#+\s*/, "").trim().toLowerCase();
+  if (!needle) return { text: content, matched: false };
+  const lines = content.split(/\r?\n/);
+
+  const scan = (exactOnly: boolean): { text: string; matched: boolean } => {
+    let inFrontmatter = false;
+    let inFence = false;
+    let startIdx = -1;
+    let startLevel = 0;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i] ?? "";
+      const trimmed = line.trim();
+      if (i === 0 && trimmed === "---") {
+        inFrontmatter = true;
+        continue;
+      }
+      if (inFrontmatter) {
+        if (trimmed === "---") inFrontmatter = false;
+        continue;
+      }
+      if (/^(```|~~~)/.test(trimmed)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const m = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+      if (!m) continue;
+      const lvl = m[1]!.length;
+      const title = m[2]!.trim().toLowerCase();
+      if (startIdx < 0) {
+        const hit = exactOnly ? title === needle : title === needle || title.includes(needle);
+        if (hit) {
+          startIdx = i;
+          startLevel = lvl;
+        }
+      } else if (lvl <= startLevel) {
+        return { text: lines.slice(startIdx, i).join("\n").trimEnd(), matched: true };
+      }
+    }
+    if (startIdx >= 0) {
+      return { text: lines.slice(startIdx).join("\n").trimEnd(), matched: true };
+    }
+    return { text: "", matched: false };
+  };
+
+  const exact = scan(true);
+  return exact.matched ? exact : scan(false);
+}
+
 export function formatDocumentRead(doc: Document, opts: ReadFormatOptions = {}): string {
   const lines = (doc.content ?? "").split(/\r?\n/);
   const totalLines = lines.length;
@@ -623,6 +676,12 @@ export function formatDocumentRead(doc: Document, opts: ReadFormatOptions = {}):
     const headings = extractMarkdownOutline(doc.content ?? "");
     output += `Lines: ${totalLines} (outline_only)\n\n---\n\n`;
     output += headings.length > 0 ? headings.join("\n") : "(no markdown headings)";
+    return output;
+  }
+
+  if (opts.heading) {
+    const sec = extractMarkdownSection(doc.content ?? "", opts.heading);
+    output += `Section: ${opts.heading}${sec.matched ? "" : " (not found)"}\n\n---\n\n${sec.text}`;
     return output;
   }
 
@@ -647,8 +706,10 @@ export function parseReadFormatOptions(args: Record<string, unknown>): ReadForma
     typeof args["line_end"] === "number" && Number.isFinite(args["line_end"])
       ? args["line_end"]
       : undefined;
+  const heading =
+    typeof args["heading"] === "string" && args["heading"].trim() ? args["heading"].trim() : undefined;
   const outlineOnly = args["outline_only"] === true;
-  return { lineStart, lineEnd, outlineOnly };
+  return { lineStart, lineEnd, heading, outlineOnly };
 }
 
 export async function executeLocalRead(

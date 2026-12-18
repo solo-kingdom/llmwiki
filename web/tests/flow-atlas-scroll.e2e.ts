@@ -64,12 +64,28 @@ const mockFlowItem = {
   payload: {
     spec: {
       meta: { title: "SampleTrackingPipe", subtitle: "测试 4 步追踪管线", width: 1200, height: 600 },
-      lanes: [{ id: "lane1", label: "在线追踪", x: 20, y: 40, w: 1100, h: 480 }],
+      lanes: [
+        { id: "lane1", label: "在线追踪", shortLabel: "在线追踪", x: 20, y: 40, w: 620, h: 480 },
+        { id: "lane2", label: "下游落库", shortLabel: "下游落库", x: 680, y: 40, w: 460, h: 480 },
+      ],
       services: [],
       nodes: [
         {
+          id: "c1",
+          lane: "lane1",
+          kind: "process",
+          entity: "PipelineGroup",
+          name: "可折叠容器组",
+          container: true,
+          x: 70,
+          y: 110,
+          w: 360,
+          h: 220,
+        },
+        {
           id: "n1",
           lane: "lane1",
+          parent: "c1",
           kind: "process",
           entity: "SampleTrackingPipe",
           name: "供给侧 4 步追踪管线",
@@ -96,6 +112,18 @@ const mockFlowItem = {
           ],
           pseudocode: longProtoCode,
           code: longProtoCode,
+        },
+        {
+          id: "n2",
+          lane: "lane2",
+          kind: "entity",
+          entity: "TrackingStore",
+          name: "落库存储",
+          plain: "阶段 2 存储节点",
+          x: 760,
+          y: 180,
+          w: 200,
+          h: 80,
         },
       ],
       edges: [],
@@ -251,7 +279,7 @@ test.describe("Flow Atlas modal cards, source code blocks, and mini-card vertica
     })
 
     await page.goto("/mirror/item/flow-scroll-fixture", { waitUntil: "networkidle" })
-    const node = page.locator(".fa-node-group").first()
+    const node = page.locator('.fa-node-group[data-node-id="n1"]')
     await expect(node).toBeVisible()
 
     // 1. Open detail modal and switch to 实体与存储 tab
@@ -368,5 +396,66 @@ test.describe("Flow Atlas modal cards, source code blocks, and mini-card vertica
     await page.waitForTimeout(150)
     const zoomAfter = (await page.locator(".fa-zoom-val").textContent())?.trim()
     expect(zoomAfter).toBe(zoomBefore)
+
+    // 6. Minimap is hidden by default, anchored bottom-right when toggled, and clears mini-card
+    const minimap = page.locator(".fa-minimap")
+    await expect(minimap).toHaveCount(0)
+
+    // Close mini-card first, open minimap and check bottom-right placement
+    await page.keyboard.press("Escape")
+    await expect(page.locator(".fa-mini-card")).toHaveCount(0)
+
+    await page.getByRole("button", { name: "展开小地图" }).click()
+    await expect(minimap).toBeVisible()
+    const viewportBox = (await page.locator(".fa-viewport").boundingBox())!
+    const minimapBox = (await minimap.boundingBox())!
+    expect(minimapBox.x).toBeGreaterThan(viewportBox.x + viewportBox.width / 2)
+    expect(viewportBox.x + viewportBox.width - (minimapBox.x + minimapBox.width)).toBeLessThan(32)
+    expect(minimapBox.y).toBeGreaterThan(viewportBox.y + viewportBox.height / 2)
+
+    // Open mini-card while minimap is open: minimap shifts left and does not overlap mini-card
+    await node.click()
+    await expect(page.locator(".fa-mini-card")).toBeVisible()
+    await expect
+      .poll(async () => {
+        const mm = await minimap.boundingBox()
+        const mc = await page.locator(".fa-mini-card").boundingBox()
+        if (!mm || !mc) return false
+        return mm.x + mm.width <= mc.x + 2
+      })
+      .toBe(true)
+
+    // Collapse minimap back and close mini-card
+    await page.getByRole("button", { name: "收起小地图" }).first().click()
+    await expect(minimap).toHaveCount(0)
+    await page.keyboard.press("Escape")
+
+    // 7. Drag canvas then click stopPropagation container collapse button & bottom focus-lane button
+    const world = page.locator('[data-fa-world="1"]')
+    const transformBeforeDrag = await world.getAttribute("transform")
+    await page.mouse.move(viewportBox.x + viewportBox.width * 0.5, viewportBox.y + viewportBox.height * 0.5)
+    await page.mouse.down()
+    await page.mouse.move(viewportBox.x + viewportBox.width * 0.5 - 140, viewportBox.y + viewportBox.height * 0.5 - 60, {
+      steps: 6,
+    })
+    await page.mouse.up()
+    await page.waitForTimeout(60)
+    const transformAfterDrag = await world.getAttribute("transform")
+    expect(transformAfterDrag).not.toBe(transformBeforeDrag)
+
+    // Container collapse button stops pointerdown propagation; must still work right after canvas drag
+    const containerCollapseBtn = page.locator('.fa-node-group[data-node-id="c1"] .fa-collapse-btn')
+    await expect(containerCollapseBtn).toBeVisible()
+    await containerCollapseBtn.click()
+    await expect(node).toHaveCount(0)
+    // Click again to expand back
+    await containerCollapseBtn.click()
+    await expect(node).toBeVisible()
+
+    // Bottom focus-lane button must still refocus canvas right after drag
+    await page.locator(".fa-hud-lanes button", { hasText: "下游落库" }).click()
+    await expect
+      .poll(async () => world.getAttribute("transform"))
+      .not.toBe(transformAfterDrag)
   })
 })

@@ -146,4 +146,21 @@ describe("Flow Atlas vertical scroll structural guards", () => {
     expect(hudGuardIdx, "onWheel must bail out when target is inside [data-fa-hud='1']").toBeGreaterThanOrEqual(0)
     expect(preventIdx).toBeGreaterThan(hudGuardIdx)
   })
+
+  it("hides minimap by default and anchors it to the bottom-right corner", () => {
+    const viewerSrc = fs.readFileSync(viewerPath, "utf8")
+    expect(viewerSrc).toContain("const [minimapOpen, setMinimapOpen] = React.useState(false)")
+
+    const minimapRule = rules.find((r) => r.selectors.includes(".fa-minimap"))
+    expect(minimapRule, ".fa-minimap CSS rule must exist").toBeDefined()
+    expect(minimapRule!.declarations.get("right")).toBe("16px")
+    expect(minimapRule!.declarations.get("bottom")).toBe("58px")
+    expect(minimapRule!.declarations.has("left")).toBe(false)
+  })
+
+  it("resets dragMovedRef after pointerup so subsequent clicks are never swallowed", () => {
+    const viewerSrc = fs.readFileSync(viewerPath, "utf8")
+    expect(viewerSrc).toContain("resetDragMovedSoon()")
+    expect(viewerSrc).toContain("onPointerCancel={handlePointerUp}")
+  })
 })

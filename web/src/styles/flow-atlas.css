@@ -3125,10 +3125,10 @@
   pointer-events: none;
 }
 
-/* Interactive Minimap */
+/* Interactive Minimap (bottom-right, hidden by default) */
 .fa-minimap {
   position: absolute;
-  left: 14px;
+  right: 16px;
   bottom: 58px;
   z-index: 22;
   width: 212px;
@@ -3140,6 +3140,11 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  transition: right 0.18s ease;
+}
+
+.fa-minimap.fa-minimap-avoid-card {
+  right: 420px;
 }
 
 .fa-minimap-head {
@@ -3216,6 +3221,12 @@
 .dark .fa-minimap-viewport {
   fill: rgba(129, 140, 248, 0.2);
   stroke: #818cf8;
+}
+
+@container (max-width: 660px) {
+  .fa-minimap.fa-minimap-avoid-card {
+    right: 16px;
+  }
 }
 
 @container (max-width: 640px) {

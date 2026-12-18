@@ -508,6 +508,7 @@ export function FlowAtlasViewer({
   const [dragging, setDragging] = React.useState(false)
   const dragStartRef = React.useRef<{ x: number; y: number; tx: number; ty: number } | null>(null)
   const dragMovedRef = React.useRef(false)
+  const dragResetTimerRef = React.useRef<number | null>(null)
   const [nodeDrag, setNodeDrag] = React.useState<{
     nodeId: string
     startClientX: number
@@ -530,7 +531,7 @@ export function FlowAtlasViewer({
   const [showQuickIcons, setShowQuickIcons] = React.useState(false)
   const [mainlineOnly, setMainlineOnly] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
-  const [minimapOpen, setMinimapOpen] = React.useState(!compact)
+  const [minimapOpen, setMinimapOpen] = React.useState(false)
   const [exportingPng, setExportingPng] = React.useState(false)
 
   const isArchDiagram = spec.meta?.diagramType === "architecture"
@@ -973,9 +974,33 @@ export function FlowAtlasViewer({
     if (logicBodyRef.current) logicBodyRef.current.scrollTop = 0
   }, [effectiveLogicTabId, logicOpen])
 
+  const cancelPendingDragReset = React.useCallback(() => {
+    if (dragResetTimerRef.current !== null) {
+      window.clearTimeout(dragResetTimerRef.current)
+      dragResetTimerRef.current = null
+    }
+  }, [])
+
+  const resetDragMovedSoon = React.useCallback(() => {
+    cancelPendingDragReset()
+    if (!dragMovedRef.current) return
+    // Suppress only the click dispatched synchronously right after pointerup; reset on next turn
+    // so subsequent clicks that bypass viewport pointerdown (e.g. stopPropagation controls) still fire.
+    dragResetTimerRef.current = window.setTimeout(() => {
+      dragMovedRef.current = false
+      dragResetTimerRef.current = null
+    }, 0)
+  }, [cancelPendingDragReset])
+
+  React.useEffect(() => cancelPendingDragReset, [cancelPendingDragReset])
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
-    if ((e.target as HTMLElement).closest("[data-fa-hud='1']")) return
+    cancelPendingDragReset()
+    if ((e.target as HTMLElement).closest("[data-fa-hud='1']")) {
+      dragMovedRef.current = false
+      return
+    }
     if (nodeDragRef.current) return
     setDragging(true)
     dragMovedRef.current = false
@@ -991,7 +1016,9 @@ export function FlowAtlasViewer({
       if (moved) dragMovedRef.current = true
       const curX = Math.round((activeNodeDrag.origX + dx) / 12) * 12
       const curY = Math.round((activeNodeDrag.origY + dy) / 12) * 12
-      setNodeDrag({ ...activeNodeDrag, curX, curY, moved })
+      const nextDrag = { ...activeNodeDrag, curX, curY, moved }
+      nodeDragRef.current = nextDrag
+      setNodeDrag(nextDrag)
       return
     }
     if (!dragging || !dragStartRef.current) return
@@ -1002,9 +1029,10 @@ export function FlowAtlasViewer({
     setTy(dragStartRef.current.ty + dy)
   }
 
-  const handlePointerUp = () => {
+  const handlePointerUp = React.useCallback(() => {
     const activeNodeDrag = nodeDragRef.current
     if (activeNodeDrag) {
+      nodeDragRef.current = null
       setNodeDrag(null)
       if (
         activeNodeDrag.moved &&
@@ -1012,11 +1040,27 @@ export function FlowAtlasViewer({
       ) {
         onNodeMove?.(activeNodeDrag.nodeId, activeNodeDrag.curX, activeNodeDrag.curY)
       }
+      resetDragMovedSoon()
       return
     }
     setDragging(false)
     dragStartRef.current = null
-  }
+    resetDragMovedSoon()
+  }, [onNodeMove, resetDragMovedSoon])
+
+  // Guarantee drag state cleans up even if pointer is released outside viewport or window blurs
+  React.useEffect(() => {
+    if (!dragging && !nodeDrag) return
+    const onGlobalEnd = () => handlePointerUp()
+    window.addEventListener("pointerup", onGlobalEnd)
+    window.addEventListener("pointercancel", onGlobalEnd)
+    window.addEventListener("blur", onGlobalEnd)
+    return () => {
+      window.removeEventListener("pointerup", onGlobalEnd)
+      window.removeEventListener("pointercancel", onGlobalEnd)
+      window.removeEventListener("blur", onGlobalEnd)
+    }
+  }, [dragging, nodeDrag, handlePointerUp])
 
   const focusNodes = React.useCallback(
     (ids: string[]) => {
@@ -2622,6 +2666,7 @@ export function FlowAtlasViewer({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerUp}
         onClick={(e) => {
           if (dragMovedRef.current) return
@@ -2837,6 +2882,11 @@ export function FlowAtlasViewer({
                     <g
                       className="fa-collapse-btn"
                       data-fa-interactive="1"
+                      onPointerDown={(e) => {
+                        e.stopPropagation()
+                        cancelPendingDragReset()
+                        dragMovedRef.current = false
+                      }}
                       onClick={(e) => {
                         e.stopPropagation()
                         if (dragMovedRef.current) return
@@ -3110,9 +3160,10 @@ export function FlowAtlasViewer({
                       ? (e) => {
                           if (e.button !== 0) return
                           e.stopPropagation()
+                          cancelPendingDragReset()
                           dragMovedRef.current = false
                           const orig = rawNodeMap.get(node.id) ?? node
-                          setNodeDrag({
+                          const nextDrag = {
                             nodeId: node.id,
                             startClientX: e.clientX,
                             startClientY: e.clientY,
@@ -3121,7 +3172,9 @@ export function FlowAtlasViewer({
                             curX: orig.x,
                             curY: orig.y,
                             moved: false,
-                          })
+                          }
+                          nodeDragRef.current = nextDrag
+                          setNodeDrag(nextDrag)
                         }
                       : undefined
                   }
@@ -3180,7 +3233,11 @@ export function FlowAtlasViewer({
                         <g
                           className="fa-collapse-btn"
                           data-fa-interactive="1"
-                          onPointerDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => {
+                            e.stopPropagation()
+                            cancelPendingDragReset()
+                            dragMovedRef.current = false
+                          }}
                           onClick={(e) => {
                             e.stopPropagation()
                             if (dragMovedRef.current) return
@@ -3324,6 +3381,11 @@ export function FlowAtlasViewer({
                   {showQuickIcons && quickTotal > 0 ? (
                     <g
                       className={`fa-quick-badge-group ${isNodeMainline ? "fa-is-mainline" : ""}`}
+                      onPointerDown={(e) => {
+                        e.stopPropagation()
+                        cancelPendingDragReset()
+                        dragMovedRef.current = false
+                      }}
                       onClick={(e) => {
                         e.stopPropagation()
                         if (dragMovedRef.current) return
@@ -3342,6 +3404,11 @@ export function FlowAtlasViewer({
                   {hasDrill ? (
                     <g
                       className="fa-drill-badge-group"
+                      onPointerDown={(e) => {
+                        e.stopPropagation()
+                        cancelPendingDragReset()
+                        dragMovedRef.current = false
+                      }}
                       onClick={(e) => {
                         e.stopPropagation()
                         if (dragMovedRef.current) return
@@ -3425,7 +3492,7 @@ export function FlowAtlasViewer({
           </g>
         </svg>
 
-        {/* Collapsible Interactive Minimap (bottom-left to avoid overlapping bottom-right mini-card) */}
+        {/* Collapsible Interactive Minimap (bottom-right, hidden by default; shifts left when mini-card is open) */}
         {!(compact && !fullscreen) && minimapOpen && displayNodes.length > 0 ? (() => {
           const pad = 24
           const bx = worldBounds.x - pad
@@ -3437,7 +3504,11 @@ export function FlowAtlasViewer({
           const viewW = viewportSize.w / scale
           const viewH = viewportSize.h / scale
           return (
-            <div className="fa-minimap" data-fa-hud="1" aria-label="画布小地图">
+            <div
+              className={`fa-minimap ${miniTarget !== null ? "fa-minimap-avoid-card" : ""}`}
+              data-fa-hud="1"
+              aria-label="画布小地图"
+            >
               <div className="fa-minimap-head">
                 <span>小地图</span>
                 <button

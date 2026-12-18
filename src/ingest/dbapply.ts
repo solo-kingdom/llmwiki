@@ -368,8 +368,11 @@ export async function storeReferenceEntries(
       annotation: entry.annotation,
       position: entry.position,
     }));
-    if (updatePaths.has(rel) && typeof db.mergeReferenceEntriesInTx === "function") {
-      await db.mergeReferenceEntriesInTx(doc.id, mapped);
+    if (updatePaths.has(rel)) {
+      if (mapped.length === 0) continue;
+      if (typeof db.mergeReferenceEntriesInTx === "function") {
+        await db.mergeReferenceEntriesInTx(doc.id, mapped);
+      }
     } else {
       await db.replaceReferenceEntriesInTx(doc.id, mapped);
     }

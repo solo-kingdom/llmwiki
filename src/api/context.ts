@@ -206,8 +206,12 @@ export async function applyPageWrite(
     const persisted = await ctx.db.getDocumentByRelativePath(doc.relative_path).catch(() => null);
     if (persisted?.id) doc.id = persisted.id;
   }
-  const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, norm.entries]]);
-  await storeReferenceEntries(ctx.db, extracted);
+  const shouldStoreRefEntries = operation === "create" || norm.entries.length > 0;
+  if (shouldStoreRefEntries) {
+    const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, norm.entries]]);
+    const updatePaths = operation === "update" ? new Set([doc.relative_path]) : undefined;
+    await storeReferenceEntries(ctx.db, extracted, updatePaths);
+  }
   await rebuildReferences(ctx.db, [doc.relative_path]);
   await syncWikiDocumentBlueprintLinksFromContent(ctx.db, doc, ctx.globalDb).catch(() => undefined);
   ctx.wakeEmbeddingWorker?.();

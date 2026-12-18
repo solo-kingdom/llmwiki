@@ -198,6 +198,77 @@ function makeStore() {
   });
 }
 
+function makeStoreWithSpies() {
+  const replaceReferenceEntriesInTx = vi.fn().mockResolvedValue(undefined);
+  const mergeReferenceEntriesInTx = vi.fn().mockResolvedValue(undefined);
+  const docs = new Map<string, Document>([
+    [
+      "doc-1",
+      {
+        id: "doc-1",
+        user_id: "default",
+        filename: "a.md",
+        title: "Alpha",
+        path: "/wiki/dev/api/",
+        relative_path: "wiki/dev/api/a.md",
+        source_kind: "wiki",
+        file_type: "md",
+        file_size: 100,
+        document_number: 1,
+        status: "ready",
+        page_count: 1,
+        content: "---\ntitle: Alpha\ntype: concept\ndate: 2026-12-01\ntags: [api]\n---\n\n# Alpha\n\n## Notes\n\n- existing\n",
+        tags: ["api"],
+        date: "2026-12-01",
+        metadata: "{}",
+        error_message: "",
+        version: 1,
+        parser: "md",
+        content_hash: "h1",
+        stale_since: "",
+        highlights: "[]",
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+        page_type: "concept",
+      },
+    ],
+  ]);
+  const store = {
+    spaceId: "default",
+    getConfig: vi.fn().mockResolvedValue(""),
+    getSpace: vi.fn().mockResolvedValue(null),
+    listDocumentsFiltered: vi.fn(async () => [...docs.values()]),
+    getDocument: vi.fn(async (id: string) => docs.get(id) ?? null),
+    getDocumentByRelativePath: vi.fn(async (rel: string) => {
+      for (const d of docs.values()) {
+        if (d.relative_path === rel) return d;
+      }
+      return null;
+    }),
+    listReferenceEntries: vi.fn().mockResolvedValue([]),
+    listDocumentArchiveSources: vi.fn().mockResolvedValue([]),
+    applyChangeSet: vi.fn(async (_cs, writes: Array<{ document?: Document }>) => {
+      for (const w of writes) {
+        if (w.document) {
+          docs.set(w.document.id, { ...w.document, version: (w.document.version ?? 0) + 1 });
+        }
+      }
+    }),
+    replaceReferenceEntriesInTx,
+    mergeReferenceEntriesInTx,
+    replaceReferencesInTx: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Store;
+
+  const app = createApp({
+    db: store,
+    token: "",
+    workspace: "",
+    webRoot: "/tmp/nonexistent-web",
+    skillsRoot: path.resolve(process.cwd(), "skills"),
+  });
+  return { app, replaceReferenceEntriesInTx, mergeReferenceEntriesInTx };
+}
+
 describe("s1 HTTP API agent parity", () => {
   it("supports GET /api/v1/documents/by-path with include_content", async () => {
     const app = makeStore();
@@ -406,5 +477,34 @@ describe("s1 HTTP API agent parity", () => {
     const rolled = (await rollRes.json()) as Document;
     expect(rolled.last_verified).toBe("2026-12-18");
     expect(rolled.review_after).toBe("2027-03-18");
+  });
+
+  it("preserves existing document_reference_entries on manual PATCH/PUT updates and merges new trailing refs", async () => {
+    const { app, replaceReferenceEntriesInTx, mergeReferenceEntriesInTx } = makeStoreWithSpies();
+
+    // PATCH without trailing reference sections must NOT wipe existing reference entries
+    const patchRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        frontmatter_merge: { last_verified: "2026-12-18" },
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(replaceReferenceEntriesInTx).not.toHaveBeenCalled();
+    expect(mergeReferenceEntriesInTx).not.toHaveBeenCalled();
+
+    // PUT with explicit trailing reference section merges instead of replacing
+    const putRes = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content:
+          "---\ntitle: Alpha\ntype: concept\ndate: 2026-12-01\ntags: [api]\n---\n\n# Alpha\n\nBody\n\n## 相关页面\n\n- [[Alpha]] — self note\n",
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    expect(replaceReferenceEntriesInTx).not.toHaveBeenCalled();
+    expect(mergeReferenceEntriesInTx).toHaveBeenCalledTimes(1);
   });
 });

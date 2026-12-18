@@ -309,11 +309,13 @@ export function patchDocumentContent(
     expected_content_hash?: string
     dry_run?: boolean
   },
+  options?: { spaceId?: string },
 ): Promise<Document & { applied_edits?: number; changed?: boolean; line_delta?: number }> {
   return request<Document & { applied_edits?: number; changed?: boolean; line_delta?: number }>(
     `/api/v1/documents/${encodeURIComponent(id)}/content`,
     {
       method: "PATCH",
+      ...(options?.spaceId ? { headers: { "X-LLMWiki-Space": options.spaceId } } : {}),
       body: JSON.stringify(payload),
     },
   )
@@ -337,9 +339,11 @@ export function updateDocumentMetadata(
     expected_version?: number
     expected_content_hash?: string
   },
+  options?: { spaceId?: string },
 ): Promise<Document> {
   return request<Document>(`/api/v1/documents/${encodeURIComponent(id)}`, {
     method: "PATCH",
+    ...(options?.spaceId ? { headers: { "X-LLMWiki-Space": options.spaceId } } : {}),
     body: JSON.stringify(payload),
   })
 }
@@ -363,9 +367,11 @@ export function deleteDocument(id: string): Promise<{ status: string; path: stri
 export function archiveDocument(
   id: string,
   payload: { reason: string; superseded_by?: string; date?: string },
+  options?: { spaceId?: string },
 ): Promise<Document> {
   return request<Document>(`/api/v1/documents/${encodeURIComponent(id)}/archive`, {
     method: "POST",
+    ...(options?.spaceId ? { headers: { "X-LLMWiki-Space": options.spaceId } } : {}),
     body: JSON.stringify(payload),
   })
 }

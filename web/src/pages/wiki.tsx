@@ -6,6 +6,7 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   BookOpenIcon,
+  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   CompassIcon,
@@ -74,6 +75,7 @@ import {
   listPageHistory,
   moveDocument,
   moveFolder,
+  patchDocumentContent,
   restoreRevision,
   triggerArchiveIngest,
   updateDocumentContent,
@@ -1524,6 +1526,31 @@ function Reader({
     onError: (err: Error) => notify.error(err, "触发增量同步失败"),
   })
 
+  const confirmStillValidMut = useMutation({
+    mutationFn: () => {
+      if (!doc) throw new Error("页面尚未加载完成")
+      const today = new Date().toISOString().slice(0, 10)
+      return patchDocumentContent(doc.id, {
+        frontmatter_merge: { last_verified: today },
+        expected_version: doc.version,
+      })
+    },
+    onSuccess: async (updated) => {
+      notify.success(
+        updated.review_after
+          ? `已确认仍有效，下次复审：${updated.review_after}`
+          : `已确认仍有效，已更新核验日期`,
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["document", docId] }),
+        queryClient.invalidateQueries({ queryKey: ["wiki-tree"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+        queryClient.invalidateQueries({ queryKey: ["lint"] }),
+      ])
+    },
+    onError: (err: Error) => notify.error(err, "确认复核失败"),
+  })
+
   const onContentClick = React.useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const anchor = (event.target as HTMLElement).closest("a")
     if (anchor === null) return
@@ -1757,9 +1784,32 @@ function Reader({
         ) : null}
         {isOverdue ? (
           <Panel padding="md">
-            <Actions align="start">
-              <StatusBadge status="overdue" />
-              <span className="text-xs text-muted-foreground">计划复审日期 {doc?.review_after} 已到期，建议核实内容后更新 `last_verified`。</span>
+            <Actions align="between">
+              <Inline gap="xs" wrap>
+                <StatusBadge status="overdue" />
+                <span className="text-xs text-muted-foreground">
+                  计划复审日期 {doc?.review_after} 已到期，核实后可一键确认仍有效（自动顺延复审日期）或归档隔离。
+                </span>
+              </Inline>
+              {!isReadOnly ? (
+                <Actions align="end">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={confirmStillValidMut.isPending}
+                    onClick={() => confirmStillValidMut.mutate()}
+                  >
+                    <CheckCircle2Icon />{confirmStillValidMut.isPending ? "更新中…" : "确认仍有效"}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setMoveDialog({ kind: "archive-doc", doc })}
+                  >
+                    <ArchiveIcon />归档
+                  </Button>
+                </Actions>
+              ) : null}
             </Actions>
           </Panel>
         ) : null}

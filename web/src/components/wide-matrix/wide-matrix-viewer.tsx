@@ -229,9 +229,9 @@ export function WideMatrixViewer({
   onDrillDownFlow,
 }: WideMatrixViewerProps) {
   const matrix = spec.matrix
-  const configs = spec.configs ?? {}
+  const configs = React.useMemo(() => spec.configs ?? {}, [spec.configs])
   const configKeysAll = React.useMemo(() => Object.keys(configs), [configs])
-  const concepts = spec.concepts ?? []
+  const concepts = React.useMemo(() => spec.concepts ?? [], [spec.concepts])
 
   const availableTabs = React.useMemo(() => {
     const tabs: Array<{ id: MatrixTabId; label: string; count: number }> = []
@@ -276,9 +276,30 @@ export function WideMatrixViewer({
     return availableTabs[0]?.id ?? "flow"
   }, [matrix?.defaultTab, availableTabs])
 
-  const [activeTab, setActiveTab] = React.useState<MatrixTabId>(defaultTabId)
-  const [groupFilter, setGroupFilter] = React.useState<string>("all")
-  const [searchQuery, setSearchQuery] = React.useState<string>("")
+  const [selectedTab, setSelectedTab] = React.useState<MatrixTabId | null>(null)
+  const activeTab: MatrixTabId =
+    selectedTab && availableTabs.some((t) => t.id === selectedTab) ? selectedTab : defaultTabId
+
+  const [tabFilterState, setTabFilterState] = React.useState<{
+    tab: MatrixTabId
+    group: string
+    query: string
+  }>({ tab: defaultTabId, group: "all", query: "" })
+  const groupFilter = tabFilterState.tab === activeTab ? tabFilterState.group : "all"
+  const searchQuery = tabFilterState.tab === activeTab ? tabFilterState.query : ""
+  const setGroupFilter = (group: string) =>
+    setTabFilterState((prev) => ({
+      tab: activeTab,
+      group,
+      query: prev.tab === activeTab ? prev.query : "",
+    }))
+  const setSearchQuery = (query: string) =>
+    setTabFilterState((prev) => ({
+      tab: activeTab,
+      group: prev.tab === activeTab ? prev.group : "all",
+      query,
+    }))
+
   const [selectedCell, setSelectedCell] = React.useState<{ ref: string; val: string }>({
     ref: "A1",
     val: matrix?.columns[0] ? `${matrix.columns[0].num ?? ""} ${matrix.columns[0].title} (${matrix.columns[0].entity})`.trim() : spec.meta.title,
@@ -291,17 +312,6 @@ export function WideMatrixViewer({
   // Linkage tab focus state
   const [linkageFocusId, setLinkageFocusId] = React.useState<string | null>(null)
   const [linkageOnlyHits, setLinkageOnlyHits] = React.useState<boolean>(true)
-
-  React.useEffect(() => {
-    if (!availableTabs.some((t) => t.id === activeTab)) {
-      setActiveTab(defaultTabId)
-    }
-  }, [availableTabs, activeTab, defaultTabId])
-
-  React.useEffect(() => {
-    setGroupFilter("all")
-    setSearchQuery("")
-  }, [activeTab])
 
   React.useEffect(() => {
     if (!modal) return
@@ -326,16 +336,48 @@ export function WideMatrixViewer({
     return map
   }, [matrix?.bridges])
 
+  const enumGroups = matrix?.enumGroups
   const enumGroupById = React.useMemo(() => {
     const map = new Map<string, WideMatrixEnumGroup>()
-    for (const eg of matrix?.enumGroups ?? []) map.set(eg.id, eg)
+    for (const eg of enumGroups ?? []) map.set(eg.id, eg)
     return map
-  }, [matrix?.enumGroups])
+  }, [enumGroups])
 
+  const linkage = matrix?.linkage
   const linkageHighlight = React.useMemo(() => {
-    if (!matrix?.linkage || !linkageFocusId) return null
-    return computeLinkageHighlight(matrix.linkage, linkageFocusId)
-  }, [matrix?.linkage, linkageFocusId])
+    if (!linkage || !linkageFocusId) return null
+    return computeLinkageHighlight(linkage, linkageFocusId)
+  }, [linkage, linkageFocusId])
+
+  // Enums Tab rows
+  const flatEnumRows = React.useMemo(() => {
+    const rows: Array<{ group: string; cells: string[] }> = []
+    for (const eg of enumGroups ?? []) {
+      const grp = eg.step || eg.title
+      for (const r of eg.rows) {
+        rows.push({
+          group: grp,
+          cells: [eg.step || "-", eg.title, r[0] ?? "", r[1] ?? "", r[2] ?? "", r.slice(3).join(" · ") || "-"],
+        })
+      }
+    }
+    for (const c of concepts) {
+      if (c.values && c.values.length > 0) {
+        for (const v of c.values) {
+          rows.push({
+            group: c.name,
+            cells: [c.cat, c.name, v[0] ?? "", v[1] ?? "", v[2] ?? "", c.plain ?? c.desc ?? "-"],
+          })
+        }
+      } else {
+        rows.push({
+          group: `概念 · ${c.cat}`,
+          cells: [c.cat, c.name, c.alias || "-", c.source || "-", c.plain || c.desc || "-", c.why || "-"],
+        })
+      }
+    }
+    return rows
+  }, [enumGroups, concepts])
 
   if (!matrix || matrix.columns.length === 0) {
     return (
@@ -406,36 +448,6 @@ export function WideMatrixViewer({
       .toLowerCase()
     return hay.includes(q)
   })
-
-  // Enums Tab rows
-  const flatEnumRows = React.useMemo(() => {
-    const rows: Array<{ group: string; cells: string[] }> = []
-    for (const eg of matrix.enumGroups ?? []) {
-      const grp = eg.step || eg.title
-      for (const r of eg.rows) {
-        rows.push({
-          group: grp,
-          cells: [eg.step || "-", eg.title, r[0] ?? "", r[1] ?? "", r[2] ?? "", r.slice(3).join(" · ") || "-"],
-        })
-      }
-    }
-    for (const c of concepts) {
-      if (c.values && c.values.length > 0) {
-        for (const v of c.values) {
-          rows.push({
-            group: c.name,
-            cells: [c.cat, c.name, v[0] ?? "", v[1] ?? "", v[2] ?? "", c.plain ?? c.desc ?? "-"],
-          })
-        }
-      } else {
-        rows.push({
-          group: `概念 · ${c.cat}`,
-          cells: [c.cat, c.name, c.alias || "-", c.source || "-", c.plain || c.desc || "-", c.why || "-"],
-        })
-      }
-    }
-    return rows
-  }, [matrix.enumGroups, concepts])
 
   const enumGroupsList = ["all", ...new Set(flatEnumRows.map((r) => r.group))]
   const filteredEnumRows = flatEnumRows.filter((r) => {
@@ -1463,7 +1475,11 @@ export function WideMatrixViewer({
               type="button"
               className={`wm-tab-btn ${activeTab === t.id ? "active" : ""}`}
               data-wm-tab={t.id}
-              onClick={() => setActiveTab(t.id)}
+              onClick={() => {
+                if (t.id === activeTab) return
+                setSelectedTab(t.id)
+                setTabFilterState({ tab: t.id, group: "all", query: "" })
+              }}
             >
               <span>{t.label}</span>
               <span className="wm-tab-cnt">{t.count}</span>

@@ -22,9 +22,10 @@ import { formatFolderTreeForPrompt } from "../mcp/diagnostic_tools.js";
 import { runAutoReview } from "./auto_reviewer.js";
 import { IngestCache } from "./cache.js";
 import { ContextResolver, formatRelatedMirrorSection } from "./context.js";
-import { applyBlocksToStore } from "./dbapply.js";
+import { applyBlocksToStore, type PreMergedPage } from "./dbapply.js";
 import { NoWikiFilesWrittenError, normalizeWikiFileBlocks, normalizeWikiFilePath, parseFileBlocks, parseFileBlocksWithContent } from "./fileblocks.js";
 import { PageLockManager, withPageLocks } from "./lock.js";
+import { mergeWikiPageContent } from "./merge.js";
 import { normalizeUpload } from "./normalize.js";
 import {
   GenerationPlanMismatchError,
@@ -1002,14 +1003,39 @@ ${content}
   }
 
   /**
-   * Reading the current page, merging into it and committing happen as one critical section:
-   * a concurrent writer of the same page has to merge on top of this write, not on a stale copy.
+   * Optimistically pre-computes expensive LLM merges outside page locks against the current snapshot,
+   * then acquires page locks for the short CAS check + commit (re-merging inside the lock only on conflict).
    */
-  private applyBlocksLocked(blocks: Map<string, string>): Promise<ApplyWikiResult> {
-    return withPageLocks(this.lockMgr, [...blocks.keys()], () => this.applyBlocks(blocks));
+  private async applyBlocksLocked(blocks: Map<string, string>): Promise<ApplyWikiResult> {
+    if (!this.db) {
+      throw new Error("database not configured");
+    }
+    const opts = this.applyOptions();
+    const preMerged = new Map<string, PreMergedPage>();
+    if (opts.merge && !opts.forceOverwrite) {
+      const normalized = normalizeWikiFileBlocks(blocks);
+      for (const [rel, content] of normalized.blocks) {
+        if (content === "---DELETE---\n") continue;
+        const existing = await this.db.getDocumentByRelativePath(rel);
+        if (!existing || !existing.content || existing.content.trim() === "") continue;
+        const merged = await mergeWikiPageContent(existing.content, content, opts.merge, {
+          unlockTypeAndTitle: opts.unlockTypeAndTitle,
+        });
+        preMerged.set(rel, {
+          baseVersion: existing.version,
+          baseHash: existing.content_hash,
+          baseContent: existing.content,
+          merged,
+        });
+      }
+    }
+    return withPageLocks(this.lockMgr, [...blocks.keys()], () => this.applyBlocks(blocks, preMerged));
   }
 
-  private async applyBlocks(blocks: Map<string, string>): Promise<ApplyWikiResult> {
+  private async applyBlocks(
+    blocks: Map<string, string>,
+    preMerged?: Map<string, PreMergedPage>,
+  ): Promise<ApplyWikiResult> {
     if (!this.db) {
       throw new Error("database not configured");
     }
@@ -1022,6 +1048,7 @@ ${content}
       sourceFilename: this.sourceFilename,
       normalizedContent: this.normalizedContent,
       recorder: this.recorder,
+      preMerged,
     });
     if (changeSetId) this.lastChangeSetID = changeSetId;
     return result;

@@ -14,6 +14,7 @@ import {
   LINT_CODE_CONFIDENCE_INVALID,
   LINT_CODE_CONFIDENCE_MISSING,
   LINT_CODE_DATE_INVALID,
+  LINT_CODE_DEAD_LINK,
   LINT_CODE_EXPERIENCE_STATUS_INVALID,
   LINT_CODE_KIND_INVALID,
   LINT_CODE_MISSING_FRONTMATTER,
@@ -689,6 +690,159 @@ describe("lintPages pyramid structure", () => {
     ).toBe(false);
     expect(
       report.issues.some((i) => i.code === "sources_missing" && i.path === "wiki/orders/checkout/unbound-page.md"),
+    ).toBe(true);
+  });
+
+  it("honors DB-bound targetDocumentId, skips external/plain-text citations, and checks review_after invariants", () => {
+    const pages: LintPageInput[] = [
+      page(
+        "wiki/ai-agent/runtime/daemon.md",
+        [
+          "---",
+          "title: Codex Daemon",
+          "type: experience",
+          "kind: practice",
+          "status: validated",
+          "confidence: high",
+          "date: 2026-12-10",
+          "last_verified: 2026-12-10",
+          "description: Validated stable practice without review_after",
+          "origin: conversation",
+          "---",
+          "# Codex Daemon",
+        ].join("\n"),
+        {
+          id: "doc-daemon",
+          referenceEntries: [
+            {
+              kind: "related",
+              rawText: "旧标题带下划线_变体",
+              targetDocumentId: "doc-target",
+              annotation: "",
+              position: 0,
+              targetTitle: "进程环境快照",
+              targetPath: "/wiki/system-network/os-processes/",
+              targetFilename: "process-environment-snapshots.md",
+            },
+            {
+              kind: "related",
+              rawText: "已归档页",
+              targetDocumentId: "doc-archived",
+              annotation: "",
+              position: 1,
+              targetTitle: "Archived",
+              targetPath: "/wiki/ai-agent/runtime/",
+              targetFilename: "archived.md",
+            },
+            {
+              kind: "source",
+              rawText: "[issue #77247](https://github.com/anthropics/claude-code/issues/77247) — 外部证据",
+              targetDocumentId: "",
+              annotation: "",
+              position: 2,
+              targetTitle: "",
+              targetPath: "",
+              targetFilename: "",
+            },
+            {
+              kind: "source",
+              rawText: "20VC 播客，Adam Foroughi（2026-05-27）",
+              targetDocumentId: "",
+              annotation: "",
+              position: 3,
+              targetTitle: "",
+              targetPath: "",
+              targetFilename: "",
+            },
+            {
+              kind: "related",
+              rawText: "truly-nonexistent-page",
+              targetDocumentId: "",
+              annotation: "",
+              position: 4,
+              targetTitle: "",
+              targetPath: "",
+              targetFilename: "",
+            },
+          ],
+        },
+      ),
+      page(
+        "wiki/system-network/os-processes/process-environment-snapshots.md",
+        [
+          "---",
+          "title: 进程环境快照",
+          "type: concept",
+          "confidence: medium",
+          "date: 2026-12-10",
+          "description: env snapshot",
+          "origin: conversation",
+          "---",
+          "# 进程环境快照",
+        ].join("\n"),
+        { id: "doc-target" },
+      ),
+      page(
+        "wiki/ai-agent/runtime/archived.md",
+        [
+          "---",
+          "title: Archived",
+          "type: concept",
+          "confidence: medium",
+          "date: 2026-12-01",
+          "archived_at: 2026-12-05",
+          "archive_reason: obsolete",
+          "---",
+          "# Archived",
+        ].join("\n"),
+        { id: "doc-archived" },
+      ),
+      page(
+        "wiki/ai-agent/runtime/inverted-dates.md",
+        [
+          "---",
+          "title: Inverted Dates",
+          "type: experience",
+          "kind: practice",
+          "status: validated",
+          "confidence: medium",
+          "date: 2026-12-10",
+          "last_verified: 2026-12-17",
+          "review_after: 2026-05-18",
+          "description: review_after before last_verified",
+          "origin: conversation",
+          "---",
+          "# Inverted Dates",
+        ].join("\n"),
+        { id: "doc-inverted" },
+      ),
+    ];
+
+    const report = lintPages(pages, { today: "2026-12-18" });
+    // Validated practice without review_after is allowed (no verification_missing error)
+    expect(
+      report.issues.some((i) => i.code === LINT_CODE_VERIFICATION_MISSING && i.path === "wiki/ai-agent/runtime/daemon.md"),
+    ).toBe(false);
+    // Bound targetDocumentId counts as incoming edge (not orphan) and emits no dead_link
+    expect(
+      report.issues.some(
+        (i) =>
+          i.code === LINT_CODE_ORPHAN_PAGE &&
+          i.path === "wiki/system-network/os-processes/process-environment-snapshots.md",
+      ),
+    ).toBe(false);
+    const deadLinks = report.issues.filter((i) => i.code === LINT_CODE_DEAD_LINK);
+    expect(deadLinks).toHaveLength(1);
+    expect(deadLinks[0]?.message).toContain("truly-nonexistent-page");
+    // Bound archived doc surfaces archived_reference warning instead of dead_link
+    expect(
+      report.issues.some((i) => i.code === LINT_CODE_ARCHIVED_REFERENCE && i.path === "wiki/ai-agent/runtime/daemon.md"),
+    ).toBe(true);
+    // Inverted review_after < last_verified surfaces date_invalid error
+    expect(
+      report.issues.some(
+        (i) => i.code === LINT_CODE_DATE_INVALID && i.path === "wiki/ai-agent/runtime/inverted-dates.md",
+      ),
     ).toBe(true);
   });
 });

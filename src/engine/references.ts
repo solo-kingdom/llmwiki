@@ -203,7 +203,13 @@ export class ReferenceParser {
     // Path-qualified targets (containing "/") are explicit unless multiple exact paths collide.
     const lower = clean.toLowerCase().replace(/^\/?wiki\//, "");
     const candidates = new Set<string>();
-    for (const key of [lower, stripExtension(lower), slugify(lower)]) {
+    for (const key of [
+      lower,
+      stripExtension(lower),
+      slugify(lower),
+      lower.replace(/ /g, "_"),
+      lower.replace(/_/g, " "),
+    ]) {
       const owners = this.ownersByKey.get(key);
       if (owners) {
         for (const id of owners) candidates.add(id);
@@ -301,9 +307,13 @@ export class ReferenceParser {
     }
 
     const resolvedLower = resolved.toLowerCase();
-    // Links often write spaces where filenames/titles use underscores
-    // ([[Adam Foroughi]] vs Adam_Foroughi.md); try both variants.
-    const variants = new Set([resolvedLower, resolvedLower.replace(/ /g, "_")]);
+    // Links often write spaces where filenames/titles use underscores (or vice versa)
+    // ([[Adam Foroughi]] vs Adam_Foroughi.md, [[OpenAI_Codex]] vs OpenAI Codex); try both variants.
+    const variants = new Set([
+      resolvedLower,
+      resolvedLower.replace(/ /g, "_"),
+      resolvedLower.replace(/_/g, " "),
+    ]);
 
     for (const variant of variants) {
       const exact = this.docsByWikiPath.get(variant);
@@ -352,8 +362,26 @@ export class ReferenceParser {
     }
 
     const rawLower = href.trim().toLowerCase();
-    const rawAlias = this.docsByAlias.get(rawLower) ?? this.docsByAlias.get(slugify(rawLower));
-    if (rawAlias) return rawAlias;
+    if (rawLower && !rawLower.includes("/")) {
+      // Bare title / filename / alias lookups must ignore the prepended wikiRel directory prefix
+      // so links from subfolder pages still resolve titles after A1 slug renames.
+      const rawVariants = new Set([
+        rawLower,
+        rawLower.replace(/ /g, "_"),
+        rawLower.replace(/_/g, " "),
+      ]);
+      for (const variant of rawVariants) {
+        const byFilename = this.docsByFilename.get(variant);
+        if (byFilename) return byFilename;
+        const byBase = this.docsByBase.get(stripExtension(variant));
+        if (byBase) return byBase;
+        const byAlias = this.docsByAlias.get(variant) ?? this.docsByAlias.get(slugify(variant));
+        if (byAlias) return byAlias;
+      }
+    } else if (rawLower) {
+      const rawAlias = this.docsByAlias.get(rawLower) ?? this.docsByAlias.get(slugify(rawLower));
+      if (rawAlias) return rawAlias;
+    }
 
     return "";
   }

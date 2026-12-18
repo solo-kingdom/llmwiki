@@ -1077,15 +1077,17 @@ export function chunksRepo(
               [targetSpace, item.model, dim],
             );
           }
-          await client.query(
+          const insertRes = await client.query(
             `INSERT INTO chunk_embeddings (chunk_id, space_id, model, dim, embedding)
-             VALUES (
-               $1,
-               COALESCE((SELECT d.space_id FROM document_chunks dc JOIN documents d ON d.id = dc.document_id WHERE dc.id = $1), $5),
+             SELECT
+               dc.id,
+               COALESCE(d.space_id, $5),
                $2,
                $3,
                $4::vector
-             )
+             FROM document_chunks dc
+             LEFT JOIN documents d ON d.id = dc.document_id
+             WHERE dc.id = $1
              ON CONFLICT (chunk_id, model) DO UPDATE
              SET space_id = EXCLUDED.space_id,
                dim = EXCLUDED.dim,
@@ -1093,10 +1095,12 @@ export function chunksRepo(
                created_at = to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')`,
             [item.chunk_id, item.model, dim, formatVector(item.embedding), targetSpace],
           );
-          await client.query(
-            `UPDATE document_chunks SET embed_error = '' WHERE id = $1 AND embed_error != ''`,
-            [item.chunk_id],
-          );
+          if ((insertRes.rowCount ?? 0) > 0) {
+            await client.query(
+              `UPDATE document_chunks SET embed_error = '' WHERE id = $1 AND embed_error != ''`,
+              [item.chunk_id],
+            );
+          }
         }
         await client.query("COMMIT");
       } catch (error) {

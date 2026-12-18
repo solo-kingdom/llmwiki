@@ -4,7 +4,9 @@ import {
   getMetadataJSON,
   getTagsString,
   isValidIsoDate,
+  mergeFrontmatterPatch,
   parseFrontmatter,
+  rollForwardReviewAfter,
   titleFromFilename,
   upsertFrontmatterFields,
   upsertFrontmatterType,
@@ -127,5 +129,46 @@ describe("frontmatter", () => {
     const withSecond = appendArchiveHistoryEntry(withHistory, "- [2026-11-26] 归档：被替代");
     expect(withSecond.match(/## 归档与重开记录/g)).toHaveLength(1);
     expect(withSecond).toContain("- [2026-11-26] 归档：被替代");
+  });
+
+  it("rolls expired review_after forward when last_verified is updated without explicit review_after", () => {
+    expect(
+      rollForwardReviewAfter({
+        oldLastVerified: "2026-06-01",
+        oldReviewAfter: "2026-08-30",
+        newLastVerified: "2026-12-17",
+      }),
+    ).toBe("2027-03-17");
+
+    expect(
+      rollForwardReviewAfter({
+        oldLastVerified: "2026-12-17",
+        oldReviewAfter: "2026-05-18",
+        newLastVerified: "2026-12-18",
+      }),
+    ).toBe("2027-06-16");
+
+    expect(
+      rollForwardReviewAfter({
+        oldLastVerified: "2026-11-01",
+        oldReviewAfter: "2027-05-01",
+        newLastVerified: "2026-12-18",
+      }),
+    ).toBeUndefined();
+
+    const raw = [
+      "---",
+      "title: Stale Review",
+      "type: experience",
+      "last_verified: 2026-01-01",
+      "review_after: 2026-04-01",
+      "---",
+      "",
+      "Body",
+    ].join("\n");
+    const updated = mergeFrontmatterPatch(raw, { last_verified: "2026-12-18" });
+    const parsed = parseFrontmatter(updated);
+    expect(parsed.last_verified).toBe("2026-12-18");
+    expect(parsed.review_after).toBe("2027-03-18");
   });
 });

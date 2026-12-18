@@ -10,6 +10,8 @@ import {
   isValidIsoDate,
   mergeFrontmatterPatch,
   parseFrontmatter,
+  rollForwardReviewAfter,
+  titleFromFilename,
   upsertFrontmatterFields,
   type FrontmatterMergePatch,
 } from "../engine/frontmatter.js";
@@ -42,7 +44,7 @@ import {
   FolderNotFoundError,
   FolderValidationError,
 } from "../store/postgres/folders.js";
-import { syncDocumentMetaFromContent } from "../store/postgres/doc_meta.js";
+import { syncDocumentMetaFromContent, todayIsoDate } from "../store/postgres/doc_meta.js";
 import type { ArchiveFilter, Document } from "../store/types.js";
 import {
   applyPageDelete,
@@ -493,21 +495,46 @@ export function documentsApi(ctx: ApiContext) {
       let dir = path.posix.dirname(`/${relPath}`);
       if (!dir.endsWith("/")) dir += "/";
 
-      const fm = parseFrontmatter(req.content ?? "");
+      const rawContent = req.content ?? "";
+      const fm = parseFrontmatter(rawContent);
       const resolvedPageType =
         sourceKind === "wiki"
           ? resolvePageType(fm.type, req.page_type ?? "", relPath)
           : "";
-      const initialContent =
-        sourceKind === "wiki" && req.page_type && !fm.type
-          ? upsertFrontmatterFields(req.content ?? "", { type: resolvedPageType })
-          : (req.content ?? "");
+      let initialContent = rawContent;
+      if (sourceKind === "wiki" && !isWikiSystemPath(relPath)) {
+        const autoFm: Record<string, string | string[] | undefined> = {};
+        if (!fm.title) {
+          const h1Match = /^#\s+(.+?)\s*$/m.exec(rawContent);
+          const inferredTitle =
+            (req.title ?? "").trim() ||
+            (h1Match?.[1] ?? "").trim() ||
+            titleFromFilename(path.posix.basename(relPath));
+          if (inferredTitle) autoFm.title = inferredTitle;
+        }
+        if (!fm.type && resolvedPageType) {
+          autoFm.type = resolvedPageType;
+        }
+        if (!fm.date) {
+          autoFm.date = todayIsoDate();
+        }
+        if (fm.tags.length === 0 && req.tags && req.tags.length > 0) {
+          autoFm.tags = req.tags;
+        }
+        if ((resolvedPageType === "experience" || resolvedPageType === "ledger") && !fm.status) {
+          autoFm.status = "draft";
+        }
+        if (Object.keys(autoFm).length > 0) {
+          initialContent = upsertFrontmatterFields(rawContent, autoFm);
+        }
+      }
+      const effectiveFm = sourceKind === "wiki" ? parseFrontmatter(initialContent) : fm;
 
       const doc: Document = {
         id: "",
         user_id: "",
         filename: path.posix.basename(relPath),
-        title: req.title || fm.title || "",
+        title: req.title || effectiveFm.title || "",
         path: dir,
         relative_path: relPath,
         source_kind: sourceKind,
@@ -517,8 +544,8 @@ export function documentsApi(ctx: ApiContext) {
         status: "ready",
         page_count: 0,
         content: initialContent,
-        tags: req.tags ?? fm.tags ?? [],
-        date: fm.date || "",
+        tags: req.tags ?? effectiveFm.tags ?? [],
+        date: effectiveFm.date || "",
         metadata: "",
         error_message: "",
         version: 0,
@@ -627,6 +654,21 @@ export function documentsApi(ctx: ApiContext) {
             const dt = mergePatch.date.trim();
             if (dt && !isValidIsoDate(dt)) {
               return writeError(c, 400, `invalid date: ${mergePatch.date}`);
+            }
+          }
+          if (mergePatch.review_after !== undefined) {
+            const ra = mergePatch.review_after.trim();
+            const currentFm = parseFrontmatter(doc.content ?? "");
+            const effectiveLv =
+              mergePatch.last_verified !== undefined
+                ? mergePatch.last_verified.trim()
+                : (currentFm.last_verified ?? "").trim();
+            if (ra && effectiveLv && isValidIsoDate(ra) && isValidIsoDate(effectiveLv) && ra < effectiveLv) {
+              return writeError(
+                c,
+                400,
+                `review_after (${ra}) cannot be earlier than last_verified (${effectiveLv})`,
+              );
             }
           }
         }
@@ -739,6 +781,8 @@ export function documentsApi(ctx: ApiContext) {
           existing.page_status = status;
           fmUpdates.status = status;
         }
+        const prevLastVerified = (existing.last_verified ?? "").trim();
+        const prevReviewAfter = (existing.review_after ?? "").trim();
         if (req.last_verified !== undefined) {
           const lv = req.last_verified.trim();
           if (lv && !isValidIsoDate(lv)) {
@@ -752,8 +796,26 @@ export function documentsApi(ctx: ApiContext) {
           if (ra && !isValidIsoDate(ra)) {
             return writeError(c, 400, `invalid review_after date: ${req.review_after}`);
           }
+          const effectiveLv = (existing.last_verified ?? "").trim();
+          if (ra && effectiveLv && isValidIsoDate(effectiveLv) && ra < effectiveLv) {
+            return writeError(
+              c,
+              400,
+              `review_after (${ra}) cannot be earlier than last_verified (${effectiveLv})`,
+            );
+          }
           existing.review_after = ra;
           fmUpdates.review_after = ra;
+        } else if (req.last_verified !== undefined) {
+          const rolled = rollForwardReviewAfter({
+            oldLastVerified: prevLastVerified,
+            oldReviewAfter: prevReviewAfter,
+            newLastVerified: existing.last_verified,
+          });
+          if (rolled) {
+            existing.review_after = rolled;
+            fmUpdates.review_after = rolled;
+          }
         }
         if (req.aliases !== undefined) {
           existing.aliases = req.aliases.map((a) => a.trim()).filter(Boolean);

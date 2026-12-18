@@ -168,6 +168,75 @@ describe("ingest page locks", () => {
     expect(content.includes("来自 A") && content.includes("来自 B")).toBe(false);
     expect(changeSets).toHaveLength(2);
   });
+
+  it("runs non-conflicting LLM merges outside page locks so lock hold time stays minimal", async () => {
+    const workspace = await tempWorkspace();
+    const docs = new Map<string, Document>([
+      [
+        PAGE,
+        {
+          id: "doc-existing",
+          user_id: "",
+          filename: "shared-page.md",
+          title: "共享页",
+          path: "/wiki/engineering/concurrency/",
+          relative_path: PAGE,
+          source_kind: "wiki",
+          file_type: "md",
+          file_size: 64,
+          document_number: 1,
+          status: "ready",
+          page_count: 0,
+          content: "---\ntitle: 共享页\ntype: concept\n---\n## 既有内容\n初始事实\n",
+          tags: [],
+          date: "2026-12-01",
+          metadata: "",
+          error_message: "",
+          version: 1,
+          parser: "",
+          content_hash: "seed-hash",
+          stale_since: "",
+          highlights: "[]",
+          created_at: "",
+          updated_at: "",
+        },
+      ],
+    ]);
+    const changeSets: ChangeSet[] = [];
+    const store = fakeStore(docs, changeSets, 0);
+    const lockMgr = new PageLockManager();
+    const baseRunner = fakeRunner("SlowMerge");
+    const slowMergeRunner: IngestRunner = {
+      model: "fake",
+      runTextTurn: async (input) => {
+        if (input.userPrompt.includes("合并以下 wiki 页面正文")) {
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        }
+        const res = await baseRunner.runTextTurn(input);
+        if (res.text.includes('"action":"create"')) {
+          return { ...res, text: res.text.replace('"action":"create"', '"action":"update"') };
+        }
+        return res;
+      },
+      runStep: (input) => slowMergeRunner.runTextTurn(input),
+    };
+
+    const pipeline = new Pipeline(workspace, store, slowMergeRunner, lockMgr);
+    pipeline.setToolLoopConfig({ maxRounds: 0, maxToolCallsPerRound: 0 });
+    pipeline.setChangeSetMeta("ingest", "job-slow-merge", "", "slow.md", "");
+    await pipeline.ingestNormalized({
+      kind: "text",
+      canonicalPath: "slow.md",
+      sourceRef: "",
+      content: new TextEncoder().encode("源内容 SlowMerge"),
+    });
+
+    const content = docs.get(PAGE)?.content ?? "";
+    expect(content).toContain("既有内容");
+    expect(content).toContain("来自 SlowMerge");
+    const maxHoldMs = Math.max(...lockMgr.statsSnapshot().map((s) => s.holdMs));
+    expect(maxHoldMs).toBeLessThan(60);
+  });
 });
 
 describe("PageLockManager.lockAll", () => {

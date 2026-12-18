@@ -183,7 +183,7 @@ Page types (frontmatter \`type:\`) and required sections:
 
 Frontmatter, headings & pyramid style:
 - Always include \`title\`, \`type\`, \`date\` (YYYY-MM-DD), \`confidence: high | medium | low\` (default \`medium\` on initial auto-generation; never self-mark \`high\` or fabricate \`last_verified\`), \`description\`, \`tags: [...]\` (2–5 canonical tags), and \`sources: [...]\` (reference archive files as \`archive:<relative_path>\`).
-- \`confidence: high\` and \`experience.status: validated\` require \`last_verified\`; \`validated\` experiences and volatile knowledge also require \`review_after\`; put legacy names/abbreviations in \`aliases: [...]\`.
+- \`confidence: high\` and \`experience.status: validated\` require \`last_verified\`; set \`review_after\` for volatile knowledge (version-bound, external service, or temporary workaround pages); put legacy names/abbreviations in \`aliases: [...]\`.
 - Start the body with a single H1 \`# <title>\` matching frontmatter \`title\`, and use \`##\` for all section headings (never use \`# Overview\` or \`# Definition\` as H1).
 - Write in pyramid order: conclusion & applicability first, key points next, evidence & details last.
 - Trailing reference sections (Related Entities/Concepts, Sources, References) are extracted into structured reference data on ingest and stripped from stored content — still generate them per template as \`[[wikilink]]\` bullet lists with optional "— annotation" notes.`;
@@ -213,7 +213,7 @@ Frontmatter, headings & pyramid style:
 
 Frontmatter、标题与表达规范：
 - 必填 \`title\`（中文，专名保留 canonical 原文）、\`type\`、\`date\`（YYYY-MM-DD）、\`confidence: high | medium | low\`（首次自动生成默认 \`medium\`，禁止自标 \`high\` 或编造 \`last_verified\`）、\`description\`、\`tags: [...]\`（2–5 个规范标签）、\`sources: [...]\`（引用档案文件统一写 \`archive:<relative_path>\`）。
-- \`confidence: high\` 或 \`experience.status: validated\` 必须填写 \`last_verified\`；\`validated\` 经验及易变知识必须填写 \`review_after\`；旧称/英文名/缩写填入 \`aliases: [...]\`。
+- \`confidence: high\` 或 \`experience.status: validated\` 必须填写 \`last_verified\`；易变知识（依赖版本、外部服务或临时规避方案的页面）按需填写 \`review_after\`；旧称/英文名/缩写填入 \`aliases: [...]\`。
 - 正文首行必须使用与 frontmatter \`title\` 一致的一级标题 \`# <title>\`，所有章节标题使用 \`##\` 起步（禁止将 \`# 概述\`、\`# 定义\` 等章节名写成 H1）。
 - 内容按金字塔表达：先结论与适用范围，再核心要点，最后证据与细节。
 - 尾部引用章节（相关实体/概念、来源、引用）会在入库时提取为结构化引用数据并从正文剥离——仍按模板写成 \`[[wikilink]]\` 列表（可带「— 说明」标注）。`;

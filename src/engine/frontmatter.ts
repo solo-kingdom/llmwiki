@@ -103,6 +103,55 @@ export function isValidIsoDate(value: string): boolean {
   );
 }
 
+const DEFAULT_REVIEW_INTERVAL_DAYS = 180;
+const MIN_PRESERVED_REVIEW_INTERVAL_DAYS = 30;
+const MAX_PRESERVED_REVIEW_INTERVAL_DAYS = 365;
+const DAY_MS = 86_400_000;
+
+function addIsoDays(isoDate: string, days: number): string {
+  const match = ISO_DATE_RE.exec(isoDate.trim());
+  if (!match) return "";
+  const year = Number.parseInt(match[1] ?? "", 10);
+  const month = Number.parseInt(match[2] ?? "", 10);
+  const day = Number.parseInt(match[3] ?? "", 10);
+  const dt = new Date(Date.UTC(year, month - 1, day + days));
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+/**
+ * When `last_verified` moves past an existing `review_after` without an explicit new `review_after`,
+ * roll `review_after` forward using the previous review interval (if 30–365d) or default 180 days.
+ */
+export function rollForwardReviewAfter(params: {
+  oldLastVerified?: string;
+  oldReviewAfter?: string;
+  newLastVerified?: string;
+  defaultDays?: number;
+}): string | undefined {
+  const newLv = (params.newLastVerified ?? "").trim();
+  const oldRa = (params.oldReviewAfter ?? "").trim();
+  const oldLv = (params.oldLastVerified ?? "").trim();
+  if (!newLv || !oldRa || !isValidIsoDate(newLv) || !isValidIsoDate(oldRa)) {
+    return undefined;
+  }
+  if (oldRa >= newLv) return undefined;
+
+  let intervalDays = params.defaultDays ?? DEFAULT_REVIEW_INTERVAL_DAYS;
+  if (oldLv && isValidIsoDate(oldLv) && oldRa > oldLv) {
+    const oldLvMs = Date.parse(`${oldLv}T00:00:00Z`);
+    const oldRaMs = Date.parse(`${oldRa}T00:00:00Z`);
+    const spanDays = Math.round((oldRaMs - oldLvMs) / DAY_MS);
+    if (
+      spanDays >= MIN_PRESERVED_REVIEW_INTERVAL_DAYS &&
+      spanDays <= MAX_PRESERVED_REVIEW_INTERVAL_DAYS
+    ) {
+      intervalDays = spanDays;
+    }
+  }
+  return addIsoDays(newLv, intervalDays);
+}
+
 function parseStringArrayField(
   record: Record<string, unknown>,
   key: string,
@@ -294,7 +343,16 @@ export function mergeFrontmatterPatch(content: string, patch: FrontmatterMergePa
   if (patch.related !== undefined) updates.related = unionStringArray(current.related, patch.related);
 
   if (patch.last_verified !== undefined) updates.last_verified = patch.last_verified.trim();
-  if (patch.review_after !== undefined) updates.review_after = patch.review_after.trim();
+  if (patch.review_after !== undefined) {
+    updates.review_after = patch.review_after.trim();
+  } else if (patch.last_verified !== undefined) {
+    const rolled = rollForwardReviewAfter({
+      oldLastVerified: current.last_verified,
+      oldReviewAfter: current.review_after,
+      newLastVerified: patch.last_verified,
+    });
+    if (rolled) updates.review_after = rolled;
+  }
   if (patch.confidence !== undefined) updates.confidence = patch.confidence.trim().toLowerCase();
   if (patch.page_status !== undefined) updates.status = patch.page_status.trim().toLowerCase();
   if (patch.date !== undefined) updates.date = patch.date.trim();

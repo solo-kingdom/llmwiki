@@ -20,6 +20,13 @@ import {
 } from "./fileblocks.js";
 import type { ApplyWikiBlocksOptions, ApplyWikiResult, JobRecorder } from "./types.js";
 
+export interface PreMergedPage {
+  baseVersion: number;
+  baseHash: string;
+  baseContent: string;
+  merged: string | null;
+}
+
 export interface ApplyState {
   db: Store | null;
   changeSetKind: string;
@@ -29,6 +36,7 @@ export interface ApplyState {
   sourceFilename: string;
   normalizedContent: string;
   recorder: JobRecorder | null;
+  preMerged?: Map<string, PreMergedPage>;
 }
 
 export async function applyBlocksToStore(
@@ -78,15 +86,43 @@ export async function applyBlocksToStore(
   }
 
   const existingContentByPath = new Map<string, string | null>();
-  for (const [rel, doc] of existingByPath) {
-    existingContentByPath.set(rel, doc ? doc.content : null);
+  const remainingBlocks = new Map<string, string>();
+  const result: ApplyWikiResult = { written: [], deleted: [] };
+  const contents = new Map<string, string>();
+
+  for (const [rel, content] of normalized.blocks) {
+    const existing = existingByPath.get(rel) ?? null;
+    const pre = state.preMerged?.get(rel);
+    if (
+      pre &&
+      content !== "---DELETE---\n" &&
+      existing &&
+      existing.version === pre.baseVersion &&
+      existing.content_hash === pre.baseHash &&
+      existing.content === pre.baseContent
+    ) {
+      if (pre.merged !== null) {
+        contents.set(rel, pre.merged);
+        result.written.push(rel);
+      }
+      continue;
+    }
+    existingContentByPath.set(rel, existing ? existing.content : null);
+    remainingBlocks.set(rel, content);
   }
 
-  const { result, contents } = await applyWikiBlocksInMemory(
-    existingContentByPath,
-    normalized.blocks,
-    options,
-  );
+  if (remainingBlocks.size > 0) {
+    const inLock = await applyWikiBlocksInMemory(
+      existingContentByPath,
+      remainingBlocks,
+      options,
+    );
+    result.written.push(...inLock.result.written);
+    result.deleted.push(...inLock.result.deleted);
+    for (const [rel, text] of inLock.contents) {
+      contents.set(rel, text);
+    }
+  }
   if (result.written.length === 0 && result.deleted.length === 0) {
     return { result, changeSetId: "" };
   }

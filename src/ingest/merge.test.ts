@@ -45,6 +45,26 @@ describe("mergeFrontmatter", () => {
     expect(fm.aliases).toEqual(["pg-pool", "pool-exhausted"]);
     expect(fm.symptoms).toEqual(["timeout", "too many clients"]);
   });
+
+  it("rolls stale review_after forward when ingest merge updates last_verified without review_after", () => {
+    const oldYaml = [
+      "title: VisualDensity Pitfall",
+      "type: experience",
+      "status: validated",
+      "last_verified: 2025-11-18",
+      "review_after: 2026-05-18",
+    ].join("\n");
+    const newYaml = [
+      "title: VisualDensity Pitfall",
+      "type: experience",
+      "last_verified: 2026-12-17",
+    ].join("\n");
+
+    const merged = mergeFrontmatter(oldYaml, newYaml);
+    const fm = parseFrontmatter(`---\n${merged}---\n\nBody`);
+    expect(fm.last_verified).toBe("2026-12-17");
+    expect(fm.review_after).toBe("2027-06-16");
+  });
 });
 
 function makeMergeRunner(handler: (input: { step: string; userPrompt: string; attempt: number }) => string): IngestRunner {

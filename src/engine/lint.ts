@@ -108,6 +108,8 @@ export interface WikiPage {
 }
 
 export interface LintPageInput extends WikiPage {
+  /** Database document ID when linted from Store (used to honor bound reference_entries.targetDocumentId). */
+  id?: string;
   content: string;
   referenceEntries?: ReferenceEntryView[];
   /** True when at least one active Mirror item links to this wiki document. */
@@ -119,6 +121,8 @@ export interface LintPageInput extends WikiPage {
 export interface LintOptions {
   today?: string;
   rawSources?: Set<string>;
+  /** Document IDs of non-wiki raw source documents in this space. */
+  rawSourceIds?: Set<string>;
   archivePaths?: Set<string>;
   /** Set of "<category>/<slug>" keys for existing Mirror items in this space. */
   mirrorItemKeys?: Set<string>;
@@ -150,7 +154,9 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
   const pageContents = new Map<string, string>();
   const parsedPages: ParsedLintPage[] = [];
   const byRelPath = new Map<string, ParsedLintPage>();
+  const byDocId = new Map<string, ParsedLintPage>();
   const rawSources = options.rawSources ?? new Set<string>();
+  const rawSourceIds = options.rawSourceIds ?? new Set<string>();
   const archivePaths = options.archivePaths;
   const mirrorItemKeys = options.mirrorItemKeys;
 
@@ -169,6 +175,9 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
     };
     parsedPages.push(parsed);
     byRelPath.set(page.relPath, parsed);
+    if (page.id) {
+      byDocId.set(page.id, parsed);
+    }
   }
 
   const refParser = new ReferenceParser(
@@ -328,6 +337,21 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
         }
       }
 
+      if (
+        fm.last_verified &&
+        fm.review_after &&
+        isValidIsoDate(fm.last_verified) &&
+        isValidIsoDate(fm.review_after) &&
+        fm.review_after < fm.last_verified
+      ) {
+        issues.push({
+          severity: LINT_SEVERITY_ERROR,
+          code: LINT_CODE_DATE_INVALID,
+          path: page.relPath,
+          message: `review_after (${fm.review_after}) 早于 last_verified (${fm.last_verified})`,
+        });
+      }
+
       if (fm.confidence === "high" && !fm.last_verified) {
         issues.push({
           severity: LINT_SEVERITY_ERROR,
@@ -337,19 +361,13 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
         });
       }
 
-      if (fm.type === "experience" && fm.status === "validated") {
-        const missingFields = [
-          ...(!fm.last_verified ? ["last_verified"] : []),
-          ...(!fm.review_after ? ["review_after"] : []),
-        ];
-        if (missingFields.length > 0) {
-          issues.push({
-            severity: LINT_SEVERITY_ERROR,
-            code: LINT_CODE_VERIFICATION_MISSING,
-            path: page.relPath,
-            message: `validated 经验缺少: ${missingFields.join(", ")}`,
-          });
-        }
+      if (fm.type === "experience" && fm.status === "validated" && !fm.last_verified) {
+        issues.push({
+          severity: LINT_SEVERITY_ERROR,
+          code: LINT_CODE_VERIFICATION_MISSING,
+          path: page.relPath,
+          message: "validated 经验缺少: last_verified",
+        });
       }
 
       if (fm.archived_at && !fm.archive_reason) {
@@ -543,8 +561,32 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
 
     for (const entry of page.referenceEntries ?? []) {
       const linkText = entry.rawText.trim();
+      const boundDocId = (entry.targetDocumentId ?? "").trim();
+
+      // Prefer DB-bound targetDocumentId when it resolves to a known document in this space,
+      // so renamed/moved slugs keep valid incoming edges instead of false-positive dead_link.
+      if (boundDocId) {
+        const boundTarget = byDocId.get(boundDocId);
+        if (boundTarget) {
+          recordTargetLink(
+            boundTarget.docId,
+            item,
+            byRelPath,
+            archivedRefs,
+            seenIncomingFromThisPage,
+            incoming,
+            issues,
+            `[[${linkText || boundTarget.page.relPath}]]`,
+          );
+          continue;
+        }
+        if (rawSourceIds.has(boundDocId)) {
+          continue;
+        }
+      }
+
       if (!linkText) continue;
-      if (isExternalOrAssetLink(linkText)) continue;
+      if (isExternalReferenceText(linkText)) continue;
 
       if (isBlueprintLinkTarget(linkText) || /^\[\[\s*(?:blueprint|mirror):/i.test(linkText)) {
         if (options.mirrorSlugKeys !== undefined) {
@@ -566,7 +608,7 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
 
       if (linkText.startsWith("archive:")) {
         if (archivePaths) {
-          const archiveTarget = linkText.slice("archive:".length).trim();
+          const archiveTarget = stripReferenceAnnotation(linkText.slice("archive:".length).trim());
           if (!archiveTarget || !matchesArchiveSource(archiveTarget, archivePaths)) {
             issues.push({
               severity: LINT_SEVERITY_ERROR,
@@ -579,16 +621,24 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
         continue;
       }
 
+      const candidateText = stripReferenceAnnotation(linkText);
+      const unwrappedSource =
+        entry.kind === "source" && /^\[[^[\]]+\.md\]$/i.test(candidateText)
+          ? candidateText.slice(1, -1).trim()
+          : candidateText;
+
       if (
         entry.kind === "source" &&
         (rawSources.has(linkText) ||
-          rawSources.has(path.posix.basename(linkText)) ||
-          (archivePaths !== undefined && matchesArchiveSource(linkText, archivePaths)))
+          rawSources.has(unwrappedSource) ||
+          rawSources.has(path.posix.basename(unwrappedSource)) ||
+          (archivePaths !== undefined &&
+            (matchesArchiveSource(linkText, archivePaths) || matchesArchiveSource(unwrappedSource, archivePaths))))
       ) {
         continue;
       }
 
-      const unwrapped = linkText
+      const unwrapped = unwrappedSource
         .replace(/^\[\[/, "")
         .replace(/\]\]$/, "")
         .split("|")[0]!
@@ -606,6 +656,8 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
           issues,
           `[[${linkText}]]`,
         );
+      } else if (entry.kind === "source" && isPlainTextBibliographicCitation(linkText)) {
+        continue;
       } else {
         issues.push({
           severity: LINT_SEVERITY_ERROR,
@@ -896,6 +948,7 @@ export async function lintDocuments(
   ]);
   const storedPolicyMode = spacePolicy.structurePolicyMode;
   const rawSources = new Set<string>();
+  const rawSourceIds = new Set<string>();
   const archivePaths = archiveFiles ? new Set<string>() : undefined;
   if (archiveFiles && archivePaths) {
     for (const file of archiveFiles) {
@@ -930,6 +983,7 @@ export async function lintDocuments(
   for (const doc of docs) {
     if (doc.source_kind !== "wiki") {
       sourceCount += 1;
+      if (doc.id) rawSourceIds.add(doc.id);
       if (doc.relative_path) rawSources.add(doc.relative_path);
       if (doc.filename) rawSources.add(doc.filename);
       continue;
@@ -946,6 +1000,7 @@ export async function lintDocuments(
         : Promise.resolve([]),
     ]);
     pages.push({
+      id: doc.id,
       relPath,
       absPath: options.workspace ? path.join(options.workspace, relPath) : relPath,
       subdir: wikiSubdirFromPath(relPath),
@@ -986,6 +1041,7 @@ export async function lintDocuments(
   const report = lintPages(pages, {
     today: options.today,
     rawSources,
+    rawSourceIds,
     archivePaths,
     mirrorItemKeys,
     workspaceRoot: options.workspace,
@@ -1432,6 +1488,36 @@ function isExternalOrAssetLink(href: string): boolean {
   }
   const lower = href.toLowerCase();
   return [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"].some((ext) => lower.endsWith(ext));
+}
+
+function isExternalReferenceText(text: string): boolean {
+  if (isExternalOrAssetLink(text)) return true;
+  if (/^\[[^\]]+\]\(\s*(?:https?:\/\/|mailto:)/i.test(text)) return true;
+  if (!text.startsWith("[[") && !text.startsWith("archive:") && /\bhttps?:\/\/\S+/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+function stripReferenceAnnotation(text: string): string {
+  if (text.startsWith("[[")) return text;
+  const idx = text.indexOf(" — ");
+  return idx > 0 ? text.slice(0, idx).trim() : text;
+}
+
+function isPlainTextBibliographicCitation(text: string): boolean {
+  if (!text) return false;
+  if (text.includes("[[") || text.includes("]]")) return false;
+  if (/^(?:archive:|blueprint:|mirror:|wiki\/|raw\/|sources\/|concepts\/|entities\/|experiences\/|synthesis\/|\.\.?\/)/i.test(text)) {
+    return false;
+  }
+  const stripped = stripReferenceAnnotation(text);
+  if (/\.md\]?$/i.test(stripped)) return false;
+  // Descriptive prose citations (book/podcast/portal note/ledger reference) contain punctuation/spaces
+  // rather than a bare slug or file path.
+  if (/[：，。（）→]|`/.test(text)) return true;
+  if (text.includes(" — ") && !stripped.includes("/")) return true;
+  return false;
 }
 
 function isOrphanExcluded(relPath: string): boolean {

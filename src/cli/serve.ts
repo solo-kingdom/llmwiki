@@ -90,7 +90,11 @@ export async function runServe(options: ServeOptions): Promise<void> {
       });
     }, 5 * 60 * 1000);
 
+    const catalogSyncDisabled = /^(1|true|yes|on)$/i.test(
+      (process.env.LLMWIKI_MODELS_SYNC_DISABLED ?? "").trim(),
+    );
     const runCatalogSyncIfStale = async () => {
+      if (catalogSyncDisabled) return;
       try {
         const syncedAt = await store.getConfig("models_synced_at");
         if (!isCatalogStale(syncedAt)) return;
@@ -101,11 +105,15 @@ export async function runServe(options: ServeOptions): Promise<void> {
         );
       }
     };
-    void runCatalogSyncIfStale();
-    const catalogSyncTimer = setInterval(() => {
+    if (!catalogSyncDisabled) {
       void runCatalogSyncIfStale();
-    }, CATALOG_SYNC_INTERVAL_MS);
-    catalogSyncTimer.unref?.();
+    }
+    const catalogSyncTimer = catalogSyncDisabled
+      ? null
+      : setInterval(() => {
+          void runCatalogSyncIfStale();
+        }, CATALOG_SYNC_INTERVAL_MS);
+    catalogSyncTimer?.unref?.();
 
     const server = serve(
       {
@@ -126,7 +134,7 @@ export async function runServe(options: ServeOptions): Promise<void> {
       shuttingDown = true;
       logger.info(`received ${signal}, shutting down`);
       clearInterval(trimTimer);
-      clearInterval(catalogSyncTimer);
+      if (catalogSyncTimer) clearInterval(catalogSyncTimer);
       embeddingWorker.stop();
       await embeddingWorker.idle();
       await statsCollector.stop();

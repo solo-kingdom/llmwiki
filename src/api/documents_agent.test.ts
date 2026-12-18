@@ -337,4 +337,74 @@ describe("s1 HTTP API agent parity", () => {
     expect(updated.content).toContain("- appended fact");
     expect(updated.content).toContain("## Summary\n\nAdded summary");
   });
+
+  it("auto-fills required frontmatter on POST /api/v1/documents and enforces review_after >= last_verified", async () => {
+    const app = makeStore();
+
+    const createRes = await app.request("/api/v1/documents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "new-pitfall.md",
+        path: "/wiki/dev/api/",
+        title: "New Pitfall",
+        page_type: "experience",
+        tags: ["api"],
+        content: "# New Pitfall\n\nBody text\n",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as Document;
+    expect(created.content).toContain("title: New Pitfall");
+    expect(created.content).toContain("type: experience");
+    expect(created.content).toContain("status: draft");
+    expect(created.content).toMatch(/date: \d{4}-\d{2}-\d{2}/);
+
+    // Reject inverted review_after < last_verified on PATCH /content
+    const invertedPatch = await app.request("/api/v1/documents/doc-1/content", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        frontmatter_merge: {
+          last_verified: "2026-12-18",
+          review_after: "2026-05-18",
+        },
+      }),
+    });
+    expect(invertedPatch.status).toBe(400);
+
+    // Reject inverted review_after < last_verified on PATCH /documents/:id
+    const invertedMeta = await app.request("/api/v1/documents/doc-1", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        last_verified: "2026-12-18",
+        review_after: "2026-06-01",
+      }),
+    });
+    expect(invertedMeta.status).toBe(400);
+
+    // Seed an older review_after and verify updating last_verified rolls it forward automatically
+    const seedMeta = await app.request("/api/v1/documents/doc-1", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        last_verified: "2026-01-01",
+        review_after: "2026-04-01",
+      }),
+    });
+    expect(seedMeta.status).toBe(200);
+
+    const rollRes = await app.request("/api/v1/documents/doc-1", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        last_verified: "2026-12-18",
+      }),
+    });
+    expect(rollRes.status).toBe(200);
+    const rolled = (await rollRes.json()) as Document;
+    expect(rolled.last_verified).toBe("2026-12-18");
+    expect(rolled.review_after).toBe("2027-03-18");
+  });
 });

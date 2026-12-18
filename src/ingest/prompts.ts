@@ -66,7 +66,7 @@ title: Wiki 规则
 
 ## 证据与隐私
 
-- 每页标注 confidence: high | medium | low，high 与 validated 经验需填 last_verified（validated 另需 review_after）
+- 每页标注 confidence: high | medium | low，high 与 validated 经验需填 last_verified（易变知识按需填 review_after）
 - 凭据、密钥、个人联系方式与内部主机名写成 <REDACTED>，不得明文入库
 
 ## 领域约束

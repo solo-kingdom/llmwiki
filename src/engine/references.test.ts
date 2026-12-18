@@ -108,6 +108,27 @@ describe("ReferenceParser.resolveLink space/underscore variants", () => {
     expect(aliased.resolveLinkDetailed("缓存", "/wiki/concepts/c.md").ambiguous).toBe(true);
     expect(aliased.resolveLinkDetailed("A/dup-a", "/wiki/concepts/c.md").ambiguous).toBe(false);
   });
+
+  it("resolves bare Chinese titles and underscore variants from nested A1 folders", () => {
+    const nested = new ReferenceParser([
+      {
+        id: "d-snap",
+        filename: "process-environment-snapshots.md",
+        title: "进程环境快照",
+        path: "/wiki/system-network/os-processes/",
+      },
+      {
+        id: "d-codex",
+        filename: "openai-codex.md",
+        title: "OpenAI Codex",
+        path: "/wiki/ai-agent/coding-agents/",
+      },
+    ]);
+    expect(nested.resolveLink("进程环境快照", "/wiki/ai-agent/agent-runtime/codex.md")).toBe("d-snap");
+    expect(nested.resolveLink("OpenAI_Codex", "/wiki/ai-agent/agent-runtime/codex.md")).toBe("d-codex");
+    expect(nested.resolveLinkDetailed("进程环境快照", "/wiki/ai-agent/agent-runtime/").targetId).toBe("d-snap");
+    expect(nested.resolveLinkDetailed("OpenAI_Codex", "/wiki/ai-agent/agent-runtime/").targetId).toBe("d-codex");
+  });
 });
 
 describe("ReferenceParser escaped pipe in table cells", () => {

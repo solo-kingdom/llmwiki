@@ -33,9 +33,11 @@ import {
 } from "@/components/ui/dialog"
 import type {
   EntityStorageLocation,
+  FlowAtlasConcept,
   FlowAtlasConfigEntry,
   FlowAtlasEdge,
   FlowAtlasNode,
+  FlowAtlasService,
   FlowAtlasSpec,
   FlowStep,
   FlowStepUse,
@@ -57,6 +59,7 @@ import {
   estTextWidth,
   fitTextToWidth,
   parseInlineTokens,
+  pickReadableFg,
   prettyJson,
   resolveEdgeMarkerId,
   resolveEdgePoints,
@@ -654,6 +657,8 @@ export function FlowAtlasViewer({
   const nodeNeighbors = React.useMemo(() => {
     const incoming = new Map<string, string[]>()
     const outgoing = new Map<string, string[]>()
+    const incomingEdges = new Map<string, FlowAtlasEdge[]>()
+    const outgoingEdges = new Map<string, FlowAtlasEdge[]>()
     for (const e of spec.edges ?? []) {
       const inc = incoming.get(e.to) ?? []
       if (!inc.includes(e.from)) inc.push(e.from)
@@ -661,9 +666,26 @@ export function FlowAtlasViewer({
       const out = outgoing.get(e.from) ?? []
       if (!out.includes(e.to)) out.push(e.to)
       outgoing.set(e.from, out)
+      const incE = incomingEdges.get(e.to) ?? []
+      incE.push(e)
+      incomingEdges.set(e.to, incE)
+      const outE = outgoingEdges.get(e.from) ?? []
+      outE.push(e)
+      outgoingEdges.set(e.from, outE)
     }
-    return { incoming, outgoing }
+    return { incoming, outgoing, incomingEdges, outgoingEdges }
   }, [spec.edges])
+  const nodeServicesMap = React.useMemo(() => {
+    const map = new Map<string, FlowAtlasService[]>()
+    for (const svc of spec.services ?? []) {
+      for (const nid of svc.nodes ?? []) {
+        const list = map.get(nid) ?? []
+        if (!list.includes(svc)) list.push(svc)
+        map.set(nid, list)
+      }
+    }
+    return map
+  }, [spec.services])
   const spineRects = React.useMemo(
     () => computeSpineRects(spec.spine, spec.lanes ?? []),
     [spec.spine, spec.lanes],
@@ -1278,21 +1300,31 @@ export function FlowAtlasViewer({
       const node = nodeMap.get(target.id)
       if (!node) return null
       const activeTab: NodeModalTab = target.tab ?? "detail"
-      const relatedConcepts = (spec.concepts ?? []).filter((c) => c.nodes.includes(node.id))
-      const cfgKeys = [...new Set([...(node.configRef ? [node.configRef] : []), ...(node.configRefs ?? [])])]
+      const quick = nodeQuickMap.get(node.id)
+      const qEntities = quick?.entities ?? []
+      const qConfigs = quick?.configs ?? []
+      const qEnums = quick?.enums ?? []
+      const relatedConceptIds = new Set<string>([
+        ...(spec.concepts ?? []).filter((c) => c.nodes.includes(node.id)).map((c) => c.id),
+        ...qEntities,
+        ...qEnums,
+      ])
+      const relatedConcepts = Array.from(relatedConceptIds)
+        .map((cid) => conceptMap.get(cid))
+        .filter((c): c is FlowAtlasConcept => Boolean(c))
+      const cfgKeys = [...new Set([...(node.configRef ? [node.configRef] : []), ...(node.configRefs ?? []), ...qConfigs])]
       const cfgEntries = cfgKeys
         .map((k) => configsMap[k])
         .filter((e): e is FlowAtlasConfigEntry => Boolean(e))
       const drill = node.drillDownFlowId ? drillDownFlows[node.drillDownFlowId] : undefined
       const drillLabel = drill?.category === "architecture" ? "进入局部架构" : "进入子流程"
       const refSummary = node.refItemId ? resolvedItems[node.refItemId] : undefined
-      const quick = nodeQuickMap.get(node.id)
-      const qEntities = quick?.entities ?? []
-      const qConfigs = quick?.configs ?? []
-      const qEnums = quick?.enums ?? []
       const hasQuickTabs = qEntities.length > 0 || qConfigs.length > 0 || qEnums.length > 0
-      const upIds = nodeNeighbors.incoming.get(node.id) ?? []
-      const downIds = nodeNeighbors.outgoing.get(node.id) ?? []
+      const inEdges = nodeNeighbors.incomingEdges.get(node.id) ?? []
+      const outEdges = nodeNeighbors.outgoingEdges.get(node.id) ?? []
+      const nodeLane = node.lane ? laneMap.get(node.lane) : undefined
+      const nodeSpine = nodeLane ? (spec.spine ?? []).find((sp) => sp.lane === nodeLane.id) : undefined
+      const ownerServices = nodeServicesMap.get(node.id) ?? []
       const primaryEntityStorage = qEntities
         .map((eid) => conceptMap.get(eid))
         .find((c) => c?.storage && c.storage.length > 0)?.storage
@@ -1530,65 +1562,141 @@ export function FlowAtlasViewer({
                   </Inline>
                 ) : null}
 
-                {upIds.length > 0 || downIds.length > 0 || node.inputs || node.outputs ? (
-                  <div className="fa-sec">
-                    <span className="fa-sec-label">上下游流向</span>
-                    {upIds.length > 0 || downIds.length > 0 ? (
-                      <div className="fa-flow-nav-row">
-                        {upIds.map((uid) => {
-                          const un = nodeMap.get(uid)
-                          if (!un) return null
-                          return (
-                            <Button
-                              key={`up-${uid}`}
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => openModalTarget({ type: "node", id: uid })}
-                            >
-                              ← {un.entity}
-                            </Button>
-                          )
-                        })}
-                        {downIds.map((did) => {
-                          const dn = nodeMap.get(did)
-                          if (!dn) return null
-                          return (
-                            <Button
-                              key={`dn-${did}`}
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => openModalTarget({ type: "node", id: did })}
-                            >
-                              {dn.entity} →
-                            </Button>
-                          )
-                        })}
-                      </div>
-                    ) : null}
-                    {node.inputs ? (
-                      <div className="fa-sec-val">
-                        <strong>输入：</strong>
-                        <LinkedText
-                          text={node.inputs}
-                          matcher={symbolMatcher}
-                          onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
-                        />
-                      </div>
-                    ) : null}
-                    {node.outputs ? (
-                      <div className="fa-sec-val">
-                        <strong>输出：</strong>
-                        <LinkedText
-                          text={node.outputs}
-                          matcher={symbolMatcher}
-                          onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
-                        />
-                      </div>
-                    ) : null}
+                {nodeLane || ownerServices.length > 0 || node.milestone ? (
+                  <div className="fa-sec fa-stage-meta-card" data-fa-stage-meta="1">
+                    <span className="fa-sec-label">阶段与归属</span>
+                    <div className="fa-stage-meta-rows">
+                      {nodeLane ? (
+                        <div className="fa-stage-meta-row">
+                          <span className="fa-stage-meta-key">所属阶段</span>
+                          <span className="fa-stage-meta-val">
+                            <strong>{nodeLane.label}</strong>
+                            {nodeSpine?.title && nodeSpine.title !== nodeLane.label ? (
+                              <span className="fa-stage-meta-sub"> · {nodeSpine.title}</span>
+                            ) : null}
+                            {nodeSpine?.sub ? <span className="fa-stage-meta-sub">（{nodeSpine.sub}）</span> : null}
+                          </span>
+                        </div>
+                      ) : null}
+                      {ownerServices.length > 0 ? (
+                        <div className="fa-stage-meta-row">
+                          <span className="fa-stage-meta-key">所属服务</span>
+                          <div className="fa-flow-nav-row">
+                            {ownerServices.map((svc) => (
+                              <Button
+                                key={svc.id}
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openModalTarget({ type: "service", id: svc.id })}
+                              >
+                                {svc.name}
+                                {svc.tag ? ` · ${svc.tag}` : ""}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                 ) : null}
+
+                <div className="fa-sec" data-fa-io-section="1">
+                  <span className="fa-sec-label">输入与输出</span>
+                  <div className="fa-io-grid">
+                    <div className="fa-io-box fa-io-box-in" data-fa-io-kind="inputs">
+                      <div className="fa-io-title">↓ 输入（Inputs）</div>
+                      {node.inputs ? (
+                        <div className="fa-sec-val">
+                          <LinkedText
+                            text={node.inputs}
+                            matcher={symbolMatcher}
+                            onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                          />
+                        </div>
+                      ) : null}
+                      {inEdges.length > 0 ? (
+                        <div className="fa-io-edge-list">
+                          {inEdges.map((edge) => {
+                            const srcNode = nodeMap.get(edge.from)
+                            if (!srcNode) return null
+                            return (
+                              <div key={edge.id} className="fa-io-edge-row">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openModalTarget({ type: "node", id: srcNode.id })}
+                                >
+                                  ← {srcNode.entity}
+                                </Button>
+                                {edge.label || edge.plain ? (
+                                  <button
+                                    type="button"
+                                    className="fa-io-edge-note"
+                                    onClick={() => openModalTarget({ type: "edge", id: edge.id })}
+                                    title="查看连线转换详情"
+                                  >
+                                    {edge.label || edge.plain}
+                                  </button>
+                                ) : null}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : null}
+                      {!node.inputs && inEdges.length === 0 ? (
+                        <div className="fa-io-empty">起点 / 暂无声明输入</div>
+                      ) : null}
+                    </div>
+
+                    <div className="fa-io-box fa-io-box-out" data-fa-io-kind="outputs">
+                      <div className="fa-io-title">↑ 输出（Outputs）</div>
+                      {node.outputs ? (
+                        <div className="fa-sec-val">
+                          <LinkedText
+                            text={node.outputs}
+                            matcher={symbolMatcher}
+                            onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                          />
+                        </div>
+                      ) : null}
+                      {outEdges.length > 0 ? (
+                        <div className="fa-io-edge-list">
+                          {outEdges.map((edge) => {
+                            const dstNode = nodeMap.get(edge.to)
+                            if (!dstNode) return null
+                            return (
+                              <div key={edge.id} className="fa-io-edge-row">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openModalTarget({ type: "node", id: dstNode.id })}
+                                >
+                                  {dstNode.entity} →
+                                </Button>
+                                {edge.label || edge.plain ? (
+                                  <button
+                                    type="button"
+                                    className="fa-io-edge-note"
+                                    onClick={() => openModalTarget({ type: "edge", id: edge.id })}
+                                    title="查看连线转换详情"
+                                  >
+                                    {edge.label || edge.plain}
+                                  </button>
+                                ) : null}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : null}
+                      {!node.outputs && outEdges.length === 0 ? (
+                        <div className="fa-io-empty">终点 / 暂无声明输出</div>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
 
                 {primaryEntityStorage ? (
                   <div className="fa-sec">
@@ -2727,10 +2835,21 @@ export function FlowAtlasViewer({
             {/* 0. Top Spine Stage Pills & Connectors */}
             {spineRects.map((sp, idx) => {
               const laneRef = sp.lane ? laneMap.get(sp.lane) : undefined
+              const spBg = sp.bg ?? laneRef?.bg
+              const spFg = sp.fg
+                ? sp.fg
+                : laneRef && (laneRef.badgeFg || laneRef.badgeBg || laneRef.border)
+                  ? pickReadableFg(
+                      spBg ?? "#f8fafc",
+                      [laneRef.badgeFg, laneRef.badgeBg, laneRef.border, "#1d4ed8"],
+                      "#1e293b",
+                      3.0,
+                    )
+                  : undefined
               const spVars = cssVars({
-                "--fa-spec-bg": sp.bg ?? laneRef?.bg,
+                "--fa-spec-bg": spBg,
                 "--fa-spec-bd": sp.border ?? laneRef?.border,
-                "--fa-spec-fg": sp.fg ?? laneRef?.badgeFg,
+                "--fa-spec-fg": spFg,
               })
               const titleFit = fitTextToWidth(sp.displayTitle, sp.rect.w - 24, 12, 10)
               const subFit = sp.sub ? fitTextToWidth(sp.sub, sp.rect.w - 24, 10.5, 9) : null
@@ -3136,8 +3255,9 @@ export function FlowAtlasViewer({
                 refStatus ? `状态：${refStatus}${refVerifiedAt ? ` (${refVerifiedAt})` : ""}` : "",
                 ...metricEntries.map(([k, v]) => `${k}: ${v}`),
               ].filter(Boolean)
-              const quickBadgeX = node.x + node.w - 34
-              const drillBadgeX = showQuickIcons && quickTotal > 0 ? node.x + node.w - 98 : node.x + node.w - 60
+              const detailBadgeX = node.x + node.w - 36
+              const quickBadgeX = detailBadgeX - 36
+              const drillBadgeX = showQuickIcons && quickTotal > 0 ? quickBadgeX - 60 : detailBadgeX - 60
 
               return (
                 <g
@@ -3247,7 +3367,7 @@ export function FlowAtlasViewer({
                           <title>{isContainerCollapsed ? `展开容器（${containerChildCount} 个子节点）` : "折叠此容器"}</title>
                           <rect
                             x={node.x + node.w - 26}
-                            y={node.y + 8}
+                            y={node.y + 12}
                             width={18}
                             height={18}
                             rx={5}
@@ -3255,7 +3375,7 @@ export function FlowAtlasViewer({
                           />
                           <text
                             x={node.x + node.w - 17}
-                            y={node.y + 20.5}
+                            y={node.y + 24.5}
                             textAnchor="middle"
                             className="fa-collapse-btn-text"
                           >
@@ -3377,10 +3497,36 @@ export function FlowAtlasViewer({
                     )
                   })() : null}
 
+                  {/* Always-available Node Detail Button (stage details, inputs/outputs, entities, configs) */}
+                  <g
+                    className={`fa-detail-btn-group ${isNodeMainline ? "fa-is-mainline" : ""}`}
+                    data-fa-interactive="1"
+                    data-fa-node-detail-btn={node.id}
+                    role="button"
+                    aria-label={`查看 ${node.entity} 详情`}
+                    onPointerDown={(e) => {
+                      e.stopPropagation()
+                      cancelPendingDragReset()
+                      dragMovedRef.current = false
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (dragMovedRef.current) return
+                      openModalTarget({ type: "node", id: node.id, tab: "detail" })
+                    }}
+                  >
+                    <title>{`查看「${node.entity}」阶段详情、输入输出、实体与配置`}</title>
+                    <rect x={detailBadgeX} y={node.y - 9} width={34} height={18} rx={9} className="fa-detail-btn-pill" />
+                    <text x={detailBadgeX + 17} y={node.y + 3.5} textAnchor="middle" className="fa-detail-btn-text">
+                      详情
+                    </text>
+                  </g>
+
                   {/* Lazy Quick Entity/Config/Enum Badge (opens fused wide detail modal) */}
                   {showQuickIcons && quickTotal > 0 ? (
                     <g
                       className={`fa-quick-badge-group ${isNodeMainline ? "fa-is-mainline" : ""}`}
+                      data-fa-interactive="1"
                       onPointerDown={(e) => {
                         e.stopPropagation()
                         cancelPendingDragReset()
@@ -3389,7 +3535,15 @@ export function FlowAtlasViewer({
                       onClick={(e) => {
                         e.stopPropagation()
                         if (dragMovedRef.current) return
-                        openModalTarget({ type: "node", id: node.id, tab: "detail" })
+                        const firstTab: NodeModalTab =
+                          (quick?.entities.length ?? 0) > 0
+                            ? "entities"
+                            : (quick?.configs.length ?? 0) > 0
+                              ? "configs"
+                              : (quick?.enums.length ?? 0) > 0
+                                ? "enums"
+                                : "detail"
+                        openModalTarget({ type: "node", id: node.id, tab: firstTab })
                       }}
                     >
                       <title>{`速查：${quick?.entities.length ?? 0} 项实体 · ${quick?.configs.length ?? 0} 项配置 · ${quick?.enums.length ?? 0} 项枚举`}</title>

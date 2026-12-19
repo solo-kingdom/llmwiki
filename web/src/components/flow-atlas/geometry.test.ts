@@ -15,6 +15,7 @@ import {
   fitTextToWidth,
   formatByteSize,
   parseInlineTokens,
+  pickReadableFg,
   resolveEdgeMarkerId,
   roundedPolylinePath,
   sortContainersByDepth,
@@ -332,5 +333,14 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
     expect(resolveEdgeMarkerId("#16a34a")).toBe("fa-arrow-green")
     expect(resolveEdgeMarkerId("#7c3aed")).toBe("fa-arrow-purple")
     expect(resolveEdgeMarkerId("#db2777")).toBe("fa-arrow-pink")
+  })
+
+  it("picks readable foreground colors with WCAG contrast fallback for spine pills", () => {
+    // Dark lane badgeBg + white badgeFg on light lane bg -> must fall back to readable dark badgeBg
+    expect(pickReadableFg("#eff6ff", ["#ffffff", "#1d4ed8", "#93c5fd", "#1d4ed8"], "#1e293b", 3.0)).toBe("#1d4ed8")
+    // Light lane badgeBg + dark badgeFg on light lane bg -> preserves badgeFg directly
+    expect(pickReadableFg("#f0fdf4", ["#15803d", "#dcfce7", "#86efac", "#1d4ed8"], "#1e293b", 3.0)).toBe("#15803d")
+    // All candidates low contrast -> uses fallback
+    expect(pickReadableFg("#ffffff", ["#f8fafc", "#e2e8f0"], "#1e293b", 3.0)).toBe("#1e293b")
   })
 })

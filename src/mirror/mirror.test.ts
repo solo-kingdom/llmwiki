@@ -785,4 +785,79 @@ describe("flow importer & hydrator", () => {
     expect(hydrated.spec.nodes[0]!.drillDownFlowId).toBe(childItem.id);
     expect(hydrated.drillDownFlows[childItem.id]?.slug).toBe("checkout-detail-subflow");
   });
+
+  it("validates flow-atlas latest contract rules (uses[config] concept hint, long nospace token, sample secrets, quality & geometry warnings)", () => {
+    const spec = sampleOrderFlowSpec();
+    spec.meta.mode = "deep";
+    spec.configs!.payment_routing_rules!.content = '{"endpoint":"https://example.com/v1"}\n...\n';
+    spec.nodes[2]!.subtitle = "[待] 路由扣款";
+    spec.nodes[2]!.pseudocode = "for k, v := range rules { return v }";
+    spec.nodes[2]!.flow = [
+      {
+        depth: 0,
+        tag: "超长宏",
+        text: "展开超长无空格串 MACRO_VERY_LONG_PACKED_IDENTIFIER_WITHOUT_SPACES_0123456789 并检查路径 internal/order/create_handler_with_long_subpath.go:10-42 与 https://example.invalid/very/long/url/without/spaces/segment/1234567890",
+        uses: [
+          {
+            kind: "config",
+            ref: "c_pay_cfg",
+            op: "读",
+            note: "PACKED_NOTE_TOKEN_WITHOUT_ANY_WHITESPACE_OR_BREAK_0123456789",
+          },
+          {
+            kind: "entity",
+            ref: "c_order_entity",
+            op: "读",
+          },
+        ],
+        sample: {
+          blocks: [
+            {
+              label: "泄露样例",
+              code: "Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456",
+            },
+          ],
+        },
+      },
+    ];
+    spec.concepts!.push({
+      id: "c_pay_status",
+      cat: "enum",
+      name: "PayStatus",
+      alias: "pay/status.go:12",
+      plain: "支付状态枚举",
+      nodes: ["n_pay_exec"],
+      desc: "支付侧状态",
+      values: [
+        ["0", "INIT", "初始"],
+        ["1", "OK", "成功"],
+      ],
+    });
+    // Force an edge crossing node n_pay_rule
+    spec.edges![0]!.points = [
+      [320, 160],
+      [1160, 160],
+    ];
+
+    const res = validateFlowAtlasSpec(spec, { category: "flows" });
+    expect(res.valid).toBe(false);
+    const errCodes = res.errors.map((e) => e.code);
+    expect(errCodes).toContain("DANGLING_STEP_USE");
+    expect(res.errors.some((e) => e.code === "DANGLING_STEP_USE" && e.message.includes("points to a concept id"))).toBe(true);
+    expect(errCodes).toContain("SECRET_LEAK");
+
+    const warnCodes = res.warnings.map((w) => w.code);
+    expect(warnCodes).toContain("LONG_NOSPACE_TOKEN");
+    expect(warnCodes).toContain("MISSING_STEP_USE_NOTE");
+    expect(warnCodes).toContain("PSEUDOCODE_LANG_NOISE");
+    expect(warnCodes).toContain("FAKE_OR_TRUNCATED_CONFIG");
+    expect(warnCodes).toContain("FORBIDDEN_CANVAS_BADGE");
+    expect(warnCodes).toContain("CONCEPT_ALIAS_POLLUTION");
+    expect(warnCodes).toContain("ENUM_NUMERIC_OVERLAP");
+    expect(warnCodes).toContain("MAINLINE_PROCESS_MISSING_IO");
+    expect(warnCodes).toContain("EDGE_CROSSES_NODE");
+    // Ensure URL and plain file path did NOT trigger LONG_NOSPACE_TOKEN
+    const longTokMsgs = res.warnings.filter((w) => w.code === "LONG_NOSPACE_TOKEN").map((w) => w.message);
+    expect(longTokMsgs.every((m) => !m.includes("example.invalid") && !m.includes("internal/order"))).toBe(true);
+  });
 });

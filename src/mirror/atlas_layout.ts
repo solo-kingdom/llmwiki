@@ -722,6 +722,7 @@ export function layoutFlowAtlas(rawSpec: unknown, options: { force?: boolean } =
   const force = options.force === true;
   const parsed = FlowAtlasLogicalSpecSchema.parse(rawSpec);
   const out = structuredClone(parsed);
+  out.meta.diagramType ??= "flow";
   const lanes = out.lanes;
   const nodes = out.nodes;
   const edges = out.edges;

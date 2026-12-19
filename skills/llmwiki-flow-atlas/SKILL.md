@@ -26,7 +26,7 @@ Authoring specification for **1D Flow Atlas** diagrams (`meta.diagramType: "flow
 
 ## Logical Spec Contract (No Hand-Calculated Pixels)
 
-Omit `meta.width`/`height`, `lanes[].x/y/w/h`, `nodes[].x/y/w/h`, and `edges[].points/labelPos`. Declare logical topology only:
+Omit `meta.width`/`height`, `lanes[].x/y/w/h`, `nodes[].x/y/w/h`, and `edges[].points/labelPos`. Declare logical topology only (server auto-layout defaults omitted `meta.diagramType` to `"flow"`):
 
 ```json
 {
@@ -84,12 +84,13 @@ Omit `meta.width`/`height`, `lanes[].x/y/w/h`, `nodes[].x/y/w/h`, and `edges[].p
 2. **Structured `flow[]` & `pseudocode`**:
    - Use structured step objects `{ depth: 0..3, tag, text, uses[], sample }` whenever loops, iterators, or branches occur; never skip depth levels (`0 → 2`) and never use meaningless `Step1` labels.
    - Declare iterators as the loop header (`Iterate []OrderItem`) with loop body indented at `depth + 1`.
-   - `uses[]`: `[{ kind: "entity"|"config"|"enum", ref, op, note }]` (auto-colored: write/output = green, read/filter = blue, map/sort/weight = orange).
+   - `uses[]`: `[{ kind: "entity"|"config"|"enum", ref, op, note }]` (auto-colored: write/output = green, read/filter = blue, map/sort/weight = orange). `kind: "config"` `ref` **must reference a top-level `configs{}` key** (not a `concepts[cat="config"]` id), and each entry should include a usage `note`.
+   - Avoid non-CJK non-whitespace runs of `≥44` characters in `flow[].text` and `uses[].note` (excluding URLs and plain file paths) to prevent modal horizontal overflow; redact secrets in `sample.blocks[].code` as well.
    - `pseudocode`: language-agnostic structured pseudocode (no Go `:= range`, Python `def`, or Java visibility modifiers).
 3. **Concept & config hygiene**:
    - Normalize concept names by real data structure (`*Map`/`*Index`, `*Set`, `*Cache`); place 1:1 original identifiers in `alias` and file paths in `source`.
    - Separate scalar IDs from in-memory maps/indexes to maintain **0 symbol conflicts**.
-   - Deduplicate full raw configs in top-level `configs{}` (`title`, `source`, `verifiedAt`, `format`, `content`, `note`); redact all passwords, tokens, and keys as `<redacted>`.
+   - Deduplicate full raw configs in top-level `configs{}` (`title`, `source`, `verifiedAt`, `format`, `content`, `note`) without `...` truncation, `example.com`, or `TODO` placeholders; redact all passwords, tokens, and keys as `<redacted>`. Omitted `spine[].fg` automatically falls back to WCAG-readable contrast against the pill background.
    - Label edge transitions sparingly (≤40% labeled — focus on cross-stage/branch edges).
    - Wire `drillDownFlowId` or same-space `drillDownFlowSlug` on nodes to link parent flows to child flows or sub-architectures (resolved at import time and lazily on `?resolve=1`).
 

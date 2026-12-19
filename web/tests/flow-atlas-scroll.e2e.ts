@@ -64,11 +64,30 @@ const mockFlowItem = {
   payload: {
     spec: {
       meta: { title: "SampleTrackingPipe", subtitle: "测试 4 步追踪管线", width: 1200, height: 600 },
+      spine: [{ title: "阶段一 · 在线追踪", sub: "深色标签对比度回归", lane: "lane1" }],
       lanes: [
-        { id: "lane1", label: "在线追踪", shortLabel: "在线追踪", x: 20, y: 40, w: 620, h: 480 },
-        { id: "lane2", label: "下游落库", shortLabel: "下游落库", x: 680, y: 40, w: 460, h: 480 },
+        {
+          id: "lane1",
+          label: "在线追踪",
+          shortLabel: "在线追踪",
+          bg: "#eff6ff",
+          badgeBg: "#1d4ed8",
+          badgeFg: "#ffffff",
+          x: 20,
+          y: 80,
+          w: 620,
+          h: 480,
+        },
+        { id: "lane2", label: "下游落库", shortLabel: "下游落库", x: 680, y: 80, w: 460, h: 480 },
       ],
-      services: [],
+      services: [
+        {
+          id: "svc_track",
+          name: "tracking-service",
+          tag: "Go · 在线追踪",
+          nodes: ["n1"],
+        },
+      ],
       nodes: [
         {
           id: "c1",
@@ -91,6 +110,8 @@ const mockFlowItem = {
           name: "供给侧 4 步追踪管线",
           plain: longPlainText,
           desc: "完整节点描述用于验证双栏详情页和悬浮概述卡的垂直滚动。",
+          inputs: "竞价上下文 SampleContext 与曝光回传请求",
+          outputs: "标准化 ImpressionLog 与计费事件",
           source: "engine/pipeline/sample_tracking_pipe.go:1-240",
           x: 120,
           y: 160,
@@ -99,9 +120,9 @@ const mockFlowItem = {
           configRefs: ["cfg_main", "cfg_backup"],
           flow: [
             {
-              text: "步骤 1：还原上下文并写出计费与曝光日志",
+              text: "步骤 1：还原上下文并校验超长无空格串 LONG_PACKED_MACRO_IDENTIFIER_WITHOUT_SPACES_0123456789ABCDEF 写出计费与曝光日志",
               uses: [
-                { kind: "entity", ref: "e1", op: "读取" },
+                { kind: "entity", ref: "e1", op: "读取", note: "PACKED_NOTE_IDENTIFIER_WITHOUT_SPACES_0123456789ABCDEF" },
                 { kind: "entity", ref: "e2", op: "写入" },
                 { kind: "entity", ref: "e3", op: "写入" },
                 { kind: "entity", ref: "e4", op: "写入" },
@@ -126,7 +147,15 @@ const mockFlowItem = {
           h: 80,
         },
       ],
-      edges: [],
+      edges: [
+        {
+          id: "e_n1_n2",
+          from: "n1",
+          to: "n2",
+          label: "落库日志",
+          plain: "将清洗后的追踪日志写入下游存储",
+        },
+      ],
       concepts: [
         {
           id: "e1",
@@ -181,7 +210,7 @@ const mockFlowItem = {
         {
           id: "exp1",
           tab: "追踪机制拆解",
-          tldr: "核心机制白话总结，验证核心逻辑解读弹窗的垂直滚动与内部卡片不被压缩。",
+          tldr: "核心机制白话总结，验证核心逻辑解读弹窗的垂直滚动与超长无空格串 LOGIC_TLDR_PACKED_TOKEN_WITHOUT_SPACES_0123456789ABCDEF 不横向溢出。",
           demos: [
             {
               title: "样例 1：完整载荷结构",
@@ -282,9 +311,39 @@ test.describe("Flow Atlas modal cards, source code blocks, and mini-card vertica
     const node = page.locator('.fa-node-group[data-node-id="n1"]')
     await expect(node).toBeVisible()
 
-    // 1. Open detail modal and switch to 实体与存储 tab
-    await node.dblclick()
+    // 0. Spine capsule on light lane bg with dark badgeBg + white badgeFg must fall back to readable dark text
+    const spineTitleFill = await page
+      .locator(".fa-spine-title")
+      .first()
+      .evaluate((el) => window.getComputedStyle(el).fill)
+    expect(spineTitleFill).not.toBe("rgb(255, 255, 255)")
+
+    // 0b. Every visible node renders an explicit "详情" button; clicking opens stage, IO, entities & configs
+    for (const nid of ["c1", "n1", "n2"]) {
+      const btn = page.locator(`[data-fa-node-detail-btn="${nid}"]`)
+      await expect(btn).toBeVisible()
+      await expect(btn).toContainText("详情")
+    }
+
+    // Click n2's detail button (no quickConfigs/quickEntities/explicit IO): still opens stage + upstream IO
+    await page.locator('[data-fa-node-detail-btn="n2"]').click()
     await expect(page.locator(".fa-dialog-detail")).toBeVisible()
+    await expect(page.locator('[data-fa-stage-meta="1"]')).toContainText("下游落库")
+    await expect(page.locator('[data-fa-io-kind="inputs"]')).toContainText("SampleTrackingPipe")
+    await expect(page.locator('[data-fa-io-kind="outputs"]')).toContainText("暂无声明输出")
+    await page.keyboard.press("Escape")
+    await expect(page.locator(".fa-dialog-detail")).toHaveCount(0)
+
+    // 1. Open n1 detail modal via its "详情" button, verify stage/service/IO/entities/configs, then switch to 实体与存储 tab
+    await page.locator('[data-fa-node-detail-btn="n1"]').click()
+    await expect(page.locator(".fa-dialog-detail")).toBeVisible()
+    await expect(page.locator('[data-fa-stage-meta="1"]')).toContainText("在线追踪")
+    await expect(page.locator('[data-fa-stage-meta="1"]')).toContainText("tracking-service")
+    await expect(page.locator('[data-fa-io-kind="inputs"]')).toContainText("SampleContext")
+    await expect(page.locator('[data-fa-io-kind="outputs"]')).toContainText("ImpressionLog")
+    await expect(page.locator('[data-fa-io-kind="outputs"]')).toContainText("TrackingStore")
+    await expect(page.locator(".fa-dialog-detail .fa-modal-col-right")).toContainText("tracking_rules.json")
+    await expect(page.locator(".fa-dialog-detail .fa-modal-col-right")).toContainText("SampleContext")
     await page.getByRole("tab", { name: /实体与存储/ }).click()
 
     const scroller = page.locator(".fa-dialog-detail .fa-modal-scroll")
@@ -348,32 +407,40 @@ test.describe("Flow Atlas modal cards, source code blocks, and mini-card vertica
 
     // 3. Switch to 详情 tab -> 伪代码 and verify two-column modal scroll
     await page.getByRole("tab", { name: /详情/ }).click()
+    const detailStepOverflow = await page.locator(".fa-dialog-detail .fa-modal-col-left").evaluate((el) => ({
+      horizontalOverflow: el.scrollWidth > el.clientWidth + 4,
+    }))
+    expect(detailStepOverflow.horizontalOverflow).toBe(false)
     await page.getByRole("tab", { name: "伪代码" }).click()
     const leftCol = page.locator(".fa-dialog-detail .fa-modal-col-left")
     const leftMetrics = await leftCol.evaluate((el) => ({
       canScroll: el.scrollHeight > el.clientHeight + 20,
+      horizontalOverflow: el.scrollWidth > el.clientWidth + 4,
       clippedCards: Array.from(el.querySelectorAll<HTMLElement>(".fa-fold-card")).filter(
         (c) => c.scrollHeight > c.clientHeight + 1,
       ).length,
     }))
     expect(leftMetrics.canScroll).toBe(true)
+    expect(leftMetrics.horizontalOverflow).toBe(false)
     expect(leftMetrics.clippedCards).toBe(0)
 
     // Close detail modal
     await page.keyboard.press("Escape")
     await expect(page.locator(".fa-dialog-detail")).toHaveCount(0)
 
-    // 4. Open Core Logic Explainer modal and verify .fa-logic-body scrolls without clipping
+    // 4. Open Core Logic Explainer modal and verify .fa-logic-body scrolls without clipping or horizontal overflow
     await page.getByRole("button", { name: /核心逻辑解读/ }).click()
     const logicBody = page.locator(".fa-dialog-logic .fa-logic-body")
     await expect(logicBody).toBeVisible()
     const logicMetrics = await logicBody.evaluate((el) => ({
       canScroll: el.scrollHeight > el.clientHeight + 20,
+      horizontalOverflow: el.scrollWidth > el.clientWidth + 4,
       clippedCards: Array.from(el.querySelectorAll<HTMLElement>(".fa-fold-card")).filter(
         (c) => c.scrollHeight > c.clientHeight + 1,
       ).length,
     }))
     expect(logicMetrics.canScroll).toBe(true)
+    expect(logicMetrics.horizontalOverflow).toBe(false)
     expect(logicMetrics.clippedCards).toBe(0)
     const logicBox = (await logicBody.boundingBox())!
     await page.mouse.move(logicBox.x + 30, logicBox.y + 30)

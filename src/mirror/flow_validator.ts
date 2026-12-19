@@ -1,5 +1,18 @@
 import type { MirrorAtlasCategory } from "./categories.js";
-import { layoutAtlasSpec, needsAutoLayout, resolveDiagramType } from "./atlas_layout.js";
+import {
+  autoEdgePoints,
+  bestLabelPos,
+  computeServiceBox,
+  edgeLabelRect,
+  laneBadgeRect,
+  layoutAtlasSpec,
+  needsAutoLayout,
+  rectContains,
+  resolveDiagramType,
+  segCrossesRect,
+  serviceBadgeRect,
+  spineCapsuleRect,
+} from "./atlas_layout.js";
 import { FlowAtlasSpecSchema, type AtlasDiagramType, type FlowAtlasSpec, type FlowStep } from "./payload_schema.js";
 
 export interface FlowValidationOptions {
@@ -77,6 +90,69 @@ const MIXED_SERVICE_NAME_B =
 const GENERIC_STEP_RE = /\bStep\s*\d+\b/i;
 const REDUNDANT_ITER_RE = /在迭代器回调内|回调内再次遍历/;
 const MAP_TYPE_RE = /\b(?:map\[|Map<|dict\[|HashMap<)/;
+const FORBIDDEN_CANVAS_BADGES = ["[补]", "[旧]", "[待]", "[TBD]", "TODO"] as const;
+const PSEUDOCODE_LANG_NOISE: Array<{ label: string; re: RegExp }> = [
+  { label: "Go ':= range' syntax", re: /:=\s*range\b/ },
+  { label: "Go 'func(...)' closure syntax", re: /\bfunc\s*\(/ },
+  { label: "Python 'def ...' syntax", re: /^\s*def\s+\w+\s*\(/m },
+  { label: "Java/C++ access modifier", re: /^\s*(?:public|private|protected)\s+/m },
+];
+const FAKE_CONFIG_PATTERNS: Array<{ label: string; re: RegExp }> = [
+  { label: "ellipsis truncation line ('...')", re: /^\s*(?:\.\.\.|…)\s*,?\s*$/m },
+  { label: "comment indicates truncated/demo config", re: /\/\/\s*(?:节选|示例|省略|略|demo)/i },
+  { label: "placeholder domain 'example.com'", re: /\bexample\.com\b/i },
+  { label: "unfinished 'TODO' marker", re: /\bTODO\b/ },
+];
+const ALIAS_FILE_LINE_RE = /\.(?:proto|go|py|ts|js|java|cc|cpp|h|sql):\d+/;
+const ALIAS_WILDCARD_RE = /[{}*]/;
+const LONG_NOSPACE_TOKEN_THRESHOLD = 44;
+const NON_CJK_RUN_RE = new RegExp(`[^\\s\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]{${LONG_NOSPACE_TOKEN_THRESHOLD},}`, "g");
+const PLAIN_PATH_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?$/;
+const ENUM_DISAMBIGUATION_KEYWORDS = ["区分", "不同", "不是", "重号", "别混", "勿混", "两套"] as const;
+const SVC_BADGE_PROTRUSION = 14;
+
+function findLongNoSpaceTokens(text: string): string[] {
+  if (!text) return [];
+  const hits: string[] = [];
+  for (const m of text.matchAll(NON_CJK_RUN_RE)) {
+    const tok = m[0].replace(/^[`'"(),;:]+|[`'"(),;:]+$/g, "");
+    if (tok.length < LONG_NOSPACE_TOKEN_THRESHOLD) continue;
+    if (tok.startsWith("http://") || tok.startsWith("https://") || PLAIN_PATH_RE.test(tok)) continue;
+    hits.push(tok);
+  }
+  return hits;
+}
+
+function checkFakeConfig(label: string, text: string, warnings: FlowValidationIssue[], target?: string): void {
+  if (!text) return;
+  for (const { label: reason, re } of FAKE_CONFIG_PATTERNS) {
+    if (re.test(text)) {
+      warnings.push({
+        severity: "warning",
+        code: "FAKE_OR_TRUNCATED_CONFIG",
+        message: `${label} looks truncated or synthetic (${reason}) — use complete real config`,
+        target,
+      });
+      return;
+    }
+  }
+}
+
+function checkPseudocodeNoise(ownerLabel: string, pseudocode: string | undefined, warnings: FlowValidationIssue[], target?: string): void {
+  const pc = pseudocode?.trim();
+  if (!pc) return;
+  for (const { label, re } of PSEUDOCODE_LANG_NOISE) {
+    if (re.test(pc)) {
+      warnings.push({
+        severity: "warning",
+        code: "PSEUDOCODE_LANG_NOISE",
+        message: `${ownerLabel} pseudocode contains ${label} — prefer language-agnostic Chinese pseudocode`,
+        target,
+      });
+      return;
+    }
+  }
+}
 
 const NARRATIVE_HEAVY_MD_THRESHOLD = 2000;
 const NARRATIVE_HEAVY_MAX_NODES = 3;
@@ -456,6 +532,7 @@ export function validateFlowAtlasSpec(
 
   for (const [cfgKey, cfg] of Object.entries(configs)) {
     checkSecretLeak(`config "${cfgKey}"`, cfg.content, errors, cfgKey);
+    checkFakeConfig(`config "${cfgKey}"`, cfg.content, warnings, cfgKey);
   }
 
   const laneIds = new Set<string>();
@@ -553,7 +630,22 @@ export function validateFlowAtlasSpec(
     }
     if (node.code) {
       checkSecretLeak(`node "${node.id}" code`, node.code, errors, node.id);
+      if (node.kind === "config") {
+        checkFakeConfig(`config node "${node.id}"`, node.code, warnings, node.id);
+      }
     }
+    for (const bad of FORBIDDEN_CANVAS_BADGES) {
+      if (node.entity.includes(bad) || (node.subtitle ?? "").includes(bad)) {
+        warnings.push({
+          severity: "warning",
+          code: "FORBIDDEN_CANVAS_BADGE",
+          message: `node "${node.id}" contains forbidden canvas badge "${bad}" — move details into modal`,
+          target: node.id,
+        });
+        break;
+      }
+    }
+    checkPseudocodeNoise(`node "${node.id}"`, node.pseudocode, warnings, node.id);
     const needsPlain =
       !node.container &&
       (mode === "deep" || node.milestone === true || node.kind === "entity" || node.kind === "config" || node.kind === "hub");
@@ -567,13 +659,23 @@ export function validateFlowAtlasSpec(
     }
     const isMainline = hasExplicitMainline ? node.mainline === true : node.kind !== "config";
     const checkProcessFlow = diagramType === "flow" && (mode === "deep" || node.milestone === true);
-    if (isMainline && node.kind === "process" && !node.container && checkProcessFlow && (!node.flow || node.flow.length === 0)) {
-      warnings.push({
-        severity: "warning",
-        code: "MAINLINE_PROCESS_MISSING_FLOW",
-        message: `mainline process node "${node.entity}" (${node.id}) is missing structured flow[] steps`,
-        target: node.id,
-      });
+    if (isMainline && node.kind === "process" && !node.container && checkProcessFlow) {
+      if (!node.flow || node.flow.length === 0) {
+        warnings.push({
+          severity: "warning",
+          code: "MAINLINE_PROCESS_MISSING_FLOW",
+          message: `mainline process node "${node.entity}" (${node.id}) is missing structured flow[] steps`,
+          target: node.id,
+        });
+      }
+      if (!node.inputs?.trim() || !node.outputs?.trim()) {
+        warnings.push({
+          severity: "warning",
+          code: "MAINLINE_PROCESS_MISSING_IO",
+          message: `mainline process node "${node.entity}" (${node.id}) is missing inputs or outputs handoff`,
+          target: node.id,
+        });
+      }
     }
     if (node.configRef && !configs[node.configRef]) {
       errors.push({
@@ -631,6 +733,7 @@ export function validateFlowAtlasSpec(
     if (edge.code) {
       checkSecretLeak(`edge "${edge.id}" code`, edge.code, errors, edge.id);
     }
+    checkPseudocodeNoise(`edge "${edge.id}"`, edge.pseudocode, warnings, edge.id);
     if (!nodeIds.has(edge.from)) {
       errors.push({
         severity: "error",
@@ -683,6 +786,7 @@ export function validateFlowAtlasSpec(
   const symbolOwners = new Map<string, string>();
   const enumIds = new Set<string>();
   const entityIds = new Set<string>();
+  const configConceptIds = new Set<string>();
   for (const c of concepts) {
     if (conceptIds.has(c.id)) {
       errors.push({ severity: "error", code: "DUPLICATE_CONCEPT_ID", message: `duplicate concept id "${c.id}"`, target: c.id });
@@ -690,8 +794,31 @@ export function validateFlowAtlasSpec(
     conceptIds.add(c.id);
     if (c.cat === "enum") enumIds.add(c.id);
     if (c.cat === "entity") entityIds.add(c.id);
+    if (c.cat === "config") configConceptIds.add(c.id);
     if (c.code) {
       checkSecretLeak(`concept "${c.id}" code`, c.code, errors, c.id);
+      if (c.cat === "config") {
+        checkFakeConfig(`config concept "${c.name}"`, c.code, warnings, c.id);
+      }
+    }
+    const aliasStr = (c.alias ?? "").trim();
+    if (aliasStr) {
+      if (ALIAS_FILE_LINE_RE.test(aliasStr)) {
+        warnings.push({
+          severity: "warning",
+          code: "CONCEPT_ALIAS_POLLUTION",
+          message: `concept "${c.id}" alias "${aliasStr}" contains file:line — move path/line into source`,
+          target: c.id,
+        });
+      }
+      if (ALIAS_WILDCARD_RE.test(aliasStr)) {
+        warnings.push({
+          severity: "warning",
+          code: "CONCEPT_ALIAS_POLLUTION",
+          message: `concept "${c.id}" alias "${aliasStr}" contains brace/wildcard pattern — use literal identifier(s)`,
+          target: c.id,
+        });
+      }
     }
 
     if (c.cat === "entity" && /Id$/.test(c.name)) {
@@ -802,15 +929,33 @@ export function validateFlowAtlasSpec(
           target,
         });
       }
+      for (const longTok of findLongNoSpaceTokens(text).slice(0, 2)) {
+        warnings.push({
+          severity: "warning",
+          code: "LONG_NOSPACE_TOKEN",
+          message: `${ownerLabel} flow[${idx}] contains long non-breaking token (${longTok.length} chars) "${longTok.slice(0, 28)}..." — insert spaces or separators to avoid modal overflow`,
+          target,
+        });
+      }
       if (typeof step !== "string" && step.uses) {
-        for (const u of step.uses) {
+        for (let uidx = 0; uidx < step.uses.length; uidx += 1) {
+          const u = step.uses[uidx]!;
           if (u.kind === "config" && !configs[u.ref]) {
-            errors.push({
-              severity: "error",
-              code: "DANGLING_STEP_USE",
-              message: `${ownerLabel} flow[${idx}].uses references missing config "${u.ref}"`,
-              target,
-            });
+            if (configConceptIds.has(u.ref)) {
+              errors.push({
+                severity: "error",
+                code: "DANGLING_STEP_USE",
+                message: `${ownerLabel} flow[${idx}].uses[${uidx}] config ref "${u.ref}" points to a concept id instead of a top-level configs{} key — reference a key in configs{}`,
+                target,
+              });
+            } else {
+              errors.push({
+                severity: "error",
+                code: "DANGLING_STEP_USE",
+                message: `${ownerLabel} flow[${idx}].uses references missing config "${u.ref}"`,
+                target,
+              });
+            }
           } else if (u.kind === "entity" && !entityIds.has(u.ref) && !conceptIds.has(u.ref)) {
             errors.push({
               severity: "error",
@@ -826,6 +971,30 @@ export function validateFlowAtlasSpec(
               target,
             });
           }
+          const noteTxt = (u.note ?? "").trim();
+          if (!noteTxt) {
+            warnings.push({
+              severity: "warning",
+              code: "MISSING_STEP_USE_NOTE",
+              message: `${ownerLabel} flow[${idx}].uses[${uidx}] is missing usage note`,
+              target,
+            });
+          } else {
+            for (const longTok of findLongNoSpaceTokens(noteTxt).slice(0, 1)) {
+              warnings.push({
+                severity: "warning",
+                code: "LONG_NOSPACE_TOKEN",
+                message: `${ownerLabel} flow[${idx}].uses[${uidx}] note contains long non-breaking token (${longTok.length} chars) "${longTok.slice(0, 28)}..." — insert spaces to avoid modal overflow`,
+                target,
+              });
+            }
+          }
+        }
+      }
+      if (typeof step !== "string" && step.sample?.blocks) {
+        for (let bidx = 0; bidx < step.sample.blocks.length; bidx += 1) {
+          const blk = step.sample.blocks[bidx]!;
+          checkSecretLeak(`${ownerLabel} flow[${idx}].sample.blocks[${bidx}]`, blk.code, errors, target);
         }
       }
     }
@@ -856,6 +1025,160 @@ export function validateFlowAtlasSpec(
   }
   for (const edge of edges) {
     validateFlowSteps(`edge "${edge.id}"`, edge.id, edge.flow);
+  }
+
+  // Cross-enum numeric code collision check
+  const numEnumOwners = new Map<string, Array<(typeof concepts)[number]>>();
+  for (const c of concepts) {
+    if (c.cat !== "enum" || !c.values) continue;
+    for (const row of c.values) {
+      const val = String(row[0] ?? "").trim();
+      if (/^-?\d+$/.test(val)) {
+        const list = numEnumOwners.get(val) ?? [];
+        if (!list.includes(c)) list.push(c);
+        numEnumOwners.set(val, list);
+      }
+    }
+  }
+  const warnedEnumPairs = new Set<string>();
+  for (const [, owners] of numEnumOwners) {
+    if (owners.length < 2) continue;
+    const pairKey = owners.map((o) => o.id).sort().join("|");
+    if (warnedEnumPairs.has(pairKey)) continue;
+    warnedEnumPairs.add(pairKey);
+    const sharedVals = Array.from(numEnumOwners.entries())
+      .filter(([, list]) => owners.every((o) => list.includes(o)))
+      .map(([v]) => v);
+    for (const o of owners) {
+      const blob = `${o.plain ?? ""} ${o.desc ?? ""}`;
+      if (!ENUM_DISAMBIGUATION_KEYWORDS.some((kw) => blob.includes(kw))) {
+        const names = owners.map((x) => x.name || x.id).join(" vs ");
+        warnings.push({
+          severity: "warning",
+          code: "ENUM_NUMERIC_OVERLAP",
+          message: `enum numeric overlap (${sharedVals.slice(0, 5).join(", ")}) between ${names} — explicitly distinguish in "${o.name}" plain/desc`,
+          target: o.id,
+        });
+        break;
+      }
+    }
+  }
+
+  // 1D Flow geometry collision warnings (non-blocking to preserve manual edits)
+  if (diagramType === "flow") {
+    const laneByLabel = new Map<string, (typeof lanes)[number]>();
+    for (const lane of lanes) {
+      if (lane.label) laneByLabel.set(lane.label, lane);
+    }
+    for (const node of nodes) {
+      if (!node.lane) continue;
+      const laneRef = laneById.get(node.lane) ?? laneByLabel.get(node.lane);
+      if (laneRef) {
+        const outer = { x: laneRef.x - 2, y: laneRef.y - 2, w: laneRef.w + 4, h: laneRef.h + 4 };
+        if (!rectContains(outer, node, 0)) {
+          warnings.push({
+            severity: "warning",
+            code: "NODE_OUTSIDE_LANE",
+            message: `node "${node.id}" extends outside its lane "${laneRef.id}"`,
+            target: node.id,
+          });
+        }
+      }
+    }
+
+    const svcBoxes: Array<{ id: string; outer: { x: number; y: number; w: number; h: number }; box: { x: number; y: number; w: number; h: number }; svc: (typeof services)[number] }> = [];
+    for (const svc of services) {
+      const hasMembers = svc.nodes.some((nid) => nodeById.has(nid));
+      if (!hasMembers && (svc.x === undefined || svc.y === undefined || svc.w === undefined || svc.h === undefined)) {
+        continue;
+      }
+      const box = computeServiceBox(svc, nodeById);
+      const outer = { x: box.x, y: box.y - SVC_BADGE_PROTRUSION, w: box.w, h: box.h + SVC_BADGE_PROTRUSION };
+      svcBoxes.push({ id: svc.id, outer, box, svc });
+    }
+    for (let i = 0; i < svcBoxes.length; i += 1) {
+      for (let j = i + 1; j < svcBoxes.length; j += 1) {
+        if (rectsOverlap(svcBoxes[i]!.outer, svcBoxes[j]!.outer)) {
+          warnings.push({
+            severity: "warning",
+            code: "SERVICE_OVERLAP",
+            message: `service boxes "${svcBoxes[i]!.id}" and "${svcBoxes[j]!.id}" overlap (including top badge)`,
+            target: `${svcBoxes[i]!.id},${svcBoxes[j]!.id}`,
+          });
+        }
+      }
+    }
+
+    const laneBadges = lanes.map((l) => ({ label: `lane badge "${l.id}"`, rect: laneBadgeRect(l) }));
+    const spineBoxes = (spec.spine ?? []).map((sp, idx) => ({
+      label: `spine capsule "${sp.title || sp.label || `#${idx}`}"`,
+      rect: spineCapsuleRect(sp, idx, laneById),
+    }));
+    const serviceBadges: Array<{ label: string; rect: { x: number; y: number; w: number; h: number } }> = [];
+    for (const item of svcBoxes) {
+      const sBadge = serviceBadgeRect(item.svc, item.box);
+      serviceBadges.push({ label: `service badge "${item.id}"`, rect: sBadge });
+      for (const lb of laneBadges) {
+        if (rectsOverlap(sBadge, lb.rect)) {
+          warnings.push({
+            severity: "warning",
+            code: "BADGE_COLLISION",
+            message: `service badge "${item.id}" collides with ${lb.label}`,
+            target: item.id,
+          });
+        }
+      }
+      for (const sb of spineBoxes) {
+        if (rectsOverlap(sBadge, sb.rect)) {
+          warnings.push({
+            severity: "warning",
+            code: "BADGE_COLLISION",
+            message: `service badge "${item.id}" collides with ${sb.label}`,
+            target: item.id,
+          });
+        }
+      }
+    }
+
+    const allBadges = [...laneBadges, ...serviceBadges];
+    for (const edge of edges) {
+      const src = nodeById.get(edge.from);
+      const dst = nodeById.get(edge.to);
+      if (!src || !dst) continue;
+      const pts = edge.points && edge.points.length >= 2 ? edge.points : autoEdgePoints(src, dst);
+      for (let i = 0; i < pts.length - 1; i += 1) {
+        let crossed = false;
+        for (const n of leafNodes) {
+          if (n.id === edge.from || n.id === edge.to) continue;
+          if (segCrossesRect(pts[i]!, pts[i + 1]!, n)) {
+            warnings.push({
+              severity: "warning",
+              code: "EDGE_CROSSES_NODE",
+              message: `edge "${edge.id}" segment crosses node "${n.id}" — route around with explicit points or run auto-layout`,
+              target: edge.id,
+            });
+            crossed = true;
+            break;
+          }
+        }
+        if (crossed) break;
+      }
+      if (edge.label) {
+        const lpos = edge.labelPos ?? bestLabelPos(pts);
+        const lrect = edgeLabelRect(edge.label, lpos);
+        for (const badge of allBadges) {
+          if (rectsOverlap(lrect, badge.rect)) {
+            warnings.push({
+              severity: "warning",
+              code: "BADGE_COLLISION",
+              message: `edge label "${edge.label}" (${edge.id}) collides with ${badge.label}`,
+              target: edge.id,
+            });
+            break;
+          }
+        }
+      }
+    }
   }
 
   // Logic explainer jump target checks

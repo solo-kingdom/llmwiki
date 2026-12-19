@@ -1108,6 +1108,44 @@
 .fa-node-sub-text-hub { fill: var(--fa-node-hub-sub-fg); font-weight: 600; pointer-events: none; }
 .fa-node-sub-text-milestone { fill: var(--fa-node-milestone-sub-fg); font-weight: 600; pointer-events: none; }
 
+.fa-detail-btn-group {
+  cursor: pointer;
+}
+
+.fa-detail-btn-pill {
+  fill: var(--fa-edge-label-bg);
+  stroke: #3b82f6;
+  stroke-width: 1.2;
+  transition: fill 0.14s, stroke-width 0.14s, filter 0.14s;
+}
+
+.fa-detail-btn-group:hover .fa-detail-btn-pill {
+  fill: var(--fa-info-bg);
+  stroke: #2563eb;
+  stroke-width: 1.65;
+  filter: drop-shadow(0 2px 5px rgba(37, 99, 235, 0.24));
+}
+
+.fa-detail-btn-text {
+  fill: #1d4ed8;
+  font-size: 9.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.dark .fa-detail-btn-pill {
+  fill: #1e293b;
+  stroke: #60a5fa;
+}
+
+.dark .fa-detail-btn-group:hover .fa-detail-btn-pill {
+  fill: #1e3a5f;
+}
+
+.dark .fa-detail-btn-text {
+  fill: #93c5fd;
+}
+
 .fa-quick-badge-group {
   cursor: pointer;
 }
@@ -1521,12 +1559,136 @@
   padding: 9px 12px;
   font-size: 13px;
   line-height: 1.62;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fa-plain-box-compact {
   padding: 6px 9px;
   font-size: 12px;
   line-height: 1.5;
+}
+
+/* Stage & service context card + Inputs/Outputs split grid */
+.fa-stage-meta-card {
+  background: var(--fa-surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.fa-stage-meta-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fa-stage-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fa-ink);
+  min-width: 0;
+}
+
+.fa-stage-meta-key {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fa-muted);
+  flex-shrink: 0;
+}
+
+.fa-stage-meta-val {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.fa-stage-meta-sub {
+  color: var(--fa-muted);
+  font-weight: 400;
+}
+
+.fa-io-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .fa-io-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.fa-io-box {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.fa-io-box-in {
+  border-left: 3px solid #3b82f6;
+}
+
+.fa-io-box-out {
+  border-left: 3px solid #10b981;
+}
+
+.fa-io-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--fa-ink);
+  letter-spacing: 0.01em;
+}
+
+.fa-io-edge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fa-io-edge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fa-io-edge-note {
+  background: var(--fa-surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  color: var(--fa-ink2);
+  cursor: pointer;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition: border-color 0.14s, color 0.14s;
+}
+
+.fa-io-edge-note:hover {
+  border-color: #3b82f6;
+  color: var(--fa-ink);
+}
+
+.fa-io-empty {
+  font-size: 12px;
+  color: var(--fa-muted);
 }
 
 .fa-plain-tag {
@@ -1704,6 +1866,9 @@
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--fa-ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fa-step-d1 {
@@ -1752,6 +1917,8 @@
 .fa-step-main {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fa-sample-box {
@@ -2009,6 +2176,8 @@
   font-size: 13.5px;
   line-height: 1.7;
   color: var(--fa-tldr-fg);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fa-l-steps {
@@ -2033,6 +2202,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .fa-l-step-hi {
@@ -2076,6 +2246,8 @@
   font-size: 12.5px;
   line-height: 1.62;
   color: var(--fa-ink2);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fa-l-step-code {
@@ -2555,6 +2727,9 @@
   font-weight: 500;
   cursor: pointer;
   transition: filter 0.12s ease;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fa-use-chip:hover {
@@ -2607,6 +2782,8 @@
 .fa-use-note {
   color: var(--muted-foreground);
   font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Entity storage & fields compact tables */

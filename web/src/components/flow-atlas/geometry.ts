@@ -103,6 +103,63 @@ export function parseInlineTokens(raw: string): InlineToken[] {
 
 const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl|oklch)a?\([^)]+\)|[a-z]{3,20})$/i
 
+export function parseHexRgb(color: string | null | undefined): [number, number, number] | null {
+  if (!color || typeof color !== "string") return null
+  const s = color.trim()
+  if (!s.startsWith("#")) return null
+  const hx = s.slice(1)
+  if (/^[0-9a-f]{3}$/i.test(hx)) {
+    return [
+      Number.parseInt(hx[0]! + hx[0]!, 16),
+      Number.parseInt(hx[1]! + hx[1]!, 16),
+      Number.parseInt(hx[2]! + hx[2]!, 16),
+    ]
+  }
+  if (/^[0-9a-f]{6}$/i.test(hx)) {
+    return [
+      Number.parseInt(hx.slice(0, 2), 16),
+      Number.parseInt(hx.slice(2, 4), 16),
+      Number.parseInt(hx.slice(4, 6), 16),
+    ]
+  }
+  return null
+}
+
+function relLuminance([r, g, b]: [number, number, number]): number {
+  const chan = (c: number) => {
+    const v = c / 255
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b)
+}
+
+export function contrastRatio(c1: string | null | undefined, c2: string | null | undefined): number | null {
+  const rgb1 = parseHexRgb(c1)
+  const rgb2 = parseHexRgb(c2)
+  if (!rgb1 || !rgb2) return null
+  const l1 = relLuminance(rgb1)
+  const l2 = relLuminance(rgb2)
+  const hi = Math.max(l1, l2)
+  const lo = Math.min(l1, l2)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+export function pickReadableFg(
+  bg: string,
+  candidates: Array<string | null | undefined>,
+  fallback = "#1e293b",
+  minRatio = 3.0,
+): string {
+  const bgRgb = parseHexRgb(bg)
+  for (const cand of candidates) {
+    if (!cand || !cand.trim()) continue
+    if (!bgRgb) return cand
+    const ratio = contrastRatio(cand, bg)
+    if (ratio === null || ratio >= minRatio) return cand
+  }
+  return fallback
+}
+
 export const BRANCH_KIND_COLORS: Record<"fallback" | "error" | "async", string> = {
   fallback: "#d97706",
   error: "#e11d48",

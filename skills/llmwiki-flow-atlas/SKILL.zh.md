@@ -27,7 +27,7 @@ llmwiki 蓝图内置的 **1D 流程全景图（`meta.diagramType: "flow"`）** �
 
 ## 逻辑拓扑契约（免手算像素坐标）
 
-默认省略 `meta.width`/`height`、`lanes[].x/y/w/h`、`nodes[].x/y/w/h` 与 `edges[].points/labelPos`，只声明逻辑结构：
+默认省略 `meta.width`/`height`、`lanes[].x/y/w/h`、`nodes[].x/y/w/h` 与 `edges[].points/labelPos`，只声明逻辑结构（`meta.diagramType` 省略时由服务端自动布局默认补齐为 `"flow"`）：
 
 ```json
 {
@@ -84,11 +84,12 @@ llmwiki 蓝图内置的 **1D 流程全景图（`meta.diagramType: "flow"`）** �
 2. **结构化 `flow[]` 与标准伪代码**：
    - 存在循环、迭代器或分支时必须用结构化对象 `{ depth: 0..3, tag, text, uses[], sample }`；禁止跨级跳层（如 `0 → 2`）与无语义 `Step1` 编号。
    - 迭代器本身即循环头（如 `遍历 []OrderItem`），循环体缩进 `depth + 1`，不在循环体内重复写「在迭代器回调内」。
-   - `uses[]` 按 `op` 自动三色渲染（产出/写=绿，读/过滤/校验=蓝，映射/排序/加权=橙）。
+   - `uses[]` 按 `op` 自动三色渲染（产出/写=绿，读/过滤/校验=蓝，映射/排序/加权=橙）；其中 `kind: "config"` 的 `ref` **必须命中顶层 `configs{}` 键**（不可指向 `concepts[cat="config"]` 的 ID），并填写 `note` 说明用途。
+   - `flow[].text` 与 `uses[].note` 中避免 `≥44` 字符的连续无空格非 CJK 宏串（URL 与纯文件路径除外），以防详情弹窗横向溢出；`sample.blocks[].code` 同样禁止明文密钥。
    - `pseudocode` 使用语言无关的标准中文伪代码（`←`、`如果…则…结束如果`、`对于…执行…结束对于`），去除 Go/Python/Java 语法噪音。
 3. **概念归一化、配置去重与脱敏**：
    - 概念名按真实数据结构归一化（Map 用 `*Map`/`*Index`、集合用 `*Set`、缓存用 `*Cache`），原代码标识符 1:1 记入 `alias`，文件路径放 `source`；标量 ID 与内存 Map 拆为独立概念，保证符号 0 冲突。
-   - 真实全量配置收拢至顶层 `configs{}`（记 `source`/`verifiedAt`），所有密码、Token、私钥必须脱敏为 `<redacted>`；停用或现网 0 条配置显式注明，跨枚举重号在 `plain` 注明。
+   - 真实全量配置收拢至顶层 `configs{}`（记 `source`/`verifiedAt`），禁止 `...` 省略行、`example.com` 或 `TODO` 占位；所有密码、Token、私钥必须脱敏为 `<redacted>`；停用或现网 0 条配置显式注明，跨枚举重号在 `plain` 注明；`spine[]` 未显式指定 `fg` 时渲染期自动按 WCAG 对比度回退可读深色。
    - 连线仅在跨阶段、分支或核心转换处贴短标签（≤40%）；关键节点挂 `drillDownFlowId` 或同空间 `drillDownFlowSlug` 实现点击下钻（支持导入期与 `?resolve=1` 水合期解析）。
 
 ## 服务端自动布局、校验与导入工作流

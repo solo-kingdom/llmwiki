@@ -115,6 +115,8 @@ function buildStandaloneSvgCss(host: Element): string {
     .fa-collapsed-pill { fill: var(--fa-edge-label-bg); stroke: var(--fa-lane-border); stroke-width: 1; stroke-dasharray: 3 2; }
     .fa-collapsed-pill-text { fill: var(--fa-muted); font-size: 10.5px; font-weight: 600; }
     .fa-dimmed { opacity: 0.22; }
+    .fa-detail-btn-pill { fill: var(--fa-edge-label-bg); stroke: #3b82f6; stroke-width: 1.2; }
+    .fa-detail-btn-text { fill: #1d4ed8; font-size: 9.5px; font-weight: 700; }
     .fa-quick-badge { fill: var(--fa-tldr-bg); stroke: #6366f1; stroke-width: 1.2; }
     .fa-quick-badge-text { fill: #4338ca; font-size: 9.5px; font-weight: 700; }
     .fa-drill-badge { fill: var(--fa-drill-bg); stroke: #ffffff; stroke-width: 1; }

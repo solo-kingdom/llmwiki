@@ -42,6 +42,8 @@ function buildLogicalFlowSpec() {
         tier: "main" as const,
         milestone: true,
         plain: "Receives checkout submissions and validates payload shape.",
+        inputs: "HTTP checkout payload",
+        outputs: "Normalized OrderRecord",
         flow: [{ depth: 0, text: "Validate order payload and assign OrderId" }],
       },
       {
@@ -66,6 +68,8 @@ function buildLogicalFlowSpec() {
         tier: "main" as const,
         milestone: true,
         plain: "Captures payment from external PSP.",
+        inputs: "PaymentIntent",
+        outputs: "PSP capture receipt",
         flow: [{ depth: 0, text: "Submit capture request to PSP and record receipt" }],
       },
       {
@@ -876,5 +880,21 @@ describe("atlas_layout dual-engine deterministic layout & validation", () => {
     const savedSpec = (imported.flow_item?.payload as { spec: typeof matrixSpec & { matrix: { columns: Array<{ refItemId?: string }> } } }).spec;
     expect(savedSpec.meta.diagramType).toBe("matrix");
     expect(savedSpec.matrix.columns[0]?.refItemId).toBeTruthy();
+  });
+
+  it("defaults meta.diagramType to 'flow' when omitted in 1D layoutFlowAtlas", () => {
+    const logical = {
+      meta: { title: "Omitted DiagramType Flow" },
+      lanes: [{ id: "l1", label: "Stage 1" }],
+      nodes: [
+        { id: "n1", entity: "OrderApi", name: "接单", kind: "process" as const, lane: "l1" },
+        { id: "n2", entity: "OrderDb", name: "落库", kind: "entity" as const, lane: "l1" },
+      ],
+      edges: [{ id: "e1", from: "n1", to: "n2" }],
+      services: [],
+      concepts: [],
+    };
+    const laidOut = layoutAtlasSpec(logical);
+    expect(laidOut.meta.diagramType).toBe("flow");
   });
 });

@@ -348,11 +348,18 @@ table.wm-tbl td.wm-nowrap { white-space: nowrap; }
 /* Column Header details */
 .wm-ent-th-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 3px 6px;
   font-size: 11.5px;
   font-weight: 700;
+}
+.wm-ent-th-top > span {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 0 auto;
+  overflow-wrap: break-word;
 }
 .wm-ent-th-sub {
   font-size: 10px;
@@ -364,6 +371,12 @@ table.wm-tbl td.wm-nowrap { white-space: nowrap; }
   align-items: center;
   gap: 4px;
   white-space: nowrap;
+  overflow: hidden;
+}
+.wm-ent-th-sub > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wm-th-link-btn {
   border: none;
@@ -386,6 +399,9 @@ table.wm-tbl td.wm-nowrap { white-space: nowrap; }
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wm-th-cfg-btn:hover {
   background: var(--wm-bridge-bd);

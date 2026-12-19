@@ -79,6 +79,16 @@ import type {
   MirrorLinkView,
 } from "@/types"
 import {
+  MIRROR_TREE_ROOT,
+  type MirrorTreeToggleMap,
+  buildFlowHierarchy,
+  buildMirrorFolderHierarchy,
+  getAtlasAncestorIds,
+  getFolderAncestorPaths,
+  resolveTreeNodeOpen,
+  toggleTreeNodeEntry,
+} from "@/lib/mirror-tree"
+import {
   MirrorFolderDialog,
   MirrorImportFlowDialog,
   MirrorItemFormDialog,
@@ -92,36 +102,6 @@ import {
   mirrorStatusLabel,
 } from "./mirror-meta"
 import { MirrorPayloadView } from "./mirror-payload-view"
-
-function buildFlowHierarchy(flows: MirrorItemSummary[]) {
-  const byParent = new Map<string, MirrorItemSummary[]>()
-  const idSet = new Set(flows.map((f) => f.id))
-  for (const f of flows) {
-    const parentKey = f.parent_flow_id && idSet.has(f.parent_flow_id) ? f.parent_flow_id : "__root__"
-    const list = byParent.get(parentKey) ?? []
-    list.push(f)
-    byParent.set(parentKey, list)
-  }
-  return byParent
-}
-
-function parentFolderPathOf(path: string): string {
-  const idx = path.lastIndexOf("/")
-  return idx < 0 ? "" : path.slice(0, idx)
-}
-
-function buildMirrorFolderHierarchy(folders: MirrorFolder[]) {
-  const byParent = new Map<string, MirrorFolder[]>()
-  const pathSet = new Set(folders.map((f) => f.path))
-  for (const f of folders) {
-    const rawParent = parentFolderPathOf(f.path)
-    const parentKey = rawParent && pathSet.has(rawParent) ? rawParent : "__root__"
-    const list = byParent.get(parentKey) ?? []
-    list.push(f)
-    byParent.set(parentKey, list)
-  }
-  return { byParent, pathSet }
-}
 
 function FlowAtlasMiniPreview({
   itemId,
@@ -319,14 +299,15 @@ export function MirrorPage() {
   const activeCategory: MirrorCategory | null = isMirrorCategoryKey(params.category) ? params.category : null
   const focusNodeParam = searchParams.get("node")
 
-  const [expandedCats, setExpandedCats] = React.useState<Record<string, boolean>>(() => ({
-    architecture: true,
-    flows: true,
-    entities: true,
-    configs: true,
-    enums: true,
+  const [expandedCats, setExpandedCats] = React.useState<MirrorTreeToggleMap>(() => ({
+    architecture: { open: true, atRoute: "" },
+    flows: { open: true, atRoute: "" },
+    entities: { open: true, atRoute: "" },
+    configs: { open: true, atRoute: "" },
+    enums: { open: true, atRoute: "" },
   }))
-  const [expandedFolders, setExpandedFolders] = React.useState<Record<string, boolean>>({})
+  const [expandedFolders, setExpandedFolders] = React.useState<MirrorTreeToggleMap>({})
+  const [expandedAtlasNodes, setExpandedAtlasNodes] = React.useState<MirrorTreeToggleMap>({})
   const [statusFilter, setStatusFilter] = React.useState<"all" | MirrorItemStatus>("all")
   const [folderFilterState, setFolderFilterState] = React.useState<{ scope: string; value: string }>({
     scope: "",
@@ -472,6 +453,25 @@ export function MirrorPage() {
     return map
   }, [allFolders])
 
+  const currentTreeRouteKey = `${activeSpaceId}:${activeItemId ?? ""}`
+  const activeTreeItem = React.useMemo(
+    () => (activeItemId ? allItems.find((item) => item.id === activeItemId) ?? null : null),
+    [allItems, activeItemId],
+  )
+  const activeAtlasAncestorSet = React.useMemo(() => {
+    if (!activeTreeItem || !isMirrorAtlasCategory(activeTreeItem.category)) return new Set<string>()
+    const catItems = itemsByCategory.get(activeTreeItem.category) ?? []
+    return new Set(getAtlasAncestorIds(catItems, activeTreeItem.id))
+  }, [activeTreeItem, itemsByCategory])
+  const activeFolderAncestorSet = React.useMemo(() => {
+    if (!activeTreeItem || isMirrorAtlasCategory(activeTreeItem.category) || !activeTreeItem.folder_path) {
+      return new Set<string>()
+    }
+    return new Set(
+      getFolderAncestorPaths(activeTreeItem.folder_path).map((fp) => `${activeTreeItem.category}|${fp}`),
+    )
+  }, [activeTreeItem])
+
   if (!mirrorEnabled) {
     return (
       <Page title="蓝图">
@@ -509,11 +509,23 @@ export function MirrorPage() {
     category: "architecture" | "flows",
     parentId: string,
     depth: number,
+    visited: ReadonlySet<string> = new Set(),
   ): React.ReactNode => {
     const children = hierarchy.get(parentId) ?? []
     const ItemIcon = category === "architecture" ? NetworkIcon : GitBranchIcon
     return children.map((node) => {
+      if (visited.has(node.id)) return null
       const subChildren = hierarchy.get(node.id) ?? []
+      const hasChildren = subChildren.length > 0
+      const isNodeOpen =
+        hasChildren &&
+        resolveTreeNodeOpen({
+          entry: expandedAtlasNodes[node.id],
+          defaultOpen: true,
+          isActiveAncestor: activeAtlasAncestorSet.has(node.id),
+          currentRouteKey: currentTreeRouteKey,
+        })
+      const nextVisited = hasChildren ? new Set([...visited, node.id]) : visited
       return (
         <React.Fragment key={node.id}>
           <NavItem
@@ -522,14 +534,42 @@ export function MirrorPage() {
             onSelect={() => navigate(`/mirror/item/${node.id}`)}
             icon={<ItemIcon className="size-3.5 text-muted-foreground" />}
             trailing={
-              subChildren.length > 0 ? (
-                <span className="text-xs tabular-nums text-muted-foreground">{subChildren.length}</span>
+              hasChildren ? (
+                <Inline gap="xs">
+                  <span className="text-xs tabular-nums text-muted-foreground">{subChildren.length}</span>
+                  <Button size="icon-xs" variant="ghost" asChild>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isNodeOpen}
+                      aria-label={isNodeOpen ? `折叠 ${node.title}` : `展开 ${node.title}`}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setExpandedAtlasNodes((prev) =>
+                          toggleTreeNodeEntry(prev, node.id, isNodeOpen, currentTreeRouteKey),
+                        )
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setExpandedAtlasNodes((prev) =>
+                            toggleTreeNodeEntry(prev, node.id, isNodeOpen, currentTreeRouteKey),
+                          )
+                        }
+                      }}
+                    >
+                      {isNodeOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                    </span>
+                  </Button>
+                </Inline>
               ) : undefined
             }
           >
             {node.title}
           </NavItem>
-          {subChildren.length > 0 ? renderAtlasTreeNodes(hierarchy, category, node.id, depth + 1) : null}
+          {isNodeOpen ? renderAtlasTreeNodes(hierarchy, category, node.id, depth + 1, nextVisited) : null}
         </React.Fragment>
       )
     })
@@ -550,8 +590,17 @@ export function MirrorPage() {
         const Icon = cat.icon
         const catItems = itemsByCategory.get(cat.key) ?? []
         const catFolders = foldersByCategory.get(cat.key) ?? []
+        const hasCatChildren = catItems.length > 0 || catFolders.length > 0
         const defaultOpen = activeCategory === cat.key || itemQuery.data?.category === cat.key
-        const isOpen = expandedCats[cat.key] ?? defaultOpen
+        const isCatActiveAncestor = activeTreeItem?.category === cat.key
+        const isOpen =
+          hasCatChildren &&
+          resolveTreeNodeOpen({
+            entry: expandedCats[cat.key],
+            defaultOpen,
+            isActiveAncestor: isCatActiveAncestor,
+            currentRouteKey: currentTreeRouteKey,
+          })
         const { byParent: folderChildren, pathSet: registeredFolderPaths } = buildMirrorFolderHierarchy(catFolders)
         const directItems = catItems.filter((i) => !i.folder_path)
         const orphanItems = catItems.filter((i) => Boolean(i.folder_path) && !registeredFolderPaths.has(i.folder_path))
@@ -562,30 +611,54 @@ export function MirrorPage() {
           const nodes = folderChildren.get(parentKey) ?? []
           return nodes.map((folder) => {
             const fKey = `${cat.key}|${folder.path}`
-            const fOpen = Boolean(expandedFolders[fKey])
             const directFolderItems = catItems.filter((i) => i.folder_path === folder.path)
             const subtreeItemCount = catItems.filter(
               (i) => i.folder_path === folder.path || i.folder_path.startsWith(`${folder.path}/`),
             ).length
             const childFolders = folderChildren.get(folder.path) ?? []
+            const hasFolderChildren = childFolders.length > 0 || directFolderItems.length > 0
+            const fOpen =
+              hasFolderChildren &&
+              resolveTreeNodeOpen({
+                entry: expandedFolders[fKey],
+                defaultOpen: false,
+                isActiveAncestor: activeFolderAncestorSet.has(fKey),
+                currentRouteKey: currentTreeRouteKey,
+              })
+            const folderDisplayName = folder.display_name || folder.path
             return (
               <React.Fragment key={folder.id}>
                 <NavItem
                   depth={depth}
-                  onSelect={() => setExpandedFolders((prev) => ({ ...prev, [fKey]: !prev[fKey] }))}
+                  onSelect={
+                    hasFolderChildren
+                      ? () =>
+                          setExpandedFolders((prev) =>
+                            toggleTreeNodeEntry(prev, fKey, fOpen, currentTreeRouteKey),
+                          )
+                      : undefined
+                  }
                   icon={<FolderIcon className="text-muted-foreground" />}
                   trailing={
-                    <Inline gap="xs">
+                    hasFolderChildren ? (
+                      <Inline gap="xs">
+                        <span className="text-xs tabular-nums text-muted-foreground">{subtreeItemCount}</span>
+                        <Button size="icon-xs" variant="ghost" asChild>
+                          <span
+                            aria-hidden="true"
+                            data-folder-expanded={fOpen ? "true" : "false"}
+                            title={fOpen ? `折叠 ${folderDisplayName}` : `展开 ${folderDisplayName}`}
+                          >
+                            {fOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                          </span>
+                        </Button>
+                      </Inline>
+                    ) : (
                       <span className="text-xs tabular-nums text-muted-foreground">{subtreeItemCount}</span>
-                      <Button size="icon-xs" variant="ghost" asChild>
-                        <span aria-hidden="true">
-                          {fOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                        </span>
-                      </Button>
-                    </Inline>
+                    )
                   }
                 >
-                  {folder.display_name || folder.path}
+                  {folderDisplayName}
                 </NavItem>
                 {fOpen ? (
                   <>
@@ -619,30 +692,39 @@ export function MirrorPage() {
               onSelect={() => navigate(`/mirror/${cat.key}`)}
               icon={<Icon className={cat.toneClass} />}
               trailing={
-                <Inline gap="xs">
-                  <span className="text-xs tabular-nums text-muted-foreground">{catItems.length}</span>
-                  <Button size="icon-xs" variant="ghost" asChild>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      aria-label={isOpen ? `折叠 ${cat.label}` : `展开 ${cat.label}`}
-                      onClick={(e) => {
-                        e.preventDefault()
-                        e.stopPropagation()
-                        setExpandedCats((prev) => ({ ...prev, [cat.key]: !isOpen }))
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
+                hasCatChildren ? (
+                  <Inline gap="xs">
+                    <span className="text-xs tabular-nums text-muted-foreground">{catItems.length}</span>
+                    <Button size="icon-xs" variant="ghost" asChild>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={isOpen}
+                        aria-label={isOpen ? `折叠 ${cat.label}` : `展开 ${cat.label}`}
+                        onClick={(e) => {
                           e.preventDefault()
                           e.stopPropagation()
-                          setExpandedCats((prev) => ({ ...prev, [cat.key]: !isOpen }))
-                        }
-                      }}
-                    >
-                      {isOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                    </span>
-                  </Button>
-                </Inline>
+                          setExpandedCats((prev) =>
+                            toggleTreeNodeEntry(prev, cat.key, isOpen, currentTreeRouteKey),
+                          )
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            setExpandedCats((prev) =>
+                              toggleTreeNodeEntry(prev, cat.key, isOpen, currentTreeRouteKey),
+                            )
+                          }
+                        }}
+                      >
+                        {isOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                      </span>
+                    </Button>
+                  </Inline>
+                ) : (
+                  <span className="text-xs tabular-nums text-muted-foreground">{catItems.length}</span>
+                )
               }
             >
               {cat.label}
@@ -650,12 +732,12 @@ export function MirrorPage() {
 
             {isOpen ? (
               cat.key === "architecture" ? (
-                renderAtlasTreeNodes(architectureHierarchy, "architecture", "__root__", 0)
+                renderAtlasTreeNodes(architectureHierarchy, "architecture", MIRROR_TREE_ROOT, 0)
               ) : cat.key === "flows" ? (
-                renderAtlasTreeNodes(flowHierarchy, "flows", "__root__", 0)
+                renderAtlasTreeNodes(flowHierarchy, "flows", MIRROR_TREE_ROOT, 0)
               ) : (
                 <>
-                  {renderRegistryFolders("__root__", 1)}
+                  {renderRegistryFolders(MIRROR_TREE_ROOT, 1)}
                   {directItems.map((item) => (
                     <NavItem
                       key={item.id}

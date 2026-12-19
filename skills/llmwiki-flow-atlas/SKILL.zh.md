@@ -78,8 +78,8 @@ llmwiki 蓝图内置的 **1D 流程全景图（`meta.diagramType: "flow"`）** �
 
 ### 核心建模红线
 
-1. **逻辑定位与单一服务框**：
-   - `lanes[]` 按左→右执行阶段顺序排列；`nodes[]` 声明 `lane`、可选 `col`（省略按拓扑自动推导）、`tier`（`"config"` 上方配置位 / `"main"` 主干中轴 / `"aux"` 下方旁路）、`order` 与可选父容器 `parent`。
+1. **逻辑定位、阶段详情与单一服务框**：
+   - `lanes[]` 按左→右执行阶段顺序排列，并可补充阶段级详情字段（`stageCode`、`subtitle`、`plain`、`inputs`、`outputs`、`source`、`flow[]` 含可选 `nodeRef` 指向节点 `id`、`pseudocode`、`details[]`），自动渲染可点击泳道角标（带 `i` 标识）、顶部 `spine` 右侧 `详情 ↗` 按钮、阶段概述卡与 4-Tab 阶段详情弹窗；`nodes[]` 声明 `lane`、可选 `col`（省略按拓扑自动推导）、`tier`（`"config"` 上方配置位 / `"main"` 主干中轴 / `"aux"` 下方旁路）、`order` 与可选父容器 `parent`。
    - 每个 `services[]` 必须对应**单一真实部署服务/进程**（禁止用 `/` 或 `+` 把多个独立服务混在同一框内）；同一服务跨多阶段出现时保持同色系。
 2. **结构化 `flow[]` 与标准伪代码**：
    - 存在循环、迭代器或分支时必须用结构化对象 `{ depth: 0..3, tag, text, uses[], sample }`；禁止跨级跳层（如 `0 → 2`）与无语义 `Step1` 编号。

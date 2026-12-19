@@ -160,8 +160,42 @@ export function computeServiceBox(
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
-export function laneBadgeRect(lane: { x: number; y: number; label: string }): Rect {
-  const lbw = Math.max(96, Math.ceil(estTextWidth(lane.label || "", 12) + 30));
+export function hasLaneDetail(lane: {
+  plain?: string;
+  inputs?: string;
+  outputs?: string;
+  flow?: unknown[];
+  pseudocode?: string;
+  details?: string[];
+  source?: string;
+  stageCode?: string;
+  subtitle?: string;
+}): boolean {
+  if (lane.plain?.trim() || lane.inputs?.trim() || lane.outputs?.trim()) return true;
+  if (lane.pseudocode?.trim() || lane.source?.trim() || lane.stageCode?.trim() || lane.subtitle?.trim()) return true;
+  if (Array.isArray(lane.flow) && lane.flow.length > 0) return true;
+  if (Array.isArray(lane.details) && lane.details.length > 0) return true;
+  return false;
+}
+
+export function laneBadgeRect(
+  lane: {
+    x: number;
+    y: number;
+    label: string;
+    plain?: string;
+    inputs?: string;
+    outputs?: string;
+    flow?: unknown[];
+    pseudocode?: string;
+    details?: string[];
+    source?: string;
+    stageCode?: string;
+    subtitle?: string;
+  },
+): Rect {
+  const extra = hasLaneDetail(lane) ? 24 : 0;
+  const lbw = Math.max(96, Math.ceil(estTextWidth(lane.label || "", 12) + 30 + extra));
   return { x: lane.x + 16, y: lane.y + 12, w: lbw, h: 26 };
 }
 

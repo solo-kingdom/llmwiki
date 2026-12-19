@@ -856,6 +856,15 @@ export interface ComputedSpineItem extends FlowAtlasSpineItem {
   displayTitle: string
 }
 
+export function hasLaneDetail(lane?: Partial<FlowAtlasLane> | null): boolean {
+  if (!lane) return false
+  if (lane.plain?.trim() || lane.inputs?.trim() || lane.outputs?.trim()) return true
+  if (lane.pseudocode?.trim() || lane.source?.trim() || lane.stageCode?.trim() || lane.subtitle?.trim()) return true
+  if (Array.isArray(lane.flow) && lane.flow.length > 0) return true
+  if (Array.isArray(lane.details) && lane.details.length > 0) return true
+  return false
+}
+
 export function computeSpineRects(
   spine: FlowAtlasSpineItem[] | undefined,
   lanes: FlowAtlasLane[],
@@ -1025,10 +1034,14 @@ export function buildSymbolMatcher(concepts: FlowAtlasConcept[]): SymbolMatcher 
       if (base.length >= 3) register(base, c.id)
     }
     if (c.cat !== "transform" && c.alias) {
-      for (const part of c.alias.split(/[,，、;]+/)) {
-        const trimmed = part.trim()
-        if (/^[A-Za-z_][A-Za-z0-9_.-]{2,}$/.test(trimmed)) {
-          register(trimmed, c.id)
+      const tokens = c.alias.match(/[A-Za-z][A-Za-z0-9_.-]{2,}/g) ?? []
+      for (const raw of tokens) {
+        const clean = raw.replace(/\.txt$/i, "").replace(/^\.+|\.+$/g, "")
+        register(raw, c.id)
+        register(clean, c.id)
+        if (clean.includes(".")) {
+          const tail = clean.split(".").pop()
+          if (tail) register(tail, c.id)
         }
       }
     }

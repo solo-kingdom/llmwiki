@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  hasLaneDetail,
   importFlowAtlasSpec,
+  laneBadgeRect,
   layoutAtlasSpec,
   needsAutoLayout,
   rectContains,
@@ -896,5 +898,72 @@ describe("atlas_layout dual-engine deterministic layout & validation", () => {
     };
     const laidOut = layoutAtlasSpec(logical);
     expect(laidOut.meta.diagramType).toBe("flow");
+  });
+
+  it("preserves lane stage-detail fields through auto-layout, widens badge rect, and validates lane flow nodeRef", () => {
+    const logical = buildLogicalFlowSpec();
+    const baseLane = logical.lanes[0]!;
+    expect(hasLaneDetail(baseLane)).toBe(false);
+    const minBadgeW = laneBadgeRect({ x: 0, y: 0, label: "Stage 1 · Order Intake" }).w;
+    const detailedBadgeW = laneBadgeRect({
+      x: 0,
+      y: 0,
+      label: "Stage 1 · Order Intake",
+      plain: "Validates incoming requests.",
+    }).w;
+    expect(detailedBadgeW).toBe(minBadgeW + 24);
+
+    const enriched = {
+      ...logical,
+      lanes: logical.lanes.map((l, idx) =>
+        idx === 0
+          ? {
+              ...l,
+              stageCode: "Stage 1",
+              subtitle: "Request validation",
+              plain: "Accepts checkout requests and emits validated drafts.",
+              inputs: "Client checkout payload",
+              outputs: "Validated OrderDraft",
+              source: "order/service.go",
+              flow: [
+                {
+                  depth: 0,
+                  tag: "Validate",
+                  text: "Validate payload and hand off to StockCheck",
+                  nodeRef: logical.nodes[0]!.id,
+                },
+              ],
+              pseudocode: "draft <- Validate(req)\nreturn draft",
+              details: ["Rejects invalid quantities immediately"],
+            }
+          : l,
+      ),
+    };
+
+    const laidOut = layoutAtlasSpec(enriched);
+    const lane0 = laidOut.lanes[0]!;
+    expect(hasLaneDetail(lane0)).toBe(true);
+    expect(lane0.stageCode).toBe("Stage 1");
+    expect(lane0.plain).toBe("Accepts checkout requests and emits validated drafts.");
+    expect(lane0.flow?.length).toBe(1);
+
+    const okVal = validateFlowAtlasSpec(laidOut, { category: "flows" });
+    expect(okVal.valid).toBe(true);
+    expect(okVal.errors).toEqual([]);
+
+    const bad = {
+      ...laidOut,
+      lanes: laidOut.lanes.map((l, idx) =>
+        idx === 0
+          ? {
+              ...l,
+              flow: [{ depth: 0, tag: "Broken", text: "Points to missing node", nodeRef: "no_such_node" }],
+            }
+          : l,
+      ),
+    };
+    const badVal = validateFlowAtlasSpec(bad, { category: "flows" });
+    expect(badVal.valid).toBe(false);
+    expect(badVal.errors.some((e) => e.code === "DANGLING_STEP_NODE_REF")).toBe(true);
   });
 });

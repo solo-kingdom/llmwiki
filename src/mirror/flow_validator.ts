@@ -937,6 +937,14 @@ export function validateFlowAtlasSpec(
           target,
         });
       }
+      if (typeof step !== "string" && step.nodeRef && !nodeIds.has(step.nodeRef)) {
+        errors.push({
+          severity: "error",
+          code: "DANGLING_STEP_NODE_REF",
+          message: `${ownerLabel} flow[${idx}].nodeRef references missing node "${step.nodeRef}"`,
+          target,
+        });
+      }
       if (typeof step !== "string" && step.uses) {
         for (let uidx = 0; uidx < step.uses.length; uidx += 1) {
           const u = step.uses[uidx]!;
@@ -1022,6 +1030,27 @@ export function validateFlowAtlasSpec(
         });
       }
     }
+  }
+  for (const lane of lanes) {
+    if (lane.configRef && !configs[lane.configRef]) {
+      errors.push({
+        severity: "error",
+        code: "DANGLING_CONFIG_REF",
+        message: `lane "${lane.id}" references missing config "${lane.configRef}"`,
+        target: lane.id,
+      });
+    }
+    for (const ref of lane.configRefs ?? []) {
+      if (!configs[ref]) {
+        errors.push({
+          severity: "error",
+          code: "DANGLING_CONFIG_REF",
+          message: `lane "${lane.id}" references missing config "${ref}"`,
+          target: lane.id,
+        });
+      }
+    }
+    validateFlowSteps(`lane "${lane.id}"`, lane.id, lane.flow);
   }
   for (const edge of edges) {
     validateFlowSteps(`edge "${edge.id}"`, edge.id, edge.flow);

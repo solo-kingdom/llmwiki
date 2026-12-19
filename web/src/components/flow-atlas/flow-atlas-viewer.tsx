@@ -36,6 +36,7 @@ import type {
   FlowAtlasConcept,
   FlowAtlasConfigEntry,
   FlowAtlasEdge,
+  FlowAtlasLane,
   FlowAtlasNode,
   FlowAtlasService,
   FlowAtlasSpec,
@@ -58,6 +59,7 @@ import {
   effectiveEdgeColor,
   estTextWidth,
   fitTextToWidth,
+  hasLaneDetail,
   parseInlineTokens,
   pickReadableFg,
   prettyJson,
@@ -97,6 +99,7 @@ type NodeModalTab = "detail" | "entities" | "configs" | "enums"
 
 type SelectionTarget =
   | { type: "node"; id: string; tab?: NodeModalTab }
+  | { type: "lane"; id: string; tab?: NodeModalTab }
   | { type: "edge"; id: string }
   | { type: "service"; id: string }
   | { type: "concept"; id: string }
@@ -108,6 +111,7 @@ const KIND_LABELS = {
   hub: "共享枢纽",
   edge: "连线转换",
   service: "服务边界",
+  lane: "阶段详情",
 } as const
 
 function kindLabel(key: string): string {
@@ -159,8 +163,22 @@ function LinkedText({
   )
 }
 
-function InlineRichText({ text }: { text: string }) {
+function InlineRichText({
+  text,
+  matcher,
+  onSelectConcept,
+}: {
+  text: string
+  matcher?: SymbolMatcher | undefined
+  onSelectConcept?: ((conceptId: string) => void) | undefined
+}) {
   const tokens = React.useMemo(() => parseInlineTokens(text), [text])
+  const renderPart = (val: string, inCode = false) =>
+    matcher && onSelectConcept ? (
+      <LinkedText text={val} matcher={matcher} onSelectConcept={onSelectConcept} inCode={inCode} />
+    ) : (
+      val
+    )
   return (
     <>
       {tokens.map((tok, idx) => {
@@ -168,12 +186,12 @@ function InlineRichText({ text }: { text: string }) {
         if (tok.type === "code") {
           return (
             <code key={idx} className="fa-inline-code">
-              {tok.value}
+              {renderPart(tok.value, false)}
             </code>
           )
         }
-        if (tok.type === "bold") return <strong key={idx}>{tok.value}</strong>
-        return <React.Fragment key={idx}>{tok.value}</React.Fragment>
+        if (tok.type === "bold") return <strong key={idx}>{renderPart(tok.value, false)}</strong>
+        return <React.Fragment key={idx}>{renderPart(tok.value, false)}</React.Fragment>
       })}
     </>
   )
@@ -241,8 +259,24 @@ function EntityStorageTable({
   )
 }
 
-function EntityFieldsTable({ fields, ariaLabel }: { fields: string[][]; ariaLabel: string }) {
+function EntityFieldsTable({
+  fields,
+  ariaLabel,
+  matcher,
+  onSelectConcept,
+}: {
+  fields: string[][]
+  ariaLabel: string
+  matcher?: SymbolMatcher | undefined
+  onSelectConcept?: ((conceptId: string) => void) | undefined
+}) {
   if (!fields.length) return null
+  const renderCell = (raw: string) =>
+    matcher && onSelectConcept ? (
+      <LinkedText text={raw} matcher={matcher} onSelectConcept={onSelectConcept} />
+    ) : (
+      raw
+    )
   return (
     <div className="fa-fields-table" role="table" aria-label={ariaLabel}>
       <div className="fa-fields-head" role="row">
@@ -252,9 +286,9 @@ function EntityFieldsTable({ fields, ariaLabel }: { fields: string[][]; ariaLabe
       </div>
       {fields.map((row, idx) => (
         <div key={idx} className="fa-fields-row" role="row">
-          <span role="cell"><code>{row[0] ?? ""}</code></span>
-          <span role="cell"><code className="fa-field-type">{row[1] ?? ""}</code></span>
-          <span role="cell">{row[2] ?? "-"}</span>
+          <span role="cell"><code>{renderCell(row[0] ?? "")}</code></span>
+          <span role="cell"><code className="fa-field-type">{renderCell(row[1] ?? "")}</code></span>
+          <span role="cell">{renderCell(row[2] ?? "-")}</span>
         </div>
       ))}
     </div>
@@ -302,21 +336,27 @@ function FoldableConfigCard({
 }
 
 function FlowStepsBlock({
+  title = "处理步骤",
   steps,
   pseudocode,
   matcher,
   configsMap,
   conceptMap,
+  nodeMap,
   onSelectConcept,
   onSelectUse,
+  onSelectNode,
 }: {
+  title?: string | undefined
   steps?: FlowStep[] | undefined
   pseudocode?: string | undefined
   matcher: SymbolMatcher
   configsMap?: Record<string, FlowAtlasConfigEntry> | undefined
   conceptMap?: Map<string, FlowAtlasSpec["concepts"][number]> | undefined
+  nodeMap?: Map<string, FlowAtlasNode> | undefined
   onSelectConcept: (conceptId: string) => void
   onSelectUse?: ((use: FlowStepUse) => void) | undefined
+  onSelectNode?: ((nodeId: string) => void) | undefined
 }) {
   const [view, setView] = React.useState<"steps" | "pseudo">("steps")
   const [openSamples, setOpenSamples] = React.useState<Record<number, boolean>>({})
@@ -353,7 +393,7 @@ function FlowStepsBlock({
   return (
     <div className="fa-sec">
       <div className="fa-flow-head">
-        <span className="fa-sec-label">处理步骤</span>
+        <span className="fa-sec-label">{title}</span>
         {hasSteps && hasPseudo ? (
           <div className="fa-flow-switch" role="tablist">
             <button
@@ -397,16 +437,28 @@ function FlowStepsBlock({
                       {step.tag ? <Badge variant="secondary">{step.tag}</Badge> : null}{" "}
                       <LinkedText text={step.text} matcher={matcher} onSelectConcept={onSelectConcept} />
                     </div>
-                    {step.sample ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={sampleOpen ? "secondary" : "outline"}
-                        onClick={() => setOpenSamples((prev) => ({ ...prev, [idx]: !prev[idx] }))}
-                      >
-                        {sampleOpen ? "收起样例" : "数据样例"}
-                      </Button>
-                    ) : null}
+                    <div className="fa-step-actions">
+                      {step.sample ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={sampleOpen ? "secondary" : "outline"}
+                          onClick={() => setOpenSamples((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                        >
+                          {sampleOpen ? "收起样例" : "数据样例"}
+                        </Button>
+                      ) : null}
+                      {step.nodeRef && nodeMap?.has(step.nodeRef) && onSelectNode ? (
+                        <button
+                          type="button"
+                          className="fa-step-node-btn"
+                          onClick={() => onSelectNode(step.nodeRef!)}
+                          title="打开该步骤对应的画布节点详情"
+                        >
+                          节点 {nodeMap.get(step.nodeRef)!.entity} →
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                   {step.uses && step.uses.length > 0 ? (
                     <div className="fa-uses-list">
@@ -757,6 +809,11 @@ export function FlowAtlasViewer({
       (l) =>
         l.label.toLowerCase().includes(q) ||
         (l.shortLabel ?? "").toLowerCase().includes(q) ||
+        (l.stageCode ?? "").toLowerCase().includes(q) ||
+        (l.subtitle ?? "").toLowerCase().includes(q) ||
+        (l.plain ?? "").toLowerCase().includes(q) ||
+        (l.inputs ?? "").toLowerCase().includes(q) ||
+        (l.outputs ?? "").toLowerCase().includes(q) ||
         l.id.toLowerCase().includes(q),
     )
     const concepts = filteredConcepts
@@ -1102,7 +1159,11 @@ export function FlowAtlasViewer({
     setModalStack((prev) => {
       const top = prev[prev.length - 1]
       if (top && top.type === target.type && top.id === target.id) {
-        if (target.type === "node" && top.type === "node" && (target.tab ?? "detail") !== (top.tab ?? "detail")) {
+        if (
+          (target.type === "node" || target.type === "lane") &&
+          top.type === target.type &&
+          (target.tab ?? "detail") !== (top.tab ?? "detail")
+        ) {
           return [...prev.slice(0, -1), { ...top, tab: target.tab ?? "detail" }]
         }
         return prev
@@ -1115,10 +1176,70 @@ export function FlowAtlasViewer({
     setModalStack((prev) => {
       if (prev.length === 0) return prev
       const top = prev[prev.length - 1]!
-      if (top.type !== "node") return prev
+      if (top.type !== "node" && top.type !== "lane") return prev
       return [...prev.slice(0, -1), { ...top, tab }]
     })
   }, [])
+
+  const getLaneNodes = React.useCallback(
+    (lane: FlowAtlasLane): FlowAtlasNode[] => {
+      return (spec.nodes ?? [])
+        .filter((n) => n.lane === lane.id || n.lane === lane.label)
+        .sort((a, b) => (a.col ?? 0) - (b.col ?? 0) || (a.order ?? 0) - (b.order ?? 0))
+    },
+    [spec.nodes],
+  )
+
+  const getLaneQuickBundle = React.useCallback(
+    (lane: FlowAtlasLane) => {
+      const lnodes = getLaneNodes(lane)
+      const entIds: string[] = []
+      const cfgKeys: string[] = []
+      const enmIds: string[] = []
+      const seenEnt = new Set<string>()
+      const seenCfg = new Set<string>()
+      const seenEnm = new Set<string>()
+      const addEnt = (id?: string) => {
+        if (id && !seenEnt.has(id) && conceptMap.get(id)?.cat === "entity") {
+          seenEnt.add(id)
+          entIds.push(id)
+        }
+      }
+      const addCfg = (k?: string) => {
+        if (k && !seenCfg.has(k) && configsMap[k]) {
+          seenCfg.add(k)
+          cfgKeys.push(k)
+        }
+      }
+      const addEnm = (id?: string) => {
+        if (id && !seenEnm.has(id) && conceptMap.get(id)?.cat === "enum") {
+          seenEnm.add(id)
+          enmIds.push(id)
+        }
+      }
+      for (const n of lnodes) {
+        const q = nodeQuickMap.get(n.id)
+        if (q) {
+          q.entities.forEach(addEnt)
+          q.configs.forEach(addCfg)
+          q.enums.forEach(addEnm)
+        }
+      }
+      addCfg(lane.configRef)
+      for (const k of lane.configRefs ?? []) addCfg(k)
+      for (const step of lane.flow ?? []) {
+        if (typeof step !== "string" && step.uses) {
+          for (const u of step.uses) {
+            if (u.kind === "entity") addEnt(u.ref)
+            else if (u.kind === "config") addCfg(u.ref)
+            else if (u.kind === "enum") addEnm(u.ref)
+          }
+        }
+      }
+      return { entities: entIds, configs: cfgKeys, enums: enmIds, nodes: lnodes }
+    },
+    [getLaneNodes, nodeQuickMap, conceptMap, configsMap],
+  )
 
   const selectConcept = React.useCallback(
     (conceptId: string, openModal = false) => {
@@ -1296,6 +1417,464 @@ export function FlowAtlasViewer({
   )
 
   const renderModalContent = (target: SelectionTarget) => {
+    if (target.type === "lane") {
+      const lane = laneMap.get(target.id)
+      if (!lane) return null
+      const activeTab: NodeModalTab = target.tab ?? "detail"
+      const bundle = getLaneQuickBundle(lane)
+      const qEntities = bundle.entities
+      const qConfigs = bundle.configs
+      const qEnums = bundle.enums
+      const hasQuickTabs = qEntities.length > 0 || qConfigs.length > 0 || qEnums.length > 0
+      const laneNodes = bundle.nodes
+      const laneNodeIdSet = new Set(laneNodes.map((n) => n.id))
+      const relatedConcepts = (spec.concepts ?? []).filter((c) => c.nodes.some((nid) => laneNodeIdSet.has(nid)))
+      const allLanes = focusableLanes
+      const laneIdx = allLanes.findIndex((l) => l.id === lane.id)
+      const prevLane = laneIdx > 0 ? allLanes[laneIdx - 1] : null
+      const nextLane = laneIdx >= 0 && laneIdx < allLanes.length - 1 ? allLanes[laneIdx + 1] : null
+      const cfgKeys = [...new Set([...(lane.configRef ? [lane.configRef] : []), ...(lane.configRefs ?? [])])]
+      const cfgEntries = cfgKeys
+        .map((k) => configsMap[k])
+        .filter((e): e is FlowAtlasConfigEntry => Boolean(e))
+
+      const handleLaneStepUseClick = (u: FlowStepUse) => {
+        if (u.kind === "config") {
+          if (qConfigs.includes(u.ref)) setActiveNodeTab("configs")
+        } else if (u.kind === "enum") {
+          if (qEnums.includes(u.ref)) setActiveNodeTab("enums")
+          else if (conceptMap.has(u.ref)) openModalTarget({ type: "concept", id: u.ref })
+        } else if (u.kind === "entity") {
+          if (qEntities.includes(u.ref)) setActiveNodeTab("entities")
+          else if (conceptMap.has(u.ref)) openModalTarget({ type: "concept", id: u.ref })
+        }
+      }
+
+      return (
+        <div className="fa-node-modal-wrap">
+          {hasQuickTabs ? (
+            <div className="fa-modal-tabs" role="tablist" aria-label="阶段详情分页">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "detail"}
+                className={`fa-mtab ${activeTab === "detail" ? "fa-mtab-active" : ""}`}
+                onClick={() => setActiveNodeTab("detail")}
+              >
+                ◉ 阶段详情
+              </button>
+              {qEntities.length > 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "entities"}
+                  className={`fa-mtab ${activeTab === "entities" ? "fa-mtab-active" : ""}`}
+                  onClick={() => setActiveNodeTab("entities")}
+                >
+                  ◫ 实体与存储 ({qEntities.length})
+                </button>
+              ) : null}
+              {qConfigs.length > 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "configs"}
+                  className={`fa-mtab ${activeTab === "configs" ? "fa-mtab-active" : ""}`}
+                  onClick={() => setActiveNodeTab("configs")}
+                >
+                  ⚙ 配置 ({qConfigs.length})
+                </button>
+              ) : null}
+              {qEnums.length > 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "enums"}
+                  className={`fa-mtab ${activeTab === "enums" ? "fa-mtab-active" : ""}`}
+                  onClick={() => setActiveNodeTab("enums")}
+                >
+                  ☰ 枚举 ({qEnums.length})
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {activeTab === "entities" ? (
+            <div data-fa-scroll="1" className="fa-modal-scroll">
+              {qEntities.map((eid) => {
+                const c = conceptMap.get(eid)
+                if (!c) return null
+                return (
+                  <div key={eid} className="fa-fold-card">
+                    <div className="fa-fold-head fa-fold-head-open">
+                      <Inline gap="xs">
+                        <button
+                          type="button"
+                          className="fa-rel-title-btn"
+                          onClick={() => openModalTarget({ type: "concept", id: c.id })}
+                        >
+                          <span className="font-mono font-semibold">{c.name}</span>
+                        </button>
+                        {c.alias ? <span className="font-mono text-xs text-muted-foreground">{c.alias}</span> : null}
+                      </Inline>
+                      {c.refItemId && onOpenMirrorItem ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setModalStack([])
+                            onOpenMirrorItem(c.refItemId!)
+                          }}
+                        >
+                          <ArrowUpRightIcon />
+                          <span>打开实体资产</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="fa-fold-body">
+                      {c.plain ? (
+                        <div className="fa-plain-box fa-plain-box-compact">
+                          <span className="fa-plain-tag">大白话</span>
+                          {c.plain}
+                        </div>
+                      ) : null}
+                      <EntityStorageTable storage={c.storage} fallbackSource={c.source} />
+                      {c.fields && c.fields.length > 0 ? (
+                        <EntityFieldsTable
+                          fields={c.fields}
+                          ariaLabel={`${c.name} 字段`}
+                          matcher={symbolMatcher}
+                          onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                        />
+                      ) : null}
+                      {c.code ? (
+                        <JsonConfigViewer
+                          title="源码定义"
+                          content={c.code}
+                          defaultOpen={!c.fields || c.fields.length === 0}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : activeTab === "configs" ? (
+            <div data-fa-scroll="1" className="fa-modal-scroll">
+              {qConfigs.map((k) => {
+                const entry = configsMap[k]
+                if (!entry) return null
+                return (
+                  <FoldableConfigCard
+                    key={k}
+                    entry={entry}
+                    defaultOpen
+                    onOpenMirrorItem={
+                      onOpenMirrorItem
+                        ? (id) => {
+                            setModalStack([])
+                            onOpenMirrorItem(id)
+                          }
+                        : undefined
+                    }
+                  />
+                )
+              })}
+            </div>
+          ) : activeTab === "enums" ? (
+            <div data-fa-scroll="1" className="fa-modal-scroll">
+              {qEnums.map((eid) => {
+                const c = conceptMap.get(eid)
+                if (!c) return null
+                return (
+                  <div key={eid} className="fa-fold-card">
+                    <div className="fa-fold-head fa-fold-head-open">
+                      <Inline gap="xs">
+                        <button
+                          type="button"
+                          className="fa-rel-title-btn"
+                          onClick={() => openModalTarget({ type: "concept", id: c.id })}
+                        >
+                          <span className="font-mono font-semibold">{c.name}</span>
+                        </button>
+                        {c.alias ? <span className="font-mono text-xs text-muted-foreground">{c.alias}</span> : null}
+                      </Inline>
+                      {c.refItemId && onOpenMirrorItem ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setModalStack([])
+                            onOpenMirrorItem(c.refItemId!)
+                          }}
+                        >
+                          <ArrowUpRightIcon />
+                          <span>打开枚举资产</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="fa-fold-body">
+                      {c.plain ? (
+                        <div className="fa-plain-box fa-plain-box-compact">
+                          <span className="fa-plain-tag">大白话</span>
+                          {c.plain}
+                        </div>
+                      ) : null}
+                      {c.values && c.values.length > 0 ? (
+                        <EnumTable values={c.values} ariaLabel={`${c.name} 枚举值`} />
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="fa-modal-body-grid">
+              <div data-fa-scroll="1" className="fa-modal-col fa-modal-col-left">
+                {prevLane || nextLane || laneNodes.length > 0 ? (
+                  <div className="fa-sec">
+                    <div className="fa-flow-nav-row">
+                      {prevLane ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openModalTarget({ type: "lane", id: prevLane.id, tab: "detail" })}
+                        >
+                          ← {prevLane.shortLabel || prevLane.label}
+                        </Button>
+                      ) : null}
+                      {nextLane ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openModalTarget({ type: "lane", id: nextLane.id, tab: "detail" })}
+                        >
+                          {nextLane.shortLabel || nextLane.label} →
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setModalStack([])
+                          focusLane(lane.id)
+                          if (laneNodes.length > 0) setHighlightedNodeIds(new Set(laneNodes.map((n) => n.id)))
+                        }}
+                      >
+                        画布聚焦并高亮本阶段
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {lane.plain ? (
+                  <div className="fa-plain-box">
+                    <span className="fa-plain-tag">阶段职责</span>
+                    <LinkedText
+                      text={lane.plain}
+                      matcher={symbolMatcher}
+                      onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                    />
+                  </div>
+                ) : null}
+
+                {lane.inputs || lane.outputs ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">阶段输入与输出</span>
+                    <div className="fa-stage-io-grid">
+                      {lane.inputs ? (
+                        <div className="fa-stage-io-card fa-stage-io-in">
+                          <div className="fa-stage-io-hd">▸ 阶段输入（Inputs）</div>
+                          <div>
+                            <LinkedText
+                              text={lane.inputs}
+                              matcher={symbolMatcher}
+                              onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                      {lane.outputs ? (
+                        <div className="fa-stage-io-card fa-stage-io-out">
+                          <div className="fa-stage-io-hd">◂ 阶段输出（Outputs）</div>
+                          <div>
+                            <LinkedText
+                              text={lane.outputs}
+                              matcher={symbolMatcher}
+                              onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {lane.source ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">涉及代码与配置入口</span>
+                    <div className="fa-sec-val">
+                      <code>{lane.source}</code>
+                    </div>
+                  </div>
+                ) : null}
+
+                <FlowStepsBlock
+                  title="阶段处理步骤"
+                  steps={lane.flow}
+                  pseudocode={lane.pseudocode}
+                  matcher={symbolMatcher}
+                  configsMap={configsMap}
+                  conceptMap={conceptMap}
+                  nodeMap={nodeMap}
+                  onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                  onSelectUse={handleLaneStepUseClick}
+                  onSelectNode={(nid) => openModalTarget({ type: "node", id: nid })}
+                />
+
+                {laneNodes.length > 0 ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">本阶段包含环节（{laneNodes.length}，点击直达）</span>
+                    <div className="fa-flow-nav-row">
+                      {laneNodes.map((n) => (
+                        <Button
+                          key={n.id}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openModalTarget({ type: "node", id: n.id })}
+                        >
+                          <Badge variant="secondary">{kindLabel(n.kind)}</Badge>
+                          <span>
+                            {n.entity}
+                            {n.name && n.name !== n.entity ? ` · ${n.name}` : ""}
+                          </span>
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {lane.details && lane.details.length > 0 ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">关键约束与注意事项</span>
+                    <Stack gap="xs">
+                      {lane.details.map((d, i) => (
+                        <div key={i} className="fa-sec-val">
+                          •{" "}
+                          <LinkedText
+                            text={d}
+                            matcher={symbolMatcher}
+                            onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                          />
+                        </div>
+                      ))}
+                    </Stack>
+                  </div>
+                ) : null}
+              </div>
+
+              <div data-fa-scroll="1" className="fa-modal-col fa-modal-col-right">
+                {cfgEntries.length > 0 ? (
+                  <div className="fa-sec">
+                    <span className="fa-sec-label">阶段直连配置（{cfgEntries.length}）</span>
+                    <Stack gap="xs">
+                      {cfgEntries.map((entry, idx) => (
+                        <FoldableConfigCard
+                          key={idx}
+                          entry={entry}
+                          defaultOpen={countLines(entry.content || "") <= 20}
+                          onOpenMirrorItem={
+                            onOpenMirrorItem
+                              ? (id) => {
+                                  setModalStack([])
+                                  onOpenMirrorItem(id)
+                                }
+                              : undefined
+                          }
+                        />
+                      ))}
+                    </Stack>
+                  </div>
+                ) : null}
+
+                <div className="fa-sec">
+                  <span className="fa-sec-label">本阶段关联概念（{relatedConcepts.length}）</span>
+                  {relatedConcepts.length === 0 ? (
+                    <div className="text-xs text-muted-foreground">暂无额外关联概念</div>
+                  ) : (
+                    <Stack gap="xs">
+                      {relatedConcepts.map((c) => {
+                        const cStyle = catConfig[c.cat]
+                        return (
+                          <div key={c.id} className="fa-rel-card">
+                            <div className="fa-rel-head">
+                              <button
+                                type="button"
+                                className="fa-rel-title-btn"
+                                onClick={() => openModalTarget({ type: "concept", id: c.id })}
+                              >
+                                <span
+                                  className="fa-cat-tag"
+                                  style={cssVars({ "--fa-cat-bg": cStyle?.bg, "--fa-cat-fg": cStyle?.fg })}
+                                >
+                                  {cStyle?.label ?? c.cat}
+                                </span>
+                                <span>{c.name}</span>
+                              </button>
+                              <Inline gap="xs">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    setModalStack([])
+                                    selectConcept(c.id, false)
+                                  }}
+                                >
+                                  高亮
+                                </Button>
+                                {c.refItemId && onOpenMirrorItem ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    onClick={() => {
+                                      setModalStack([])
+                                      onOpenMirrorItem(c.refItemId!)
+                                    }}
+                                    aria-label={`打开 ${c.name} 蓝图资产`}
+                                  >
+                                    <ArrowUpRightIcon />
+                                  </Button>
+                                ) : null}
+                              </Inline>
+                            </div>
+                            {c.plain ? (
+                              <div className="fa-plain-box fa-plain-box-compact">
+                                <span className="fa-plain-tag">大白话</span>
+                                {c.plain}
+                              </div>
+                            ) : null}
+                            {c.alias ? <div className="font-mono text-xs text-muted-foreground">别名：{c.alias}</div> : null}
+                          </div>
+                        )
+                      })}
+                    </Stack>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )
+    }
+
     if (target.type === "node") {
       const node = nodeMap.get(target.id)
       if (!node) return null
@@ -1432,7 +2011,12 @@ export function FlowAtlasViewer({
                       ) : null}
                       <EntityStorageTable storage={c.storage} fallbackSource={c.source} />
                       {c.fields && c.fields.length > 0 ? (
-                        <EntityFieldsTable fields={c.fields} ariaLabel={`${c.name} 字段`} />
+                        <EntityFieldsTable
+                          fields={c.fields}
+                          ariaLabel={`${c.name} 字段`}
+                          matcher={symbolMatcher}
+                          onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+                        />
                       ) : null}
                       {c.code ? (
                         <JsonConfigViewer
@@ -2077,7 +2661,12 @@ export function FlowAtlasViewer({
         {concept.fields && concept.fields.length > 0 ? (
           <div className="fa-sec">
             <span className="fa-sec-label">核心字段（{concept.fields.length}）</span>
-            <EntityFieldsTable fields={concept.fields} ariaLabel={`${concept.name} 核心字段`} />
+            <EntityFieldsTable
+              fields={concept.fields}
+              ariaLabel={`${concept.name} 核心字段`}
+              matcher={symbolMatcher}
+              onSelectConcept={(cid) => openModalTarget({ type: "concept", id: cid })}
+            />
           </div>
         ) : null}
 
@@ -2145,6 +2734,15 @@ export function FlowAtlasViewer({
 
   const modalHeading = React.useMemo(() => {
     if (!currentModal) return { title: "", subtitle: "", badge: "", laneBadge: "" }
+    if (currentModal.type === "lane") {
+      const lane = laneMap.get(currentModal.id)
+      return {
+        title: lane?.label ?? "",
+        subtitle: lane?.subtitle ?? "",
+        badge: KIND_LABELS.lane,
+        laneBadge: lane?.stageCode || lane?.shortLabel || "",
+      }
+    }
     if (currentModal.type === "node") {
       const n = nodeMap.get(currentModal.id)
       const lane = n ? laneMap.get(n.lane) : undefined
@@ -2182,6 +2780,14 @@ export function FlowAtlasViewer({
     }
   }, [currentModal, nodeMap, laneMap, edgeMap, serviceMap, conceptMap, catConfig])
 
+  const openConceptFromLogic = React.useCallback(
+    (cid: string) => {
+      setLogicOpen(false)
+      openModalTarget({ type: "concept", id: cid })
+    },
+    [openModalTarget],
+  )
+
   const activeLogicExplainer = React.useMemo(
     () => (spec.logicExplainers ?? []).find((e) => e.id === effectiveLogicTabId) ?? null,
     [spec.logicExplainers, effectiveLogicTabId],
@@ -2202,8 +2808,25 @@ export function FlowAtlasViewer({
     let qEntCount = 0
     let qCfgCount = 0
     let qEnmCount = 0
+    let laneTarget: FlowAtlasLane | undefined
+    let laneNodeCount = 0
 
-    if (miniTarget.type === "node") {
+    if (miniTarget.type === "lane") {
+      const l = laneMap.get(miniTarget.id)
+      if (!l) return null
+      laneTarget = l
+      laneLabel = l.stageCode || l.shortLabel || ""
+      badge = KIND_LABELS.lane
+      title = l.label
+      subtitle = l.subtitle ?? ""
+      source = l.source ?? ""
+      plain = l.plain ?? ""
+      const bundle = getLaneQuickBundle(l)
+      qEntCount = bundle.entities.length
+      qCfgCount = bundle.configs.length
+      qEnmCount = bundle.enums.length
+      laneNodeCount = bundle.nodes.length
+    } else if (miniTarget.type === "node") {
       const n = nodeMap.get(miniTarget.id)
       if (!n) return null
       const lane = laneMap.get(n.lane)
@@ -2252,14 +2875,23 @@ export function FlowAtlasViewer({
 
     const hasFooterActions =
       miniTarget.type === "node" ||
+      miniTarget.type === "lane" ||
       Boolean(drillFlowId && onDrillDownFlow) ||
       Boolean(refItemId && onOpenMirrorItem)
 
     const isLineageForThisNode =
       miniTarget.type === "node" && lineageState?.nodeId === miniTarget.id ? lineageState.direction : null
 
+    const laneIdx = laneTarget ? focusableLanes.findIndex((l) => l.id === laneTarget.id) : -1
+    const prevMiniLane = laneIdx > 0 ? focusableLanes[laneIdx - 1] : null
+    const nextMiniLane = laneIdx >= 0 && laneIdx < focusableLanes.length - 1 ? focusableLanes[laneIdx + 1] : null
+
     return (
-      <div className="fa-mini-card" data-testid="flow-atlas-mini-card" data-fa-hud="1">
+      <div
+        className={`fa-mini-card ${miniTarget.type === "lane" ? "fa-mini-card-lane" : ""}`}
+        data-testid="flow-atlas-mini-card"
+        data-fa-hud="1"
+      >
         <div className="fa-mini-header">
           <div className="fa-mini-title-wrap">
             <div className="fa-mini-badges">
@@ -2293,11 +2925,58 @@ export function FlowAtlasViewer({
         <div className="fa-mini-body" onClick={() => openModalTarget(miniTarget)} title="点击展开完整详情">
           {plain ? (
             <div className="fa-plain-box fa-plain-box-compact">
-              <span className="fa-plain-tag">大白话</span>
+              <span className="fa-plain-tag">{miniTarget.type === "lane" ? "阶段职责" : "大白话"}</span>
               {plain}
             </div>
           ) : null}
-          {source ? <div className="fa-mini-src">{source}</div> : null}
+          {laneTarget && (laneTarget.inputs || laneTarget.outputs) ? (
+            <div className="fa-mini-io-grid">
+              {laneTarget.inputs ? (
+                <div className="fa-mini-io-row fa-mini-io-in">
+                  <span className="fa-mini-io-tag">输入</span>
+                  <span className="fa-mini-io-text">{laneTarget.inputs}</span>
+                </div>
+              ) : null}
+              {laneTarget.outputs ? (
+                <div className="fa-mini-io-row fa-mini-io-out">
+                  <span className="fa-mini-io-tag">输出</span>
+                  <span className="fa-mini-io-text">{laneTarget.outputs}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {laneTarget && laneTarget.flow && laneTarget.flow.length > 0 ? (
+            <div className="fa-mini-steps-wrap">
+              <div className="fa-mini-steps-hd">
+                <span>核心步骤（{laneTarget.flow.length} 步）</span>
+                <span>点右侧直达节点</span>
+              </div>
+              {laneTarget.flow.slice(0, 6).map((raw, idx) => {
+                const s = typeof raw === "string" ? { text: raw } : raw
+                const targetNode = s.nodeRef ? nodeMap.get(s.nodeRef) : undefined
+                return (
+                  <div key={idx} className="fa-mini-step-item">
+                    <span className="fa-mini-step-num">{idx + 1}.</span>
+                    {s.tag ? <span className="fa-mini-step-tag">{s.tag}</span> : null}
+                    <span className="fa-mini-step-txt">{s.text}</span>
+                    {targetNode ? (
+                      <button
+                        type="button"
+                        className="fa-mini-step-go"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          openModalTarget({ type: "node", id: targetNode.id })
+                        }}
+                      >
+                        看节点 →
+                      </button>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
+          {!laneTarget && source ? <div className="fa-mini-src">{source}</div> : null}
           {desc && desc !== plain ? <div className="fa-mini-desc">{desc}</div> : null}
         </div>
 
@@ -2345,34 +3024,60 @@ export function FlowAtlasViewer({
 
         {hasFooterActions ? (
           <div className="fa-mini-actions">
-            {miniTarget.type === "node" && qEntCount > 0 ? (
+            {(miniTarget.type === "node" || miniTarget.type === "lane") && qEntCount > 0 ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => openModalTarget({ type: "node", id: miniTarget.id, tab: "entities" })}
+                onClick={() => openModalTarget({ type: miniTarget.type, id: miniTarget.id, tab: "entities" })}
               >
                 实体 ({qEntCount})
               </Button>
             ) : null}
-            {miniTarget.type === "node" && qCfgCount > 0 ? (
+            {(miniTarget.type === "node" || miniTarget.type === "lane") && qCfgCount > 0 ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => openModalTarget({ type: "node", id: miniTarget.id, tab: "configs" })}
+                onClick={() => openModalTarget({ type: miniTarget.type, id: miniTarget.id, tab: "configs" })}
               >
                 配置 ({qCfgCount})
               </Button>
             ) : null}
-            {miniTarget.type === "node" && qEnmCount > 0 ? (
+            {(miniTarget.type === "node" || miniTarget.type === "lane") && qEnmCount > 0 ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => openModalTarget({ type: "node", id: miniTarget.id, tab: "enums" })}
+                onClick={() => openModalTarget({ type: miniTarget.type, id: miniTarget.id, tab: "enums" })}
               >
                 枚举 ({qEnmCount})
+              </Button>
+            ) : null}
+            {prevMiniLane ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  focusLane(prevMiniLane.id)
+                  setMiniTarget({ type: "lane", id: prevMiniLane.id })
+                }}
+              >
+                ← {prevMiniLane.shortLabel || prevMiniLane.label}
+              </Button>
+            ) : null}
+            {nextMiniLane ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  focusLane(nextMiniLane.id)
+                  setMiniTarget({ type: "lane", id: nextMiniLane.id })
+                }}
+              >
+                {nextMiniLane.shortLabel || nextMiniLane.label} →
               </Button>
             ) : null}
             {drillFlowId && onDrillDownFlow ? (
@@ -2387,7 +3092,9 @@ export function FlowAtlasViewer({
                 <span>蓝图资产</span>
               </Button>
             ) : null}
-            <span className="fa-mini-hint">双击画布元素直达详情</span>
+            <span className="fa-mini-hint">
+              {laneTarget ? `共 ${laneTarget.flow?.length ?? 0} 步 · ${laneNodeCount} 个环节` : "双击画布元素直达详情"}
+            </span>
           </div>
         ) : null}
       </div>
@@ -2566,6 +3273,7 @@ export function FlowAtlasViewer({
                             onClick={() => {
                               setSearchOpen(false)
                               focusLane(l.id)
+                              if (hasLaneDetail(l)) setMiniTarget({ type: "lane", id: l.id })
                             }}
                           >
                             <div className="fa-search-item-row">
@@ -2846,15 +3554,21 @@ export function FlowAtlasViewer({
                       3.0,
                     )
                   : undefined
+              const showSpineDetailBtn = Boolean(laneRef && hasLaneDetail(laneRef) && sp.rect.w >= 200)
               const spVars = cssVars({
                 "--fa-spec-bg": spBg,
                 "--fa-spec-bd": sp.border ?? laneRef?.border,
                 "--fa-spec-fg": spFg,
               })
-              const titleFit = fitTextToWidth(sp.displayTitle, sp.rect.w - 24, 12, 10)
-              const subFit = sp.sub ? fitTextToWidth(sp.sub, sp.rect.w - 24, 10.5, 9) : null
+              const textBudgetW = sp.rect.w - (showSpineDetailBtn ? 96 : 24)
+              const titleFit = fitTextToWidth(sp.displayTitle, textBudgetW, 12, 10)
+              const subFit = sp.sub ? fitTextToWidth(sp.sub, textBudgetW, 10.5, 9) : null
               const nextSp = spineRects[idx + 1]
               const arrowY = sp.rect.y + sp.rect.h / 2
+              const dbw = 66
+              const dbh = 22
+              const dbx = sp.rect.x + sp.rect.w - dbw - 10
+              const dby = sp.rect.y + (sp.rect.h - dbh) / 2
               return (
                 <React.Fragment key={`spine-${idx}`}>
                   <g
@@ -2863,7 +3577,12 @@ export function FlowAtlasViewer({
                     style={spVars}
                     onClick={() => {
                       if (dragMovedRef.current) return
-                      if (sp.lane) focusLane(sp.lane)
+                      if (sp.lane) {
+                        focusLane(sp.lane)
+                        if (laneRef && hasLaneDetail(laneRef)) {
+                          setMiniTarget({ type: "lane", id: sp.lane })
+                        }
+                      }
                     }}
                   >
                     <title>{sp.sub ? `${sp.displayTitle} — ${sp.sub}` : sp.displayTitle}</title>
@@ -2896,7 +3615,7 @@ export function FlowAtlasViewer({
                       </>
                     ) : (
                       <text
-                        x={sp.rect.x + sp.rect.w / 2}
+                        x={sp.rect.x + (showSpineDetailBtn ? (sp.rect.w - dbw - 12) / 2 : sp.rect.w / 2)}
                         y={sp.rect.y + sp.rect.h / 2 + 4.5}
                         fontSize={titleFit.fontSize}
                         textAnchor="middle"
@@ -2905,6 +3624,42 @@ export function FlowAtlasViewer({
                         {titleFit.text}
                       </text>
                     )}
+                    {showSpineDetailBtn && sp.lane ? (
+                      <g
+                        className="fa-spine-detail-btn"
+                        data-fa-interactive="1"
+                        data-open-lane={sp.lane}
+                        onPointerDown={(e) => {
+                          e.stopPropagation()
+                          cancelPendingDragReset()
+                          dragMovedRef.current = false
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (dragMovedRef.current) return
+                          focusLane(sp.lane!)
+                          openModalTarget({ type: "lane", id: sp.lane!, tab: "detail" })
+                        }}
+                      >
+                        <title>查看该阶段完整详情（输入 / 输出 / 步骤）</title>
+                        <rect
+                          x={dbx}
+                          y={dby}
+                          width={dbw}
+                          height={dbh}
+                          rx={7}
+                          className="fa-spine-detail-btn-rect"
+                        />
+                        <text
+                          x={dbx + dbw / 2}
+                          y={dby + 14.5}
+                          textAnchor="middle"
+                          className="fa-spine-detail-btn-text"
+                        >
+                          详情 ↗
+                        </text>
+                      </g>
+                    ) : null}
                   </g>
                   {nextSp && nextSp.rect.x > sp.rect.x + sp.rect.w + 4 ? (
                     <line
@@ -2935,11 +3690,17 @@ export function FlowAtlasViewer({
                 "--fa-spec-badge-bg": lane.badgeBg,
                 "--fa-spec-badge-fg": lane.badgeFg,
               })
-              const labelMaxW = Math.max(80, lane.w - (canCollapseLane && laneNodeCount > 0 ? 72 : isNestedZone ? 30 : 38))
+              const laneDetailed = hasLaneDetail(lane)
+              const showLaneInfoIcon = laneDetailed && !isNestedZone
+              const isLaneActive = miniTarget?.type === "lane" && miniTarget.id === lane.id
+              const labelMaxW = Math.max(
+                80,
+                lane.w - (canCollapseLane && laneNodeCount > 0 ? 72 : isNestedZone ? 30 : 38) - (showLaneInfoIcon ? 24 : 0),
+              )
               const labelFit = fitTextToWidth(lane.label, labelMaxW, isNestedZone ? 11.5 : 12, 9.5)
               const bw = Math.min(
                 lane.w - (canCollapseLane && laneNodeCount > 0 ? 58 : isNestedZone ? 26 : 34),
-                Math.max(84, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 24)),
+                Math.max(84, Math.ceil(estTextWidth(labelFit.text, labelFit.fontSize) + 24 + (showLaneInfoIcon ? 24 : 0))),
               )
               const inlineSubMaxW = lane.w - bw - (isNestedZone ? 40 : 48)
               const stackedSub = Boolean(lane.subtitle && inlineSubMaxW < 88)
@@ -2951,17 +3712,25 @@ export function FlowAtlasViewer({
                     8.5,
                   )
                 : null
-              const rectClass = isInfraBar
-                ? "fa-lane-rect fa-infra-rect"
-                : isNestedZone
-                  ? "fa-lane-rect fa-zone-nested-rect"
-                  : isLayerBand
-                    ? "fa-lane-rect fa-layer-band-rect"
-                    : "fa-lane-rect"
+              const rectClass = [
+                isInfraBar
+                  ? "fa-lane-rect fa-infra-rect"
+                  : isNestedZone
+                    ? "fa-lane-rect fa-zone-nested-rect"
+                    : isLayerBand
+                      ? "fa-lane-rect fa-layer-band-rect"
+                      : "fa-lane-rect",
+                isLaneActive ? "fa-lane-active" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")
               const rx = isNestedZone || isInfraBar ? 14 : 18
               const badgeX = lane.x + (isNestedZone ? 14 : 18)
               const badgeY = lane.y + (isNestedZone ? 10 : 12)
               const badgeH = isNestedZone ? 24 : 26
+              const infoCx = badgeX + bw - 13
+              const infoCy = badgeY + badgeH / 2
+              const labelTx = showLaneInfoIcon ? badgeX + (bw - 20) / 2 : badgeX + bw / 2
               const btnX = lane.x + lane.w - 34
               const btnY = lane.y + 15
               return (
@@ -2977,16 +3746,50 @@ export function FlowAtlasViewer({
                       className="fa-layer-accent"
                     />
                   ) : null}
-                  <rect x={badgeX} y={badgeY} width={bw} height={badgeH} rx={badgeH / 2} className="fa-lane-badge" />
-                  <text
-                    x={badgeX + bw / 2}
-                    y={badgeY + (isNestedZone ? 15.5 : 17)}
-                    fontSize={labelFit.fontSize}
-                    textAnchor="middle"
-                    className="fa-lane-label"
+                  <g
+                    className={`fa-lane-badge-group ${isLaneActive ? "fa-lane-badge-active" : ""}`}
+                    data-fa-interactive="1"
+                    data-lane-id={lane.id}
+                    onPointerDown={(e) => {
+                      e.stopPropagation()
+                      cancelPendingDragReset()
+                      dragMovedRef.current = false
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (dragMovedRef.current) return
+                      focusLane(lane.id)
+                      setMiniTarget({ type: "lane", id: lane.id })
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation()
+                      openModalTarget({ type: "lane", id: lane.id, tab: "detail" })
+                    }}
                   >
-                    {labelFit.text}
-                  </text>
+                    <title>
+                      {laneDetailed
+                        ? `点击查看「${lane.label}」阶段详情卡片（双击展开完整弹窗）`
+                        : `点击聚焦「${lane.label}」`}
+                    </title>
+                    <rect x={badgeX} y={badgeY} width={bw} height={badgeH} rx={badgeH / 2} className="fa-lane-badge" />
+                    <text
+                      x={labelTx}
+                      y={badgeY + (isNestedZone ? 15.5 : 17)}
+                      fontSize={labelFit.fontSize}
+                      textAnchor="middle"
+                      className="fa-lane-label"
+                    >
+                      {labelFit.text}
+                    </text>
+                    {showLaneInfoIcon ? (
+                      <>
+                        <circle cx={infoCx} cy={infoCy} r={7} className="fa-lane-info-circle" />
+                        <text x={infoCx} y={infoCy + 3.5} textAnchor="middle" className="fa-lane-info-text">
+                          i
+                        </text>
+                      </>
+                    ) : null}
+                  </g>
                   {subFit ? (
                     <text
                       x={stackedSub ? badgeX + 4 : badgeX + bw + 12}
@@ -3757,7 +4560,10 @@ export function FlowAtlasViewer({
                 key={lane.id}
                 type="button"
                 className="fa-tool-btn"
-                onClick={() => focusLane(lane.id)}
+                onClick={() => {
+                  focusLane(lane.id)
+                  if (hasLaneDetail(lane)) setMiniTarget({ type: "lane", id: lane.id })
+                }}
               >
                 {lane.shortLabel || lane.label}
               </button>
@@ -3859,7 +4665,7 @@ export function FlowAtlasViewer({
             <div ref={logicBodyRef} className="fa-logic-body">
               {activeLogicExplainer.tldr ? (
                 <div className="fa-l-tldr">
-                  <InlineRichText text={activeLogicExplainer.tldr} />
+                  <InlineRichText text={activeLogicExplainer.tldr} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                 </div>
               ) : null}
 
@@ -3880,7 +4686,7 @@ export function FlowAtlasViewer({
                         <span className="fa-l-step-title">{st.title}</span>
                       </div>
                       <div className="fa-l-step-body">
-                        <InlineRichText text={st.body} />
+                        <InlineRichText text={st.body} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                       </div>
                       {st.code ? <div className="fa-l-step-code">{st.code}</div> : null}
                     </div>
@@ -3908,7 +4714,7 @@ export function FlowAtlasViewer({
                   <div key={dIdx} className="fa-l-demo">
                     <div className="fa-l-demo-head">
                       <span>
-                        <InlineRichText text={demo.title} />
+                        <InlineRichText text={demo.title} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                       </span>
                       {demo.pill ? <span className={`fa-l-pill ${pillTone}`}>{demo.pill}</span> : null}
                     </div>
@@ -3930,7 +4736,7 @@ export function FlowAtlasViewer({
                               <div key={ri} className="fa-table-row" role="row">
                                 {row.map((cell, ci) => (
                                   <span key={ci} className="fa-table-td" role="cell">
-                                    <InlineRichText text={cell} />
+                                    <InlineRichText text={cell} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                                   </span>
                                 ))}
                               </div>
@@ -3956,11 +4762,11 @@ export function FlowAtlasViewer({
                           return (
                             <div key={bIdx} className={`fa-l-box ${toneCls}`}>
                               <div className="fa-l-box-title">
-                                <InlineRichText text={box.title} />
+                                <InlineRichText text={box.title} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                               </div>
                               {box.body ? (
                                 <div>
-                                  <InlineRichText text={box.body} />
+                                  <InlineRichText text={box.body} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                                 </div>
                               ) : null}
                               {box.chips && box.chips.length > 0 ? (
@@ -4022,14 +4828,14 @@ export function FlowAtlasViewer({
                   {activeLogicExplainer.myths.map((m, mIdx) => (
                     <div key={mIdx} className="fa-l-myth">
                       <div className="fa-l-myth-no">
-                        ❌ <InlineRichText text={m.no} />
+                        ❌ <InlineRichText text={m.no} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                       </div>
                       <div className="fa-l-myth-yes">
-                        ✅ <InlineRichText text={m.yes} />
+                        ✅ <InlineRichText text={m.yes} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                       </div>
                       {m.detail ? (
                         <div>
-                          <InlineRichText text={m.detail} />
+                          <InlineRichText text={m.detail} matcher={symbolMatcher} onSelectConcept={openConceptFromLogic} />
                         </div>
                       ) : null}
                     </div>

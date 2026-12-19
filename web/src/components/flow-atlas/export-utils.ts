@@ -65,7 +65,11 @@ function buildStandaloneSvgCss(host: Element): string {
     .fa-lane-rect { fill: var(--fa-spec-bg, var(--fa-lane-bg)); stroke: var(--fa-spec-bd, var(--fa-lane-border)); stroke-width: 1.4; }
     .fa-lane-badge { fill: var(--fa-spec-badge-bg, var(--fa-lane-badge-bg)); }
     .fa-lane-label { fill: var(--fa-spec-badge-fg, var(--fa-lane-badge-fg)); font-size: 12px; font-weight: 700; }
+    .fa-lane-info-circle { fill: rgba(255, 255, 255, 0.85); stroke: var(--fa-spec-badge-fg, var(--fa-lane-badge-fg)); stroke-width: 1.1; }
+    .fa-lane-info-text { fill: var(--fa-spec-badge-fg, var(--fa-lane-badge-fg)); font-size: 9.5px; font-weight: 800; }
     .fa-spine-pill { fill: var(--fa-spec-bg, var(--fa-lane-bg)); stroke: var(--fa-spec-bd, var(--fa-lane-border)); stroke-width: 1.4; }
+    .fa-spine-detail-btn-rect { fill: rgba(255, 255, 255, 0.86); stroke: var(--fa-spec-bd, var(--fa-lane-border)); stroke-width: 1.1; }
+    .fa-spine-detail-btn-text { fill: var(--fa-spec-fg, var(--fa-lane-badge-fg)); font-size: 10.5px; font-weight: 700; }
     .fa-spine-title { fill: var(--fa-spec-fg, var(--fa-lane-badge-fg)); font-size: 12px; font-weight: 800; }
     .fa-spine-sub { fill: var(--fa-muted); font-size: 10.5px; font-weight: 500; }
     .fa-spine-arrow { stroke: #94a3b8; stroke-width: 1.7; }

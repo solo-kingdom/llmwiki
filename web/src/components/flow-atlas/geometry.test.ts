@@ -14,6 +14,7 @@ import {
   estTextWidth,
   fitTextToWidth,
   formatByteSize,
+  hasLaneDetail,
   parseInlineTokens,
   pickReadableFg,
   resolveEdgeMarkerId,
@@ -342,5 +343,39 @@ describe("flow-atlas geometry & symbol tokenizer", () => {
     expect(pickReadableFg("#f0fdf4", ["#15803d", "#dcfce7", "#86efac", "#1d4ed8"], "#1e293b", 3.0)).toBe("#15803d")
     // All candidates low contrast -> uses fallback
     expect(pickReadableFg("#ffffff", ["#f8fafc", "#e2e8f0"], "#1e293b", 3.0)).toBe("#1e293b")
+  })
+
+  it("detects optional stage-detail fields on lanes via hasLaneDetail", () => {
+    expect(hasLaneDetail(undefined)).toBe(false)
+    expect(hasLaneDetail({ id: "l1", label: "Stage 1", x: 0, y: 0, w: 200, h: 200 })).toBe(false)
+    expect(hasLaneDetail({ id: "l1", label: "Stage 1", plain: "   ", flow: [] })).toBe(false)
+    expect(hasLaneDetail({ id: "l1", label: "Stage 1", plain: "Handles checkout" })).toBe(true)
+    expect(hasLaneDetail({ id: "l1", label: "Stage 1", inputs: "OrderReq" })).toBe(true)
+    expect(hasLaneDetail({ id: "l1", label: "Stage 1", flow: [{ text: "Step", nodeRef: "n1" }] })).toBe(true)
+    expect(hasLaneDetail({ id: "l1", label: "Stage 1", stageCode: "S1" })).toBe(true)
+  })
+
+  it("registers space-separated and dotted-tail alias tokens in buildSymbolMatcher", () => {
+    const matcher = buildSymbolMatcher([
+      {
+        id: "enum_src",
+        cat: "enum",
+        name: "RenderSourceType",
+        alias: "SourceInfo.SourceType, AltSource",
+        nodes: [],
+        desc: "",
+      },
+      {
+        id: "enum_fmt",
+        cat: "enum",
+        name: "FormatType",
+        alias: "MaterialType MaterialTypeEnum",
+        nodes: [],
+        desc: "",
+      },
+    ])
+    const segs = tokenizeWithSymbols("Check SourceType and MaterialTypeEnum here", matcher)
+    expect(segs.some((s) => s.text === "SourceType" && s.conceptId === "enum_src")).toBe(true)
+    expect(segs.some((s) => s.text === "MaterialTypeEnum" && s.conceptId === "enum_fmt")).toBe(true)
   })
 })

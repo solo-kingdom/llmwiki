@@ -2023,6 +2023,7 @@ export interface FlowStepObject {
   text: string
   depth?: number
   tag?: string
+  nodeRef?: string
   uses?: FlowStepUse[]
   sample?: {
     title?: string
@@ -2075,7 +2076,17 @@ export interface FlowAtlasLane {
   id: string
   label: string
   shortLabel?: string
+  stageCode?: string
   subtitle?: string
+  plain?: string
+  inputs?: string
+  outputs?: string
+  source?: string
+  configRef?: string
+  configRefs?: string[]
+  flow?: FlowStep[]
+  pseudocode?: string
+  details?: string[]
   role?: AtlasLaneRole
   parent?: string
   band?: number

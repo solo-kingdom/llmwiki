@@ -771,6 +771,13 @@
   fill: var(--fa-spec-bg, var(--fa-lane-bg));
   stroke: var(--fa-spec-bd, var(--fa-lane-border));
   stroke-width: 1.4;
+  transition: stroke 0.16s, stroke-width 0.16s, filter 0.16s;
+}
+
+.fa-lane-active {
+  stroke: var(--primary);
+  stroke-width: 2.4;
+  filter: drop-shadow(0 0 8px rgba(37, 99, 235, 0.2));
 }
 
 .dark .fa-lane-rect {
@@ -778,8 +785,51 @@
   stroke: var(--fa-lane-border);
 }
 
+.dark .fa-lane-active {
+  stroke: var(--primary);
+}
+
+.fa-lane-badge-group {
+  cursor: pointer;
+}
+
 .fa-lane-badge {
   fill: var(--fa-spec-badge-bg, var(--fa-lane-badge-bg));
+  transition: filter 0.14s, stroke 0.14s, stroke-width 0.14s;
+}
+
+.fa-lane-badge-group:hover .fa-lane-badge {
+  filter: brightness(0.95);
+  stroke: var(--primary);
+  stroke-width: 1.3;
+}
+
+.fa-lane-badge-active .fa-lane-badge {
+  stroke: var(--primary);
+  stroke-width: 1.6;
+}
+
+.fa-lane-info-circle {
+  fill: rgba(255, 255, 255, 0.85);
+  stroke: var(--fa-spec-badge-fg, var(--fa-lane-badge-fg));
+  stroke-width: 1.1;
+  pointer-events: none;
+}
+
+.dark .fa-lane-info-circle {
+  fill: color-mix(in oklch, var(--card) 85%, transparent);
+  stroke: var(--fa-lane-badge-fg);
+}
+
+.fa-lane-info-text {
+  fill: var(--fa-spec-badge-fg, var(--fa-lane-badge-fg));
+  font-size: 9.5px;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.dark .fa-lane-info-text {
+  fill: var(--fa-lane-badge-fg);
 }
 
 .dark .fa-lane-badge {
@@ -871,6 +921,38 @@
 .fa-spine-arrow {
   stroke: #94a3b8;
   stroke-width: 1.7;
+}
+
+.fa-spine-detail-btn {
+  cursor: pointer;
+}
+
+.fa-spine-detail-btn-rect {
+  fill: rgba(255, 255, 255, 0.86);
+  stroke: var(--fa-spec-bd, var(--fa-lane-border));
+  stroke-width: 1.1;
+  transition: fill 0.14s, stroke-width 0.14s;
+}
+
+.dark .fa-spine-detail-btn-rect {
+  fill: color-mix(in oklch, var(--card) 86%, transparent);
+  stroke: var(--fa-lane-border);
+}
+
+.fa-spine-detail-btn:hover .fa-spine-detail-btn-rect {
+  fill: var(--card);
+  stroke-width: 1.6;
+}
+
+.fa-spine-detail-btn-text {
+  fill: var(--fa-spec-fg, var(--fa-lane-badge-fg));
+  font-size: 10.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.dark .fa-spine-detail-btn-text {
+  fill: var(--fa-ink);
 }
 
 .fa-svc-group {
@@ -1210,6 +1292,228 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.fa-mini-card-lane {
+  width: 468px;
+  max-height: min(470px, calc(100% - 120px));
+}
+
+.fa-mini-io-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fa-mini-io-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.8px;
+  line-height: 1.5;
+  color: var(--fa-ink2);
+  background: var(--fa-surface-soft);
+  border: 1px solid var(--fa-hud-border);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.fa-mini-io-in {
+  background: var(--fa-info-bg);
+  border-color: var(--fa-info-border);
+}
+
+.fa-mini-io-out {
+  background: var(--fa-ok-bg);
+  border-color: var(--fa-ok-border);
+}
+
+.fa-mini-io-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 5px;
+  margin-top: 1px;
+  white-space: nowrap;
+}
+
+.fa-mini-io-in .fa-mini-io-tag {
+  background: var(--fa-info-border);
+  color: var(--fa-info-fg);
+}
+
+.fa-mini-io-out .fa-mini-io-tag {
+  background: var(--fa-ok-border);
+  color: var(--fa-ok-fg);
+}
+
+.fa-mini-io-text {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fa-mini-steps-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--card);
+  border: 1px solid var(--fa-hud-border);
+  border-radius: 8px;
+  padding: 7px 8px;
+}
+
+.fa-mini-steps-hd {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--fa-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.fa-mini-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fa-ink);
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--fa-surface-soft);
+  border: 1px solid var(--fa-hud-border);
+}
+
+.fa-mini-step-num {
+  font-family: var(--fa-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--fa-muted);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.fa-mini-step-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--fa-surface-subtle);
+  color: var(--fa-ink2);
+  flex-shrink: 0;
+  margin-top: 1px;
+  white-space: nowrap;
+}
+
+.fa-mini-step-txt {
+  flex: 1;
+  min-width: 0;
+  color: var(--fa-ink2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fa-mini-step-go {
+  flex-shrink: 0;
+  border: 1px solid var(--fa-symbol-bd);
+  background: var(--card);
+  color: var(--fa-symbol-fg);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fa-mini-step-go:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.fa-stage-io-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fa-stage-io-card {
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fa-ink2);
+  border: 1px solid var(--fa-hud-border);
+  background: var(--fa-surface-soft);
+}
+
+.fa-stage-io-in {
+  background: var(--fa-info-bg);
+  border-color: var(--fa-info-border);
+  border-left: 3.5px solid #2563eb;
+}
+
+.fa-stage-io-out {
+  background: var(--fa-ok-bg);
+  border-color: var(--fa-ok-border);
+  border-left: 3.5px solid #16a34a;
+}
+
+.fa-stage-io-hd {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fa-stage-io-in .fa-stage-io-hd {
+  color: var(--fa-info-fg);
+}
+
+.fa-stage-io-out .fa-stage-io-hd {
+  color: var(--fa-ok-fg);
+}
+
+.fa-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fa-step-node-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--fa-symbol-bd);
+  background: var(--card);
+  color: var(--fa-symbol-fg);
+  border-radius: 7px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1.4;
+  transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.fa-step-node-btn:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
 }
 
 .fa-mini-header {

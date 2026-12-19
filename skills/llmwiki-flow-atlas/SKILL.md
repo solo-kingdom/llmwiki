@@ -77,8 +77,8 @@ Omit `meta.width`/`height`, `lanes[].x/y/w/h`, `nodes[].x/y/w/h`, and `edges[].p
 
 ### Core Modeling Rules
 
-1. **Logical layout hints**:
-   - `lanes[]`: ordered left-to-right stages (`role: "stage"` default).
+1. **Logical layout hints & stage details**:
+   - `lanes[]`: ordered left-to-right stages (`role: "stage"` default); optionally attach stage-detail fields (`stageCode`, `subtitle`, `plain`, `inputs`, `outputs`, `source`, `flow[]` with optional `nodeRef`, `pseudocode`, `details[]`) to render clickable lane badges (`i` indicator), spine `详情 ↗` buttons, stage overview cards, and 4-tab stage detail modals.
    - `nodes[]`: `lane`, optional `col` (`0, 1, 2...`, inferred from edges if omitted), `tier` (`"config"` above mainline | `"main"` center axis | `"aux"` below mainline), optional `order`, optional `parent` (for `container: true` boxes).
    - `services[]`: **one dashed box per deployed service/process** — never mix multiple distinct services with `/` or `+` inside one service box; reuse the same color palette when one service spans multiple stages.
 2. **Structured `flow[]` & `pseudocode`**:

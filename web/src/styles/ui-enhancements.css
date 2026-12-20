@@ -1532,7 +1532,6 @@ header [data-slot="page-header-toolbar"] [data-slot="tabs-trigger"] {
 .wiki-type-card[data-active="true"] {
   border-color: var(--primary);
   background: var(--menu-active);
-  box-shadow: inset 0 0 0 1px var(--menu-active-border);
 }
 
 .wiki-type-card-head {

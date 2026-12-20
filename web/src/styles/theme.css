@@ -152,7 +152,7 @@
   --menu-hover: oklch(0.22 0.008 75 / 0.045);
 
   /* Shadows */
-  --surface-shadow: 0 1px 2px rgb(28 27 25 / 0.04), 0 0 0 1px rgb(28 27 25 / 0.03);
+  --surface-shadow: 0 1px 2px rgb(28 27 25 / 0.04);
   --floating-shadow: 0 16px 40px -8px rgb(28 27 25 / 0.13), 0 4px 12px -2px rgb(28 27 25 / 0.06);
 
   /* Unified modern control geometry (8px controls, centered 40x24 switches for >=24px hit targets) */

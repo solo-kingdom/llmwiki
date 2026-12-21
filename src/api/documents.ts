@@ -7,11 +7,11 @@ import {
   buildReopenedDocument,
 } from "../engine/archive.js";
 import {
+  fillMissingWikiFrontmatter,
   isValidIsoDate,
   mergeFrontmatterPatch,
   parseFrontmatter,
   rollForwardReviewAfter,
-  titleFromFilename,
   upsertFrontmatterFields,
   type FrontmatterMergePatch,
 } from "../engine/frontmatter.js";
@@ -501,33 +501,16 @@ export function documentsApi(ctx: ApiContext) {
         sourceKind === "wiki"
           ? resolvePageType(fm.type, req.page_type ?? "", relPath)
           : "";
-      let initialContent = rawContent;
-      if (sourceKind === "wiki" && !isWikiSystemPath(relPath)) {
-        const autoFm: Record<string, string | string[] | undefined> = {};
-        if (!fm.title) {
-          const h1Match = /^#\s+(.+?)\s*$/m.exec(rawContent);
-          const inferredTitle =
-            (req.title ?? "").trim() ||
-            (h1Match?.[1] ?? "").trim() ||
-            titleFromFilename(path.posix.basename(relPath));
-          if (inferredTitle) autoFm.title = inferredTitle;
-        }
-        if (!fm.type && resolvedPageType) {
-          autoFm.type = resolvedPageType;
-        }
-        if (!fm.date) {
-          autoFm.date = todayIsoDate();
-        }
-        if (fm.tags.length === 0 && req.tags && req.tags.length > 0) {
-          autoFm.tags = req.tags;
-        }
-        if ((resolvedPageType === "experience" || resolvedPageType === "ledger") && !fm.status) {
-          autoFm.status = "draft";
-        }
-        if (Object.keys(autoFm).length > 0) {
-          initialContent = upsertFrontmatterFields(rawContent, autoFm);
-        }
-      }
+      const initialContent =
+        sourceKind === "wiki" && !isWikiSystemPath(relPath)
+          ? fillMissingWikiFrontmatter(rawContent, {
+              relPath,
+              pageType: resolvedPageType,
+              title: req.title,
+              tags: req.tags,
+              today: todayIsoDate(),
+            })
+          : rawContent;
       const effectiveFm = sourceKind === "wiki" ? parseFrontmatter(initialContent) : fm;
 
       const doc: Document = {

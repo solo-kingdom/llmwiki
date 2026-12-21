@@ -422,3 +422,45 @@ export function titleFromFilename(filename: string): string {
   }
   return result;
 }
+
+export interface FillMissingFrontmatterOptions {
+  relPath: string;
+  pageType: string;
+  title?: string;
+  tags?: string[];
+  today: string;
+}
+
+/**
+ * Fill missing required YAML frontmatter fields on non-system Wiki pages
+ * without overwriting fields already present in rawContent.
+ */
+export function fillMissingWikiFrontmatter(
+  rawContent: string,
+  opts: FillMissingFrontmatterOptions,
+): string {
+  const fm = parseFrontmatter(rawContent);
+  const autoFm: Record<string, string | string[] | undefined> = {};
+  if (!fm.title) {
+    const h1Match = /^#\s+(.+?)\s*$/m.exec(rawContent);
+    const inferredTitle =
+      (opts.title ?? "").trim() ||
+      (h1Match?.[1] ?? "").trim() ||
+      titleFromFilename(opts.relPath.split("/").pop() ?? opts.relPath);
+    if (inferredTitle) autoFm.title = inferredTitle;
+  }
+  if (!fm.type && opts.pageType) {
+    autoFm.type = opts.pageType;
+  }
+  if (!fm.date && opts.today) {
+    autoFm.date = opts.today;
+  }
+  if (fm.tags.length === 0 && opts.tags && opts.tags.length > 0) {
+    autoFm.tags = opts.tags;
+  }
+  if ((opts.pageType === "experience" || opts.pageType === "ledger") && !fm.status) {
+    autoFm.status = "draft";
+  }
+  if (Object.keys(autoFm).length === 0) return rawContent;
+  return upsertFrontmatterFields(rawContent, autoFm);
+}

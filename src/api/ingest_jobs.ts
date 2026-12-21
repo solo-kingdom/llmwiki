@@ -17,7 +17,7 @@ import {
   normalizeArchiveFolderPath,
   validateArchiveFilename,
 } from "../store/postgres/archives.js";
-import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
+import { fillMissingWikiFrontmatter, parseFrontmatter } from "../engine/frontmatter.js";
 import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import {
   assertCanonicalWikiFolderPath,
@@ -27,11 +27,13 @@ import {
 import {
   isValidExperienceKind,
   isValidPageType,
+  isWikiSystemPath,
   PAGE_TYPE_TO_WIKI_SUBDIR,
   RESERVED_TOP_LEVEL_WIKI_PAGES,
   resolvePageType,
   validateWikiWritePath,
 } from "../engine/wiki_org.js";
+import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import { normalizeConversation, normalizeText, normalizeUpload, slug } from "../ingest/normalize.js";
 import { recordRulesSnapshot } from "../ingest/processor.js";
 import { getAuthContext, hasSpaceRole } from "../server/auth.js";
@@ -453,19 +455,26 @@ export async function submitTextIngestItem(
       const rawContent = req.content ?? "";
       const fm = parseFrontmatter(rawContent);
       const resolvedPageType = resolvePageType(fm.type, req.page_type ?? "", directRelPath);
-      const pageContent =
-        req.page_type && !fm.type
-          ? upsertFrontmatterFields(rawContent, { type: resolvedPageType })
-          : rawContent;
+      const pageContent = !isWikiSystemPath(directRelPath)
+        ? fillMissingWikiFrontmatter(rawContent, {
+            relPath: directRelPath,
+            pageType: resolvedPageType,
+            title: req.title,
+            tags: req.tags,
+            today: todayIsoDate(),
+          })
+        : rawContent;
+      const effectiveFm = parseFrontmatter(pageContent);
       let dir = path.posix.dirname(`/${directRelPath}`);
       if (!dir.endsWith("/")) dir += "/";
 
       const doc: Document = existingDoc
         ? {
             ...existingDoc,
-            title: req.title || fm.title || existingDoc.title,
+            title: req.title || effectiveFm.title || existingDoc.title,
             content: pageContent,
-            tags: req.tags ?? fm.tags ?? existingDoc.tags,
+            tags: req.tags ?? effectiveFm.tags ?? existingDoc.tags,
+            date: effectiveFm.date || existingDoc.date,
             page_type: resolvedPageType,
             content_hash: contentHash(pageContent),
           }
@@ -473,7 +482,7 @@ export async function submitTextIngestItem(
             id: "",
             user_id: "",
             filename: path.posix.basename(directRelPath),
-            title: req.title || fm.title || "",
+            title: req.title || effectiveFm.title || "",
             path: dir,
             relative_path: directRelPath,
             source_kind: "wiki",
@@ -483,8 +492,8 @@ export async function submitTextIngestItem(
             status: "ready",
             page_count: 0,
             content: pageContent,
-            tags: req.tags ?? fm.tags ?? [],
-            date: fm.date || "",
+            tags: req.tags ?? effectiveFm.tags ?? [],
+            date: effectiveFm.date || "",
             metadata: "",
             error_message: "",
             version: 0,

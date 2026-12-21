@@ -1,7 +1,7 @@
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { createBrowserRouter, Navigate, RouterProvider } from "react-router"
+import { createBrowserRouter, isRouteErrorResponse, Navigate, RouterProvider, useRouteError } from "react-router"
 import { NotFound, RouteError } from "@/components/blocks/app-errors"
 import { ConfirmProvider } from "@/components/blocks/confirm"
 import { ThemeProvider } from "@/components/blocks/theme"
@@ -9,6 +9,8 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AppProvider } from "@/context/app-context"
 import { AuthProvider } from "@/context/auth-context"
+import { useDocumentTitle } from "@/lib/document-title"
+import { vocab } from "@/lib/vocab"
 import { ArchivesPage } from "./pages/archives"
 import { ChatPage } from "./pages/chat"
 import { DashboardPage } from "./pages/dashboard"
@@ -27,8 +29,15 @@ import "./index.css"
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } })
 
+function AppRouteError() {
+  const error = useRouteError()
+  const isNotFound = isRouteErrorResponse(error) && error.status === 404
+  useDocumentTitle(isNotFound ? vocab.copy.notFoundTitle : vocab.copy.crashTitle)
+  return <RouteError />
+}
+
 const router = createBrowserRouter([{
-  element: <Root />, errorElement: <RouteError />, children: [
+  element: <Root />, errorElement: <AppRouteError />, children: [
     { index: true, element: <DashboardPage /> },
     { path: "chat", element: <ChatPage /> },
     { path: "chat/:id", element: <ChatPage /> },

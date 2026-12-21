@@ -35,6 +35,7 @@ import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-
 import { Actions, Body, Inline, NavItem, NavList, Page, Panel, Row, Rows, ScrollRegion, Section, Split, SplitSideTrigger, Stack } from "@/components/blocks/surfaces"
 import { SearchHighlightBar } from "@/components/search-highlight-bar"
 import { ArchiveSearchDialog } from "@/components/search-modal"
+import { useDocumentTitle } from "@/lib/document-title"
 import { buildSearchHitUrl } from "@/lib/space-route"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
@@ -734,11 +735,13 @@ function useArchivePane({
 
 function ArchiveFileReader({
   fileId,
+  fallbackTitle,
   folders,
   lang,
   onOpenDialog,
 }: {
   fileId: string
+  fallbackTitle?: string | undefined
   folders: ArchiveFolder[]
   lang: UiLang
   onOpenDialog: (state: ArchiveDialogState) => void
@@ -779,6 +782,14 @@ function ArchiveFileReader({
     return parseMarkdownFrontmatter(textQuery.data ?? "")
   }, [file?.kind, textQuery.data])
   const displayTitle = file?.title || parsedMarkdown?.title || file?.filename || ""
+  const documentTitleName = displayTitle || fallbackTitle || ""
+  useDocumentTitle(
+    documentTitleName
+      ? [documentTitleName, "档案"]
+      : detailQuery.isError
+        ? ["加载失败", "档案"]
+        : ["档案"],
+  )
   const renderedMarkdown = React.useMemo(() => {
     if (!parsedMarkdown) return ""
     return demoteHeadings(stripDuplicateTitle(parsedMarkdown.body, displayTitle))
@@ -1379,6 +1390,8 @@ function ArchiveFolderView({
     })
   }, [filteredFiles, folderMap, folderPath, folders, kindFilter, lang])
 
+  useDocumentTitle([title, "档案"])
+
   return (
     <Page
       title={title}
@@ -1751,6 +1764,10 @@ export function ArchivesPage() {
           <ArchiveFileReader
             key={id}
             fileId={id}
+            fallbackTitle={(() => {
+              const cached = files.find((item) => item.id === id)
+              return cached?.title || cached?.filename
+            })()}
             folders={folders}
             lang={lang}
             onOpenDialog={setDialogState}

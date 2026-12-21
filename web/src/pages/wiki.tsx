@@ -82,6 +82,7 @@ import {
   updateDocumentMetadata,
 } from "@/lib/api"
 import { resolveWikiStaleArchiveSources } from "@/lib/archive-sync"
+import { useDocumentTitle } from "@/lib/document-title"
 import { scrollToSectionSlug } from "@/lib/dom-highlight"
 import { WikiFileIcon, WikiFolderIcon, WikiPageTypeIcon } from "@/lib/file-icons"
 import { folderLabel, formatFolderPathLabel, resolveUiLang, type UiLang } from "@/lib/folder-labels"
@@ -1362,6 +1363,22 @@ function Reader({
   // Keep the previous page on screen while the next one loads: the tree and header must not unmount (no flash).
   const documentQuery = useQuery({ queryKey: ["document", docId], queryFn: () => getDocument(docId), enabled: docId !== "", placeholderData: keepPreviousData })
   const doc = documentQuery.data
+  const activeDoc = doc?.id === docId ? doc : undefined
+  const cachedDoc = React.useMemo(
+    () => documents.find((item) => item.id === docId),
+    [documents, docId],
+  )
+  const resolvedDocTitle =
+    activeDoc?.title || activeDoc?.filename || cachedDoc?.title || cachedDoc?.filename || ""
+  useDocumentTitle(
+    resolvedDocTitle
+      ? [resolvedDocTitle, "知识"]
+      : documentQuery.isError
+        ? ["加载失败", "知识"]
+        : !documentQuery.isLoading && !doc
+          ? ["页面不存在", "知识"]
+          : ["知识"],
+  )
 
   const backlinks = useQuery({ queryKey: ["backlinks", docId], queryFn: () => getBacklinks(docId), enabled: docId !== "", placeholderData: keepPreviousData })
   const forward = useQuery({ queryKey: ["forward", docId], queryFn: () => getForwardReferences(docId), enabled: docId !== "", placeholderData: keepPreviousData })
@@ -2199,6 +2216,7 @@ function GlobalOverviewView({
     [data?.page_types, documents, lang],
   )
   const spaceLabel = activeSpace?.name ?? activeSpaceId
+  useDocumentTitle(lang === "en" ? "Wiki Overview" : "知识总览")
 
   return (
     <Page
@@ -2497,6 +2515,9 @@ function FolderOverviewView({
   const sectionDescription = data
     ? [data.folder.description, folderSummaryStats].filter(Boolean).join(" — ")
     : undefined
+
+  const folderTitle = data?.folder.display_name || folderRecord.display_name || folderPath
+  useDocumentTitle([folderTitle, "知识"])
 
   return (
     <Page

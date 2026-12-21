@@ -12,10 +12,12 @@ import {
   UsersIcon,
 } from "lucide-react"
 import { Navigate, Outlet, useLocation } from "react-router"
+import { pickActive } from "@/components/blocks/router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
 import { ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
+import { useDocumentTitle } from "@/lib/document-title"
 
 /** One route per section; `/settings` redirects to the first (see main.tsx). */
 export const SETTINGS_SECTIONS: SectionNavItem[] = [
@@ -36,6 +38,17 @@ export function SettingsLayout() {
   const { isGlobalAdmin, user } = useAuth()
   const location = useLocation()
 
+  const visibleSections = isGlobalAdmin
+    ? SETTINGS_SECTIONS.filter((item) => Boolean(user) || item.to !== "/settings/account")
+    : SETTINGS_SECTIONS.filter((item) => item.to === "/settings/account")
+
+  const activeSectionTo = pickActive(
+    location.pathname,
+    visibleSections.map((item) => item.to),
+  )
+  const activeSection = visibleSections.find((item) => item.to === activeSectionTo)
+  useDocumentTitle(activeSection ? [activeSection.label, "设置"] : ["设置"])
+
   if (!isGlobalAdmin) {
     if (location.pathname === "/settings/rules") {
       return <Navigate to={`/space/settings?tab=rules${location.search ? `&${location.search.slice(1)}` : ""}`} replace />
@@ -48,10 +61,6 @@ export function SettingsLayout() {
       return <Navigate to="/space/settings" replace />
     }
   }
-
-  const visibleSections = isGlobalAdmin
-    ? SETTINGS_SECTIONS.filter((item) => Boolean(user) || item.to !== "/settings/account")
-    : SETTINGS_SECTIONS.filter((item) => item.to === "/settings/account")
 
   if (isLoading) return <RowsSkeleton rows={10} />
   if (error) return <ErrorState error={error} onRetry={() => void refresh()} />

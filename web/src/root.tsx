@@ -54,6 +54,11 @@ import {
   shouldOpenShortcutsDialog,
 } from "@/lib/shortcuts"
 import { buildSpaceSwitchUrl, isSpaceIsolatedRoute, withSpaceQuery } from "@/lib/space-route"
+import {
+  DocumentTitleProvider,
+  isSpaceScopedTitleRoute,
+  resolveRouteFallbackTitle,
+} from "@/lib/document-title"
 
 function tinted(Icon: LucideIcon, tone: string): LucideIcon {
   const TintedIcon = React.forwardRef<SVGSVGElement, LucideProps>(({ className, ...props }, ref) => (
@@ -431,35 +436,45 @@ export function Root() {
     [mirrorEnabled],
   )
   const outletKey = isSpaceIsolatedRoute(location.pathname) ? `space:${activeSpaceId}` : "global"
+  const fallbackTitle = React.useMemo(
+    () => resolveRouteFallbackTitle(location.pathname),
+    [location.pathname],
+  )
+  const titleSpaceName =
+    visibleSpaces.length > 1 && isSpaceScopedTitleRoute(location.pathname)
+      ? (activeSpace?.name ?? null)
+      : null
   if (isLoading) return <RowsSkeleton rows={6} />
   if (authRequired && !authenticated) return <AuthGate />
   return (
-    <AppShell
-      brand={
-        <Brand
-          isMac={isMac}
-          onOpenSearch={() => setGlobalSearchOpen(true)}
+    <DocumentTitleProvider fallback={fallbackTitle} spaceName={titleSpaceName}>
+      <AppShell
+        brand={
+          <Brand
+            isMac={isMac}
+            onOpenSearch={() => setGlobalSearchOpen(true)}
+            onSwitchSpace={handleSwitchSpace}
+          />
+        }
+        nav={nav}
+        footer={
+          <SidebarSessionFooter
+            isMac={isMac}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        }
+      >
+        {pendingUrlSpaceSync ? <RowsSkeleton rows={6} /> : <Outlet key={outletKey} />}
+        <GlobalSearchDialog
+          open={globalSearchOpen}
+          onOpenChange={setGlobalSearchOpen}
           onSwitchSpace={handleSwitchSpace}
         />
-      }
-      nav={nav}
-      footer={
-        <SidebarSessionFooter
-          isMac={isMac}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
+        <ShortcutsDialog
+          open={shortcutsOpen}
+          onOpenChange={setShortcutsOpen}
         />
-      }
-    >
-      {pendingUrlSpaceSync ? <RowsSkeleton rows={6} /> : <Outlet key={outletKey} />}
-      <GlobalSearchDialog
-        open={globalSearchOpen}
-        onOpenChange={setGlobalSearchOpen}
-        onSwitchSpace={handleSwitchSpace}
-      />
-      <ShortcutsDialog
-        open={shortcutsOpen}
-        onOpenChange={setShortcutsOpen}
-      />
-    </AppShell>
+      </AppShell>
+    </DocumentTitleProvider>
   )
 }

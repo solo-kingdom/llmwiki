@@ -93,6 +93,7 @@ import {
   type ChatCitationChip,
   type ChatSessionMode,
 } from "@/lib/chat-helpers"
+import { useDocumentTitle } from "@/lib/document-title"
 import { isImeComposingEvent } from "@/lib/global-search-helpers"
 import { createBlueprintCardResolver, createWikiLinkPreviewResolver } from "@/lib/markdown-preview"
 import {
@@ -1449,6 +1450,15 @@ export function ChatPage() {
 
   const session = sessionQuery.data?.session
   const archiveJob = sessionQuery.data?.archive_job
+  useDocumentTitle(
+    id !== undefined
+      ? session !== undefined
+        ? [session.title || "新对话", "对话"]
+        : sessionQuery.isError
+          ? ["加载失败", "对话"]
+          : ["对话"]
+      : ["对话"],
+  )
   return (
     <ListDetailLayout
       label="会话列表"

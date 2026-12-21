@@ -4,6 +4,7 @@ import { Inline, Panel, Stack } from "@/components/blocks/surfaces"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAuth } from "@/context/auth-context"
+import { useDocumentTitle } from "@/lib/document-title"
 
 type AuthMode = "password" | "setup" | "register" | "credential"
 
@@ -125,14 +126,16 @@ export function AuthGate() {
     )
   }
 
-  const title =
+  const modeLabel =
     mode === "setup"
-      ? "知林 · 初始化管理员"
+      ? "初始化管理员"
       : mode === "register"
-        ? "知林 · 注册账号"
+        ? "注册账号"
         : mode === "credential"
-          ? "知林 · 空间访问验证"
-          : "知林 · 账号登录"
+          ? "空间访问验证"
+          : "账号登录"
+  useDocumentTitle(modeLabel)
+  const title = `知林 · ${modeLabel}`
 
   const subtitle =
     mode === "setup"

@@ -59,6 +59,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useAuth } from "@/context/auth-context"
+import { useDocumentTitle, type DocumentTitleInput } from "@/lib/document-title"
 import {
   deleteMirrorItem,
   deleteMirrorLink,
@@ -471,6 +472,22 @@ export function MirrorPage() {
       getFolderAncestorPaths(activeTreeItem.folder_path).map((fp) => `${activeTreeItem.category}|${fp}`),
     )
   }, [activeTreeItem])
+
+  const mirrorDocumentTitle = React.useMemo<DocumentTitleInput>(() => {
+    if (!mirrorEnabled) return ["蓝图"]
+    if (activeItemId) {
+      const loadedTitle = itemQuery.data?.id === activeItemId ? itemQuery.data.title : undefined
+      const title = loadedTitle || activeTreeItem?.title
+      if (title) return [title, "蓝图"]
+      if (itemQuery.isError) return ["加载失败", "蓝图"]
+      return ["蓝图"]
+    }
+    if (activeCategory) {
+      return [getMirrorCategoryUi(activeCategory).label, "蓝图"]
+    }
+    return ["蓝图总览"]
+  }, [mirrorEnabled, activeItemId, itemQuery.data, itemQuery.isError, activeTreeItem, activeCategory])
+  useDocumentTitle(mirrorDocumentTitle)
 
   if (!mirrorEnabled) {
     return (

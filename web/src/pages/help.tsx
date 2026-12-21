@@ -6,6 +6,7 @@ import { useUrlState } from "@/components/blocks/router"
 import { SectionLayout, type SectionNavItem } from "@/components/blocks/section-nav"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { helpChapterTitle, helpChapters } from "@/content/help/chapters"
+import { useDocumentTitle } from "@/lib/document-title"
 import { openShortcutsDialog } from "@/lib/shortcuts"
 
 const CHAPTER_META: Record<string, { icon: LucideIcon; tone: string }> = {
@@ -90,7 +91,9 @@ export function HelpSection() {
   const { section } = useParams()
   const [lang] = useUrlState("lang", "zh")
   const chapter = helpChapters.find((item) => item.id === section)
+  const content = chapter ? (lang === "en" ? chapter.en : chapter.zh) : ""
+  const chapterTitle = content ? helpChapterTitle(content) : null
+  useDocumentTitle(chapterTitle ? [chapterTitle, "帮助"] : ["帮助"])
   if (chapter === undefined) return <Navigate to="/help/start" replace />
-  const content = lang === "en" ? chapter.en : chapter.zh
   return <Document content={content} />
 }

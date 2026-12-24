@@ -26,10 +26,12 @@ metadata:
    - Every `canvas` item is a standalone entity (`moduleKind`: `project` | `domain` | `capability` | `service` | `process` | `rule` | `data` | `external`).
    - Atomic modules can omit `canvas.nodes` and carry structured `logic` (`summary`, `triggers`, `inputs`, `outputs`, `rules[]`, `steps[]`, `pseudocode`, `notes[]`). Composite modules place and connect other modules on their `canvas`.
    - Editing the source module updates every referencing or nesting canvas automatically.
-2. **Reference (`card`) vs Nesting (`nested`)**:
-   - `displayMode: "card"` renders a compact module card (title, kind, local `roleLabel`, rule/child counts) with one-click drill-down. Ideal for shared capabilities (auth, risk, notifications) reused across projects.
-   - `displayMode: "nested"` renders the target module's inner sub-canvas inline so readers can inspect multi-level business logic at a glance. The server enforces strict DFS cycle prevention (`CANVAS_NESTING_CYCLE`) on all `nested` edges.
-   - Canvases can also place existing Mirror items (`nodeType: "mirror_item"`), Wiki pages (`nodeType: "wiki_document"`), and local notes (`nodeType: "note"`).
+2. **Hybrid Mixed Canvas Forms (`variant`: `pill` | `card` | `panel` | `note`) & `card` vs `nested`**:
+   - **Mind-map slim branch (`variant: "pill"`, default `204×40`)**: single-row compact pill with left tone accent/icon and short role badge — ideal for dense mind-map branches; `mirror_item` and `wiki_document` nodes also default to slim single-row chips (`216×38`).
+   - **Compact summary card (`displayMode: "card"`, default `216×72`)**: lightweight card showing title, kind, 1–2 line summary, and rule/child badge for shared capabilities reused across projects.
+   - **Structured child-list panel (`displayMode: "nested"` / `variant: "panel"`, default `240×156 ~ 264×228`)**: displays child modules as a crisp, directly readable interactive list (with one-click toggle to mini sub-canvas view). The server enforces strict DFS cycle prevention (`CANVAS_NESTING_CYCLE`) on all `nested` edges.
+   - **Sticky note (`nodeType: "note"`, default `204×96`)**: lightweight callout card attached via dashed curve for key decisions, invariants, or reminders.
+   - `CanvasNode` accepts compact sizes down to `w ≥ 96, h ≥ 32`; `canvas.layoutMode` supports `"hybrid"` (default), `"mindmap"`, or `"free"`. Clicking any node or edge opens a compact bottom-right quick preview card, and clicking "View Details" opens the centered full detail modal.
 3. **Project / Domain Folder Grouping (`folder_path`)**:
    - Organize multi-project modules into `mirror_folders` under `category: "canvas"` (e.g. `commerce/trade`, `risk-platform`). Top-level entry panoramas may stay at root (`folder_path: ""`).
 4. **Business-Rich Connections**:

@@ -194,6 +194,44 @@ describe("canvas auto-layout", () => {
     // 12px grid snapped
     expect(intake.x % 12).toBe(0);
     expect(pay.x % 12).toBe(0);
+    // Compact sizing keeps cards & nested panels lightweight
+    expect(intake.w).toBeLessThanOrEqual(228);
+    expect(intake.h).toBeLessThanOrEqual(84);
+    expect(pay.w).toBeLessThanOrEqual(276);
+  });
+
+  it("supports slim mind-map pill nodes (h>=32), slim document chips, and vertically centered fan-out", () => {
+    const logical = {
+      moduleKind: "domain",
+      canvas: {
+        layoutMode: "mindmap",
+        nodes: [
+          { id: "root", nodeType: "module", targetSlug: "root-mod", variant: "pill" },
+          { id: "b1", nodeType: "module", targetSlug: "branch-1", variant: "pill" },
+          { id: "b2", nodeType: "module", targetSlug: "branch-2", variant: "pill" },
+          { id: "doc1", nodeType: "wiki_document", targetId: "doc-1" },
+          { id: "note1", nodeType: "note", title: "Tip", body: "Compact note" },
+        ],
+        edges: [
+          { id: "e1", from: "root", to: "b1", edgeKind: "flow" },
+          { id: "e2", from: "root", to: "b2", edgeKind: "flow" },
+          { id: "e3", from: "b1", to: "doc1", edgeKind: "data" },
+          { id: "e4", from: "b2", to: "note1", edgeKind: "control", dashed: true },
+        ],
+      },
+    };
+    const laidOut = layoutCanvasPayload(logical);
+    const val = validateCanvasPayload(laidOut);
+    expect(val.valid).toBe(true);
+    const root = laidOut.canvas!.nodes.find((n) => n.id === "root")!;
+    const b1 = laidOut.canvas!.nodes.find((n) => n.id === "b1")!;
+    const b2 = laidOut.canvas!.nodes.find((n) => n.id === "b2")!;
+    const doc1 = laidOut.canvas!.nodes.find((n) => n.id === "doc1")!;
+    expect(root.h).toBeLessThanOrEqual(48);
+    expect(doc1.h).toBeLessThanOrEqual(48);
+    expect(b1.x).toBeGreaterThan(root.x);
+    expect(doc1.x).toBeGreaterThan(b1.x);
+    expect(b2.y).toBeGreaterThanOrEqual(b1.y + b1.h);
   });
 });
 

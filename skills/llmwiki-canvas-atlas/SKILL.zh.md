@@ -27,10 +27,12 @@ metadata:
    - 每个 `canvas` 条目就是一个独立业务模块实体（`moduleKind`：`project` | `domain` | `capability` | `service` | `process` | `rule` | `data` | `external`）。
    - 原子模块可以不画 `canvas.nodes`，仅填 `logic`（业务综述、触发条件、输入输出、规则清单 `rules[]`、嵌套步骤 `steps[]`、中文伪代码与约束）；复合模块则在 `canvas` 中摆放并串联其他模块实体。
    - 修改源模块一次，所有引用或嵌套它的画布立即同步生效。
-2. **引用（`card`）vs 嵌套（`nested`）**：
-   - **`displayMode: "card"`**：以紧凑业务卡片呈现在画布上（显示模块名、类型、局部角色 `roleLabel`、规则与子模块数），适合跨项目共享能力（如风控、认证、通知）或避免局部过载，点击可下钻。
-   - **`displayMode: "nested"`**：在当前画布内**原位展开呈现其内部子画布**，适合核心业务域的层次展开，让读者一眼看穿多层嵌套的完整业务逻辑；服务端写前强拦截直接/间接循环嵌套（`CANVAS_NESTING_CYCLE`）。
-   - 同一个画布内还可以直接引用蓝图 5 类字典（`nodeType: "mirror_item"`）、既有 `architecture`/`flows` 图谱、Wiki 文档（`nodeType: "wiki_document"`）以及本地便签（`nodeType: "note"`）。
+2. **思维导图 + 结构化卡片 + 便签混合形态（`variant`：`pill` | `card` | `panel` | `note`）与引用/嵌套**：
+   - **思维导图瘦条（`variant: "pill"`，默认 `204×40`）**：单行纤薄分支条（左色标/小图标 + 标题 + 短角色角标），适合思维导图式多枝发散；`mirror_item`（图谱/字典）与 `wiki_document` 引用节点同样默认单行瘦条（`216×38`）。
+   - **轻量摘要卡（`displayMode: "card"`，默认 `216×72`）**：展示模块名、类型、1–2 行摘要与计数角标，适合跨项目共享能力（如风控、认证、通知）的紧凑呈现。
+   - **结构化子项面板卡（`displayMode: "nested"` / `variant: "panel"`，默认 `240×156 ~ 264×228`）**：以 12px 清晰可读的子模块清单逐行展示内部核心能力（每行可点击预览、双击或点箭头直接下钻，顶栏支持一键切换「清单 ↔ 缩略拓扑」）；服务端写前强拦截直接/间接循环嵌套（`CANVAS_NESTING_CYCLE`）。
+   - **轻盈便签（`nodeType: "note"`，默认 `204×96`）**：无重框便签，适合用虚线挂接在相关模块旁记录核心闭环、约束边界或设计备忘。
+   - 节点尺寸支持收紧至 `w ≥ 96, h ≥ 32`；`canvas.layoutMode` 支持 `"hybrid"`（默认混合）、`"mindmap"`（思维导图瘦条发散）或 `"free"`；前端单击元素在右下角浮出简洁小预览卡，再点击弹窗查看/编辑完整业务逻辑。
 3. **多项目目录分组（`folder_path`）**：
    - 先调 `GET /api/v1/mirror/tree?category=canvas` 查看已有分组目录。
    - 多项目场景下建议按项目/域建立 `mirror_folders`（如 `shop-core`、`shop-core/trade`、`risk-platform`），顶层「多项目全景入口」画布可直接留空 `folder_path: ""` 挂在「画布」根目录首位，串联多个项目。

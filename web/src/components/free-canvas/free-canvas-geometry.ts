@@ -187,10 +187,52 @@ export interface ComputedEdgeCurve {
   toSide: Exclude<CanvasPortSide, "auto">
 }
 
+function segmentIntersectsRect(a: Point, b: Point, rect: Rect, pad = 6): boolean {
+  const minX = rect.x - pad
+  const maxX = rect.x + rect.w + pad
+  const minY = rect.y - pad
+  const maxY = rect.y + rect.h + pad
+  if (Math.max(a.x, b.x) < minX || Math.min(a.x, b.x) > maxX) return false
+  if (Math.max(a.y, b.y) < minY || Math.min(a.y, b.y) > maxY) return false
+  // Sample 9 interior points along segment (t in 0.1..0.9) — fast and accurate for canvas scale
+  for (let i = 1; i <= 9; i++) {
+    const t = i / 10
+    const px = a.x + (b.x - a.x) * t
+    const py = a.y + (b.y - a.y) * t
+    if (px >= minX && px <= maxX && py >= minY && py <= maxY) return true
+  }
+  return false
+}
+
+function rectsSame(a: Rect, b: Rect): boolean {
+  return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.w - b.w) < 1 && Math.abs(a.h - b.h) < 1
+}
+
+export function edgeLabelOverlapsAnyRect(
+  labelPos: Point,
+  label: string,
+  rects: readonly Rect[],
+  pad = 6,
+): boolean {
+  const estW = Math.max(48, Math.min(156, label.length * 10 + 18))
+  const estH = 22
+  const lx1 = labelPos.x - estW / 2 - pad
+  const lx2 = labelPos.x + estW / 2 + pad
+  const ly1 = labelPos.y - estH / 2 - pad
+  const ly2 = labelPos.y + estH / 2 + pad
+  for (const r of rects) {
+    if (lx2 >= r.x && lx1 <= r.x + r.w && ly2 >= r.y && ly1 <= r.y + r.h) {
+      return true
+    }
+  }
+  return false
+}
+
 export function buildEdgeCurve(
   fromRect: Rect,
   toRect: Rect,
   edge: Pick<CanvasEdge, "fromPort" | "toPort">,
+  obstacles?: readonly Rect[],
 ): ComputedEdgeCurve {
   if (
     fromRect.x === toRect.x &&
@@ -228,8 +270,41 @@ export function buildEdgeCurve(
     : Math.max(30, Math.min(160, dist * 0.38))
   const n1 = portNormal(fromSide)
   const n2 = portNormal(toSide)
-  const c1 = { x: start.x + n1.x * handle, y: start.y + n1.y * handle }
-  const c2 = { x: end.x + n2.x * handle, y: end.y + n2.y * handle }
+  let c1 = { x: start.x + n1.x * handle, y: start.y + n1.y * handle }
+  let c2 = { x: end.x + n2.x * handle, y: end.y + n2.y * handle }
+
+  // Obstacle-aware vertical arch detour when a long edge cuts straight across intermediate nodes
+  if (obstacles && obstacles.length > 0 && dist > 96) {
+    const blocking = obstacles.filter(
+      (r) => !rectsSame(r, fromRect) && !rectsSame(r, toRect) && segmentIntersectsRect(start, end, r, 4),
+    )
+    if (blocking.length > 0) {
+      const topBound = Math.min(...blocking.map((r) => r.y))
+      const bottomBound = Math.max(...blocking.map((r) => r.y + r.h))
+      const midY = (start.y + end.y) / 2
+      const upCost = Math.abs(midY - (topBound - 28))
+      const downCost = Math.abs((bottomBound + 28) - midY)
+      const detourY = upCost <= downCost ? topBound - 28 : bottomBound + 28
+      // Shift control points smoothly toward the detour rail so the Bezier clears intermediate boxes
+      const ctrlY = (4 * detourY - 0.5 * (start.y + end.y)) / 3
+      const clampedY = Math.max(detourY - 96, Math.min(detourY + 96, ctrlY))
+      if (horizontalPair) {
+        c1 = { x: start.x + n1.x * Math.max(44, handle * 0.85), y: clampedY }
+        c2 = { x: end.x + n2.x * Math.max(44, handle * 0.85), y: clampedY }
+      } else {
+        const leftBound = Math.min(...blocking.map((r) => r.x))
+        const rightBound = Math.max(...blocking.map((r) => r.x + r.w))
+        const midX = (start.x + end.x) / 2
+        const detourX =
+          Math.abs(midX - (leftBound - 32)) <= Math.abs(rightBound + 32 - midX)
+            ? leftBound - 32
+            : rightBound + 32
+        const ctrlX = (4 * detourX - 0.5 * (start.x + end.x)) / 3
+        c1 = { x: ctrlX, y: start.y + n1.y * Math.max(36, handle * 0.75) }
+        c2 = { x: ctrlX, y: end.y + n2.y * Math.max(36, handle * 0.75) }
+      }
+    }
+  }
 
   // Cubic Bezier midpoint at t = 0.5
   const lx = 0.125 * start.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * end.x

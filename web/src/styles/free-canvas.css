@@ -279,6 +279,11 @@
 .fc-edge-path--data { stroke: color-mix(in oklch, var(--llmwiki-tone-emerald) 74%, var(--muted-foreground)); }
 .fc-edge-path--control { stroke: color-mix(in oklch, var(--llmwiki-tone-amber) 76%, var(--muted-foreground)); }
 .fc-edge-path--fallback { stroke: color-mix(in oklch, var(--llmwiki-tone-rose) 76%, var(--muted-foreground)); }
+.fc-edge-path--branch {
+  stroke: color-mix(in oklch, var(--primary) 54%, var(--muted-foreground));
+  stroke-width: 1.55;
+  opacity: 0.85;
+}
 
 .fc-edge-path--hover {
   stroke-width: 2.1;
@@ -332,17 +337,126 @@
   opacity: 0.16;
 }
 
-/* ---- Canvas Nodes (Base + 4 Hybrid Variants) ---- */
+/* ---- Inline-Expanded Sub-Canvas Halo (Explore Mode) ---- */
+.fc-subcanvas-halo {
+  position: absolute;
+  z-index: 1;
+  border-radius: 14px;
+  border: 1px dashed color-mix(in oklch, var(--fc-accent, var(--primary)) 46%, var(--border));
+  background: color-mix(in oklch, var(--fc-accent-soft, var(--muted)) 22%, transparent);
+  transition: left 180ms ease, top 180ms ease, width 180ms ease, height 180ms ease;
+}
+
+.dark .fc-subcanvas-halo {
+  background: color-mix(in oklch, var(--fc-accent-soft, var(--muted)) 28%, transparent);
+}
+
+.fc-subcanvas-halo-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid color-mix(in oklch, var(--fc-accent, var(--border)) 20%, transparent);
+}
+
+.fc-subcanvas-halo-close {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--card) 75%, transparent);
+  border: 1px solid color-mix(in oklch, var(--border) 75%, transparent);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.fc-subcanvas-halo-close:hover {
+  color: var(--foreground);
+  border-color: var(--primary);
+  background: var(--card);
+}
+
+/* ---- Canvas Nodes (Base + Hybrid Variants + Foldable Bars) ---- */
 .fc-node {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg);
   border: 1px solid color-mix(in oklch, var(--fc-accent, var(--border)) 34%, var(--border));
   background: var(--card);
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.045);
-  transition: border-color 140ms ease, box-shadow 140ms ease, opacity 160ms ease, transform 140ms ease;
+  transition: left 180ms ease, top 180ms ease, width 180ms ease, height 180ms ease, border-color 140ms ease, box-shadow 140ms ease, opacity 160ms ease;
+}
+
+.fc-stage--interacting .fc-node,
+.fc-stage--interacting .fc-subcanvas-halo {
+  transition: none;
+}
+
+/* Sleek Mind-Map Title Bar (default collapsed content block / sub-canvas trigger) */
+.fc-node--bar,
+.fc-node--collapsed {
+  flex-direction: row;
+  align-items: center;
+  border-radius: 10px;
+  border-left: 3px solid var(--fc-accent, var(--primary));
+  background: color-mix(in oklch, var(--card) 94%, var(--fc-accent-soft, transparent));
+}
+
+.fc-node--note.fc-node--collapsed {
+  border-left: 3px solid color-mix(in oklch, oklch(0.75 0.14 82) 72%, var(--fa-plain-border));
+}
+
+.fc-node--subcanvas-open {
+  border-color: color-mix(in oklch, var(--fc-accent, var(--primary)) 78%, var(--border));
+  background: color-mix(in oklch, var(--fc-accent-soft, var(--muted)) 42%, var(--card));
+  box-shadow: 0 2px 10px color-mix(in oklch, var(--fc-accent, var(--primary)) 16%, transparent);
+}
+
+.fc-node--inline-child {
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.04);
+}
+
+.fc-bar-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 0 6px 0 9px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.fc-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--muted) 65%, transparent);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.fc-fold-btn:hover {
+  color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
+}
+
+.fc-fold-btn--open {
+  color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 16%, transparent);
 }
 
 .fc-node:hover {

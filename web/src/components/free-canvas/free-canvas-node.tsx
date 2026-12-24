@@ -3,9 +3,12 @@ import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
   BookOpenIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CornerDownRightIcon,
   HashIcon,
   LayersIcon,
+  Loader2Icon,
   Maximize2Icon,
   Minimize2Icon,
   StickyNoteIcon,
@@ -33,6 +36,20 @@ export type FreeCanvasNestedView = "list" | "mini"
 
 export interface FreeCanvasNodeCardProps {
   node: CanvasNode
+  /** Unique render key/ID (root node.id or projected inline child ID like `parent::child`). */
+  renderId?: string
+  /** True when rendered inside an inline-expanded sub-canvas branch on the current canvas. */
+  isInlineChild?: boolean
+  /** True when this block supports folding/unfolding in Explore mode. */
+  collapsible?: boolean
+  /** True when currently folded to title-only bar in Explore mode. */
+  collapsed?: boolean
+  /** True when this module owns a child canvas that expands inline. */
+  hasSubcanvas?: boolean
+  /** True when its child canvas is currently expanded inline. */
+  subcanvasExpanded?: boolean
+  /** True while fetching this node's sub-canvas on demand. */
+  loadingSubcanvas?: boolean
   hydrated?: CanvasHydratedResult | undefined
   selected: boolean
   dimmed: boolean
@@ -40,17 +57,20 @@ export interface FreeCanvasNodeCardProps {
   editable: boolean
   /** Runtime inline expansion override in Explore mode ("auto" respects node.displayMode). */
   expandOverride?: "auto" | "expand_all" | "collapse_all"
-  /** How nested modules render their children: readable structured list (default) or mini sub-canvas. */
+  /** How nested modules render their children in Edit mode: readable structured list or mini sub-canvas. */
   nestedView?: FreeCanvasNestedView
   maxInlineDepth?: number
   rootAncestorIds: ReadonlySet<string>
   selectedNestedModuleId?: string | null | undefined
-  onSelectNode: (nodeId: string) => void
+  onSelectNode: (renderId: string) => void
   onSelectNestedModule: (parentNodeId: string, nestedModuleId: string) => void
+  onToggleFold?: (renderId: string) => void
+  onToggleSubcanvas?: (renderId: string, targetModuleId: string) => void
+  onHoverNode?: (renderId: string | null) => void
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string) => void
   onOpenWikiDoc: (docId: string) => void
-  onOpenDetailForNode?: (nodeId: string) => void
+  onOpenDetailForNode?: (renderId: string) => void
   onStartDragNode?: (e: React.PointerEvent, node: CanvasNode) => void
   onStartResizeNode?: (e: React.PointerEvent, node: CanvasNode) => void
   onStartConnectPort?: (e: React.PointerEvent, node: CanvasNode, side: Exclude<CanvasPortSide, "auto">) => void
@@ -369,6 +389,13 @@ const PORT_SIDES: ReadonlyArray<Exclude<CanvasPortSide, "auto">> = ["top", "righ
 
 export function FreeCanvasNodeCard({
   node,
+  renderId,
+  isInlineChild = false,
+  collapsible = false,
+  collapsed = false,
+  hasSubcanvas = false,
+  subcanvasExpanded = false,
+  loadingSubcanvas = false,
   hydrated,
   selected,
   dimmed,
@@ -381,6 +408,9 @@ export function FreeCanvasNodeCard({
   selectedNestedModuleId,
   onSelectNode,
   onSelectNestedModule,
+  onToggleFold,
+  onToggleSubcanvas,
+  onHoverNode,
   onDrillDownModule,
   onOpenMirrorItem,
   onOpenWikiDoc,
@@ -391,6 +421,7 @@ export function FreeCanvasNodeCard({
   onToggleDisplayMode,
   onDeleteNode,
 }: FreeCanvasNodeCardProps) {
+  const effectiveId = renderId ?? node.id
   const mod = node.nodeType === "module" && node.targetId ? hydrated?.modules[node.targetId] : undefined
   const mirrorRef = node.nodeType === "mirror_item" && node.targetId ? hydrated?.mirror_items[node.targetId] : undefined
   const wikiDoc = node.nodeType === "wiki_document" && node.targetId ? hydrated?.wiki_docs[node.targetId] : undefined
@@ -410,31 +441,42 @@ export function FreeCanvasNodeCard({
       : "card"
 
   const isNested = node.nodeType === "module" && Boolean(mod) && effectiveDisplayMode === "nested"
+  const exploreBarMode = !editable && hasSubcanvas && Boolean(mod)
+  const exploreCollapsedBlock = !editable && !hasSubcanvas && collapsible && collapsed
   const variant = resolveNodeVariant(node, effectiveDisplayMode)
   const tone = resolveModuleTone(mod, node)
 
   const handleDoubleClick = (e: React.MouseEvent) => {
     e.stopPropagation()
     if (editable) {
-      onOpenDetailForNode?.(node.id)
+      onOpenDetailForNode?.(effectiveId)
       return
     }
-    if (node.nodeType === "module" && mod) {
-      onDrillDownModule(mod.id)
-    } else if (node.nodeType === "mirror_item" && mirrorRef) {
+    if (exploreBarMode && mod && onToggleSubcanvas) {
+      onToggleSubcanvas(effectiveId, mod.id)
+      return
+    }
+    if (collapsible && onToggleFold) {
+      onToggleFold(effectiveId)
+      return
+    }
+    if (node.nodeType === "mirror_item" && mirrorRef) {
       onOpenMirrorItem(mirrorRef.id)
     } else if (node.nodeType === "wiki_document" && wikiDoc) {
       onOpenWikiDoc(wikiDoc.id)
-    } else if (node.nodeType === "note") {
-      onOpenDetailForNode?.(node.id)
+    } else {
+      onOpenDetailForNode?.(effectiveId)
     }
   }
 
   const classNames = [
     "fc-node",
     `fc-tone--${tone}`,
-    `fc-node--${variant}`,
-    isNested ? "fc-node--nested" : "",
+    exploreBarMode ? "fc-node--bar" : `fc-node--${variant}`,
+    exploreCollapsedBlock ? "fc-node--collapsed" : "",
+    exploreBarMode && subcanvasExpanded ? "fc-node--subcanvas-open" : "",
+    isInlineChild ? "fc-node--inline-child" : "",
+    !exploreBarMode && isNested ? "fc-node--nested" : "",
     isDangling ? "fc-node--dangling" : "",
     selected ? "fc-node--selected" : "",
     dimmed ? "fc-node--dimmed" : "",
@@ -442,6 +484,30 @@ export function FreeCanvasNodeCard({
   ]
     .filter(Boolean)
     .join(" ")
+
+  const renderFoldButton = (label: string, isOpen: boolean, onClick: () => void, isLoading = false) => (
+    <button
+      type="button"
+      data-fc-fold-btn="1"
+      className={`fc-fold-btn ${isOpen ? "fc-fold-btn--open" : ""}`}
+      title={label}
+      aria-label={label}
+      aria-expanded={isOpen}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation()
+        onClick()
+      }}
+    >
+      {isLoading ? (
+        <Loader2Icon className="size-3 animate-spin" />
+      ) : isOpen ? (
+        <ChevronDownIcon className="size-3.5" />
+      ) : (
+        <ChevronRightIcon className="size-3.5" />
+      )}
+    </button>
+  )
 
   const renderActionButtons = (compact = false) => (
     <div className={`fc-node-actions ${compact ? "fc-node-actions--compact" : ""}`}>
@@ -460,7 +526,7 @@ export function FreeCanvasNodeCard({
           {isNested ? <Minimize2Icon className="size-3" /> : <Maximize2Icon className="size-3" />}
         </button>
       ) : null}
-      {node.nodeType === "module" && mod ? (
+      {editable && node.nodeType === "module" && mod ? (
         <button
           type="button"
           className="fc-node-action-btn fc-node-action-btn--drill"
@@ -541,6 +607,24 @@ export function FreeCanvasNodeCard({
       )
     }
 
+    // 0. Explore-mode Sub-Canvas Mind-Map Title Bar (expands child canvas inline without navigating away)
+    if (exploreBarMode && mod) {
+      const childCount = mod.payload.canvas?.nodes?.length ?? mod.stats.childCount
+      const label = subcanvasExpanded ? `收起子画布 ${mod.title}` : `展开子画布 ${mod.title}`
+      return (
+        <div className="fc-bar-inner">
+          <span className="fc-panel-dot" aria-hidden="true" />
+          <span className="fc-node-title flex-1" title={mod.title}>
+            {mod.title}
+          </span>
+          {childCount > 0 ? <span className="fc-panel-count">{childCount}</span> : null}
+          {onToggleSubcanvas
+            ? renderFoldButton(label, subcanvasExpanded, () => onToggleSubcanvas(effectiveId, mod.id), loadingSubcanvas)
+            : null}
+        </div>
+      )
+    }
+
     // 1. Slim Mind-Map Pill / Reference Row (module pill, mirror_item, wiki_document)
     if (variant === "pill") {
       const title =
@@ -583,8 +667,20 @@ export function FreeCanvasNodeCard({
       )
     }
 
-    // 2. Sticky Note
+    // 2. Sticky Note (folds to title bar by default in Explore mode; expands to natural wide note)
     if (variant === "note") {
+      const noteTitle = node.title || "便签"
+      if (exploreCollapsedBlock) {
+        return (
+          <div className="fc-bar-inner">
+            <StickyNoteIcon className="size-3.5 shrink-0 opacity-75" />
+            <span className="fc-node-title flex-1" title={noteTitle}>
+              {noteTitle}
+            </span>
+            {onToggleFold ? renderFoldButton(`展开 ${noteTitle}`, false, () => onToggleFold(effectiveId)) : null}
+          </div>
+        )
+      }
       return (
         <>
           <div
@@ -593,9 +689,13 @@ export function FreeCanvasNodeCard({
               if (editable && onStartDragNode) onStartDragNode(e, node)
             }}
           >
-            <StickyNoteIcon className="size-3 shrink-0 opacity-70" />
-            <span className="fc-node-title flex-1">{node.title || "便签"}</span>
-            {renderActionButtons(true)}
+            <StickyNoteIcon className="size-3 shrink-0 opacity-75" />
+            <span className="fc-node-title flex-1" title={noteTitle}>
+              {noteTitle}
+            </span>
+            {!editable && collapsible && onToggleFold
+              ? renderFoldButton(`折叠 ${noteTitle}`, true, () => onToggleFold(effectiveId))
+              : renderActionButtons(true)}
           </div>
           <div className="fc-note-body">
             <p className="whitespace-pre-wrap">{node.body || "空白便签"}</p>
@@ -683,6 +783,19 @@ export function FreeCanvasNodeCard({
         ? getMirrorCategoryUi(mirrorRef.category as MirrorCategory).label
         : "Wiki"
 
+    if (exploreCollapsedBlock) {
+      return (
+        <div className="fc-bar-inner">
+          <span className="fc-panel-dot" aria-hidden="true" />
+          <span className="fc-node-title flex-1" title={title}>
+            {title}
+          </span>
+          <span className="fc-pill-tag">{badgeText}</span>
+          {onToggleFold ? renderFoldButton(`展开 ${title}`, false, () => onToggleFold(effectiveId)) : null}
+        </div>
+      )
+    }
+
     return (
       <>
         <div
@@ -696,7 +809,9 @@ export function FreeCanvasNodeCard({
             {title}
           </span>
           <span className="fc-pill-tag">{badgeText}</span>
-          {renderActionButtons(true)}
+          {!editable && collapsible && onToggleFold
+            ? renderFoldButton(`折叠 ${title}`, true, () => onToggleFold(effectiveId))
+            : renderActionButtons(true)}
         </div>
         {subText ? (
           <div className="fc-card-body">
@@ -709,14 +824,19 @@ export function FreeCanvasNodeCard({
 
   return (
     <div
-      data-fc-node={node.id}
+      data-fc-node={effectiveId}
       data-fc-display-mode={effectiveDisplayMode}
-      data-fc-variant={variant}
+      data-fc-variant={exploreBarMode ? "bar" : variant}
+      data-fc-collapsed={exploreBarMode ? (subcanvasExpanded ? "0" : "1") : exploreCollapsedBlock ? "1" : "0"}
+      data-fc-subcanvas-expanded={exploreBarMode && subcanvasExpanded ? "1" : undefined}
+      data-fc-inline-child={isInlineChild ? "1" : undefined}
       className={classNames}
       style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
+      onPointerEnter={() => onHoverNode?.(effectiveId)}
+      onPointerLeave={() => onHoverNode?.(null)}
       onPointerDown={(e) => {
         e.stopPropagation()
-        onSelectNode(node.id)
+        onSelectNode(effectiveId)
       }}
       onDoubleClick={handleDoubleClick}
     >

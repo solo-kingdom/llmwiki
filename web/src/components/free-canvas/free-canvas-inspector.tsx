@@ -1,9 +1,12 @@
 import {
   ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CornerDownRightIcon,
   ExpandIcon,
   GitBranchIcon,
   LayersIcon,
+  Loader2Icon,
   Maximize2Icon,
   Minimize2Icon,
   PencilIcon,
@@ -56,6 +59,8 @@ import {
 export type FreeCanvasSelection =
   | { kind: "root" }
   | { kind: "node"; id: string }
+  | { kind: "inline_node"; projId: string; ownerModuleId: string; node: CanvasNode }
+  | { kind: "inline_edge"; edgeId: string; ownerModuleId: string; edge: CanvasEdge }
   | { kind: "nested_module"; parentNodeId: string; moduleId: string }
   | { kind: "edge"; id: string }
   | { kind: "group"; id: string }
@@ -67,8 +72,13 @@ export interface FreeCanvasQuickCardProps {
   selection: FreeCanvasSelection
   editable: boolean
   activeLineageDir?: CanvasLineageDirection | null
+  expandedSubcanvasIds?: ReadonlySet<string>
+  loadingSubcanvasIds?: ReadonlySet<string>
+  blockExpandedMap?: Readonly<Record<string, boolean>>
   onClose: () => void
   onOpenDetail: () => void
+  onToggleSubcanvas?: (projId: string, targetModuleId: string) => void
+  onToggleBlockFold?: (projId: string, currentlyExpanded: boolean) => void
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string, focusNodeId?: string) => void
   onOpenWikiDoc: (docId: string) => void
@@ -84,7 +94,9 @@ export interface FreeCanvasDetailDialogProps {
   selection: FreeCanvasSelection
   editable: boolean
   activeLineageDir?: CanvasLineageDirection | null
+  expandedSubcanvasIds?: ReadonlySet<string>
   onSelectRoot: () => void
+  onToggleSubcanvas?: (projId: string, targetModuleId: string) => void
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string, focusNodeId?: string) => void
   onOpenWikiDoc: (docId: string) => void
@@ -297,8 +309,13 @@ export function FreeCanvasQuickCard({
   selection,
   editable,
   activeLineageDir,
+  expandedSubcanvasIds,
+  loadingSubcanvasIds,
+  blockExpandedMap,
   onClose,
   onOpenDetail,
+  onToggleSubcanvas,
+  onToggleBlockFold,
   onDrillDownModule,
   onOpenMirrorItem,
   onOpenWikiDoc,
@@ -308,8 +325,25 @@ export function FreeCanvasQuickCard({
   const edges = draftPayload.canvas?.edges ?? []
   const groups = draftPayload.canvas?.groups ?? []
 
-  const selectedNode = selection.kind === "node" ? nodes.find((n) => n.id === selection.id) : undefined
-  const selectedEdge = selection.kind === "edge" ? edges.find((e) => e.id === selection.id) : undefined
+  const selectedNode =
+    selection.kind === "node"
+      ? nodes.find((n) => n.id === selection.id)
+      : selection.kind === "inline_node"
+        ? selection.node
+        : undefined
+  const selectedProjId =
+    selection.kind === "node"
+      ? selection.id
+      : selection.kind === "inline_node"
+        ? selection.projId
+        : null
+  const isInlineSelected = selection.kind === "inline_node"
+  const selectedEdge =
+    selection.kind === "edge"
+      ? edges.find((e) => e.id === selection.id)
+      : selection.kind === "inline_edge"
+        ? selection.edge
+        : undefined
   const selectedGroup = selection.kind === "group" ? groups.find((g) => g.id === selection.id) : undefined
   const selectedNestedMod: CanvasHydratedModule | undefined =
     selection.kind === "nested_module" ? hydrated?.modules[selection.moduleId] : undefined
@@ -319,6 +353,8 @@ export function FreeCanvasQuickCard({
   let summary = rootItem.plain || draftPayload.logic?.summary || ""
   const chips: string[] = []
   let drillTargetId: string | null = null
+  let subcanvasToggle: { projId: string; moduleId: string; expanded: boolean; loading: boolean } | null = null
+  let foldToggle: { projId: string; expanded: boolean } | null = null
   let openMirrorId: string | null = null
   let openWikiId: string | null = null
   let lineageNodeId: string | null = null
@@ -332,12 +368,15 @@ export function FreeCanvasQuickCard({
     const firstRule = selectedNestedMod.payload.logic?.rules?.[0]
     if (firstRule) chips.push(firstRule.title)
     drillTargetId = selectedNestedMod.id
-  } else if (selection.kind === "node" && selectedNode) {
-    lineageNodeId = selectedNode.id
+  } else if (selectedNode && selectedProjId) {
+    if (!isInlineSelected) {
+      lineageNodeId = selectedNode.id
+    }
+    const prefix = isInlineSelected ? "子画布 · " : ""
     if (selectedNode.nodeType === "module") {
       const mod = selectedNode.targetId ? hydrated?.modules[selectedNode.targetId] : undefined
       if (mod) {
-        badge = MODULE_KIND_META[mod.payload.moduleKind ?? "capability"].label
+        badge = `${prefix}${MODULE_KIND_META[mod.payload.moduleKind ?? "capability"].label}`
         title = mod.title
         summary = mod.plain || mod.payload.logic?.summary || selectedNode.roleLabel || ""
         if (selectedNode.roleLabel) chips.push(selectedNode.roleLabel)
@@ -346,6 +385,22 @@ export function FreeCanvasQuickCard({
         const firstRule = mod.payload.logic?.rules?.[0]
         if (firstRule && chips.length < 3) chips.push(firstRule.title)
         drillTargetId = mod.id
+        const hasChildCanvas =
+          mod.stats.childCount > 0 || (mod.payload.canvas?.nodes?.length ?? 0) > 0 || selectedNode.displayMode === "nested"
+        if (!editable && hasChildCanvas && onToggleSubcanvas) {
+          subcanvasToggle = {
+            projId: selectedProjId,
+            moduleId: mod.id,
+            expanded: Boolean(expandedSubcanvasIds?.has(selectedProjId)),
+            loading: Boolean(loadingSubcanvasIds?.has(selectedProjId)),
+          }
+        } else if (!editable && !hasChildCanvas && selectedNode.variant !== "pill" && onToggleBlockFold) {
+          const isExp =
+            blockExpandedMap && Object.prototype.hasOwnProperty.call(blockExpandedMap, selectedProjId)
+              ? Boolean(blockExpandedMap[selectedProjId])
+              : selectedNode.defaultCollapsed === false
+          foldToggle = { projId: selectedProjId, expanded: isExp }
+        }
       } else {
         badge = "引用失效"
         title = selectedNode.targetSlug || selectedNode.targetId || selectedNode.id
@@ -354,7 +409,7 @@ export function FreeCanvasQuickCard({
     } else if (selectedNode.nodeType === "mirror_item") {
       const ref = selectedNode.targetId ? hydrated?.mirror_items[selectedNode.targetId] : undefined
       if (ref) {
-        badge = getMirrorCategoryUi(ref.category as MirrorCategory).label
+        badge = `${prefix}${getMirrorCategoryUi(ref.category as MirrorCategory).label}`
         title = ref.title
         summary = ref.plain || ref.subtitle || `${ref.category}/${ref.slug}`
         if (selectedNode.roleLabel) chips.push(selectedNode.roleLabel)
@@ -368,7 +423,7 @@ export function FreeCanvasQuickCard({
     } else if (selectedNode.nodeType === "wiki_document") {
       const doc = selectedNode.targetId ? hydrated?.wiki_docs[selectedNode.targetId] : undefined
       if (doc) {
-        badge = "Wiki 文档"
+        badge = `${prefix}Wiki 文档`
         title = doc.title
         summary = selectedNode.roleLabel || doc.relative_path
         chips.push(doc.relative_path)
@@ -379,11 +434,18 @@ export function FreeCanvasQuickCard({
         summary = "关联 Wiki 文档不存在或已归档。"
       }
     } else {
-      badge = "便签"
+      badge = `${prefix}便签`
       title = selectedNode.title || "画布便签"
       summary = selectedNode.body || "空白便签"
+      if (!editable && onToggleBlockFold) {
+        const isExp =
+          blockExpandedMap && Object.prototype.hasOwnProperty.call(blockExpandedMap, selectedProjId)
+            ? Boolean(blockExpandedMap[selectedProjId])
+            : selectedNode.defaultCollapsed === false
+        foldToggle = { projId: selectedProjId, expanded: isExp }
+      }
     }
-  } else if (selection.kind === "edge" && selectedEdge) {
+  } else if (selectedEdge) {
     badge = `连线 · ${EDGE_KIND_META[selectedEdge.edgeKind ?? "flow"].label}`
     title = selectedEdge.label || `${selectedEdge.from} → ${selectedEdge.to}`
     summary = selectedEdge.plain || selectedEdge.desc || selectedEdge.condition || "点击查看连线业务契约"
@@ -449,10 +511,48 @@ export function FreeCanvasQuickCard({
           <span>{editable ? "编辑详情" : "查看详情"}</span>
         </Button>
 
+        {subcanvasToggle ? (
+          <Button
+            type="button"
+            size="xs"
+            variant={subcanvasToggle.expanded ? "secondary" : "ghost"}
+            disabled={subcanvasToggle.loading}
+            onClick={() => onToggleSubcanvas?.(subcanvasToggle!.projId, subcanvasToggle!.moduleId)}
+            title={subcanvasToggle.expanded ? "在当前画布收起该子画布" : "在当前画布原位加载并展开子画布"}
+          >
+            {subcanvasToggle.loading ? (
+              <Loader2Icon className="animate-spin" />
+            ) : subcanvasToggle.expanded ? (
+              <ChevronDownIcon />
+            ) : (
+              <ChevronRightIcon />
+            )}
+            <span>{subcanvasToggle.expanded ? "收起子画布" : "展开子画布"}</span>
+          </Button>
+        ) : null}
+
+        {foldToggle ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => onToggleBlockFold?.(foldToggle!.projId, foldToggle!.expanded)}
+          >
+            {foldToggle.expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+            <span>{foldToggle.expanded ? "折叠" : "展开内容"}</span>
+          </Button>
+        ) : null}
+
         {drillTargetId ? (
-          <Button type="button" size="xs" variant="ghost" onClick={() => onDrillDownModule(drillTargetId!)}>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => onDrillDownModule(drillTargetId!)}
+            title="跳转到该模块独立画布页（用于单独编辑或查看上游引用）"
+          >
             <CornerDownRightIcon />
-            <span>下钻</span>
+            <span>{subcanvasToggle ? "独立打开" : "下钻"}</span>
           </Button>
         ) : null}
 
@@ -500,7 +600,9 @@ export function FreeCanvasDetailDialog({
   selection,
   editable,
   activeLineageDir,
+  expandedSubcanvasIds,
   onSelectRoot,
+  onToggleSubcanvas,
   onDrillDownModule,
   onOpenMirrorItem,
   onOpenWikiDoc,
@@ -520,18 +622,20 @@ export function FreeCanvasDetailDialog({
   const groups = draftPayload.canvas?.groups ?? []
 
   const selectedNode = selection.kind === "node" ? nodes.find((n) => n.id === selection.id) : undefined
+  const selectedInlineNode = selection.kind === "inline_node" ? selection.node : undefined
   const selectedEdge = selection.kind === "edge" ? edges.find((e) => e.id === selection.id) : undefined
+  const selectedInlineEdge = selection.kind === "inline_edge" ? selection.edge : undefined
   const selectedGroup = selection.kind === "group" ? groups.find((g) => g.id === selection.id) : undefined
   const selectedNestedMod: CanvasHydratedModule | undefined =
     selection.kind === "nested_module" ? hydrated?.modules[selection.moduleId] : undefined
 
   const headerTitle =
-    selection.kind === "edge"
+    selection.kind === "edge" || selection.kind === "inline_edge"
       ? "连线业务契约"
       : selection.kind === "group"
         ? "分组属性"
-        : selection.kind === "nested_module"
-          ? "嵌套子模块逻辑"
+        : selection.kind === "nested_module" || selection.kind === "inline_node"
+          ? "子画布节点详情"
           : selection.kind === "node"
             ? "模块与节点详情"
             : "当前画布业务逻辑"
@@ -607,26 +711,218 @@ export function FreeCanvasDetailDialog({
                 </Stack>
               ) : null}
 
-              {/* 2. Top-level Node */}
-              {selection.kind === "node" && selectedNode ? (
+              {/* 1b. Inline expanded sub-canvas child node (read-only detail view + recursive inline expand) */}
+              {selection.kind === "inline_node" && selectedInlineNode ? (
                 <Stack gap="md">
-                  {selectedNode.nodeType === "module" ? (
+                  {selectedInlineNode.nodeType === "module" ? (
                     (() => {
-                      const mod = selectedNode.targetId ? hydrated?.modules[selectedNode.targetId] : undefined
+                      const mod = selectedInlineNode.targetId
+                        ? hydrated?.modules[selectedInlineNode.targetId]
+                        : undefined
+                      const hasChildCanvas = Boolean(
+                        mod &&
+                          (mod.stats.childCount > 0 ||
+                            (mod.payload.canvas?.nodes?.length ?? 0) > 0 ||
+                            selectedInlineNode.displayMode === "nested"),
+                      )
+                      const isExpanded = Boolean(expandedSubcanvasIds?.has(selection.projId))
                       return (
                         <>
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {mod && hasChildCanvas && onToggleSubcanvas ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => {
+                                  onToggleSubcanvas(selection.projId, mod.id)
+                                  onOpenChange(false)
+                                }}
+                              >
+                                {isExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                                <span>{isExpanded ? "收起子画布" : "当前画布展开子画布"}</span>
+                              </Button>
+                            ) : null}
                             {mod ? (
                               <Button
                                 type="button"
                                 size="sm"
+                                variant="outline"
                                 onClick={() => {
                                   onOpenChange(false)
                                   onDrillDownModule(mod.id)
                                 }}
                               >
                                 <CornerDownRightIcon />
-                                <span>下钻进入画布</span>
+                                <span>独立打开画布</span>
+                              </Button>
+                            ) : null}
+                          </div>
+                          {selectedInlineNode.localNote ? (
+                            <div className="fc-rule-card">
+                              <span className="text-[11px] font-semibold text-muted-foreground">所在画布备注</span>
+                              <span className="break-words text-xs">{selectedInlineNode.localNote}</span>
+                            </div>
+                          ) : null}
+                          {mod ? (
+                            <ModuleLogicReadonlyView
+                              title={mod.title}
+                              plain={mod.plain}
+                              payload={mod.payload}
+                              onOpenMirrorItem={(id, focus) => {
+                                onOpenChange(false)
+                                onOpenMirrorItem(id, focus)
+                              }}
+                            />
+                          ) : (
+                            <p className="text-xs text-muted-foreground">该引用的模块实体不存在或已删除。</p>
+                          )}
+                        </>
+                      )
+                    })()
+                  ) : selectedInlineNode.nodeType === "mirror_item" ? (
+                    (() => {
+                      const ref = selectedInlineNode.targetId
+                        ? hydrated?.mirror_items[selectedInlineNode.targetId]
+                        : undefined
+                      return ref ? (
+                        <Stack gap="sm">
+                          <Inline gap="xs">
+                            <Badge variant="secondary">
+                              {getMirrorCategoryUi(ref.category as MirrorCategory).label}
+                            </Badge>
+                            <Badge variant="outline" className="font-mono text-[11px]">
+                              {ref.slug}
+                            </Badge>
+                          </Inline>
+                          <div className="break-words text-sm font-semibold">{ref.title}</div>
+                          {ref.plain ? <p className="break-words text-xs text-muted-foreground">{ref.plain}</p> : null}
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                              onOpenChange(false)
+                              onOpenMirrorItem(ref.id)
+                            }}
+                          >
+                            <ArrowUpRightIcon />
+                            <span>打开蓝图条目</span>
+                          </Button>
+                        </Stack>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">关联蓝图条目不存在。</p>
+                      )
+                    })()
+                  ) : selectedInlineNode.nodeType === "wiki_document" ? (
+                    (() => {
+                      const doc = selectedInlineNode.targetId
+                        ? hydrated?.wiki_docs[selectedInlineNode.targetId]
+                        : undefined
+                      return doc ? (
+                        <Stack gap="sm">
+                          <Badge variant="secondary">Wiki 文档</Badge>
+                          <div className="break-words text-sm font-semibold">{doc.title}</div>
+                          <div className="break-all font-mono text-xs text-muted-foreground">{doc.relative_path}</div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                              onOpenChange(false)
+                              onOpenWikiDoc(doc.id)
+                            }}
+                          >
+                            <ArrowUpRightIcon />
+                            <span>阅读文档</span>
+                          </Button>
+                        </Stack>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">关联 Wiki 文档不存在。</p>
+                      )
+                    })()
+                  ) : (
+                    <Stack gap="sm">
+                      <Badge variant="secondary">子画布便签</Badge>
+                      <div className="break-words text-sm font-semibold">{selectedInlineNode.title || "画布便签"}</div>
+                      <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                        {selectedInlineNode.body || "空白便签"}
+                      </p>
+                    </Stack>
+                  )}
+                </Stack>
+              ) : null}
+
+              {/* 1c. Inline expanded sub-canvas internal edge */}
+              {selection.kind === "inline_edge" && selectedInlineEdge ? (
+                <Stack gap="sm">
+                  <Inline gap="xs">
+                    <Badge variant="secondary">
+                      {EDGE_KIND_META[selectedInlineEdge.edgeKind ?? "flow"].label}
+                    </Badge>
+                    {selectedInlineEdge.dataContract ? (
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        {selectedInlineEdge.dataContract}
+                      </Badge>
+                    ) : null}
+                  </Inline>
+                  <div className="break-words text-sm font-semibold">
+                    {selectedInlineEdge.label || `${selectedInlineEdge.from} → ${selectedInlineEdge.to}`}
+                  </div>
+                  {selectedInlineEdge.condition ? (
+                    <div className="break-words text-xs text-muted-foreground">
+                      <span className="font-mono font-semibold">IF</span> {selectedInlineEdge.condition}
+                    </div>
+                  ) : null}
+                  {selectedInlineEdge.plain ? (
+                    <p className="break-words text-xs leading-relaxed">{selectedInlineEdge.plain}</p>
+                  ) : null}
+                  {selectedInlineEdge.desc ? (
+                    <p className="break-words text-xs leading-relaxed text-muted-foreground">
+                      {selectedInlineEdge.desc}
+                    </p>
+                  ) : null}
+                </Stack>
+              ) : null}
+
+              {/* 2. Top-level Node */}
+              {selection.kind === "node" && selectedNode ? (
+                <Stack gap="md">
+                  {selectedNode.nodeType === "module" ? (
+                    (() => {
+                      const mod = selectedNode.targetId ? hydrated?.modules[selectedNode.targetId] : undefined
+                      const hasChildCanvas = Boolean(
+                        mod &&
+                          (mod.stats.childCount > 0 ||
+                            (mod.payload.canvas?.nodes?.length ?? 0) > 0 ||
+                            selectedNode.displayMode === "nested"),
+                      )
+                      const isSubExpanded = Boolean(expandedSubcanvasIds?.has(selectedNode.id))
+                      return (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!editable && mod && hasChildCanvas && onToggleSubcanvas ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => {
+                                  onToggleSubcanvas(selectedNode.id, mod.id)
+                                  onOpenChange(false)
+                                }}
+                              >
+                                {isSubExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                                <span>{isSubExpanded ? "收起子画布" : "当前画布展开子画布"}</span>
+                              </Button>
+                            ) : null}
+                            {mod ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={!editable && hasChildCanvas ? "outline" : "default"}
+                                onClick={() => {
+                                  onOpenChange(false)
+                                  onDrillDownModule(mod.id)
+                                }}
+                              >
+                                <CornerDownRightIcon />
+                                <span>{!editable && hasChildCanvas ? "独立打开画布" : "下钻进入画布"}</span>
                               </Button>
                             ) : null}
                             <Button

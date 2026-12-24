@@ -2019,6 +2019,7 @@ export interface CanvasNode {
   targetSlug?: string
   displayMode?: CanvasDisplayMode
   variant?: CanvasNodeVariant
+  defaultCollapsed?: boolean
   x: number
   y: number
   w: number

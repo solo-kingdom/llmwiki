@@ -831,30 +831,67 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await captureVisual(page, "overview-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
-    // 2. Open root panorama canvas in Explore mode
+    // 2. Open root panorama canvas in Explore mode (all content blocks folded to slim title bars by default)
     await tree.locator("li > button", { hasText: "跨项目交易与风控全景" }).click()
     await expect(page).toHaveURL(/\/mirror\/item\/canvas-panorama/)
     const workbench = page.locator("[data-fc-workbench='1']")
     await expect(workbench).toBeVisible()
 
-    // Inline nested panel renders readable child list rows by default
-    const nestedNode = workbench.locator("[data-fc-node='n-payment']")
-    await expect(nestedNode).toHaveAttribute("data-fc-display-mode", "nested")
-    await expect(nestedNode).toHaveAttribute("data-fc-variant", "panel")
-    await expect(nestedNode.locator("[data-fc-nested-child='p-router']")).toBeVisible()
-    await expect(nestedNode.locator("[data-fc-nested-child='p-ledger']")).toBeVisible()
+    // Sub-canvas, summary card, and sticky note all start collapsed to slim horizontal title bars
+    const paymentBar = workbench.locator("[data-fc-node='n-payment']")
+    const orderBar = workbench.locator("[data-fc-node='n-order']")
+    const noteBar = workbench.locator("[data-fc-node='n-note']")
+    await expect(paymentBar).toHaveAttribute("data-fc-variant", "bar")
+    await expect(paymentBar).toHaveAttribute("data-fc-collapsed", "1")
+    await expect(orderBar).toHaveAttribute("data-fc-collapsed", "1")
+    await expect(noteBar).toHaveAttribute("data-fc-collapsed", "1")
+    await expect(workbench.locator("[data-fc-subcanvas-halo='n-payment']")).toHaveCount(0)
 
     // Slim mind-map pill & ref chip variants render compactly
     await expect(workbench.locator("[data-fc-node='n-risk']")).toHaveAttribute("data-fc-variant", "pill")
     await expect(workbench.locator("[data-fc-node='n-wiki']")).toHaveAttribute("data-fc-variant", "pill")
 
-    // Capture full-width unobstructed hybrid Explore view
-    await captureVisual(page, "explore-clean-light", false)
-    await captureVisual(page, "explore-clean-dark", true)
+    // Capture clean default-collapsed Explore view (all title bars, zero square clutter)
+    await captureVisual(page, "default-collapsed-light", false)
+    await captureVisual(page, "default-collapsed-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
-    // 2a. Single click nested child -> compact bottom-right Quick Preview Card (non-blocking)
-    await nestedNode.locator("[data-fc-nested-child='p-router']").click()
+    // 2a. Unfold sticky note in-place -> natural wide non-square note -> fold back
+    await noteBar.getByRole("button", { name: "展开 跨项目复用约定" }).click()
+    await expect(noteBar).toHaveAttribute("data-fc-collapsed", "0")
+    await expect(noteBar).toContainText("共享风控引擎在下单前与大额支付时各复用一次")
+    const expandedNoteBox = await noteBar.boundingBox()
+    expect(expandedNoteBox).not.toBeNull()
+    expect(expandedNoteBox!.width).toBeGreaterThan(expandedNoteBox!.height * 1.4)
+    await noteBar.getByRole("button", { name: "折叠 跨项目复用约定" }).click()
+    await expect(noteBar).toHaveAttribute("data-fc-collapsed", "1")
+
+    // 2b. Expand sub-canvas inline on CURRENT canvas (ZERO route jump!)
+    await paymentBar.getByRole("button", { name: "展开子画布 支付清算核心" }).click()
+    await expect(page).toHaveURL(/\/mirror\/item\/canvas-panorama(?:\?|$)/)
+    const halo = workbench.locator("[data-fc-subcanvas-halo='n-payment']")
+    await expect(halo).toBeVisible()
+    const inlineRouter = workbench.locator("[data-fc-node='n-payment::p-router']")
+    const inlineLedger = workbench.locator("[data-fc-node='n-payment::p-ledger']")
+    await expect(inlineRouter).toBeVisible()
+    await expect(inlineLedger).toBeVisible()
+
+    // Right-side ref chip (`n-ent`) is cleanly pushed right of the expanded halo without overlap (after 180ms slide)
+    await expect
+      .poll(async () => {
+        const hb = await halo.boundingBox()
+        const eb = await workbench.locator("[data-fc-node='n-ent']").boundingBox()
+        if (!hb || !eb) return -999
+        return eb.x - (hb.x + hb.width)
+      })
+      .toBeGreaterThanOrEqual(-2)
+
+    await captureVisual(page, "inline-expanded-light", false)
+    await captureVisual(page, "inline-expanded-dark", true)
+    await page.evaluate(() => document.documentElement.classList.remove("dark"))
+
+    // 2c. Click inline-expanded child -> compact bottom-right Quick Preview Card (non-blocking)
+    await inlineRouter.click()
     const quickCard = page.getByLabel("节点简洁预览卡")
     await expect(quickCard).toBeVisible()
     await expect(quickCard).toContainText("支付渠道路由")
@@ -873,32 +910,30 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     expect(minimapBox!.x + minimapBox!.width).toBeLessThanOrEqual(quickBox!.x + 2)
     await workbench.getByRole("button", { name: "切换鹰眼缩略图" }).click()
 
-    await captureVisual(page, "explore-quick-card-light", false)
-    await captureVisual(page, "explore-quick-card-dark", true)
+    await captureVisual(page, "inline-quick-card-light", false)
+    await captureVisual(page, "inline-quick-card-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
-    // 2b. Click "查看详情" on quick card -> centered Detail Modal with full rules & pseudocode
+    // 2d. Click "查看详情" on quick card -> centered Detail Modal with full rules & pseudocode
     await quickCard.getByRole("button", { name: "查看详情" }).click()
     const detailDialog = page.locator("[data-fc-detail-dialog='1']")
     await expect(detailDialog).toBeVisible()
-    await expect(detailDialog).toContainText("嵌套子模块逻辑")
+    await expect(detailDialog).toContainText("子画布节点详情")
     await expect(detailDialog).toContainText("按手续费与成功率加权选路")
     await expect(detailDialog).toContainText("渠道熔断自动切换")
     await expect(detailDialog).toContainText("argmax(candidates")
 
-    await captureVisual(page, "explore-detail-dialog-light", false)
-    await captureVisual(page, "explore-detail-dialog-dark", true)
+    await captureVisual(page, "inline-detail-dialog-light", false)
+    await captureVisual(page, "inline-detail-dialog-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
     await page.keyboard.press("Escape")
     await expect(detailDialog).not.toBeVisible()
 
-    // Toggle nested view between readable list & mini topology
-    await workbench.getByRole("button", { name: "子项清单" }).click()
-    await expect(workbench.getByRole("button", { name: "缩略拓扑" })).toBeVisible()
-    await expect(nestedNode.locator("[data-fc-nested-child='p-router']")).toBeVisible()
-    await workbench.getByRole("button", { name: "缩略拓扑" }).click()
-    await expect(workbench.getByRole("button", { name: "子项清单" })).toBeVisible()
+    // Collapse inline sub-canvas cleanly via halo header button
+    await halo.getByRole("button", { name: "收起子画布 支付清算核心" }).click()
+    await expect(halo).toHaveCount(0)
+    await expect(paymentBar).toHaveAttribute("data-fc-collapsed", "1")
 
     // Lineage highlighting from Quick Card on shared risk node
     await workbench.locator("[data-fc-node='n-risk']").click()
@@ -908,7 +943,7 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await workbench.getByRole("button", { name: "清除" }).click()
     await expect(workbench).not.toContainText("链路高亮")
 
-    // Cross-nested `/` search finds nested child and opens Quick Card
+    // Cross-nested `/` search finds nested child, auto-expands sub-canvas inline (no route jump), and opens Quick Card
     const searchInput = page.getByLabel("搜索画布节点与嵌套模块")
     await searchInput.click()
     await searchInput.fill("渠道路由")
@@ -916,16 +951,20 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await expect(listbox).toContainText("支付渠道路由")
     await expect(listbox).toContainText("嵌套于 支付清算核心")
     await listbox.getByRole("button", { name: /支付渠道路由/ }).click()
+    await expect(page).toHaveURL(/\/mirror\/item\/canvas-panorama(?:\?|$)/)
+    await expect(workbench.locator("[data-fc-subcanvas-halo='n-payment']")).toBeVisible()
     await expect(quickCard).toContainText("支付渠道路由")
     await expect(quickCard).toContainText("按手续费与成功率加权选路")
 
-    // 3. Drill-down with dynamic roaming trail breadcrumbs (focus shifted cleanly clear of floating inspector)
-    await workbench.locator("[data-fc-node='n-payment']").getByRole("button", { name: "下钻查看 支付清算核心" }).click()
+    // 3. Secondary standalone drill-down from Quick Card still supports roaming trail & multi-parent used_by
+    await paymentBar.click()
+    await quickCard.getByRole("button", { name: "独立打开" }).click()
     await expect(page).toHaveURL(/\/mirror\/item\/canvas-payment\?trail=canvas-panorama/)
     await expect(page.getByRole("navigation").getByRole("link", { name: "跨项目交易与风控全景" })).toBeVisible()
 
-    // Drill down second hop to multi-parent shared risk module
-    await workbench.locator("[data-fc-node='p-risk']").getByRole("button", { name: "下钻查看 共享风控引擎" }).click()
+    // Drill down second hop via Quick Card to multi-parent shared risk module
+    await workbench.locator("[data-fc-node='p-risk']").click()
+    await page.getByLabel("节点简洁预览卡").getByRole("button", { name: "下钻" }).click()
     await expect(page).toHaveURL(/\/mirror\/item\/canvas-risk-shared\?trail=canvas-panorama%2Ccanvas-payment/)
 
     // Verify multi-parent `被引用` upstream switcher lists BOTH callers
@@ -968,10 +1007,15 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     const workbench = page.locator("[data-fc-workbench='1']")
     await expect(workbench).toBeVisible()
 
+    // Expand a sub-canvas inline in Explore mode first, then switch into Edit mode (verifies zero child pollution)
+    await workbench.locator("[data-fc-node='n-payment']").getByRole("button", { name: "展开子画布 支付清算核心" }).click()
+    await expect(workbench.locator("[data-fc-subcanvas-halo='n-payment']")).toBeVisible()
+
     // Switch into Edit mode
     await workbench.getByRole("button", { name: "编辑", exact: true }).click()
     await expect(workbench.getByRole("button", { name: "引用", exact: true })).toBeVisible()
     await expect(workbench.getByRole("button", { name: "自动排布" })).toBeVisible()
+    await expect(workbench.locator("[data-fc-subcanvas-halo='n-payment']")).toHaveCount(0)
 
     await captureVisual(page, "edit-light", false)
     await captureVisual(page, "edit-dark", true)

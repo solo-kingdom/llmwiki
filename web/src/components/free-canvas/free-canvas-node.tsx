@@ -4,6 +4,7 @@ import {
   ArrowUpRightIcon,
   BookOpenIcon,
   CornerDownRightIcon,
+  HashIcon,
   LayersIcon,
   Maximize2Icon,
   Minimize2Icon,
@@ -25,7 +26,10 @@ import {
   buildEdgeCurve,
   computeNestedPreviewLayout,
   ensureCanvasBody,
+  resolveNodeVariant,
 } from "./free-canvas-geometry"
+
+export type FreeCanvasNestedView = "list" | "mini"
 
 export interface FreeCanvasNodeCardProps {
   node: CanvasNode
@@ -36,6 +40,8 @@ export interface FreeCanvasNodeCardProps {
   editable: boolean
   /** Runtime inline expansion override in Explore mode ("auto" respects node.displayMode). */
   expandOverride?: "auto" | "expand_all" | "collapse_all"
+  /** How nested modules render their children: readable structured list (default) or mini sub-canvas. */
+  nestedView?: FreeCanvasNestedView
   maxInlineDepth?: number
   rootAncestorIds: ReadonlySet<string>
   selectedNestedModuleId?: string | null | undefined
@@ -44,6 +50,7 @@ export interface FreeCanvasNodeCardProps {
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string) => void
   onOpenWikiDoc: (docId: string) => void
+  onOpenDetailForNode?: (nodeId: string) => void
   onStartDragNode?: (e: React.PointerEvent, node: CanvasNode) => void
   onStartResizeNode?: (e: React.PointerEvent, node: CanvasNode) => void
   onStartConnectPort?: (e: React.PointerEvent, node: CanvasNode, side: Exclude<CanvasPortSide, "auto">) => void
@@ -56,6 +63,154 @@ function resolveModuleTone(mod: CanvasHydratedModule | undefined, node: CanvasNo
   if (mod?.payload.tone) return mod.payload.tone
   const kind = mod?.payload.moduleKind ?? "capability"
   return MODULE_KIND_META[kind]?.defaultTone ?? "teal"
+}
+
+/**
+ * Compact, directly readable structured item list for nested domain/project modules.
+ * Inspired by hybrid mind-map/project canvases: every child is sharp 12px text, clickable
+ * to preview in the bottom-right quick card, and double-clickable to drill down.
+ */
+function NestedPanelList({
+  parentNodeId,
+  mod,
+  hydrated,
+  bodyH,
+  selectedNestedModuleId,
+  onSelectNestedModule,
+  onDrillDownModule,
+  onOpenMirrorItem,
+  onOpenWikiDoc,
+}: {
+  parentNodeId: string
+  mod: CanvasHydratedModule
+  hydrated?: CanvasHydratedResult | undefined
+  bodyH: number
+  selectedNestedModuleId?: string | null | undefined
+  onSelectNestedModule: (parentNodeId: string, nestedModuleId: string) => void
+  onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
+  onOpenMirrorItem: (itemId: string) => void
+  onOpenWikiDoc: (docId: string) => void
+}) {
+  const childBody = ensureCanvasBody(mod.payload)
+  const childNodes = childBody.nodes
+  const modules = hydrated?.modules ?? {}
+  const mirrorItems = hydrated?.mirror_items ?? {}
+  const wikiDocs = hydrated?.wiki_docs ?? {}
+
+  if (childNodes.length === 0) {
+    return (
+      <div className="fc-panel-empty">
+        <span className="line-clamp-2">{mod.plain || mod.payload.logic?.summary || "原子业务模块"}</span>
+      </div>
+    )
+  }
+
+  // Prioritize module entities first, then mirror items, wiki docs, and notes
+  const rank = (n: CanvasNode) =>
+    n.nodeType === "module" ? 0 : n.nodeType === "mirror_item" ? 1 : n.nodeType === "wiki_document" ? 2 : 3
+  const sorted = [...childNodes].sort((a, b) => rank(a) - rank(b))
+
+  const rowHeight = 25
+  const maxVisible = Math.max(3, Math.min(8, Math.floor((bodyH - 12) / rowHeight)))
+  const overflowCount = Math.max(0, sorted.length - maxVisible)
+  const visible = overflowCount > 0 ? sorted.slice(0, Math.max(2, maxVisible - 1)) : sorted
+  const actualOverflow = sorted.length - visible.length
+
+  return (
+    <div className="fc-panel-list">
+      {visible.map((cn) => {
+        const childMod = cn.nodeType === "module" && cn.targetId ? modules[cn.targetId] : undefined
+        const childRef = cn.nodeType === "mirror_item" && cn.targetId ? mirrorItems[cn.targetId] : undefined
+        const childDoc = cn.nodeType === "wiki_document" && cn.targetId ? wikiDocs[cn.targetId] : undefined
+        const tone = resolveModuleTone(childMod, cn)
+        const title =
+          childMod?.title ??
+          childRef?.title ??
+          childDoc?.title ??
+          cn.title ??
+          cn.targetSlug ??
+          cn.id
+        const metaTag =
+          cn.roleLabel ||
+          (childMod && childMod.stats.ruleCount > 0 ? `${childMod.stats.ruleCount} 规则` : "") ||
+          (childRef ? getMirrorCategoryUi(childRef.category as MirrorCategory).label : "") ||
+          (childDoc ? "Wiki" : "")
+        const isSelectedChild = Boolean(childMod && selectedNestedModuleId === childMod.id)
+
+        return (
+          <div
+            key={cn.id}
+            role="button"
+            tabIndex={0}
+            data-fc-nested-child={cn.id}
+            className={`fc-panel-row fc-tone--${tone} ${isSelectedChild ? "fc-panel-row--selected" : ""}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (childMod) {
+                onSelectNestedModule(parentNodeId, childMod.id)
+              } else if (childRef) {
+                onOpenMirrorItem(childRef.id)
+              } else if (childDoc) {
+                onOpenWikiDoc(childDoc.id)
+              }
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation()
+              if (childMod) {
+                onDrillDownModule(childMod.id, mod.id)
+              } else if (childRef) {
+                onOpenMirrorItem(childRef.id)
+              } else if (childDoc) {
+                onOpenWikiDoc(childDoc.id)
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && childMod) {
+                e.stopPropagation()
+                onSelectNestedModule(parentNodeId, childMod.id)
+              }
+            }}
+          >
+            <span className="fc-panel-row-dot" aria-hidden="true" />
+            <span className="fc-panel-row-title" title={title}>
+              {title}
+            </span>
+            {metaTag ? <span className="fc-panel-row-meta">{metaTag}</span> : null}
+            {childMod ? (
+              <button
+                type="button"
+                className="fc-panel-row-drill"
+                title={`下钻进入 ${childMod.title}`}
+                aria-label={`下钻进入 ${childMod.title}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDrillDownModule(childMod.id, mod.id)
+                }}
+              >
+                <CornerDownRightIcon className="size-3" />
+              </button>
+            ) : null}
+          </div>
+        )
+      })}
+
+      {actualOverflow > 0 ? (
+        <button
+          type="button"
+          className="fc-panel-overflow"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onDrillDownModule(mod.id)
+          }}
+        >
+          <span>+ 其余 {actualOverflow} 项 · 进入画布</span>
+          <CornerDownRightIcon className="size-3" />
+        </button>
+      ) : null}
+    </div>
+  )
 }
 
 function NestedSubCanvas({
@@ -92,22 +247,11 @@ function NestedSubCanvas({
     return (
       <div className="fc-nested-empty">
         <span>{mod.plain || mod.payload.logic?.summary || "原子业务模块（暂无嵌套子节点）"}</span>
-        <button
-          type="button"
-          className="fc-node-action-btn fc-node-action-btn--drill"
-          onClick={(e) => {
-            e.stopPropagation()
-            onDrillDownModule(mod.id)
-          }}
-        >
-          <CornerDownRightIcon className="size-3" />
-          <span>进入画布</span>
-        </button>
       </div>
     )
   }
 
-  const fit = computeNestedPreviewLayout(childGroups, childNodes, bodyW, bodyH, 16)
+  const fit = computeNestedPreviewLayout(childGroups, childNodes, bodyW, bodyH, 12)
   const nodeById = new Map(childNodes.map((n) => [n.id, n]))
   const modules = hydrated?.modules ?? {}
   const mirrorItems = hydrated?.mirror_items ?? {}
@@ -135,19 +279,6 @@ function NestedSubCanvas({
       ))}
 
       <svg className="fc-edges-svg" width={1} height={1} aria-hidden="true">
-        <defs>
-          <marker
-            id={`fc-nested-arrow-${parentNodeId}-${depth}`}
-            viewBox="0 0 10 10"
-            refX="8"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="currentColor" />
-          </marker>
-        </defs>
         {childEdges.map((edge) => {
           const src = nodeById.get(edge.from)
           const dst = nodeById.get(edge.to)
@@ -159,9 +290,7 @@ function NestedSubCanvas({
               key={edge.id}
               d={curve.path}
               className={`fc-edge-path fc-edge-path--${edge.edgeKind ?? "flow"}`}
-              strokeDasharray={dashed ? "6 4" : undefined}
-              markerEnd={`url(#fc-nested-arrow-${parentNodeId}-${depth})`}
-              markerStart={edge.bidirectional ? `url(#fc-nested-arrow-${parentNodeId}-${depth})` : undefined}
+              strokeDasharray={dashed ? "5 3" : undefined}
             />
           )
         })}
@@ -185,7 +314,6 @@ function NestedSubCanvas({
           depth < maxDepth &&
           !nextAncestors.has(childMod!.id) &&
           (childMod!.payload.canvas?.nodes?.length ?? 0) > 0
-        const isCycleGuard = Boolean(childMod && nextAncestors.has(childMod.id))
         const isSelectedChild = Boolean(childMod && selectedNestedModuleId === childMod.id)
 
         return (
@@ -199,15 +327,11 @@ function NestedSubCanvas({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation()
-              if (childMod) {
-                onSelectNestedModule(parentNodeId, childMod.id)
-              }
+              if (childMod) onSelectNestedModule(parentNodeId, childMod.id)
             }}
             onDoubleClick={(e) => {
               e.stopPropagation()
-              if (childMod) {
-                onDrillDownModule(childMod.id, mod.id)
-              }
+              if (childMod) onDrillDownModule(childMod.id, mod.id)
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && childMod) {
@@ -216,31 +340,15 @@ function NestedSubCanvas({
               }
             }}
           >
-            <div className="flex items-center justify-between gap-1">
-              <span className="fc-node-title text-xs">{title}</span>
-              {childMod ? (
-                <button
-                  type="button"
-                  className="fc-node-action-btn fc-node-action-btn--drill"
-                  title={`下钻进入 ${childMod.title}`}
-                  aria-label={`下钻进入 ${childMod.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onDrillDownModule(childMod.id, mod.id)
-                  }}
-                >
-                  <CornerDownRightIcon className="size-3" />
-                </button>
-              ) : null}
-            </div>
+            <span className="fc-node-title text-xs">{title}</span>
             {canRecurse && childMod ? (
               <div className="fc-nested-viewport">
                 <NestedSubCanvas
                   parentNodeId={`${parentNodeId}:${cn.id}`}
                   mod={childMod}
                   hydrated={hydrated}
-                  bodyW={Math.max(120, cn.w - 18)}
-                  bodyH={Math.max(64, cn.h - 42)}
+                  bodyW={Math.max(100, cn.w - 14)}
+                  bodyH={Math.max(54, cn.h - 32)}
                   depth={depth + 1}
                   maxDepth={maxDepth}
                   ancestors={nextAncestors}
@@ -249,17 +357,7 @@ function NestedSubCanvas({
                   onDrillDownModule={onDrillDownModule}
                 />
               </div>
-            ) : (
-              <div className="truncate text-[11px] text-muted-foreground">
-                {isCycleGuard
-                  ? "循环引用保护（点击下钻）"
-                  : cn.roleLabel ||
-                    childMod?.plain ||
-                    childRef?.plain ||
-                    cn.body ||
-                    (childMod ? `${childMod.stats.childCount} 子模块 · ${childMod.stats.ruleCount} 规则` : "")}
-              </div>
-            )}
+            ) : null}
           </div>
         )
       })}
@@ -277,6 +375,7 @@ export function FreeCanvasNodeCard({
   pulsed,
   editable,
   expandOverride = "auto",
+  nestedView = "list",
   maxInlineDepth = 2,
   rootAncestorIds,
   selectedNestedModuleId,
@@ -285,6 +384,7 @@ export function FreeCanvasNodeCard({
   onDrillDownModule,
   onOpenMirrorItem,
   onOpenWikiDoc,
+  onOpenDetailForNode,
   onStartDragNode,
   onStartResizeNode,
   onStartConnectPort,
@@ -310,25 +410,31 @@ export function FreeCanvasNodeCard({
       : "card"
 
   const isNested = node.nodeType === "module" && Boolean(mod) && effectiveDisplayMode === "nested"
+  const variant = resolveNodeVariant(node, effectiveDisplayMode)
   const tone = resolveModuleTone(mod, node)
 
   const handleDoubleClick = (e: React.MouseEvent) => {
     e.stopPropagation()
-    if (editable) return
+    if (editable) {
+      onOpenDetailForNode?.(node.id)
+      return
+    }
     if (node.nodeType === "module" && mod) {
       onDrillDownModule(mod.id)
     } else if (node.nodeType === "mirror_item" && mirrorRef) {
       onOpenMirrorItem(mirrorRef.id)
     } else if (node.nodeType === "wiki_document" && wikiDoc) {
       onOpenWikiDoc(wikiDoc.id)
+    } else if (node.nodeType === "note") {
+      onOpenDetailForNode?.(node.id)
     }
   }
 
   const classNames = [
     "fc-node",
     `fc-tone--${tone}`,
+    `fc-node--${variant}`,
     isNested ? "fc-node--nested" : "",
-    node.nodeType === "note" ? "fc-node--note" : "",
     isDangling ? "fc-node--dangling" : "",
     selected ? "fc-node--selected" : "",
     dimmed ? "fc-node--dimmed" : "",
@@ -337,68 +443,267 @@ export function FreeCanvasNodeCard({
     .filter(Boolean)
     .join(" ")
 
-  const renderHeaderTitle = () => {
-    if (node.nodeType === "module" && mod) {
-      const kindMeta = MODULE_KIND_META[mod.payload.moduleKind ?? "capability"]
+  const renderActionButtons = (compact = false) => (
+    <div className={`fc-node-actions ${compact ? "fc-node-actions--compact" : ""}`}>
+      {editable && node.nodeType === "module" && mod && onToggleDisplayMode ? (
+        <button
+          type="button"
+          className="fc-node-action-btn"
+          title={isNested ? "折叠为引用卡片" : "切换为原位嵌套容器"}
+          aria-label={isNested ? "折叠为引用卡片" : "切换为原位嵌套容器"}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleDisplayMode(node.id)
+          }}
+        >
+          {isNested ? <Minimize2Icon className="size-3" /> : <Maximize2Icon className="size-3" />}
+        </button>
+      ) : null}
+      {node.nodeType === "module" && mod ? (
+        <button
+          type="button"
+          className="fc-node-action-btn fc-node-action-btn--drill"
+          title={`下钻查看「${mod.title}」`}
+          aria-label={`下钻查看 ${mod.title}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onDrillDownModule(mod.id)
+          }}
+        >
+          <CornerDownRightIcon className="size-3" />
+        </button>
+      ) : null}
+      {node.nodeType === "mirror_item" && mirrorRef ? (
+        <button
+          type="button"
+          className="fc-node-action-btn fc-node-action-btn--drill"
+          title={`打开「${mirrorRef.title}」`}
+          aria-label={`打开 ${mirrorRef.title}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpenMirrorItem(mirrorRef.id)
+          }}
+        >
+          <ArrowUpRightIcon className="size-3" />
+        </button>
+      ) : null}
+      {node.nodeType === "wiki_document" && wikiDoc ? (
+        <button
+          type="button"
+          className="fc-node-action-btn fc-node-action-btn--drill"
+          title={`打开 Wiki「${wikiDoc.title}」`}
+          aria-label={`打开 Wiki ${wikiDoc.title}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpenWikiDoc(wikiDoc.id)
+          }}
+        >
+          <ArrowUpRightIcon className="size-3" />
+        </button>
+      ) : null}
+      {editable && onDeleteNode ? (
+        <button
+          type="button"
+          className="fc-node-action-btn"
+          title="从当前画布移除（不删源实体）"
+          aria-label="从当前画布移除"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onDeleteNode(node.id)
+          }}
+        >
+          <Trash2Icon className="size-3" />
+        </button>
+      ) : null}
+    </div>
+  )
+
+  const renderContent = () => {
+    if (isDangling) {
       return (
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="fc-node-kind-pill">{kindMeta.label}</span>
-            {node.roleLabel ? <span className="fc-node-role-pill">{node.roleLabel}</span> : null}
-          </div>
-          <div className="fc-node-title mt-1" title={mod.title}>
-            {mod.title}
-          </div>
+        <div
+          className={`fc-pill-inner ${editable ? "fc-node-head--editable" : ""}`}
+          onPointerDown={(e) => {
+            if (editable && onStartDragNode) onStartDragNode(e, node)
+          }}
+        >
+          <AlertTriangleIcon className="size-3.5 shrink-0 text-destructive" />
+          <span className="fc-node-title flex-1">
+            {node.targetSlug || node.targetId || node.id}
+          </span>
+          {renderActionButtons(true)}
         </div>
       )
     }
-    if (node.nodeType === "mirror_item" && mirrorRef) {
-      const catUi = getMirrorCategoryUi(mirrorRef.category as MirrorCategory)
+
+    // 1. Slim Mind-Map Pill / Reference Row (module pill, mirror_item, wiki_document)
+    if (variant === "pill") {
+      const title =
+        mod?.title ?? mirrorRef?.title ?? wikiDoc?.title ?? node.title ?? node.targetSlug ?? node.id
+      const shortTag =
+        node.nodeType === "wiki_document"
+          ? "Wiki"
+          : node.nodeType === "mirror_item" && mirrorRef
+            ? getMirrorCategoryUi(mirrorRef.category as MirrorCategory).label
+            : mod && mod.stats.childCount > 0
+              ? `${mod.stats.childCount} 项`
+              : mod && mod.stats.ruleCount > 0
+                ? `${mod.stats.ruleCount} 规`
+                : node.roleLabel && node.roleLabel.length <= 4
+                  ? node.roleLabel
+                  : ""
+
       return (
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="fc-node-kind-pill">{catUi.label}</span>
-            {node.roleLabel ? <span className="fc-node-role-pill">{node.roleLabel}</span> : null}
-          </div>
-          <div className="fc-node-title mt-1" title={mirrorRef.title}>
-            {mirrorRef.title}
-          </div>
+        <div
+          className={`fc-pill-inner ${editable ? "fc-node-head--editable" : ""}`}
+          onPointerDown={(e) => {
+            if (editable && onStartDragNode) onStartDragNode(e, node)
+          }}
+        >
+          <span className="fc-pill-icon" aria-hidden="true">
+            {node.nodeType === "wiki_document" ? (
+              <BookOpenIcon className="size-3.5" />
+            ) : node.nodeType === "mirror_item" ? (
+              <LayersIcon className="size-3.5" />
+            ) : (
+              <HashIcon className="size-3" />
+            )}
+          </span>
+          <span className="fc-node-title flex-1" title={title}>
+            {title}
+          </span>
+          {shortTag ? <span className="fc-pill-tag">{shortTag}</span> : null}
+          {renderActionButtons(true)}
         </div>
       )
     }
-    if (node.nodeType === "wiki_document" && wikiDoc) {
+
+    // 2. Sticky Note
+    if (variant === "note") {
       return (
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="fc-node-kind-pill">
-              <BookOpenIcon className="mr-1 size-2.5" />
-              Wiki
+        <>
+          <div
+            className={`fc-note-head ${editable ? "fc-node-head--editable" : ""}`}
+            onPointerDown={(e) => {
+              if (editable && onStartDragNode) onStartDragNode(e, node)
+            }}
+          >
+            <StickyNoteIcon className="size-3 shrink-0 opacity-70" />
+            <span className="fc-node-title flex-1">{node.title || "便签"}</span>
+            {renderActionButtons(true)}
+          </div>
+          <div className="fc-note-body">
+            <p className="whitespace-pre-wrap">{node.body || "空白便签"}</p>
+          </div>
+        </>
+      )
+    }
+
+    // 3. Structured Nested Panel Card (default readable list or optional mini-map)
+    if (variant === "panel" && mod) {
+      const countLabel =
+        mod.stats.childCount > 0
+          ? `${mod.stats.childCount}`
+          : mod.stats.ruleCount > 0
+            ? `${mod.stats.ruleCount} 规`
+            : ""
+      return (
+        <>
+          <div
+            className={`fc-panel-head ${editable ? "fc-node-head--editable" : ""}`}
+            onPointerDown={(e) => {
+              if (editable && onStartDragNode) onStartDragNode(e, node)
+            }}
+          >
+            <span className="fc-panel-dot" aria-hidden="true" />
+            <span className="fc-node-title flex-1" title={mod.title}>
+              {mod.title}
             </span>
+            {countLabel ? <span className="fc-panel-count">{countLabel}</span> : null}
+            {renderActionButtons(false)}
           </div>
-          <div className="fc-node-title mt-1" title={wikiDoc.title}>
-            {wikiDoc.title}
-          </div>
-        </div>
+
+          {nestedView === "mini" ? (
+            <div className="fc-nested-viewport">
+              <NestedSubCanvas
+                parentNodeId={node.id}
+                mod={mod}
+                hydrated={hydrated}
+                bodyW={Math.max(140, node.w - 14)}
+                bodyH={Math.max(72, node.h - 42)}
+                depth={1}
+                maxDepth={maxInlineDepth}
+                ancestors={rootAncestorIds}
+                selectedNestedModuleId={selectedNestedModuleId}
+                onSelectNestedModule={onSelectNestedModule}
+                onDrillDownModule={onDrillDownModule}
+              />
+            </div>
+          ) : (
+            <NestedPanelList
+              parentNodeId={node.id}
+              mod={mod}
+              hydrated={hydrated}
+              bodyH={Math.max(76, node.h - 38)}
+              selectedNestedModuleId={selectedNestedModuleId}
+              onSelectNestedModule={onSelectNestedModule}
+              onDrillDownModule={onDrillDownModule}
+              onOpenMirrorItem={onOpenMirrorItem}
+              onOpenWikiDoc={onOpenWikiDoc}
+            />
+          )}
+        </>
       )
     }
-    if (node.nodeType === "note") {
-      return (
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <StickyNoteIcon className="size-3.5 shrink-0 opacity-75" />
-            <span className="fc-node-title">{node.title || "画布便签"}</span>
-          </div>
-        </div>
-      )
-    }
+
+    // 4. Compact Summary Card
+    const title = mod?.title ?? mirrorRef?.title ?? wikiDoc?.title ?? node.title ?? node.id
+    const plainDesc =
+      mod?.plain ||
+      mod?.payload.logic?.summary ||
+      mirrorRef?.plain ||
+      wikiDoc?.relative_path ||
+      ""
+    const subText =
+      node.roleLabel && plainDesc && !plainDesc.startsWith(node.roleLabel)
+        ? `${node.roleLabel} · ${plainDesc}`
+        : plainDesc || node.roleLabel || ""
+    const badgeText = mod
+      ? mod.stats.childCount > 0
+        ? `${mod.stats.childCount} 项`
+        : mod.stats.ruleCount > 0
+          ? `${mod.stats.ruleCount} 规`
+          : MODULE_KIND_META[mod.payload.moduleKind ?? "capability"].label
+      : mirrorRef
+        ? getMirrorCategoryUi(mirrorRef.category as MirrorCategory).label
+        : "Wiki"
+
     return (
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 text-destructive">
-          <AlertTriangleIcon className="size-3.5 shrink-0" />
-          <span className="text-xs font-semibold">引用已失效</span>
+      <>
+        <div
+          className={`fc-card-head ${editable ? "fc-node-head--editable" : ""}`}
+          onPointerDown={(e) => {
+            if (editable && onStartDragNode) onStartDragNode(e, node)
+          }}
+        >
+          <span className="fc-panel-dot" aria-hidden="true" />
+          <span className="fc-node-title flex-1" title={title}>
+            {title}
+          </span>
+          <span className="fc-pill-tag">{badgeText}</span>
+          {renderActionButtons(true)}
         </div>
-        <div className="fc-node-title mt-1">{node.targetSlug || node.targetId || node.id}</div>
-      </div>
+        {subText ? (
+          <div className="fc-card-body">
+            <p className="line-clamp-2">{subText}</p>
+          </div>
+        ) : null}
+      </>
     )
   }
 
@@ -406,6 +711,7 @@ export function FreeCanvasNodeCard({
     <div
       data-fc-node={node.id}
       data-fc-display-mode={effectiveDisplayMode}
+      data-fc-variant={variant}
       className={classNames}
       style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
       onPointerDown={(e) => {
@@ -414,145 +720,7 @@ export function FreeCanvasNodeCard({
       }}
       onDoubleClick={handleDoubleClick}
     >
-      {node.nodeType !== "note" ? <div className="fc-node-accent-bar" /> : null}
-
-      <div
-        className={`fc-node-head ${editable ? "fc-node-head--editable" : ""}`}
-        onPointerDown={(e) => {
-          if (editable && onStartDragNode) {
-            onStartDragNode(e, node)
-          }
-        }}
-      >
-        {renderHeaderTitle()}
-        <div className="flex shrink-0 items-center gap-0.5">
-          {editable && node.nodeType === "module" && mod && onToggleDisplayMode ? (
-            <button
-              type="button"
-              className="fc-node-action-btn"
-              title={isNested ? "折叠为引用卡片" : "切换为原位嵌套容器"}
-              aria-label={isNested ? "折叠为引用卡片" : "切换为原位嵌套容器"}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleDisplayMode(node.id)
-              }}
-            >
-              {isNested ? <Minimize2Icon className="size-3.5" /> : <Maximize2Icon className="size-3.5" />}
-            </button>
-          ) : null}
-          {node.nodeType === "module" && mod ? (
-            <button
-              type="button"
-              className="fc-node-action-btn fc-node-action-btn--drill"
-              title={`下钻查看「${mod.title}」`}
-              aria-label={`下钻查看 ${mod.title}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onDrillDownModule(mod.id)
-              }}
-            >
-              <CornerDownRightIcon className="size-3.5" />
-              {!isNested ? null : <span>下钻</span>}
-            </button>
-          ) : null}
-          {node.nodeType === "mirror_item" && mirrorRef ? (
-            <button
-              type="button"
-              className="fc-node-action-btn fc-node-action-btn--drill"
-              title={`打开「${mirrorRef.title}」`}
-              aria-label={`打开 ${mirrorRef.title}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onOpenMirrorItem(mirrorRef.id)
-              }}
-            >
-              <ArrowUpRightIcon className="size-3.5" />
-            </button>
-          ) : null}
-          {node.nodeType === "wiki_document" && wikiDoc ? (
-            <button
-              type="button"
-              className="fc-node-action-btn fc-node-action-btn--drill"
-              title={`打开 Wiki「${wikiDoc.title}」`}
-              aria-label={`打开 Wiki ${wikiDoc.title}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onOpenWikiDoc(wikiDoc.id)
-              }}
-            >
-              <ArrowUpRightIcon className="size-3.5" />
-            </button>
-          ) : null}
-          {editable && onDeleteNode ? (
-            <button
-              type="button"
-              className="fc-node-action-btn"
-              title="从当前画布移除（不删源实体）"
-              aria-label="从当前画布移除"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onDeleteNode(node.id)
-              }}
-            >
-              <Trash2Icon className="size-3.5" />
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      {isNested && mod ? (
-        <div className="fc-nested-viewport">
-          <NestedSubCanvas
-            parentNodeId={node.id}
-            mod={mod}
-            hydrated={hydrated}
-            bodyW={Math.max(160, node.w - 18)}
-            bodyH={Math.max(88, node.h - 86)}
-            depth={1}
-            maxDepth={maxInlineDepth}
-            ancestors={rootAncestorIds}
-            selectedNestedModuleId={selectedNestedModuleId}
-            onSelectNestedModule={onSelectNestedModule}
-            onDrillDownModule={onDrillDownModule}
-          />
-        </div>
-      ) : (
-        <div className="fc-node-body">
-          {node.nodeType === "module" && mod ? (
-            <p className="line-clamp-2">{mod.plain || mod.payload.logic?.summary || mod.subtitle || "点击查看业务逻辑"}</p>
-          ) : node.nodeType === "mirror_item" && mirrorRef ? (
-            <p className="line-clamp-2">{mirrorRef.plain || mirrorRef.subtitle || `${mirrorRef.category}/${mirrorRef.slug}`}</p>
-          ) : node.nodeType === "wiki_document" && wikiDoc ? (
-            <p className="truncate font-mono text-[11px]">{wikiDoc.relative_path}</p>
-          ) : node.nodeType === "note" ? (
-            <p className="line-clamp-4 whitespace-pre-wrap">{node.body || "空白便签"}</p>
-          ) : (
-            <p className="text-[11px]">源实体不存在或已被删除，可在编辑态移除或重绑。</p>
-          )}
-        </div>
-      )}
-
-      {node.nodeType === "module" && mod ? (
-        <div className="fc-node-foot">
-          <span className="inline-flex items-center gap-1.5 truncate">
-            {mod.stats.childCount > 0 ? (
-              <span className="inline-flex items-center gap-0.5">
-                <LayersIcon className="size-3" />
-                {mod.stats.childCount} 子模块
-              </span>
-            ) : (
-              <span>原子模块</span>
-            )}
-            {mod.stats.ruleCount > 0 ? <span>· {mod.stats.ruleCount} 规则</span> : null}
-          </span>
-          <span className="font-mono text-[10px] opacity-70">{isNested ? "嵌套" : "引用"}</span>
-        </div>
-      ) : null}
+      {renderContent()}
 
       {editable
         ? PORT_SIDES.map((side) => (

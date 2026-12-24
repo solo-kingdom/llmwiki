@@ -1977,6 +1977,8 @@ export type CanvasEdgeKind = "flow" | "sync" | "async" | "data" | "control" | "f
 export type CanvasPortSide = "auto" | "top" | "right" | "bottom" | "left"
 export type CanvasNodeType = "module" | "mirror_item" | "wiki_document" | "note"
 export type CanvasDisplayMode = "card" | "nested"
+export type CanvasNodeVariant = "pill" | "card" | "panel" | "note"
+export type CanvasLayoutMode = "hybrid" | "mindmap" | "free"
 
 export interface CanvasBusinessRule {
   id: string
@@ -2016,6 +2018,7 @@ export interface CanvasNode {
   targetCategory?: string
   targetSlug?: string
   displayMode?: CanvasDisplayMode
+  variant?: CanvasNodeVariant
   x: number
   y: number
   w: number
@@ -2048,6 +2051,7 @@ export interface CanvasEdge {
 export interface CanvasBody {
   gridSize: number
   defaultExpandDepth: number
+  layoutMode?: CanvasLayoutMode
   groups: CanvasGroup[]
   nodes: CanvasNode[]
   edges: CanvasEdge[]

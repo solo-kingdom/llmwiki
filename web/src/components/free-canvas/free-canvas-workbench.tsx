@@ -7,13 +7,13 @@ import {
   FolderPlusIcon,
   GitBranchIcon,
   ImageIcon,
+  InfoIcon,
   LayersIcon,
   LayoutGridIcon,
+  ListTreeIcon,
   MapIcon,
   Maximize2Icon,
   Minimize2Icon,
-  PanelRightCloseIcon,
-  PanelRightOpenIcon,
   PencilIcon,
   PlusIcon,
   Redo2Icon,
@@ -69,8 +69,12 @@ import {
   type Point,
   type Rect,
 } from "./free-canvas-geometry"
-import { FreeCanvasInspector, type FreeCanvasSelection } from "./free-canvas-inspector"
-import { FreeCanvasNodeCard } from "./free-canvas-node"
+import {
+  FreeCanvasDetailDialog,
+  FreeCanvasQuickCard,
+  type FreeCanvasSelection,
+} from "./free-canvas-inspector"
+import { FreeCanvasNodeCard, type FreeCanvasNestedView } from "./free-canvas-node"
 import { FreeCanvasPickerDialog } from "./free-canvas-picker-dialog"
 
 export interface FreeCanvasWorkbenchProps {
@@ -215,10 +219,13 @@ export function FreeCanvasWorkbench({
 
   const [editable, setEditable] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
-  const [inspectorOpen, setInspectorOpen] = React.useState(() => Boolean(initialFocusNodeId))
-  const [minimapOpen, setMinimapOpen] = React.useState(true)
+  const [quickCardOpen, setQuickCardOpen] = React.useState(() => Boolean(initialFocusNodeId))
+  const [detailDialogOpen, setDetailDialogOpen] = React.useState(false)
+  const [minimapOpen, setMinimapOpen] = React.useState(false)
   const [expandOverride, setExpandOverride] = React.useState<"auto" | "expand_all" | "collapse_all">("auto")
-  const [maxInlineDepth, setMaxInlineDepth] = React.useState<1 | 2>(2)
+  const [nestedView, setNestedView] = React.useState<FreeCanvasNestedView>("list")
+  const [hoveredEdgeId, setHoveredEdgeId] = React.useState<string | null>(null)
+  const [maxInlineDepth] = React.useState<1 | 2>(2)
 
   const [selection, setSelection] = React.useState<FreeCanvasSelection>(() =>
     initialFocusNodeId && serverPayload.canvas?.nodes?.some((n) => n.id === initialFocusNodeId)
@@ -299,12 +306,11 @@ export function FreeCanvasWorkbench({
     return () => ro.disconnect()
   }, [])
 
-  const centerOnRect = React.useCallback((rect: Rect, padding = 44, reserveInspector = false) => {
+  const centerOnRect = React.useCallback((rect: Rect, padding = 44) => {
     const el = stageRef.current
     const fullW = Math.max(240, el?.clientWidth || 960)
     const vh = Math.max(180, el?.clientHeight || 600)
-    const vw = reserveInspector && fullW > 560 ? Math.max(240, fullW - 356) : fullW
-    const next = computeFitTransform(rect, vw, vh, padding)
+    const next = computeFitTransform(rect, fullW, vh, padding)
     setViewport(next)
   }, [])
 
@@ -485,7 +491,7 @@ export function FreeCanvasWorkbench({
       return { ...prev, canvas: { ...b, groups: [...b.groups, group] } }
     })
     setSelection({ kind: "group", id })
-    setInspectorOpen(true)
+    setQuickCardOpen(true)
   }
 
   const handleAddNote = () => {
@@ -494,19 +500,20 @@ export function FreeCanvasWorkbench({
     const note: CanvasNode = {
       id,
       nodeType: "note",
+      variant: "note",
       title: "业务说明便签",
       body: "记录该区域的关键假设、边界或待办事项…",
-      x: snapToGrid(center.x - 120, gridSize),
-      y: snapToGrid(center.y - 60, gridSize),
-      w: 240,
-      h: 120,
+      x: snapToGrid(center.x - 102, gridSize),
+      y: snapToGrid(center.y - 48, gridSize),
+      w: 204,
+      h: 96,
     }
     commitDraft((prev) => {
       const b = ensureCanvasBody(prev)
       return { ...prev, canvas: { ...b, nodes: [...b.nodes, note] } }
     })
     setSelection({ kind: "node", id })
-    setInspectorOpen(true)
+    setQuickCardOpen(true)
   }
 
   const insertCanvasNode = (cfg: {
@@ -527,8 +534,9 @@ export function FreeCanvasWorkbench({
     }
     const center = viewportCenterWorld()
     const isNested = cfg.nodeType === "module" && cfg.displayMode === "nested"
-    const w = isNested ? 460 : 252
-    const h = isNested ? 276 : 124
+    const isRef = cfg.nodeType === "mirror_item" || cfg.nodeType === "wiki_document"
+    const w = isNested ? 252 : isRef ? 216 : 204
+    const h = isNested ? 180 : isRef ? 38 : 44
     const offset = (body.nodes.length % 5) * 24
     const id = makeShortId("n")
     const node: CanvasNode = {
@@ -538,6 +546,7 @@ export function FreeCanvasWorkbench({
       ...(cfg.targetCategory ? { targetCategory: cfg.targetCategory } : {}),
       ...(cfg.targetSlug ? { targetSlug: cfg.targetSlug } : {}),
       ...(cfg.nodeType === "module" ? { displayMode: cfg.displayMode ?? "card" } : {}),
+      ...(isNested ? { variant: "panel" } : { variant: "pill" }),
       ...(cfg.roleLabel ? { roleLabel: cfg.roleLabel } : {}),
       x: snapToGrid(center.x - w / 2 + offset, gridSize),
       y: snapToGrid(center.y - h / 2 + offset, gridSize),
@@ -549,7 +558,7 @@ export function FreeCanvasWorkbench({
       return { ...prev, canvas: { ...b, nodes: [...b.nodes, node] } }
     })
     setSelection({ kind: "node", id })
-    setInspectorOpen(true)
+    setQuickCardOpen(true)
   }
 
   const handleCreatedAndInsert = async (
@@ -602,9 +611,14 @@ export function FreeCanvasWorkbench({
       notify.error("不能切换为嵌套形态：目标模块与当前画布存在循环嵌套依赖")
       return
     }
-    const nextW = nextMode === "nested" ? Math.max(node.w, 460) : Math.min(node.w, 252)
-    const nextH = nextMode === "nested" ? Math.max(node.h, 276) : Math.min(node.h, 124)
-    handleUpdateNode(nodeId, { displayMode: nextMode, w: nextW, h: nextH })
+    const nextW = nextMode === "nested" ? Math.max(node.w, 252) : Math.min(node.w, 216)
+    const nextH = nextMode === "nested" ? Math.max(node.h, 180) : Math.min(node.h, 72)
+    handleUpdateNode(nodeId, {
+      displayMode: nextMode,
+      variant: nextMode === "nested" ? "panel" : "card",
+      w: nextW,
+      h: nextH,
+    })
   }
 
   const handleDeleteNode = React.useCallback(
@@ -722,7 +736,7 @@ export function FreeCanvasWorkbench({
         return { ...prev, canvas: { ...b, edges: [...b.edges, edge] } }
       })
       setSelection({ kind: "edge", id })
-      setInspectorOpen(true)
+      setQuickCardOpen(true)
     },
     [commitDraft],
   )
@@ -738,6 +752,7 @@ export function FreeCanvasWorkbench({
     if ((e.target as HTMLElement | null)?.closest("[data-fc-hud='1']")) return
     setSearchFocused(false)
     setSelection({ kind: "root" })
+    setQuickCardOpen(false)
     beginGesture({
       kind: "pan",
       startClientX: e.clientX,
@@ -777,8 +792,8 @@ export function FreeCanvasWorkbench({
       startClientY: e.clientY,
       origW: node.w,
       origH: node.h,
-      minW: isNested ? 320 : 180,
-      minH: isNested ? 200 : 88,
+      minW: isNested ? 204 : 96,
+      minH: isNested ? 120 : 32,
     })
   }
 
@@ -1030,7 +1045,7 @@ export function FreeCanvasWorkbench({
   // Keyboard shortcuts
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (pickerState.open) return
+      if (pickerState.open || detailDialogOpen) return
       const target = e.target as HTMLElement | null
       const inInput =
         target &&
@@ -1085,6 +1100,7 @@ export function FreeCanvasWorkbench({
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [
     pickerState.open,
+    detailDialogOpen,
     editable,
     isDirty,
     saving,
@@ -1126,10 +1142,10 @@ export function FreeCanvasWorkbench({
 
   const handlePickSearchHit = (hit: CanvasSearchEntry) => {
     setSearchFocused(false)
-    setInspectorOpen(true)
+    setQuickCardOpen(true)
     if (hit.kind === "group" && hit.groupId) {
       const grp = body.groups.find((g) => g.id === hit.groupId)
-      if (grp) centerOnRect(grp, 64, true)
+      if (grp) centerOnRect(grp, 64)
       setSelection({ kind: "group", id: hit.groupId })
       return
     }
@@ -1139,7 +1155,7 @@ export function FreeCanvasWorkbench({
         const src = nodeById.get(edge.from)
         const dst = nodeById.get(edge.to)
         if (src && dst) {
-          centerOnRect(computeCanvasBounds([], [src, dst]), 72, true)
+          centerOnRect(computeCanvasBounds([], [src, dst]), 72)
         }
       }
       setSelection({ kind: "edge", id: hit.edgeId })
@@ -1148,7 +1164,7 @@ export function FreeCanvasWorkbench({
     if (hit.focusNodeId) {
       const target = nodeById.get(hit.focusNodeId)
       if (target) {
-        centerOnRect({ x: target.x - 48, y: target.y - 48, w: target.w + 96, h: target.h + 96 }, 44, true)
+        centerOnRect({ x: target.x - 48, y: target.y - 48, w: target.w + 96, h: target.h + 96 }, 44)
         triggerPulse(target.id)
       }
       if (hit.kind === "nested_node" && hit.nestedModuleId) {
@@ -1374,11 +1390,11 @@ export function FreeCanvasWorkbench({
                   type="button"
                   size="xs"
                   variant="ghost"
-                  onClick={() => setMaxInlineDepth((d) => (d === 2 ? 1 : 2))}
-                  title="切换画布原位嵌套渲染深度"
+                  onClick={() => setNestedView((v) => (v === "list" ? "mini" : "list"))}
+                  title="切换嵌套容器展示：可读子项清单 vs 缩略拓扑图"
                 >
-                  <LayersIcon />
-                  <span>嵌套 {maxInlineDepth} 层</span>
+                  {nestedView === "list" ? <ListTreeIcon /> : <LayersIcon />}
+                  <span>{nestedView === "list" ? "子项清单" : "缩略拓扑"}</span>
                 </Button>
               </>
             ) : null}
@@ -1503,13 +1519,16 @@ export function FreeCanvasWorkbench({
             <Button
               type="button"
               size="xs"
-              variant={inspectorOpen ? "secondary" : "ghost"}
-              onClick={() => setInspectorOpen((v) => !v)}
-              aria-label={inspectorOpen ? "收起业务逻辑面板" : "展开业务逻辑面板"}
-              title={inspectorOpen ? "收起业务逻辑面板" : "展开业务逻辑面板"}
+              variant={detailDialogOpen ? "secondary" : "ghost"}
+              onClick={() => {
+                setSelection({ kind: "root" })
+                setDetailDialogOpen(true)
+              }}
+              aria-label="查看当前画布详情"
+              title="查看当前画布完整业务逻辑与规则"
             >
-              {inspectorOpen ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
-              <span>逻辑</span>
+              <InfoIcon />
+              <span>画布详情</span>
             </Button>
           </div>
         </div>
@@ -1533,6 +1552,7 @@ export function FreeCanvasWorkbench({
                 onPointerDown={(e) => {
                   e.stopPropagation()
                   setSelection({ kind: "group", id: grp.id })
+                  setQuickCardOpen(true)
                 }}
               >
                 <div
@@ -1590,14 +1610,24 @@ export function FreeCanvasWorkbench({
               const dashed = edge.dashed || EDGE_KIND_META[edge.edgeKind ?? "flow"].defaultDashed
               const marker = isSelected ? "url(#fc-arrow-selected)" : "url(#fc-arrow-default)"
               return (
-                <g key={edge.id} data-fc-edge={edge.id}>
+                <g
+                  key={edge.id}
+                  data-fc-edge={edge.id}
+                  onPointerEnter={() => setHoveredEdgeId(edge.id)}
+                  onPointerLeave={() => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
+                >
                   <path
                     d={curve.path}
                     className="fc-edge-hit"
                     onPointerDown={(e) => {
                       e.stopPropagation()
                       setSelection({ kind: "edge", id: edge.id })
-                      setInspectorOpen(true)
+                      setQuickCardOpen(true)
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation()
+                      setSelection({ kind: "edge", id: edge.id })
+                      setDetailDialogOpen(true)
                     }}
                   />
                   <path
@@ -1606,11 +1636,12 @@ export function FreeCanvasWorkbench({
                       "fc-edge-path",
                       `fc-edge-path--${edge.edgeKind ?? "flow"}`,
                       isSelected ? "fc-edge-path--selected" : "",
+                      hoveredEdgeId === edge.id ? "fc-edge-path--hover" : "",
                       isDimmed ? "fc-edge-path--dimmed" : "",
                     ]
                       .filter(Boolean)
                       .join(" ")}
-                    strokeDasharray={dashed ? "6 4" : undefined}
+                    strokeDasharray={dashed ? "5 4" : undefined}
                     markerEnd={marker}
                     markerStart={edge.bidirectional ? marker : undefined}
                   />
@@ -1627,10 +1658,12 @@ export function FreeCanvasWorkbench({
             ) : null}
           </svg>
 
-          {/* 3. Edge Label Pills */}
+          {/* 3. Edge Label Pills (shown cleanly when edge is long enough, hovered, or selected) */}
           {computedEdges.map(({ edge, curve }) => {
             if (!edge.label) return null
             const isSelected = selection.kind === "edge" && selection.id === edge.id
+            const isHovered = hoveredEdgeId === edge.id
+            if (!isSelected && !isHovered && curve.length < 104) return null
             const isDimmed = Boolean(lineageTrace && !lineageTrace.edgeIds.has(edge.id))
             return (
               <button
@@ -1638,7 +1671,7 @@ export function FreeCanvasWorkbench({
                 type="button"
                 className={[
                   "fc-edge-label-pill",
-                  isSelected ? "fc-edge-label-pill--selected" : "",
+                  isSelected || isHovered ? "fc-edge-label-pill--selected" : "",
                   isDimmed ? "fc-edge-label-pill--dimmed" : "",
                 ]
                   .filter(Boolean)
@@ -1647,7 +1680,12 @@ export function FreeCanvasWorkbench({
                 onPointerDown={(e) => {
                   e.stopPropagation()
                   setSelection({ kind: "edge", id: edge.id })
-                  setInspectorOpen(true)
+                  setQuickCardOpen(true)
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation()
+                  setSelection({ kind: "edge", id: edge.id })
+                  setDetailDialogOpen(true)
                 }}
               >
                 {edge.label}
@@ -1673,20 +1711,25 @@ export function FreeCanvasWorkbench({
                 pulsed={pulsedNodeId === node.id}
                 editable={editable}
                 expandOverride={editable ? "auto" : expandOverride}
+                nestedView={nestedView}
                 maxInlineDepth={maxInlineDepth}
                 rootAncestorIds={rootAncestorIds}
                 selectedNestedModuleId={selectedNestedModuleId}
                 onSelectNode={(id) => {
                   setSelection({ kind: "node", id })
-                  setInspectorOpen(true)
+                  setQuickCardOpen(true)
                 }}
                 onSelectNestedModule={(parentNodeId, nestedModuleId) => {
                   setSelection({ kind: "nested_module", parentNodeId, moduleId: nestedModuleId })
-                  setInspectorOpen(true)
+                  setQuickCardOpen(true)
                 }}
                 onDrillDownModule={onDrillDownModule}
                 onOpenMirrorItem={(id) => onOpenMirrorItem(id)}
                 onOpenWikiDoc={onOpenWikiDoc}
+                onOpenDetailForNode={(id) => {
+                  setSelection({ kind: "node", id })
+                  setDetailDialogOpen(true)
+                }}
                 onStartDragNode={handleStartDragNode}
                 onStartResizeNode={handleStartResizeNode}
                 onStartConnectPort={handleStartConnectPort}
@@ -1703,7 +1746,7 @@ export function FreeCanvasWorkbench({
             <div className="fc-empty-card">
               <div className="text-sm font-semibold">{item.title}</div>
               <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                {draftPayload.logic?.summary || item.plain || "当前为原子业务模块，可在右侧查看业务规则，或进入编辑态向画布组合子模块。"}
+                {draftPayload.logic?.summary || item.plain || "当前为原子业务模块，可点击下方查看业务规则详情，或进入编辑态向画布组合子模块。"}
               </p>
               <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                 <Button
@@ -1712,10 +1755,10 @@ export function FreeCanvasWorkbench({
                   variant="secondary"
                   onClick={() => {
                     setSelection({ kind: "root" })
-                    setInspectorOpen(true)
+                    setDetailDialogOpen(true)
                   }}
                 >
-                  <PanelRightOpenIcon />
+                  <InfoIcon />
                   <span>查看业务逻辑</span>
                 </Button>
                 <Button
@@ -1793,10 +1836,10 @@ export function FreeCanvasWorkbench({
           ) : null}
         </div>
 
-        {/* Bottom-right Minimap */}
+        {/* Bottom-right Minimap (shifts cleanly left of the bottom-right quick card when both open) */}
         {minimapOpen && (body.nodes.length > 0 || body.groups.length > 0) ? (
           <div
-            className={`fc-minimap ${inspectorOpen ? "fc-minimap--shifted" : ""}`}
+            className={`fc-minimap ${quickCardOpen ? "fc-minimap--shifted" : ""}`}
             data-fc-hud="1"
             aria-label="画布鹰眼缩略图"
           >
@@ -1847,9 +1890,9 @@ export function FreeCanvasWorkbench({
         ) : null}
       </div>
 
-      {/* Right Business Logic Inspector */}
-      {inspectorOpen ? (
-        <FreeCanvasInspector
+      {/* Bottom-right Concise Quick Preview Card */}
+      {quickCardOpen ? (
+        <FreeCanvasQuickCard
           rootItem={item}
           draftPayload={draftPayload}
           hydrated={hydrated}
@@ -1858,23 +1901,42 @@ export function FreeCanvasWorkbench({
           activeLineageDir={
             selection.kind === "node" && lineage?.nodeId === selection.id ? lineage.dir : null
           }
-          onClose={() => setInspectorOpen(false)}
-          onSelectRoot={() => setSelection({ kind: "root" })}
+          onClose={() => setQuickCardOpen(false)}
+          onOpenDetail={() => setDetailDialogOpen(true)}
           onDrillDownModule={onDrillDownModule}
           onOpenMirrorItem={onOpenMirrorItem}
           onOpenWikiDoc={onOpenWikiDoc}
           onToggleLineage={handleToggleLineage}
-          onUpdateRootMeta={handleUpdateRootMeta}
-          onUpdateRootLogic={handleUpdateRootLogic}
-          onUpdateNode={handleUpdateNode}
-          onToggleNodeDisplayMode={handleToggleNodeDisplayMode}
-          onDeleteNode={handleDeleteNode}
-          onUpdateEdge={handleUpdateEdge}
-          onDeleteEdge={handleDeleteEdge}
-          onUpdateGroup={handleUpdateGroup}
-          onDeleteGroup={handleDeleteGroup}
         />
       ) : null}
+
+      {/* Centered Full Detail / Edit Modal */}
+      <FreeCanvasDetailDialog
+        open={detailDialogOpen}
+        onOpenChange={setDetailDialogOpen}
+        rootItem={item}
+        draftPayload={draftPayload}
+        hydrated={hydrated}
+        selection={selection}
+        editable={editable}
+        activeLineageDir={
+          selection.kind === "node" && lineage?.nodeId === selection.id ? lineage.dir : null
+        }
+        onSelectRoot={() => setSelection({ kind: "root" })}
+        onDrillDownModule={onDrillDownModule}
+        onOpenMirrorItem={onOpenMirrorItem}
+        onOpenWikiDoc={onOpenWikiDoc}
+        onToggleLineage={handleToggleLineage}
+        onUpdateRootMeta={handleUpdateRootMeta}
+        onUpdateRootLogic={handleUpdateRootLogic}
+        onUpdateNode={handleUpdateNode}
+        onToggleNodeDisplayMode={handleToggleNodeDisplayMode}
+        onDeleteNode={handleDeleteNode}
+        onUpdateEdge={handleUpdateEdge}
+        onDeleteEdge={handleDeleteEdge}
+        onUpdateGroup={handleUpdateGroup}
+        onDeleteGroup={handleDeleteGroup}
+      />
 
       {/* Picker / Create Standalone Module Dialog */}
       {pickerState.open ? (

@@ -242,9 +242,9 @@ const payloadsById: Record<string, Record<string, unknown>> = {
     canvas: {
       gridSize: 12,
       defaultExpandDepth: 1,
+      layoutMode: "hybrid",
       groups: [
-        { id: "grp-commerce", title: "电商交易主链路", subtitle: "commerce", tone: "indigo", x: 36, y: 48, w: 948, h: 408 },
-        { id: "grp-risk", title: "通用风控中台", subtitle: "risk-platform", tone: "amber", x: 336, y: 72, w: 288, h: 192 },
+        { id: "grp-commerce", title: "交易与风控核心链路", subtitle: "commerce · risk-platform", tone: "indigo", x: 36, y: 36, w: 804, h: 336 },
       ],
       nodes: [
         {
@@ -254,12 +254,13 @@ const payloadsById: Record<string, Record<string, unknown>> = {
           targetCategory: "canvas",
           targetSlug: "order-entry",
           displayMode: "card",
+          variant: "card",
           parentGroupId: "grp-commerce",
           roleLabel: "接单入口",
           x: 60,
-          y: 120,
-          w: 240,
-          h: 120,
+          y: 96,
+          w: 216,
+          h: 82,
         },
         {
           id: "n-risk",
@@ -268,13 +269,14 @@ const payloadsById: Record<string, Record<string, unknown>> = {
           targetCategory: "canvas",
           targetSlug: "risk-shared",
           displayMode: "card",
-          parentGroupId: "grp-risk",
+          variant: "pill",
+          parentGroupId: "grp-commerce",
           roleLabel: "下单前初审",
           localNote: "此环节仅做毫秒级规则拦截，不阻塞短信二次核验。",
-          x: 360,
-          y: 120,
-          w: 240,
-          h: 120,
+          x: 336,
+          y: 116,
+          w: 196,
+          h: 42,
         },
         {
           id: "n-payment",
@@ -283,34 +285,62 @@ const payloadsById: Record<string, Record<string, unknown>> = {
           targetCategory: "canvas",
           targetSlug: "payment-core",
           displayMode: "nested",
+          variant: "panel",
           parentGroupId: "grp-commerce",
           roleLabel: "资金清算",
-          x: 660,
-          y: 96,
-          w: 504,
-          h: 312,
-        },
-        {
-          id: "n-ent",
-          nodeType: "mirror_item",
-          targetId: "ent-order",
-          targetCategory: "entities",
-          targetSlug: "order-record",
-          roleLabel: "主表状态",
-          x: 60,
-          y: 300,
-          w: 240,
-          h: 108,
+          x: 588,
+          y: 84,
+          w: 228,
+          h: 148,
         },
         {
           id: "n-note",
           nodeType: "note",
+          variant: "note",
           title: "跨项目复用约定",
-          body: "风控引擎在下单前与大额支付时各复用一次，源实体修改全图实时同步。",
-          x: 360,
-          y: 300,
-          w: 240,
+          body: "共享风控引擎在下单前与大额支付时各复用一次，源实体修改全图实时同步。",
+          x: 60,
+          y: 236,
+          w: 224,
           h: 108,
+        },
+        {
+          id: "n-ent",
+          nodeType: "mirror_item",
+          variant: "pill",
+          targetId: "ent-order",
+          targetCategory: "entities",
+          targetSlug: "order-record",
+          roleLabel: "主表状态",
+          x: 888,
+          y: 84,
+          w: 212,
+          h: 38,
+        },
+        {
+          id: "n-arch",
+          nodeType: "mirror_item",
+          variant: "pill",
+          targetId: "arch-main",
+          targetCategory: "architecture",
+          targetSlug: "platform-arch",
+          roleLabel: "服务拓扑",
+          x: 888,
+          y: 142,
+          w: 212,
+          h: 38,
+        },
+        {
+          id: "n-wiki",
+          nodeType: "wiki_document",
+          variant: "pill",
+          targetId: "doc-guide",
+          targetSlug: "payment-guide",
+          roleLabel: "结算规范",
+          x: 888,
+          y: 200,
+          w: 212,
+          h: 38,
         },
       ],
       edges: [
@@ -336,11 +366,25 @@ const payloadsById: Record<string, Record<string, unknown>> = {
         },
         {
           id: "e3",
-          from: "n-order",
+          from: "n-payment",
           to: "n-ent",
           label: "订单落库",
           edgeKind: "data",
           plain: "持久化待支付订单记录",
+        },
+        {
+          id: "e4",
+          from: "n-payment",
+          to: "n-arch",
+          edgeKind: "async",
+          plain: "对应平台分层架构图",
+        },
+        {
+          id: "e5",
+          from: "n-payment",
+          to: "n-wiki",
+          edgeKind: "data",
+          plain: "参考清结算对账规范文档",
         },
       ],
     },
@@ -608,8 +652,27 @@ function buildItemDetail(id: string, livePayloads: Record<string, Record<string,
           aliases: ["t_orders"],
           payload: {},
         },
+        "arch-main": {
+          id: "arch-main",
+          category: "architecture",
+          slug: "platform-arch",
+          title: "平台整体架构图",
+          subtitle: "",
+          plain: "服务分层拓扑图",
+          status: "verified",
+          source_ref: "",
+          aliases: [],
+          payload: {},
+        },
       },
-      wiki_docs: {},
+      wiki_docs: {
+        "doc-guide": {
+          id: "doc-guide",
+          title: "清结算对账规范",
+          relative_path: "wiki/commerce/settlement-guide.md",
+          doc_type: "spec",
+        },
+      },
       used_by: usedByMap[sum.id] ?? [],
     },
   }
@@ -774,36 +837,78 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     const workbench = page.locator("[data-fc-workbench='1']")
     await expect(workbench).toBeVisible()
 
-    // Inline nested sub-canvas renders child modules inside payment-core
+    // Inline nested panel renders readable child list rows by default
     const nestedNode = workbench.locator("[data-fc-node='n-payment']")
     await expect(nestedNode).toHaveAttribute("data-fc-display-mode", "nested")
+    await expect(nestedNode).toHaveAttribute("data-fc-variant", "panel")
     await expect(nestedNode.locator("[data-fc-nested-child='p-router']")).toBeVisible()
     await expect(nestedNode.locator("[data-fc-nested-child='p-ledger']")).toBeVisible()
 
-    // Capture full-width unobstructed Explore view before opening floating inspector
+    // Slim mind-map pill & ref chip variants render compactly
+    await expect(workbench.locator("[data-fc-node='n-risk']")).toHaveAttribute("data-fc-variant", "pill")
+    await expect(workbench.locator("[data-fc-node='n-wiki']")).toHaveAttribute("data-fc-variant", "pill")
+
+    // Capture full-width unobstructed hybrid Explore view
     await captureVisual(page, "explore-clean-light", false)
     await captureVisual(page, "explore-clean-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
-    // Click nested child -> floating inspector displays its business rules
+    // 2a. Single click nested child -> compact bottom-right Quick Preview Card (non-blocking)
     await nestedNode.locator("[data-fc-nested-child='p-router']").click()
-    const inspector = page.getByLabel("业务逻辑检查面板")
-    await expect(inspector).toContainText("嵌套子模块逻辑")
-    await expect(inspector).toContainText("按手续费与成功率加权选路")
+    const quickCard = page.getByLabel("节点简洁预览卡")
+    await expect(quickCard).toBeVisible()
+    await expect(quickCard).toContainText("支付渠道路由")
+    await expect(quickCard).toContainText("按手续费与成功率加权选路")
+    const quickBox = await quickCard.boundingBox()
+    expect(quickBox).not.toBeNull()
+    expect(quickBox!.width).toBeLessThanOrEqual(330)
+    expect(quickBox!.height).toBeLessThanOrEqual(340)
 
-    await captureVisual(page, "explore-light", false)
-    await captureVisual(page, "explore-dark", true)
+    // Minimap shifts cleanly left of the quick card without overlapping
+    await workbench.getByRole("button", { name: "切换鹰眼缩略图" }).click()
+    const minimap = workbench.getByLabel("画布鹰眼缩略图")
+    await expect(minimap).toBeVisible()
+    const minimapBox = await minimap.boundingBox()
+    expect(minimapBox).not.toBeNull()
+    expect(minimapBox!.x + minimapBox!.width).toBeLessThanOrEqual(quickBox!.x + 2)
+    await workbench.getByRole("button", { name: "切换鹰眼缩略图" }).click()
+
+    await captureVisual(page, "explore-quick-card-light", false)
+    await captureVisual(page, "explore-quick-card-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
-    // Lineage highlighting on shared risk node
+    // 2b. Click "查看详情" on quick card -> centered Detail Modal with full rules & pseudocode
+    await quickCard.getByRole("button", { name: "查看详情" }).click()
+    const detailDialog = page.locator("[data-fc-detail-dialog='1']")
+    await expect(detailDialog).toBeVisible()
+    await expect(detailDialog).toContainText("嵌套子模块逻辑")
+    await expect(detailDialog).toContainText("按手续费与成功率加权选路")
+    await expect(detailDialog).toContainText("渠道熔断自动切换")
+    await expect(detailDialog).toContainText("argmax(candidates")
+
+    await captureVisual(page, "explore-detail-dialog-light", false)
+    await captureVisual(page, "explore-detail-dialog-dark", true)
+    await page.evaluate(() => document.documentElement.classList.remove("dark"))
+
+    await page.keyboard.press("Escape")
+    await expect(detailDialog).not.toBeVisible()
+
+    // Toggle nested view between readable list & mini topology
+    await workbench.getByRole("button", { name: "子项清单" }).click()
+    await expect(workbench.getByRole("button", { name: "缩略拓扑" })).toBeVisible()
+    await expect(nestedNode.locator("[data-fc-nested-child='p-router']")).toBeVisible()
+    await workbench.getByRole("button", { name: "缩略拓扑" }).click()
+    await expect(workbench.getByRole("button", { name: "子项清单" })).toBeVisible()
+
+    // Lineage highlighting from Quick Card on shared risk node
     await workbench.locator("[data-fc-node='n-risk']").click()
-    await expect(inspector).toContainText("黑名单即时拒单")
-    await inspector.getByRole("button", { name: "链路追踪" }).click()
-    await expect(workbench).toContainText("链路高亮（3 节点）")
+    await expect(quickCard).toContainText("共享风控引擎")
+    await quickCard.getByRole("button", { name: "链路追踪" }).click()
+    await expect(workbench).toContainText("链路高亮（6 节点）")
     await workbench.getByRole("button", { name: "清除" }).click()
     await expect(workbench).not.toContainText("链路高亮")
 
-    // Cross-nested `/` search finds nested child
+    // Cross-nested `/` search finds nested child and opens Quick Card
     const searchInput = page.getByLabel("搜索画布节点与嵌套模块")
     await searchInput.click()
     await searchInput.fill("渠道路由")
@@ -811,7 +916,8 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await expect(listbox).toContainText("支付渠道路由")
     await expect(listbox).toContainText("嵌套于 支付清算核心")
     await listbox.getByRole("button", { name: /支付渠道路由/ }).click()
-    await expect(inspector).toContainText("按手续费与成功率加权选路")
+    await expect(quickCard).toContainText("支付渠道路由")
+    await expect(quickCard).toContainText("按手续费与成功率加权选路")
 
     // 3. Drill-down with dynamic roaming trail breadcrumbs (focus shifted cleanly clear of floating inspector)
     await workbench.locator("[data-fc-node='n-payment']").getByRole("button", { name: "下钻查看 支付清算核心" }).click()
@@ -898,7 +1004,13 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await page.mouse.move(dstBox!.x + dstBox!.width / 2, dstBox!.y + dstBox!.height / 2, { steps: 6 })
     await page.mouse.up()
     await expect(workbench.locator("[data-fc-edge]")).toHaveCount(beforeEdges + 1)
-    await expect(page.getByLabel("业务逻辑检查面板")).toContainText("连线业务契约")
+    const editQuickCard = page.getByLabel("节点简洁预览卡")
+    await expect(editQuickCard).toBeVisible()
+    await editQuickCard.getByRole("button", { name: "编辑详情" }).click()
+    const editDialog = page.locator("[data-fc-detail-dialog='1']")
+    await expect(editDialog).toContainText("连线业务契约")
+    await page.keyboard.press("Escape")
+    await expect(editDialog).not.toBeVisible()
 
     // 4. Call server auto-layout
     await workbench.getByRole("button", { name: "自动排布" }).click()

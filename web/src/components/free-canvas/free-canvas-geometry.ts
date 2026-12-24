@@ -1,5 +1,6 @@
 import type {
   CanvasBody,
+  CanvasDisplayMode,
   CanvasEdge,
   CanvasEdgeKind,
   CanvasGroup,
@@ -7,6 +8,7 @@ import type {
   CanvasModuleKind,
   CanvasModulePayload,
   CanvasNode,
+  CanvasNodeVariant,
   CanvasPortSide,
   CanvasTone,
 } from "@/types"
@@ -32,6 +34,29 @@ export const MODULE_KIND_META: Record<CanvasModuleKind, { label: string; enLabel
   rule: { label: "规则策略", enLabel: "Rule", defaultTone: "amber" },
   data: { label: "数据资产", enLabel: "Data", defaultTone: "orange" },
   external: { label: "外部系统", enLabel: "External", defaultTone: "slate" },
+}
+
+export const NODE_VARIANT_OPTIONS: ReadonlyArray<{ value: CanvasNodeVariant; label: string }> = [
+  { value: "pill", label: "导图瘦条" },
+  { value: "card", label: "紧凑卡片" },
+  { value: "panel", label: "子项面板" },
+  { value: "note", label: "便签" },
+]
+
+export function resolveNodeVariant(
+  node: Pick<CanvasNode, "nodeType" | "displayMode" | "variant" | "h">,
+  effectiveDisplayMode?: CanvasDisplayMode,
+): CanvasNodeVariant {
+  if (node.nodeType === "note") return "note"
+  const mode = effectiveDisplayMode ?? node.displayMode ?? "card"
+  if (node.nodeType === "module" && mode === "nested") return "panel"
+  if (node.nodeType === "mirror_item" || node.nodeType === "wiki_document") {
+    return node.variant === "card" ? "card" : "pill"
+  }
+  if (node.variant === "pill" || node.variant === "card" || node.variant === "panel") {
+    return node.variant
+  }
+  return node.h <= 56 ? "pill" : "card"
 }
 
 export const EDGE_KIND_META: Record<CanvasEdgeKind, { label: string; defaultDashed: boolean }> = {
@@ -65,6 +90,7 @@ export function ensureCanvasBody(payload: CanvasModulePayload | undefined): Canv
   return {
     gridSize: raw?.gridSize ?? 12,
     defaultExpandDepth: raw?.defaultExpandDepth ?? 1,
+    ...(raw?.layoutMode ? { layoutMode: raw.layoutMode } : {}),
     groups: raw?.groups ?? [],
     nodes: raw?.nodes ?? [],
     edges: raw?.edges ?? [],
@@ -156,6 +182,7 @@ export interface ComputedEdgeCurve {
   start: Point
   end: Point
   labelPos: Point
+  length: number
   fromSide: Exclude<CanvasPortSide, "auto">
   toSide: Exclude<CanvasPortSide, "auto">
 }
@@ -181,6 +208,7 @@ export function buildEdgeCurve(
       start: { x: sx, y: sy },
       end: { x: ex, y: ey },
       labelPos: { x: sx + 32, y: ey - 20 },
+      length: 96,
       fromSide: "right",
       toSide: "top",
     }
@@ -193,7 +221,11 @@ export function buildEdgeCurve(
   const start = resolvePortPoint(fromRect, fromSide)
   const end = resolvePortPoint(toRect, toSide)
   const dist = Math.hypot(end.x - start.x, end.y - start.y)
-  const handle = Math.max(36, Math.min(180, dist * 0.36))
+  const horizontalPair =
+    (fromSide === "right" && toSide === "left") || (fromSide === "left" && toSide === "right")
+  const handle = horizontalPair
+    ? Math.max(28, Math.min(148, Math.abs(end.x - start.x) * 0.48))
+    : Math.max(30, Math.min(160, dist * 0.38))
   const n1 = portNormal(fromSide)
   const n2 = portNormal(toSide)
   const c1 = { x: start.x + n1.x * handle, y: start.y + n1.y * handle }
@@ -208,6 +240,7 @@ export function buildEdgeCurve(
     start,
     end,
     labelPos: { x: lx, y: ly },
+    length: dist,
     fromSide,
     toSide,
   }
@@ -500,10 +533,10 @@ export function buildFreeCanvasExportSvg(
   for (const n of body.nodes) {
     let title = n.title || n.targetSlug || n.id
     let sub = n.roleLabel || ""
-    if (n.nodeType === "module" && n.targetId && modules[n.targetId]) {
-      const m = modules[n.targetId]!
-      title = m.title
-      sub = n.roleLabel || m.plain || MODULE_KIND_META[m.payload.moduleKind ?? "capability"].label
+    const mod = n.nodeType === "module" && n.targetId ? modules[n.targetId] : undefined
+    if (mod) {
+      title = mod.title
+      sub = n.roleLabel || mod.plain || MODULE_KIND_META[mod.payload.moduleKind ?? "capability"].label
     } else if (n.nodeType === "mirror_item" && n.targetId && mirrorItems[n.targetId]) {
       const r = mirrorItems[n.targetId]!
       title = r.title
@@ -511,13 +544,29 @@ export function buildFreeCanvasExportSvg(
     } else if (n.nodeType === "wiki_document" && n.targetId && wikiDocs[n.targetId]) {
       title = wikiDocs[n.targetId]!.title
       sub = wikiDocs[n.targetId]!.relative_path
+    } else if (n.nodeType === "note") {
+      sub = n.body || ""
     }
-    const isNested = n.nodeType === "module" && n.displayMode === "nested"
+    const variant = resolveNodeVariant(n)
+    const isPanel = variant === "panel"
+    const isPill = variant === "pill"
+    const isNote = variant === "note"
+    const fill = isNote ? (isDark ? "#2d2619" : "#fff9e8") : cardBg
+    const stroke = isNote ? (isDark ? "#6b5429" : "#e3c984") : cardBorder
+    const radius = isPill ? 9 : isPanel ? 12 : 10
+    if (isPill) {
+      parts.push(
+        `<g><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${radius}" fill="${fill}" stroke="${stroke}" stroke-width="1.3"/>`,
+        `<text x="${n.x + 12}" y="${n.y + Math.round(n.h / 2) + 4}" font-family="Inter,system-ui,sans-serif" font-size="12" font-weight="600" fill="${ink}">${escapeXml(title.slice(0, 28))}</text>`,
+        `</g>`,
+      )
+      continue
+    }
     parts.push(
-      `<g><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${isNested ? 12 : 8}" fill="${cardBg}" stroke="${cardBorder}" stroke-width="${isNested ? 2 : 1.5}"/>`,
-      `<text x="${n.x + 14}" y="${n.y + 26}" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="600" fill="${ink}">${escapeXml(title.slice(0, 32))}</text>`,
-      sub
-        ? `<text x="${n.x + 14}" y="${n.y + 46}" font-family="Inter,system-ui,sans-serif" font-size="11" fill="${muted}">${escapeXml(sub.slice(0, 40))}</text>`
+      `<g><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${radius}" fill="${fill}" stroke="${stroke}" stroke-width="${isPanel ? 1.7 : 1.3}"/>`,
+      `<text x="${n.x + 12}" y="${n.y + 23}" font-family="Inter,system-ui,sans-serif" font-size="12.5" font-weight="600" fill="${ink}">${escapeXml(title.slice(0, 30))}</text>`,
+      sub && n.h >= 58
+        ? `<text x="${n.x + 12}" y="${n.y + 41}" font-family="Inter,system-ui,sans-serif" font-size="10.5" fill="${muted}">${escapeXml(sub.slice(0, 38))}</text>`
         : "",
       `</g>`,
     )

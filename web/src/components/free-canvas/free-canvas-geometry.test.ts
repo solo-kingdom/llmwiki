@@ -9,6 +9,7 @@ import {
   computeNestedPreviewLayout,
   parseCanvasTrailParam,
   pickAutoPorts,
+  resolveNodeVariant,
   snapToGrid,
   traceCanvasLineage,
 } from "./free-canvas-geometry"
@@ -42,6 +43,19 @@ describe("free-canvas geometry helpers", () => {
     const curve = buildEdgeCurve(left, right, {})
     expect(curve.path).toMatch(/^M 240\.0 60\.0 C /)
     expect(curve.labelPos.x).toBeCloseTo(320, 0)
+    expect(curve.length).toBeGreaterThan(150)
+  })
+
+  it("resolves hybrid node variants with backward compatibility", () => {
+    expect(resolveNodeVariant({ nodeType: "note", h: 108 })).toBe("note")
+    expect(resolveNodeVariant({ nodeType: "module", displayMode: "nested", h: 200 })).toBe("panel")
+    expect(resolveNodeVariant({ nodeType: "mirror_item", h: 108 })).toBe("pill")
+    expect(resolveNodeVariant({ nodeType: "mirror_item", variant: "card", h: 88 })).toBe("card")
+    expect(resolveNodeVariant({ nodeType: "wiki_document", h: 38 })).toBe("pill")
+    expect(resolveNodeVariant({ nodeType: "module", displayMode: "card", variant: "pill", h: 40 })).toBe("pill")
+    expect(resolveNodeVariant({ nodeType: "module", displayMode: "card", h: 48 })).toBe("pill")
+    expect(resolveNodeVariant({ nodeType: "module", displayMode: "card", h: 96 })).toBe("card")
+    expect(resolveNodeVariant({ nodeType: "module", displayMode: "nested", h: 200 }, "card")).toBe("card")
   })
 
   it("traces upstream, downstream, and bidirectional lineage across edges", () => {

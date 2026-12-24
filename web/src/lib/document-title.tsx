@@ -7,6 +7,7 @@ export const TITLE_SEPARATOR = " · "
 export type DocumentTitleInput = string | readonly (string | null | undefined)[] | null | undefined
 
 const MIRROR_CATEGORY_LABELS: Readonly<Record<string, string>> = {
+  canvas: "画布",
   architecture: "架构",
   flows: "流程",
   entities: "实体",

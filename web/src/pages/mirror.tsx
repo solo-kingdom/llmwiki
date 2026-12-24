@@ -10,6 +10,8 @@ import {
   FolderPlusIcon,
   GitBranchIcon,
   GitForkIcon,
+  LayersIcon,
+  LayoutGridIcon,
   Link2Icon,
   NetworkIcon,
   PencilIcon,
@@ -44,6 +46,14 @@ import {
 } from "@/components/blocks/surfaces"
 import { FlowAtlasSpecEditor } from "@/components/flow-atlas/flow-atlas-spec-editor"
 import { FlowAtlasViewer } from "@/components/flow-atlas/flow-atlas-viewer"
+import {
+  buildNextCanvasTrail,
+  computeCanvasBounds,
+  ensureCanvasBody,
+  parseCanvasTrailParam,
+} from "@/components/free-canvas/free-canvas-geometry"
+import { FreeCanvasSpecEditor } from "@/components/free-canvas/free-canvas-spec-editor"
+import { FreeCanvasWorkbench } from "@/components/free-canvas/free-canvas-workbench"
 import { WideMatrixViewer } from "@/components/wide-matrix/wide-matrix-viewer"
 import { MirrorSearchDialog } from "@/components/search-modal"
 import { Badge } from "@/components/ui/badge"
@@ -71,6 +81,7 @@ import {
   updateSpace,
 } from "@/lib/api"
 import type {
+  CanvasModulePayload,
   FlowAtlasSpec,
   MirrorCategory,
   MirrorFolder,
@@ -91,6 +102,7 @@ import {
 } from "@/lib/mirror-tree"
 import {
   MirrorFolderDialog,
+  MirrorImportCanvasDialog,
   MirrorImportFlowDialog,
   MirrorItemFormDialog,
   MirrorLinkDialog,
@@ -98,7 +110,9 @@ import {
 import {
   MIRROR_CATEGORY_LIST,
   getMirrorCategoryUi,
+  hasMirrorInteractiveCanvas,
   isMirrorAtlasCategory,
+  isMirrorCanvasCategory,
   isMirrorCategoryKey,
   mirrorStatusLabel,
 } from "./mirror-meta"
@@ -188,6 +202,88 @@ function FlowAtlasMiniPreview({
       </svg>
       <span className="mirror-mini-preview-meta">
         {nodes.length} 节点 · {edges.length} 边
+      </span>
+    </div>
+  )
+}
+
+function FreeCanvasMiniPreview({
+  itemId,
+  spaceId,
+}: {
+  itemId: string
+  spaceId: string
+}) {
+  const detailQuery = useQuery({
+    queryKey: ["mirror-item-mini-preview", spaceId, itemId],
+    queryFn: () => getMirrorItem(itemId, false),
+    staleTime: 120_000,
+  })
+  const payload = detailQuery.data?.payload as CanvasModulePayload | undefined
+  const body = ensureCanvasBody(payload)
+  const nodes = body.nodes
+  const groups = body.groups
+  const edges = body.edges
+  const ruleCount = payload?.logic?.rules?.length ?? 0
+
+  if (detailQuery.isLoading) {
+    return <div className="mirror-mini-preview mirror-mini-preview--loading" aria-hidden="true" />
+  }
+
+  if (nodes.length === 0 && groups.length === 0) {
+    return (
+      <div className="mirror-mini-preview mirror-mini-preview--empty" aria-hidden="true">
+        <span>{ruleCount > 0 ? `原子模块 · ${ruleCount} 条规则` : "自由画布模块"}</span>
+      </div>
+    )
+  }
+
+  const bounds = computeCanvasBounds(groups, nodes)
+  const minX = bounds.x - 16
+  const minY = bounds.y - 16
+  const vw = Math.max(200, bounds.w + 32)
+  const vh = Math.max(120, bounds.h + 32)
+  const nodeById = new Map(nodes.map((n) => [n.id, n]))
+
+  return (
+    <div className="mirror-mini-preview" title={`${nodes.length} 模块 · ${edges.length} 连线`}>
+      <svg viewBox={`${minX} ${minY} ${vw} ${vh}`} preserveAspectRatio="xMidYMid meet" className="mirror-mini-preview-svg" aria-hidden="true">
+        {groups.map((g) => (
+          <rect key={g.id} x={g.x} y={g.y} width={g.w} height={g.h} rx={12} className="mirror-mini-lane" />
+        ))}
+        {edges.slice(0, 60).map((e) => {
+          const src = nodeById.get(e.from)
+          const dst = nodeById.get(e.to)
+          if (!src || !dst) return null
+          return (
+            <line
+              key={e.id}
+              x1={src.x + src.w / 2}
+              y1={src.y + src.h / 2}
+              x2={dst.x + dst.w / 2}
+              y2={dst.y + dst.h / 2}
+              className="mirror-mini-edge"
+            />
+          )
+        })}
+        {nodes.map((n) => (
+          <rect
+            key={n.id}
+            x={n.x}
+            y={n.y}
+            width={n.w}
+            height={n.h}
+            rx={6}
+            className={
+              n.displayMode === "nested"
+                ? "mirror-mini-node mirror-mini-node--container"
+                : "mirror-mini-node mirror-mini-node--process"
+            }
+          />
+        ))}
+      </svg>
+      <span className="mirror-mini-preview-meta">
+        {nodes.length} 模块 · {edges.length} 边
       </span>
     </div>
   )
@@ -299,8 +395,10 @@ export function MirrorPage() {
   const activeItemId = params.id ?? null
   const activeCategory: MirrorCategory | null = isMirrorCategoryKey(params.category) ? params.category : null
   const focusNodeParam = searchParams.get("node")
+  const trailParam = searchParams.get("trail")
 
   const [expandedCats, setExpandedCats] = React.useState<MirrorTreeToggleMap>(() => ({
+    canvas: { open: true, atRoute: "" },
     architecture: { open: true, atRoute: "" },
     flows: { open: true, atRoute: "" },
     entities: { open: true, atRoute: "" },
@@ -323,11 +421,12 @@ export function MirrorPage() {
     category: MirrorCategory
     folder?: string
     editingItem?: MirrorItem | null
-  }>({ open: false, mode: "create", category: "entities" })
+  }>({ open: false, mode: "create", category: "canvas" })
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false)
-  const [folderDialogCategory, setFolderDialogCategory] = React.useState<MirrorCategory>("entities")
+  const [folderDialogCategory, setFolderDialogCategory] = React.useState<MirrorCategory>("canvas")
   const [importDialogOpen, setImportDialogOpen] = React.useState(false)
   const [importTargetCategory, setImportTargetCategory] = React.useState<"flows" | "architecture">("flows")
+  const [canvasImportDialogOpen, setCanvasImportDialogOpen] = React.useState(false)
   const [linkDialogOpen, setLinkDialogOpen] = React.useState(false)
 
   const folderFilterScope = `${activeSpaceId}|${activeCategory ?? ""}`
@@ -370,7 +469,7 @@ export function MirrorPage() {
 
   const itemQuery = useQuery({
     queryKey: ["mirror-item", activeSpaceId, activeItemId],
-    queryFn: () => getMirrorItem(activeItemId!, true),
+    queryFn: () => getMirrorItem(activeItemId!, true, 2),
     enabled: mirrorEnabled && Boolean(activeItemId),
   })
 
@@ -403,6 +502,26 @@ export function MirrorPage() {
       await invalidateMirror()
     },
     onError: (err: Error) => notify.error(err, "保存 Spec 失败"),
+  })
+
+  const saveCanvasPayloadMut = useMutation({
+    mutationFn: ({ item, nextPayload }: { item: MirrorItem; nextPayload: CanvasModulePayload }) =>
+      updateMirrorItem(item.id, {
+        payload: nextPayload as unknown as Record<string, unknown>,
+        expected_version: item.version,
+      }),
+    onSuccess: async () => {
+      notify.success("自由画布已保存")
+      await invalidateMirror()
+    },
+    onError: (err: Error) => {
+      const msg = err.message || ""
+      if (msg.includes("409") || msg.toLowerCase().includes("conflict") || msg.includes("版本")) {
+        notify.error("保存冲突：该画布已被其他会话更新，请刷新获取最新版本后再保存")
+      } else {
+        notify.error(err, "保存自由画布失败")
+      }
+    },
   })
 
   const unlinkMut = useMutation({
@@ -496,8 +615,8 @@ export function MirrorPage() {
           title="当前空间尚未启用蓝图"
           description={
             isGlobalAdmin
-              ? "采用「1 空间 = 1 蓝图」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典（实体/枚举/配置/数据/接口），并与 Wiki 经验/ADR 双向互链。"
-              : "采用「1 空间 = 1 蓝图」模型：聚焦 2 类交互图谱（整体/局部架构与业务流程 Flow Atlas）+ 5 类强结构化字典，可为当前空间开启或联系管理员配置。"
+              ? "采用「1 空间 = 1 蓝图」模型：聚焦自由画布（模块实体、跨项目引用/嵌套与业务探索）、2 类交互图谱（架构/流程 Flow Atlas）+ 5 类强结构化字典（实体/枚举/配置/数据/接口），并与 Wiki 经验/ADR 双向互链。"
+              : "采用「1 空间 = 1 蓝图」模型：聚焦自由画布、2 类交互图谱与 5 类强结构化字典，可为当前空间开启或联系管理员配置。"
           }
           action={
             <Inline gap="sm">
@@ -701,7 +820,11 @@ export function MirrorPage() {
           <React.Fragment key={cat.key}>
             {showGroupHeader ? (
               <div className="mirror-nav-group-label">
-                {cat.group === "atlas" ? "全景图谱 · Flow Atlas" : "结构化字典"}
+                {cat.group === "canvas"
+                  ? "自由画布 · 业务探索"
+                  : cat.group === "atlas"
+                    ? "全景图谱 · Flow Atlas"
+                    : "结构化字典"}
               </div>
             ) : null}
             <NavItem
@@ -799,9 +922,18 @@ export function MirrorPage() {
         <Section
           size="lg"
           title={`${activeSpace?.name ?? activeSpaceId} · 系统蓝图`}
-          description="聚焦 2 类 Flow Atlas 交互图谱（整体/局部架构、业务流程）与 5 类强结构化字典（实体/枚举/配置/数据/接口）；叙事文档、ADR 与排障经验留在 Wiki 双向互链。"
+          description="聚焦自由画布（独立模块实体、跨项目引用/嵌套与业务逻辑探索）、2 类 Flow Atlas 交互图谱（架构/流程）与 5 类强结构化字典（实体/枚举/配置/数据/接口）；叙事文档与 ADR 留在 Wiki 双向互链。"
           actions={
             <Inline gap="xs">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setCanvasImportDialogOpen(true)}
+              >
+                <UploadIcon />
+                <span>导入画布</span>
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -817,7 +949,7 @@ export function MirrorPage() {
               <Button
                 type="button"
                 size="sm"
-                onClick={() => setItemDialog({ open: true, mode: "create", category: "architecture" })}
+                onClick={() => setItemDialog({ open: true, mode: "create", category: "canvas" })}
               >
                 <PlusIcon />
                 <span>新建条目</span>
@@ -853,6 +985,80 @@ export function MirrorPage() {
               )
             })}
           </div>
+        </Section>
+
+        <Section
+          title="自由画布 · 业务探索"
+          actions={
+            <Inline gap="xs">
+              <Button type="button" size="xs" variant="outline" onClick={() => setCanvasImportDialogOpen(true)}>
+                <UploadIcon />
+                <span>导入画布 JSON</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                onClick={() => setItemDialog({ open: true, mode: "create", category: "canvas" })}
+              >
+                <PlusIcon />
+                <span>新建画布模块</span>
+              </Button>
+            </Inline>
+          }
+        >
+          {(overview?.top_canvases ?? []).length > 0 ? (
+            <div className="mirror-atlas-card-grid">
+              {(overview?.top_canvases ?? []).map((canvasItem) => (
+                <div key={canvasItem.id} className="mirror-atlas-card">
+                  <button
+                    type="button"
+                    className="mirror-atlas-card-preview-btn"
+                    onClick={() => navigate(`/mirror/item/${canvasItem.id}`)}
+                    aria-label={`打开自由画布 ${canvasItem.title}`}
+                  >
+                    <FreeCanvasMiniPreview itemId={canvasItem.id} spaceId={activeSpaceId} />
+                  </button>
+                  <div className="mirror-atlas-card-body">
+                    <Inline gap="xs">
+                      <LayoutGridIcon className="size-4 shrink-0 llmwiki-tone-teal" />
+                      <AppLink to={`/mirror/item/${canvasItem.id}`} className="truncate text-sm font-medium hover:text-primary hover:underline">
+                        {canvasItem.title}
+                      </AppLink>
+                      <Badge variant="outline">{mirrorStatusLabel(canvasItem.status)}</Badge>
+                      {canvasItem.folder_path ? (
+                        <Badge variant="secondary">{canvasItem.folder_path}</Badge>
+                      ) : (
+                        <Badge variant="secondary">顶层入口</Badge>
+                      )}
+                    </Inline>
+                    {canvasItem.plain ? (
+                      <div className="line-clamp-2 text-xs text-muted-foreground">{canvasItem.plain}</div>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/80 bg-muted/20 px-4 py-3">
+              <div className="min-w-0 text-xs text-muted-foreground">
+                暂无自由画布入口：创建一个跨项目或单项目自由画布，把业务模块做成可复用、可嵌套、可下钻的独立实体。
+              </div>
+              <Inline gap="xs">
+                <Button type="button" size="xs" variant="outline" onClick={() => setCanvasImportDialogOpen(true)}>
+                  <UploadIcon />
+                  <span>导入画布 JSON</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  onClick={() => setItemDialog({ open: true, mode: "create", category: "canvas" })}
+                >
+                  <PlusIcon />
+                  <span>新建画布</span>
+                </Button>
+              </Inline>
+            </div>
+          )}
         </Section>
 
         <Section title="整体系统架构">
@@ -986,13 +1192,15 @@ export function MirrorPage() {
 
   const renderCategoryView = (category: MirrorCategory) => {
     const meta = getMirrorCategoryUi(category)
-    const isRegistry = !isMirrorAtlasCategory(category)
+    const isCanvas = isMirrorCanvasCategory(category)
+    const isRegistry = !isMirrorAtlasCategory(category) && !isCanvas
+    const supportsFolders = isRegistry || isCanvas
     const catFolders = foldersByCategory.get(category) ?? []
     const folderNameByPath = new Map(catFolders.map((f) => [f.path, f.display_name || f.path]))
     const rawItems = itemsByCategory.get(category) ?? []
-    const uncategorizedCount = isRegistry ? rawItems.filter((i) => !i.folder_path).length : 0
+    const uncategorizedCount = supportsFolders ? rawItems.filter((i) => !i.folder_path).length : 0
     const statusFiltered = statusFilter === "all" ? rawItems : rawItems.filter((i) => i.status === statusFilter)
-    const items = !isRegistry || folderFilter === "all"
+    const items = !supportsFolders || folderFilter === "all"
       ? statusFiltered
       : folderFilter === "__uncategorized__"
         ? statusFiltered.filter((i) => !i.folder_path)
@@ -1006,15 +1214,17 @@ export function MirrorPage() {
           description={meta.description}
           actions={
             <Inline gap="xs">
-              {isRegistry && (catFolders.length > 0 || uncategorizedCount > 0) ? (
+              {supportsFolders && (catFolders.length > 0 || uncategorizedCount > 0) ? (
                 <Select value={folderFilter} onValueChange={setFolderFilter}>
-                  <SelectTrigger size="sm" aria-label="目录筛选">
+                  <SelectTrigger size="sm" aria-label={isCanvas ? "项目分组筛选" : "目录筛选"}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">全部目录</SelectItem>
+                    <SelectItem value="all">{isCanvas ? "全部分组" : "全部目录"}</SelectItem>
                     {uncategorizedCount > 0 ? (
-                      <SelectItem value="__uncategorized__">未归类（{uncategorizedCount}）</SelectItem>
+                      <SelectItem value="__uncategorized__">
+                        {isCanvas ? `顶层入口（${uncategorizedCount}）` : `未归类（${uncategorizedCount}）`}
+                      </SelectItem>
                     ) : null}
                     {catFolders.map((f) => (
                       <SelectItem key={f.id} value={f.path}>
@@ -1035,6 +1245,31 @@ export function MirrorPage() {
                   <SelectItem value="deprecated">已废弃</SelectItem>
                 </SelectContent>
               </Select>
+              {isCanvas ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setFolderDialogCategory("canvas")
+                      setFolderDialogOpen(true)
+                    }}
+                  >
+                    <FolderPlusIcon />
+                    <span>新建分组</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setCanvasImportDialogOpen(true)}
+                  >
+                    <UploadIcon />
+                    <span>导入画布 JSON</span>
+                  </Button>
+                </>
+              ) : null}
               {isMirrorAtlasCategory(category) ? (
                 <Button
                   type="button"
@@ -1094,6 +1329,8 @@ export function MirrorPage() {
                         </Badge>
                         {item.folder_path ? (
                           <Badge variant="outline">{folderNameByPath.get(item.folder_path) ?? item.folder_path}</Badge>
+                        ) : isCanvas ? (
+                          <Badge variant="secondary">顶层入口</Badge>
                         ) : isRegistry ? (
                           <Badge variant="destructive">未归类</Badge>
                         ) : null}
@@ -1156,6 +1393,101 @@ export function MirrorPage() {
     const item = itemQuery.data
     const outgoing = item.references?.outgoing ?? []
     const incoming = item.references?.incoming ?? []
+
+    if (isMirrorCanvasCategory(item.category)) {
+      const hasNotes = Boolean(item.markdown_body.trim())
+      const currentTab = flowViewTab === "notes" && !hasNotes ? "canvas" : flowViewTab
+      const currentTrail = parseCanvasTrailParam(trailParam, item.id)
+
+      const handleDrillDownModule = (targetModuleId: string, intermediateModuleId?: string) => {
+        let nextTrail = buildNextCanvasTrail(currentTrail, item.id, targetModuleId)
+        if (
+          intermediateModuleId &&
+          intermediateModuleId !== item.id &&
+          intermediateModuleId !== targetModuleId &&
+          !nextTrail.includes(intermediateModuleId)
+        ) {
+          nextTrail = [...nextTrail, intermediateModuleId].slice(-12)
+        }
+        const qs = nextTrail.length > 0 ? `?trail=${encodeURIComponent(nextTrail.join(","))}` : ""
+        navigate(`/mirror/item/${targetModuleId}${qs}`)
+      }
+
+      if (currentTab === "canvas") {
+        return (
+          <div className="mirror-flow-canvas-stage">
+            <FreeCanvasWorkbench
+              key={item.id}
+              item={item}
+              allMirrorItems={allItems}
+              canvasFolders={foldersByCategory.get("canvas") ?? []}
+              initialFocusNodeId={focusNodeParam}
+              saving={saveCanvasPayloadMut.isPending}
+              onSavePayload={async (nextPayload) => {
+                await saveCanvasPayloadMut.mutateAsync({ item, nextPayload })
+              }}
+              onModuleCreated={invalidateMirror}
+              onDrillDownModule={handleDrillDownModule}
+              onOpenMirrorItem={(targetId, nodeId) =>
+                navigate(
+                  nodeId
+                    ? `/mirror/item/${targetId}?node=${encodeURIComponent(nodeId)}`
+                    : `/mirror/item/${targetId}`,
+                )
+              }
+              onOpenWikiDoc={(docId) => navigate(`/wiki/${docId}`)}
+            />
+          </div>
+        )
+      }
+
+      if (currentTab === "spec") {
+        return (
+          <div className="mirror-flow-canvas-stage">
+            <FreeCanvasSpecEditor
+              key={`${item.id}:${item.version}`}
+              itemId={item.id}
+              itemSlug={item.slug}
+              payload={item.payload as unknown as CanvasModulePayload}
+              saving={saveCanvasPayloadMut.isPending}
+              onSave={async (nextPayload) => {
+                await saveCanvasPayloadMut.mutateAsync({ item, nextPayload })
+              }}
+            />
+          </div>
+        )
+      }
+
+      if (currentTab === "notes" && hasNotes) {
+        return (
+          <Panel
+            title="补充说明"
+            actions={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setItemDialog({
+                    open: true,
+                    mode: "edit",
+                    category: item.category,
+                    editingItem: item,
+                  })
+                }
+              >
+                <PencilIcon />
+                <span>编辑</span>
+              </Button>
+            }
+          >
+            <Markdown>{item.markdown_body}</Markdown>
+          </Panel>
+        )
+      }
+
+      return <div className="mirror-flow-layout">{renderLinksPanel(item.id, item.title, outgoing, incoming)}</div>
+    }
 
     if (isMirrorAtlasCategory(item.category)) {
       const spec = (item.hydrated?.spec ??
@@ -1447,12 +1779,12 @@ export function MirrorPage() {
 
   const activeItem = activeItemId ? itemQuery.data ?? null : null
   const activeAtlasHasNotes = Boolean(
-    activeItem && isMirrorAtlasCategory(activeItem.category) && activeItem.markdown_body.trim(),
+    activeItem && hasMirrorInteractiveCanvas(activeItem.category) && activeItem.markdown_body.trim(),
   )
   const effectiveFlowTab = flowViewTab === "notes" && !activeAtlasHasNotes ? "canvas" : flowViewTab
   const isAtlasCanvasActive = Boolean(
     activeItem &&
-      isMirrorAtlasCategory(activeItem.category) &&
+      hasMirrorInteractiveCanvas(activeItem.category) &&
       (effectiveFlowTab === "canvas" || effectiveFlowTab === "spec"),
   )
 
@@ -1469,6 +1801,127 @@ export function MirrorPage() {
         return {
           title: summary?.title ?? "加载中…",
           breadcrumbs: [{ label: "蓝图", to: "/mirror" }],
+        }
+      }
+
+      if (isMirrorCanvasCategory(activeItem.category)) {
+        const trailIds = parseCanvasTrailParam(trailParam, activeItem.id)
+        const itemTitleById = new Map(allItems.map((i) => [i.id, i.title]))
+        const trailCrumbs = trailIds.map((ancId, idx) => {
+          const prefix = trailIds.slice(0, idx)
+          const qs = prefix.length > 0 ? `?trail=${encodeURIComponent(prefix.join(","))}` : ""
+          const label =
+            itemTitleById.get(ancId) ??
+            activeItem.canvas_hydrated?.modules[ancId]?.title ??
+            ancId
+          return { label, to: `/mirror/item/${ancId}${qs}` }
+        })
+        const usedBy = activeItem.canvas_hydrated?.used_by ?? []
+        const linkCount = (activeItem.references?.outgoing?.length ?? 0) + (activeItem.references?.incoming?.length ?? 0)
+
+        const actions: HeaderAction[] = [
+          {
+            label: "属性",
+            icon: <PencilIcon />,
+            onSelect: () =>
+              setItemDialog({
+                open: true,
+                mode: "edit",
+                category: activeItem.category,
+                editingItem: activeItem,
+              }),
+          },
+          {
+            label: "关联",
+            icon: <Link2Icon />,
+            onSelect: () => setLinkDialogOpen(true),
+          },
+          {
+            label: "删除画布",
+            icon: <Trash2Icon />,
+            destructive: true,
+            onSelect: () => void handleDeleteItem(activeItem),
+          },
+        ]
+
+        return {
+          title: activeItem.title,
+          breadcrumbs: [
+            { label: "蓝图", to: "/mirror" },
+            { label: "画布", to: "/mirror/canvas" },
+            ...trailCrumbs,
+          ],
+          toolbar: (
+            <Toolbar
+              end={
+                <Inline gap="xs">
+                  <Tabs
+                    value={effectiveFlowTab}
+                    onValueChange={(v) => setFlowViewTab(v as "canvas" | "spec" | "links" | "notes")}
+                  >
+                    <TabsList>
+                      <TabsTrigger value="canvas">自由画布</TabsTrigger>
+                      <TabsTrigger value="spec">JSON Spec</TabsTrigger>
+                      <TabsTrigger value="links">关联清单 ({linkCount})</TabsTrigger>
+                      {activeAtlasHasNotes ? <TabsTrigger value="notes">补充说明</TabsTrigger> : null}
+                    </TabsList>
+                  </Tabs>
+                  {usedBy.length > 0 ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`被引用（${usedBy.length}）`}
+                          title={`被 ${usedBy.length} 个上游画布引用或嵌套`}
+                        >
+                          <LayersIcon />
+                          <span className="text-xs">被引用</span>
+                          <span className="text-xs tabular-nums text-muted-foreground">{usedBy.length}</span>
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-auto max-w-md">
+                        <DropdownMenuLabel>上游引用 / 嵌套位置（{usedBy.length}）</DropdownMenuLabel>
+                        <DropdownMenuSeparator />
+                        {usedBy.map((u) => (
+                          <DropdownMenuItem
+                            key={u.link_id}
+                            onSelect={() =>
+                              navigate(
+                                u.node_id
+                                  ? `/mirror/item/${u.source_item_id}?node=${encodeURIComponent(u.node_id)}`
+                                  : `/mirror/item/${u.source_item_id}`,
+                              )
+                            }
+                          >
+                            <ArrowUpRightIcon />
+                            <span className="truncate">{u.source_title}</span>
+                            <Badge variant="outline" className="ml-auto text-[10px]">
+                              {u.relation === "nests_module" ? "嵌套" : "引用"}
+                            </Badge>
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : null}
+                </Inline>
+              }
+            >
+              <Badge variant={activeItem.status === "verified" ? "secondary" : "outline"} className="llmwiki-mirror-header-meta">
+                {mirrorStatusLabel(activeItem.status)}
+              </Badge>
+              <Badge variant="outline" className="llmwiki-mirror-header-meta">
+                {activeItem.folder_path || "顶层入口"}
+              </Badge>
+              {activeItem.verified_at ? (
+                <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
+                  核实于 {activeItem.verified_at}
+                </span>
+              ) : null}
+            </Toolbar>
+          ),
+          actions,
         }
       }
 
@@ -1668,11 +2121,11 @@ export function MirrorPage() {
               size="icon-sm"
               variant="ghost"
               onClick={() => {
-                setFolderDialogCategory(activeCategory ?? "entities")
+                setFolderDialogCategory(activeCategory ?? "canvas")
                 setFolderDialogOpen(true)
               }}
-              aria-label="新建子目录"
-              title="新建子目录"
+              aria-label="新建分组 / 子目录"
+              title="新建分组 / 子目录"
             >
               <FolderPlusIcon />
             </Button>
@@ -1681,11 +2134,15 @@ export function MirrorPage() {
               size="icon-sm"
               variant="ghost"
               onClick={() => {
-                setImportTargetCategory(activeCategory === "architecture" ? "architecture" : "flows")
-                setImportDialogOpen(true)
+                if (activeCategory === "canvas") {
+                  setCanvasImportDialogOpen(true)
+                } else {
+                  setImportTargetCategory(activeCategory === "architecture" ? "architecture" : "flows")
+                  setImportDialogOpen(true)
+                }
               }}
-              aria-label="导入 Flow Atlas"
-              title="导入 flow-spec.json"
+              aria-label={activeCategory === "canvas" ? "导入画布 JSON" : "导入 Flow Atlas"}
+              title={activeCategory === "canvas" ? "导入画布 JSON" : "导入 flow-spec.json"}
             >
               <UploadIcon />
             </Button>
@@ -1697,7 +2154,7 @@ export function MirrorPage() {
                 setItemDialog({
                   open: true,
                   mode: "create",
-                  category: activeCategory ?? "entities",
+                  category: activeCategory ?? "canvas",
                 })
               }
               aria-label="新建条目"
@@ -1755,6 +2212,7 @@ export function MirrorPage() {
             setImportTargetCategory(target)
             setImportDialogOpen(true)
           }}
+          onSwitchToCanvasImport={() => setCanvasImportDialogOpen(true)}
           onRequestCreateFolder={(cat) => {
             setFolderDialogCategory(cat)
             setFolderDialogOpen(true)
@@ -1765,7 +2223,7 @@ export function MirrorPage() {
       <MirrorFolderDialog
         open={folderDialogOpen}
         onOpenChange={setFolderDialogOpen}
-        initialCategory={folderDialogCategory || activeCategory || "entities"}
+        initialCategory={folderDialogCategory || activeCategory || "canvas"}
         enforceFolders={enforceMirrorFolders}
         onCreated={() => void invalidateMirror()}
       />
@@ -1781,6 +2239,16 @@ export function MirrorPage() {
         onImported={async (flowId) => {
           await invalidateMirror()
           navigate(`/mirror/item/${flowId}`)
+        }}
+      />
+
+      <MirrorImportCanvasDialog
+        open={canvasImportDialogOpen}
+        onOpenChange={setCanvasImportDialogOpen}
+        allFolders={allFolders}
+        onImported={async (firstItemId) => {
+          await invalidateMirror()
+          if (firstItemId) navigate(`/mirror/item/${firstItemId}`)
         }}
       />
 

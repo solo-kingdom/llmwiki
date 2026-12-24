@@ -20,10 +20,12 @@ import {
   createMirrorFolder,
   createMirrorItem,
   createMirrorLink,
+  importMirrorCanvas,
   importMirrorFlowSpec,
   updateMirrorItem,
 } from "@/lib/api"
 import type {
+  CanvasImportResponse,
   FlowImportResponse,
   MirrorCategory,
   MirrorFolder,
@@ -37,6 +39,7 @@ import {
   defaultPayloadForCategory,
   getMirrorCategoryUi,
   isMirrorAtlasCategory,
+  isMirrorCanvasCategory,
   slugifyForMirror,
 } from "./mirror-meta"
 
@@ -53,6 +56,7 @@ export interface ItemFormDialogProps {
   allFlows: MirrorItemSummary[]
   onSaved: (item: MirrorItem) => void
   onSwitchToImport?: (targetCategory: "architecture" | "flows") => void
+  onSwitchToCanvasImport?: () => void
   onRequestCreateFolder?: (category: MirrorCategory) => void
 }
 
@@ -69,6 +73,7 @@ export function MirrorItemFormDialog({
   allFlows,
   onSaved,
   onSwitchToImport,
+  onSwitchToCanvasImport,
   onRequestCreateFolder,
 }: ItemFormDialogProps) {
   const [category, setCategory] = React.useState<MirrorCategory>(editingItem?.category ?? initialCategory)
@@ -171,7 +176,9 @@ export function MirrorItemFormDialog({
 
   const parentPool = category === "architecture" ? allArchitectures : allFlows
   const availableParentAtlases = parentPool.filter((f) => f.id !== editingItem?.id)
-  const isRegistry = !isMirrorAtlasCategory(category)
+  const isCanvas = isMirrorCanvasCategory(category)
+  const isRegistry = !isMirrorAtlasCategory(category) && !isCanvas
+  const showFolderSelector = isRegistry || isCanvas
   const categoryFolders = React.useMemo(
     () => allFolders.filter((f) => f.category === category),
     [allFolders, category],
@@ -185,11 +192,32 @@ export function MirrorItemFormDialog({
         <DialogHeader>
           <DialogTitle>{mode === "edit" ? `编辑：${editingItem?.title}` : "新建蓝图条目"}</DialogTitle>
           <DialogDescription>
-            蓝图聚焦现行态图谱（架构/流程）与强结构化字典（实体/枚举/配置/数据/接口）；架构与流程仅存放真正适合用图表达的拓扑图谱，文字型文档请写入 Wiki。
+            蓝图聚焦自由画布（独立模块实体、引用/嵌套、业务逻辑探索）、现行态图谱（架构/流程）与 5 类强结构化字典（实体/枚举/配置/数据/接口）。
           </DialogDescription>
         </DialogHeader>
 
         <Stack gap="md">
+          {mode === "create" && isCanvas ? (
+            <div className="fa-warn-box flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs leading-relaxed">
+                「画布」中每个模块都是独立持久实体，既可承载自身业务逻辑，又可拥有子画布；创建后可在任意画布间自由引用、原位嵌套或递归下钻。留空项目分组即可作为顶层跨项目全景入口。
+              </div>
+              {onSwitchToCanvasImport ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    onOpenChange(false)
+                    onSwitchToCanvasImport()
+                  }}
+                >
+                  <UploadIcon className="size-3.5" />
+                  <span>批量导入画布 JSON</span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           {mode === "create" && isMirrorAtlasCategory(category) ? (
             <div className="fa-warn-box flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs leading-relaxed">
@@ -294,32 +322,36 @@ export function MirrorItemFormDialog({
             <Stack gap="xs">
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="mirror-item-folder">
-                  {isRegistry
-                    ? requireFolder
-                      ? "所属子目录（必填）"
-                      : "所属子目录"
-                    : "子目录路径（可选，图谱按父子层级展示）"}
+                  {isCanvas
+                    ? "所属项目分组（可选，留空为顶层入口）"
+                    : isRegistry
+                      ? requireFolder
+                        ? "所属子目录（必填）"
+                        : "所属子目录"
+                      : "子目录路径（可选，图谱按父子层级展示）"}
                 </Label>
-                {isRegistry && onRequestCreateFolder ? (
+                {showFolderSelector && onRequestCreateFolder ? (
                   <button
                     type="button"
                     className="text-xs text-primary hover:underline"
                     onClick={() => onRequestCreateFolder(category)}
                   >
-                    + 新建目录
+                    {isCanvas ? "+ 新建分组" : "+ 新建目录"}
                   </button>
                 ) : null}
               </div>
-              {isRegistry && categoryFolders.length > 0 ? (
+              {showFolderSelector && (categoryFolders.length > 0 || isCanvas) ? (
                 <Select
                   value={folderPath.trim() || "__root__"}
                   onValueChange={(v) => setFolderPath(v === "__root__" ? "" : v)}
                 >
-                  <SelectTrigger id="mirror-item-folder" aria-label="所属子目录">
-                    <SelectValue placeholder="选择已注册目录…" />
+                  <SelectTrigger id="mirror-item-folder" aria-label={isCanvas ? "所属项目分组" : "所属子目录"}>
+                    <SelectValue placeholder={isCanvas ? "选择项目分组或留空…" : "选择已注册目录…"} />
                   </SelectTrigger>
                   <SelectContent>
-                    {!enforceFolders || (mode === "edit" && !editingItem?.folder_path) ? (
+                    {isCanvas ? (
+                      <SelectItem value="__root__">顶层入口（不限项目分组）</SelectItem>
+                    ) : !enforceFolders || (mode === "edit" && !editingItem?.folder_path) ? (
                       <SelectItem value="__root__">
                         {enforceFolders ? "未归类（根目录，建议尽快归类）" : "无（直挂维度根下）"}
                       </SelectItem>
@@ -513,8 +545,8 @@ export function MirrorFolderDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>新建子目录</DialogTitle>
-          <DialogDescription>在 7 个固定一级维度下建立多级子目录以清晰分组。</DialogDescription>
+          <DialogTitle>新建分组 / 子目录</DialogTitle>
+          <DialogDescription>在 8 个固定一级维度下建立多级项目分组或子目录（如在「画布」下按项目/业务域分组）。</DialogDescription>
         </DialogHeader>
         <Stack gap="md">
           <Stack gap="xs">
@@ -594,7 +626,7 @@ export function MirrorImportFlowDialog({
   const registryFolderOptions = React.useMemo(() => {
     const byPath = new Map<string, { path: string; display_name: string }>()
     for (const f of allFolders) {
-      if (isMirrorAtlasCategory(f.category)) continue
+      if (isMirrorAtlasCategory(f.category) || isMirrorCanvasCategory(f.category)) continue
       const existing = byPath.get(f.path)
       if (!existing) {
         byPath.set(f.path, { path: f.path, display_name: f.display_name })
@@ -937,6 +969,213 @@ export function MirrorLinkDialog({
           </Button>
           <Button type="button" disabled={!targetId.trim() || linkMut.isPending} onClick={() => linkMut.mutate()}>
             {linkMut.isPending ? "保存中…" : "添加"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function MirrorImportCanvasDialog({
+  open,
+  onOpenChange,
+  allFolders = [],
+  onImported,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  allFolders?: MirrorFolder[]
+  onImported: (firstItemId?: string) => void
+}) {
+  const [rawJson, setRawJson] = React.useState("")
+  const [folderPath, setFolderPath] = React.useState("")
+  const [strategy, setStrategy] = React.useState<"update" | "reuse" | "skip">("update")
+  const [autoLayout, setAutoLayout] = React.useState(true)
+  const [preview, setPreview] = React.useState<CanvasImportResponse | null>(null)
+  const [parseErr, setParseErr] = React.useState<string | null>(null)
+
+  const canvasFolders = React.useMemo(
+    () => allFolders.filter((f) => f.category === "canvas"),
+    [allFolders],
+  )
+
+  const runImport = useMutation({
+    mutationFn: async (dryRun: boolean) => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(rawJson)
+        setParseErr(null)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "JSON 解析失败"
+        setParseErr(msg)
+        throw new Error(msg)
+      }
+      const modules = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object" && Array.isArray((parsed as { modules?: unknown[] }).modules)
+          ? (parsed as { modules: unknown[] }).modules
+          : null
+      if (!modules || modules.length === 0) {
+        const msg = 'JSON 必须是 {"modules":[...]} 对象或非空模块数组'
+        setParseErr(msg)
+        throw new Error(msg)
+      }
+      return importMirrorCanvas({
+        modules: modules as Parameters<typeof importMirrorCanvas>[0]["modules"],
+        ...(folderPath.trim() ? { folder_path: folderPath.trim() } : {}),
+        conflict_strategy: strategy,
+        auto_layout: autoLayout,
+        dry_run: dryRun,
+      })
+    },
+    onSuccess: (res) => {
+      setPreview(res)
+      if (!res.dry_run) {
+        notify.success(
+          `已导入画布模块（新建 ${res.summary.created} / 更新 ${res.summary.updated} / 复用 ${res.summary.reused}）`,
+        )
+        onOpenChange(false)
+        onImported(res.items[0]?.id)
+      }
+    },
+    onError: (err: Error) => notify.error(err, "导入自由画布失败"),
+  })
+
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const text = await file.text()
+    setRawJson(text)
+    setPreview(null)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="fa-dialog-medium max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>批量导入自由画布模块（Canvas JSON）</DialogTitle>
+          <DialogDescription>
+            支持一次导入多个可互相引用、原位嵌套的独立模块（1–100 个），自动按 targetSlug 绑定目标并防循环嵌套。
+          </DialogDescription>
+        </DialogHeader>
+        <Stack gap="md">
+          <div className="mirror-form-grid">
+            <Stack gap="xs">
+              <Label htmlFor="imp-canvas-folder">默认项目分组（可选）</Label>
+              <Select
+                value={folderPath.trim() || "__root__"}
+                onValueChange={(v) => setFolderPath(v === "__root__" ? "" : v)}
+              >
+                <SelectTrigger id="imp-canvas-folder" aria-label="默认项目分组">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__root__">顶层入口（不限项目分组）</SelectItem>
+                  {canvasFolders.map((f) => (
+                    <SelectItem key={f.id} value={f.path}>
+                      {f.display_name ? `${f.display_name}（${f.path}）` : f.path}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Stack>
+            <Stack gap="xs">
+              <Label htmlFor="imp-canvas-strategy">同名模块冲突策略</Label>
+              <Select value={strategy} onValueChange={(v) => setStrategy(v as "update" | "reuse" | "skip")}>
+                <SelectTrigger id="imp-canvas-strategy">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="update">覆盖更新已有模块（推荐）</SelectItem>
+                  <SelectItem value="reuse">保留已有模块并复用</SelectItem>
+                  <SelectItem value="skip">跳过同名冲突项</SelectItem>
+                </SelectContent>
+              </Select>
+            </Stack>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={autoLayout}
+              onChange={(e) => setAutoLayout(e.target.checked)}
+            />
+            <span>自动补齐缺失的节点与分组坐标（推荐）</span>
+          </label>
+
+          <Inline gap="xs">
+            <Label htmlFor="imp-canvas-file" className="text-xs text-muted-foreground">
+              从本地选择 .json 文件：
+            </Label>
+            <Input
+              id="imp-canvas-file"
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleFile(e)}
+            />
+          </Inline>
+
+          <Stack gap="xs">
+            <Label htmlFor="imp-canvas-json">画布模块 JSON（{"{\"modules\":[...]}"}）</Label>
+            {parseErr ? <div className="fa-bad-box">{parseErr}</div> : null}
+            <Textarea
+              id="imp-canvas-json"
+              rows={12}
+              className="font-mono text-xs"
+              value={rawJson}
+              onChange={(e) => setRawJson(e.target.value)}
+              placeholder='{"modules":[{"slug":"order-entry","title":"下单全景","payload":{"moduleKind":"project","logic":{"summary":"..."},"canvas":{"nodes":[],"edges":[]}}}]}'
+            />
+          </Stack>
+
+          {preview ? (
+            <div className={preview.valid ? "fa-ok-box" : "fa-bad-box"}>
+              <div className="text-xs font-semibold">
+                {preview.dry_run ? "预演结果：" : "导入完成："}
+                新建 {preview.summary.created} · 更新 {preview.summary.updated} · 复用 {preview.summary.reused} · 跳过{" "}
+                {preview.summary.skipped}
+              </div>
+              {preview.errors.map((e, i) => (
+                <div key={`err-${i}`}>
+                  [{e.code}] {e.message}
+                </div>
+              ))}
+              {preview.items.length > 0 ? (
+                <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                  {preview.items.slice(0, 12).map((act, i) => (
+                    <div key={`act-${i}`}>
+                      [{act.action}] {act.folder_path ? `${act.folder_path}/` : ""}
+                      {act.slug} — {act.title}
+                      {act.validation.warnings.length > 0
+                        ? `（${act.validation.warnings.length} 警告）`
+                        : ""}
+                    </div>
+                  ))}
+                  {preview.items.length > 12 ? <div>… 其余 {preview.items.length - 12} 项</div> : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </Stack>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!rawJson.trim() || runImport.isPending}
+            onClick={() => runImport.mutate(true)}
+          >
+            预演（Dry Run）
+          </Button>
+          <Button
+            type="button"
+            disabled={!rawJson.trim() || runImport.isPending}
+            onClick={() => runImport.mutate(false)}
+          >
+            <UploadIcon />
+            <span>{runImport.isPending ? "导入中…" : "确认导入"}</span>
           </Button>
         </DialogFooter>
       </DialogContent>

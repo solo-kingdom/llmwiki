@@ -4,6 +4,7 @@ import { parseBlueprintLinkTarget } from "@/lib/wiki-links"
 import type { DocumentListItem, MirrorCategory, MirrorItemSummary } from "@/types"
 
 const MIRROR_CATEGORY_LABELS: Record<MirrorCategory, string> = {
+  canvas: "自由画布",
   architecture: "系统架构",
   flows: "业务流程",
   entities: "实体字典",

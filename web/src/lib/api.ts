@@ -2,6 +2,8 @@ import type {
   ArchiveFilter,
   AutoClusterApplyResponse,
   AutoClusterPlanResponse,
+  CanvasImportResponse,
+  CanvasLayoutResponse,
   FlowImportResponse,
   FlowLayoutResponse,
   FlowValidationResponse,
@@ -1965,8 +1967,11 @@ export function deleteMirrorFolder(
   return request(`/api/v1/mirror/folders?${sp.toString()}`, { method: "DELETE" })
 }
 
-export function getMirrorItem(id: string, resolve = true): Promise<MirrorItemResolved> {
-  const qs = resolve ? "?resolve=1" : ""
+export function getMirrorItem(id: string, resolve = true, depth?: number): Promise<MirrorItemResolved> {
+  const sp = new URLSearchParams()
+  if (resolve) sp.set("resolve", "1")
+  if (depth !== undefined) sp.set("depth", String(depth))
+  const qs = sp.toString() ? `?${sp.toString()}` : ""
   return request<MirrorItemResolved>(`/api/v1/mirror/items/${encodeURIComponent(id)}${qs}`)
 }
 
@@ -2096,6 +2101,49 @@ export function importMirrorFlowSpec(body: {
   dry_run?: boolean
 }): Promise<FlowImportResponse> {
   return request("/api/v1/mirror/flows/import-spec", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function layoutMirrorCanvas(
+  payload: unknown,
+  options?: { force?: boolean; selfId?: string; selfSlug?: string },
+): Promise<CanvasLayoutResponse> {
+  return request("/api/v1/mirror/canvas/layout", {
+    method: "POST",
+    body: JSON.stringify({
+      payload,
+      ...(options?.force !== undefined ? { force: options.force } : {}),
+      ...(options?.selfId ? { self_id: options.selfId } : {}),
+      ...(options?.selfSlug ? { self_slug: options.selfSlug } : {}),
+    }),
+  })
+}
+
+export function importMirrorCanvas(body: {
+  modules: Array<{
+    slug?: string
+    title: string
+    subtitle?: string
+    plain?: string
+    folder_path?: string
+    status?: MirrorItemStatus
+    verified_at?: string
+    tags?: string[]
+    markdown_body?: string
+    payload: Record<string, unknown>
+  }>
+  folder_path?: string
+  status?: MirrorItemStatus
+  verified_at?: string
+  tags?: string[]
+  conflict_strategy?: "update" | "reuse" | "skip"
+  dry_run?: boolean
+  auto_layout?: boolean
+  force_layout?: boolean
+}): Promise<CanvasImportResponse> {
+  return request("/api/v1/mirror/canvas/import", {
     method: "POST",
     body: JSON.stringify(body),
   })

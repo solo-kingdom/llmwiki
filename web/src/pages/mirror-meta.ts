@@ -3,6 +3,7 @@ import {
   CableIcon,
   DatabaseIcon,
   GitBranchIcon,
+  LayoutGridIcon,
   ListOrderedIcon,
   NetworkIcon,
   SlidersHorizontalIcon,
@@ -21,6 +22,15 @@ export interface MirrorCategoryUiMeta {
 }
 
 export const MIRROR_CATEGORY_LIST: readonly MirrorCategoryUiMeta[] = [
+  {
+    key: "canvas",
+    group: "canvas",
+    label: "画布",
+    enLabel: "Canvas",
+    description: "独立模块实体与可引用/可嵌套自由画布，梳理单或多项目完整业务逻辑，支持探索遨游与递归下钻",
+    icon: LayoutGridIcon,
+    toneClass: "llmwiki-tone-teal",
+  },
   {
     key: "architecture",
     group: "atlas",
@@ -99,8 +109,18 @@ export function isMirrorCategoryKey(raw?: string): raw is MirrorCategory {
   return MAP.has(raw as MirrorCategory)
 }
 
+export function isMirrorCanvasCategory(cat?: string | null): cat is "canvas" {
+  return cat === "canvas"
+}
+
 export function isMirrorAtlasCategory(cat?: string | null): cat is "architecture" | "flows" {
   return cat === "architecture" || cat === "flows"
+}
+
+export function hasMirrorInteractiveCanvas(
+  cat?: string | null,
+): cat is "canvas" | "architecture" | "flows" {
+  return cat === "canvas" || cat === "architecture" || cat === "flows"
 }
 
 export function mirrorStatusLabel(status: MirrorItemStatus): string {
@@ -111,6 +131,26 @@ export function mirrorStatusLabel(status: MirrorItemStatus): string {
 
 export function defaultPayloadForCategory(category: MirrorCategory, title = ""): Record<string, unknown> {
   switch (category) {
+    case "canvas":
+      return {
+        moduleKind: "capability",
+        tone: "teal",
+        logic: {
+          summary: "",
+          triggers: [],
+          inputs: "",
+          outputs: "",
+          rules: [],
+          steps: [],
+        },
+        canvas: {
+          gridSize: 12,
+          defaultExpandDepth: 1,
+          groups: [],
+          nodes: [],
+          edges: [],
+        },
+      }
     case "architecture":
       return {
         spec: {

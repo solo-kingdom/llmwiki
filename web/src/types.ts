@@ -1845,6 +1845,7 @@ export interface AutoClusterApplyResponse {
 // ---------------------------------------------------------------------------
 
 export type MirrorCategory =
+  | "canvas"
   | "architecture"
   | "flows"
   | "entities"
@@ -1853,7 +1854,7 @@ export type MirrorCategory =
   | "data"
   | "interfaces"
 
-export type MirrorCategoryGroup = "atlas" | "registry"
+export type MirrorCategoryGroup = "canvas" | "atlas" | "registry"
 export type MirrorItemStatus = "draft" | "verified" | "deprecated"
 export type MirrorLinkTargetType = "mirror_item" | "wiki_document" | "archive_file"
 
@@ -1946,8 +1947,218 @@ export interface MirrorItemResolved extends MirrorItem {
       { id: string; category?: MirrorCategory; slug: string; title: string; subtitle: string }
     >
   }
+  canvas_hydrated?: CanvasHydratedResult
   breadcrumbs?: Array<{ id: string; slug: string; title: string }>
   child_flows?: MirrorItemSummary[]
+}
+
+export type CanvasModuleKind =
+  | "project"
+  | "domain"
+  | "capability"
+  | "service"
+  | "process"
+  | "rule"
+  | "data"
+  | "external"
+
+export type CanvasTone =
+  | "indigo"
+  | "violet"
+  | "sky"
+  | "teal"
+  | "emerald"
+  | "amber"
+  | "orange"
+  | "rose"
+  | "slate"
+
+export type CanvasEdgeKind = "flow" | "sync" | "async" | "data" | "control" | "fallback"
+export type CanvasPortSide = "auto" | "top" | "right" | "bottom" | "left"
+export type CanvasNodeType = "module" | "mirror_item" | "wiki_document" | "note"
+export type CanvasDisplayMode = "card" | "nested"
+
+export interface CanvasBusinessRule {
+  id: string
+  title: string
+  condition?: string
+  action: string
+  tag?: string
+  severity?: "normal" | "key" | "edge" | "guard"
+}
+
+export interface CanvasModuleLogic {
+  summary?: string
+  triggers?: string[]
+  inputs?: string
+  outputs?: string
+  rules?: CanvasBusinessRule[]
+  steps?: FlowStep[]
+  pseudocode?: string
+  notes?: string[]
+}
+
+export interface CanvasGroup {
+  id: string
+  title: string
+  subtitle?: string
+  tone?: CanvasTone
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface CanvasNode {
+  id: string
+  nodeType: CanvasNodeType
+  targetId?: string
+  targetCategory?: string
+  targetSlug?: string
+  displayMode?: CanvasDisplayMode
+  x: number
+  y: number
+  w: number
+  h: number
+  parentGroupId?: string
+  roleLabel?: string
+  localNote?: string
+  title?: string
+  body?: string
+  tone?: CanvasTone
+}
+
+export interface CanvasEdge {
+  id: string
+  from: string
+  to: string
+  fromPort?: CanvasPortSide
+  toPort?: CanvasPortSide
+  label?: string
+  edgeKind?: CanvasEdgeKind
+  dashed?: boolean
+  bidirectional?: boolean
+  condition?: string
+  plain?: string
+  desc?: string
+  dataContract?: string
+  steps?: FlowStep[]
+}
+
+export interface CanvasBody {
+  gridSize: number
+  defaultExpandDepth: number
+  groups: CanvasGroup[]
+  nodes: CanvasNode[]
+  edges: CanvasEdge[]
+}
+
+export interface CanvasModulePayload {
+  moduleKind: CanvasModuleKind
+  tone?: CanvasTone
+  icon?: string
+  owner?: string
+  metrics?: Record<string, string>
+  logic?: CanvasModuleLogic
+  canvas?: CanvasBody
+}
+
+export interface CanvasModuleStats {
+  childCount: number
+  nestedCount: number
+  edgeCount: number
+  groupCount: number
+  ruleCount: number
+  stepCount: number
+}
+
+export interface CanvasHydratedModule {
+  id: string
+  slug: string
+  title: string
+  subtitle: string
+  plain: string
+  folder_path: string
+  status: string
+  source_ref: string
+  verified_at: string
+  tags: string[]
+  version: number
+  payload: CanvasModulePayload
+  stats: CanvasModuleStats
+}
+
+export interface CanvasHydratedWikiDoc {
+  id: string
+  title: string
+  relative_path: string
+  page_type?: string
+  updated_at: string
+}
+
+export interface CanvasUsedByEntry {
+  link_id: string
+  source_item_id: string
+  source_category?: MirrorCategory
+  source_slug?: string
+  source_title: string
+  relation: string
+  node_id?: string
+  display_mode?: string
+  role_label?: string
+}
+
+export interface CanvasHydratedResult {
+  depth: number
+  truncated: boolean
+  total_resolved: number
+  payload: CanvasModulePayload
+  modules: Record<string, CanvasHydratedModule>
+  mirror_items: Record<string, MirrorHydratedRefSummary>
+  wiki_docs: Record<string, CanvasHydratedWikiDoc>
+  used_by: CanvasUsedByEntry[]
+}
+
+export interface CanvasValidationResponse {
+  valid: boolean
+  errors: Array<{ severity: "error" | "warning"; code: string; message: string; target?: string }>
+  warnings: Array<{ severity: "error" | "warning"; code: string; message: string; target?: string }>
+  stats: {
+    nodes: number
+    nestedNodes: number
+    edges: number
+    groups: number
+    rules: number
+    steps: number
+  }
+}
+
+export interface CanvasLayoutResponse {
+  payload: CanvasModulePayload
+  layout_applied: boolean
+  validation: CanvasValidationResponse
+}
+
+export interface CanvasImportResponse {
+  dry_run: boolean
+  valid: boolean
+  errors: Array<{ severity: "error" | "warning"; code: string; message: string; target?: string }>
+  items: Array<{
+    slug: string
+    title: string
+    folder_path: string
+    action: "create" | "update" | "reuse" | "skip"
+    id?: string
+    layout_applied: boolean
+    validation: CanvasValidationResponse
+  }>
+  summary: {
+    total: number
+    created: number
+    updated: number
+    reused: number
+    skipped: number
+  }
 }
 
 export interface MirrorCategoryOverview {
@@ -1966,6 +2177,7 @@ export interface MirrorOverviewResponse {
   total_items: number
   verified_items: number
   categories: MirrorCategoryOverview[]
+  top_canvases?: MirrorItemSummary[]
   top_architectures?: MirrorItemSummary[]
   top_flows: MirrorItemSummary[]
   recent_items: MirrorItemSummary[]

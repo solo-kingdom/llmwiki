@@ -71,6 +71,7 @@ const WINDOW_OPTIONS = [
 ] as const
 
 const MIRROR_CAT_LABELS: Record<string, string> = {
+  canvas: "画布",
   architecture: "架构",
   flows: "流程",
   entities: "实体",

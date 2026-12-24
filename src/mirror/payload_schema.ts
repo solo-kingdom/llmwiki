@@ -718,6 +718,7 @@ export const CanvasNodeSchema = z.object({
   targetSlug: z.string().optional(),
   displayMode: CanvasDisplayModeSchema.optional(),
   variant: CanvasNodeVariantSchema.optional(),
+  defaultCollapsed: z.boolean().optional(),
   x: z.number(),
   y: z.number(),
   w: z.number().min(96).max(4000),

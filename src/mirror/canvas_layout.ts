@@ -11,8 +11,8 @@ import {
 const DEFAULT_GRID_SIZE = 12;
 const CANVAS_PAD_X = 48;
 const CANVAS_PAD_Y = 48;
-const NODE_GAP_X = 60;
-const NODE_GAP_Y = 16;
+const NODE_GAP_X = 68;
+const NODE_GAP_Y = 20;
 const GROUP_PAD_X = 20;
 const GROUP_PAD_TOP = 40;
 const GROUP_PAD_BOTTOM = 20;
@@ -32,21 +32,21 @@ function defaultNodeSize(
   if (node.nodeType === "module" && (node.displayMode === "nested" || node.variant === "panel")) {
     const key = node.targetId?.trim() || node.targetSlug?.trim().toLowerCase() || "";
     const childCount = key ? (childCountByTarget?.get(key) ?? 0) : 0;
-    if (childCount >= 6) return { w: 264, h: 228 };
-    if (childCount >= 4) return { w: 252, h: 192 };
-    return { w: 240, h: 156 };
+    if (childCount >= 6) return { w: 276, h: 168 };
+    if (childCount >= 4) return { w: 264, h: 144 };
+    return { w: 252, h: 120 };
   }
   if (node.nodeType === "module") {
     if (node.variant === "pill" || (layoutMode === "mindmap" && node.variant !== "card")) {
-      return { w: 204, h: 40 };
+      return { w: 216, h: 38 };
     }
-    return { w: 216, h: 72 };
+    return { w: 228, h: 72 };
   }
   if (node.nodeType === "note") {
-    return { w: 204, h: 96 };
+    return { w: 264, h: 96 };
   }
   // mirror_item / wiki_document render as crisp single-row slim chips
-  if (node.variant === "card") return { w: 216, h: 68 };
+  if (node.variant === "card") return { w: 228, h: 68 };
   return { w: 216, h: 38 };
 }
 

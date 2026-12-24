@@ -210,7 +210,7 @@ describe("canvas auto-layout", () => {
           { id: "b1", nodeType: "module", targetSlug: "branch-1", variant: "pill" },
           { id: "b2", nodeType: "module", targetSlug: "branch-2", variant: "pill" },
           { id: "doc1", nodeType: "wiki_document", targetId: "doc-1" },
-          { id: "note1", nodeType: "note", title: "Tip", body: "Compact note" },
+          { id: "note1", nodeType: "note", title: "Tip", body: "Compact note", defaultCollapsed: true },
         ],
         edges: [
           { id: "e1", from: "root", to: "b1", edgeKind: "flow" },
@@ -227,8 +227,11 @@ describe("canvas auto-layout", () => {
     const b1 = laidOut.canvas!.nodes.find((n) => n.id === "b1")!;
     const b2 = laidOut.canvas!.nodes.find((n) => n.id === "b2")!;
     const doc1 = laidOut.canvas!.nodes.find((n) => n.id === "doc1")!;
+    const note1 = laidOut.canvas!.nodes.find((n) => n.id === "note1")!;
     expect(root.h).toBeLessThanOrEqual(48);
     expect(doc1.h).toBeLessThanOrEqual(48);
+    expect(note1.w).toBeGreaterThan(note1.h * 2);
+    expect(note1.defaultCollapsed).toBe(true);
     expect(b1.x).toBeGreaterThan(root.x);
     expect(doc1.x).toBeGreaterThan(b1.x);
     expect(b2.y).toBeGreaterThanOrEqual(b1.y + b1.h);

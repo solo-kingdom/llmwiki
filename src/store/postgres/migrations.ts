@@ -1127,6 +1127,37 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_mirror_items_space_cat_folder_pattern ON mirror_items (space_id, category, folder_path text_pattern_ops)`,
     ],
   },
+  {
+    version: 27,
+    statements: [
+      // Expand Mirror category CHECK constraints to include 'canvas' (Free Canvas / Module Entities)
+      `DO $$
+      DECLARE
+        c RECORD;
+      BEGIN
+        FOR c IN
+          SELECT conname
+          FROM pg_constraint
+          WHERE conrelid = 'mirror_folders'::regclass
+            AND contype = 'c'
+            AND pg_get_constraintdef(oid) LIKE '%category%'
+        LOOP
+          EXECUTE format('ALTER TABLE mirror_folders DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+        FOR c IN
+          SELECT conname
+          FROM pg_constraint
+          WHERE conrelid = 'mirror_items'::regclass
+            AND contype = 'c'
+            AND pg_get_constraintdef(oid) LIKE '%category%'
+        LOOP
+          EXECUTE format('ALTER TABLE mirror_items DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+      END $$`,
+      `ALTER TABLE mirror_folders ADD CONSTRAINT mirror_folders_category_check CHECK (category IN ('canvas','architecture','flows','entities','enums','configs','data','interfaces'))`,
+      `ALTER TABLE mirror_items ADD CONSTRAINT mirror_items_category_check CHECK (category IN ('canvas','architecture','flows','entities','enums','configs','data','interfaces'))`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

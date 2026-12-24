@@ -612,8 +612,181 @@ export type FlowStepUse = z.infer<typeof FlowStepUseSchema>;
 export type EntityStorageLocation = z.infer<typeof EntityStorageLocationSchema>;
 
 // ---------------------------------------------------------------------------
-// Per-category structured payload schemas (7 converged mirror dimensions)
-// 2 Atlas dimensions (architecture, flows) + 5 Spec Registry dimensions
+// Free Canvas Module Entity payload schema (category === "canvas")
+// Unified recursive model: each canvas item is an independent business module
+// entity that carries structured business logic and an optional freeform
+// canvas referencing or nesting other modules, Mirror registries, or Wiki docs.
+// ---------------------------------------------------------------------------
+
+export const CanvasModuleKindSchema = z.enum([
+  "project",
+  "domain",
+  "capability",
+  "service",
+  "process",
+  "rule",
+  "data",
+  "external",
+]);
+export type CanvasModuleKind = z.infer<typeof CanvasModuleKindSchema>;
+
+export const CanvasToneSchema = z.enum([
+  "indigo",
+  "violet",
+  "sky",
+  "teal",
+  "emerald",
+  "amber",
+  "orange",
+  "rose",
+  "slate",
+]);
+export type CanvasTone = z.infer<typeof CanvasToneSchema>;
+
+export const CanvasEdgeKindSchema = z.enum([
+  "flow",
+  "sync",
+  "async",
+  "data",
+  "control",
+  "fallback",
+]);
+export type CanvasEdgeKind = z.infer<typeof CanvasEdgeKindSchema>;
+
+export const CanvasPortSideSchema = z.enum(["auto", "top", "right", "bottom", "left"]);
+export type CanvasPortSide = z.infer<typeof CanvasPortSideSchema>;
+
+export const CanvasBusinessRuleSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  condition: z.string().optional(),
+  action: z.string().default(""),
+  tag: z.string().optional(),
+  severity: z.enum(["normal", "key", "edge", "guard"]).optional(),
+});
+export type CanvasBusinessRule = z.infer<typeof CanvasBusinessRuleSchema>;
+
+export const CanvasModuleLogicSchema = z.object({
+  summary: z.string().optional(),
+  triggers: z.array(z.string()).optional(),
+  inputs: z.string().optional(),
+  outputs: z.string().optional(),
+  rules: z.array(CanvasBusinessRuleSchema).optional(),
+  steps: z.array(FlowStepSchema).optional(),
+  pseudocode: z.string().optional(),
+  notes: z.array(z.string()).optional(),
+});
+export type CanvasModuleLogic = z.infer<typeof CanvasModuleLogicSchema>;
+
+export const CanvasGroupSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  subtitle: z.string().optional(),
+  tone: CanvasToneSchema.optional(),
+  x: z.number(),
+  y: z.number(),
+  w: z.number().min(120).max(8000),
+  h: z.number().min(80).max(6000),
+});
+export type CanvasGroup = z.infer<typeof CanvasGroupSchema>;
+
+export const CanvasLogicalGroupSchema = CanvasGroupSchema.extend({
+  x: z.number().optional(),
+  y: z.number().optional(),
+  w: z.number().min(120).max(8000).optional(),
+  h: z.number().min(80).max(6000).optional(),
+});
+export type CanvasLogicalGroup = z.infer<typeof CanvasLogicalGroupSchema>;
+
+export const CanvasNodeTypeSchema = z.enum(["module", "mirror_item", "wiki_document", "note"]);
+export type CanvasNodeType = z.infer<typeof CanvasNodeTypeSchema>;
+
+export const CanvasDisplayModeSchema = z.enum(["card", "nested"]);
+export type CanvasDisplayMode = z.infer<typeof CanvasDisplayModeSchema>;
+
+export const CanvasNodeSchema = z.object({
+  id: z.string().min(1),
+  nodeType: CanvasNodeTypeSchema.default("module"),
+  targetId: z.string().optional(),
+  targetCategory: z.string().optional(),
+  targetSlug: z.string().optional(),
+  displayMode: CanvasDisplayModeSchema.optional(),
+  x: z.number(),
+  y: z.number(),
+  w: z.number().min(120).max(4000),
+  h: z.number().min(64).max(3000),
+  parentGroupId: z.string().optional(),
+  roleLabel: z.string().optional(),
+  localNote: z.string().optional(),
+  title: z.string().optional(),
+  body: z.string().optional(),
+  tone: CanvasToneSchema.optional(),
+});
+export type CanvasNode = z.infer<typeof CanvasNodeSchema>;
+
+export const CanvasLogicalNodeSchema = CanvasNodeSchema.extend({
+  x: z.number().optional(),
+  y: z.number().optional(),
+  w: z.number().min(120).max(4000).optional(),
+  h: z.number().min(64).max(3000).optional(),
+});
+export type CanvasLogicalNode = z.infer<typeof CanvasLogicalNodeSchema>;
+
+export const CanvasEdgeSchema = z.object({
+  id: z.string().min(1),
+  from: z.string().min(1),
+  to: z.string().min(1),
+  fromPort: CanvasPortSideSchema.optional(),
+  toPort: CanvasPortSideSchema.optional(),
+  label: z.string().optional(),
+  edgeKind: CanvasEdgeKindSchema.optional(),
+  dashed: z.boolean().optional(),
+  bidirectional: z.boolean().optional(),
+  condition: z.string().optional(),
+  plain: z.string().optional(),
+  desc: z.string().optional(),
+  dataContract: z.string().optional(),
+  steps: z.array(FlowStepSchema).optional(),
+});
+export type CanvasEdge = z.infer<typeof CanvasEdgeSchema>;
+
+export const CanvasBodySchema = z.object({
+  gridSize: z.number().int().min(4).max(48).default(12),
+  defaultExpandDepth: z.number().int().min(1).max(3).default(1),
+  groups: z.array(CanvasGroupSchema).default([]),
+  nodes: z.array(CanvasNodeSchema).default([]),
+  edges: z.array(CanvasEdgeSchema).default([]),
+});
+export type CanvasBody = z.infer<typeof CanvasBodySchema>;
+
+export const CanvasLogicalBodySchema = z.object({
+  gridSize: z.number().int().min(4).max(48).default(12),
+  defaultExpandDepth: z.number().int().min(1).max(3).default(1),
+  groups: z.array(CanvasLogicalGroupSchema).default([]),
+  nodes: z.array(CanvasLogicalNodeSchema).default([]),
+  edges: z.array(CanvasEdgeSchema).default([]),
+});
+export type CanvasLogicalBody = z.infer<typeof CanvasLogicalBodySchema>;
+
+export const CanvasModulePayloadSchema = z.object({
+  moduleKind: CanvasModuleKindSchema.default("capability"),
+  tone: CanvasToneSchema.optional(),
+  icon: z.string().optional(),
+  owner: z.string().optional(),
+  metrics: z.record(z.string(), z.string()).optional(),
+  logic: CanvasModuleLogicSchema.optional(),
+  canvas: CanvasBodySchema.optional(),
+});
+export type CanvasModulePayload = z.infer<typeof CanvasModulePayloadSchema>;
+
+export const CanvasModuleLogicalPayloadSchema = CanvasModulePayloadSchema.extend({
+  canvas: CanvasLogicalBodySchema.optional(),
+});
+export type CanvasModuleLogicalPayload = z.infer<typeof CanvasModuleLogicalPayloadSchema>;
+
+// ---------------------------------------------------------------------------
+// Per-category structured payload schemas (8 converged mirror dimensions)
+// 1 Free Canvas dimension (canvas) + 2 Atlas dimensions + 5 Spec Registry dimensions
 // ---------------------------------------------------------------------------
 
 export const AtlasPayloadSchema = z.object({
@@ -725,6 +898,7 @@ export type DataPayload = z.infer<typeof DataPayloadSchema>;
 export type InterfacesPayload = z.infer<typeof InterfacesPayloadSchema>;
 
 export type MirrorPayload =
+  | CanvasModulePayload
   | AtlasPayload
   | EntitiesPayload
   | EnumsPayload
@@ -733,6 +907,7 @@ export type MirrorPayload =
   | InterfacesPayload;
 
 const PAYLOAD_SCHEMAS: Record<MirrorCategory, z.ZodTypeAny> = {
+  canvas: CanvasModulePayloadSchema,
   architecture: ArchitecturePayloadSchema,
   flows: FlowsPayloadSchema,
   entities: EntitiesPayloadSchema,

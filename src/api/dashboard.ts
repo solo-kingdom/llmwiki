@@ -252,6 +252,7 @@ function toPageItem(doc: Document, spaceId?: string, spaceName?: string): Dashbo
 
 function emptyMirrorByCategory(): Record<string, number> {
   return {
+    canvas: 0,
     architecture: 0,
     flows: 0,
     entities: 0,

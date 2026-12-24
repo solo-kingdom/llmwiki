@@ -8,9 +8,11 @@ import {
   isSystemAutoArchiveFolder,
 } from "../archive/path_policy.js";
 import { findRedactionTermMatches } from "../promote/sanitize.js";
-import { MIRROR_CATEGORY_KEYS, isMirrorAtlasCategory } from "../mirror/categories.js";
+import { MIRROR_CATEGORY_KEYS, isMirrorAtlasCategory, isMirrorCanvasCategory } from "../mirror/categories.js";
+import { collectCanvasPayloadRefs } from "../mirror/canvas_hydrator.js";
+import { detectCanvasNestingCycle, extractNestedModuleTargets } from "../mirror/canvas_validator.js";
 import { collectFlowSpecRefIds } from "../mirror/flow_hydrator.js";
-import type { FlowAtlasSpec } from "../mirror/payload_schema.js";
+import type { CanvasModulePayload, FlowAtlasSpec } from "../mirror/payload_schema.js";
 import type { Store } from "../store/interfaces.js";
 import { todayIsoDate } from "../store/postgres/doc_meta.js";
 import { DEFAULT_SPACE_ID, type ReferenceEntryView, type WikiFolderWithCounts } from "../store/types.js";
@@ -43,6 +45,8 @@ import {
   LINT_CODE_GLOBAL_DUPLICATE_PAGE,
   LINT_CODE_KIND_INVALID,
   LINT_CODE_LEGACY_TYPE_ROOT,
+  LINT_CODE_MIRROR_CANVAS_CYCLE,
+  LINT_CODE_MIRROR_CANVAS_DANGLING_REF,
   LINT_CODE_MIRROR_DANGLING_LINK,
   LINT_CODE_MIRROR_DEAD_LINK,
   LINT_CODE_MIRROR_FLOW_DANGLING_REF,
@@ -1149,6 +1153,18 @@ export async function lintDocuments(
           continue;
         }
         const fp = mi.folder_path.trim();
+        if (isMirrorCanvasCategory(mi.category)) {
+          // Canvas root-level entry items (empty folder_path) are allowed; non-empty folder_path must be registered
+          if (fp && !registeredMirrorFolders.has(`${mi.category}|${fp}`)) {
+            report.issues.push({
+              severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
+              code: LINT_CODE_MIRROR_ORPHAN_FOLDER,
+              path: `mirror/${mi.category}/${mi.slug}`,
+              message: `蓝图画布「${mi.title}」指向未注册分组目录 "${mi.category}/${fp}"，请注册该目录或迁移至已有目录`,
+            });
+          }
+          continue;
+        }
         if (!fp) {
           report.issues.push({
             severity: storedPolicyMode === "enforce" ? LINT_SEVERITY_ERROR : LINT_SEVERITY_WARNING,
@@ -1240,6 +1256,59 @@ export async function lintDocuments(
               code: LINT_CODE_MIRROR_FLOW_DANGLING_REF,
               path: `mirror/${atlas.category}/${atlas.slug}`,
               message: `蓝图图谱「${atlas.title}」存在悬空引用 refItemId="${refId}"（目标条目不存在或已删除）`,
+            });
+          }
+        }
+      }
+    }
+
+    // Rule 4: Free Canvas dangling refs (warning) & nesting cycles (error)
+    const canvasSummaries = mirrorItems.filter((mi) => isMirrorCanvasCategory(mi.category));
+    if (canvasSummaries.length > 0) {
+      let fullCanvasItems: Array<{ id: string; category: string; slug: string; title: string; payload: Record<string, unknown> }> = [];
+      if (typeof store.batchGetMirrorItems === "function") {
+        fullCanvasItems = await store.batchGetMirrorItems(canvasSummaries.map((c) => c.id)).catch(() => []);
+      } else if (typeof store.getMirrorItem === "function") {
+        const fetched = await Promise.all(
+          canvasSummaries.map((c) => store.getMirrorItem!(c.id).catch(() => null)),
+        );
+        fullCanvasItems = fetched.filter((x): x is NonNullable<typeof x> => Boolean(x));
+      }
+      const activeWikiIds = new Set(docs.map((d) => d.id));
+      const canvasBySlug = new Map(fullCanvasItems.map((c) => [c.slug.toLowerCase(), c.id]));
+      const nestingGraph = fullCanvasItems.map((c) => ({
+        key: c.id,
+        label: `${c.title} (${c.slug})`,
+        nestedTargets: extractNestedModuleTargets(c.payload as CanvasModulePayload, (s) => canvasBySlug.get(s)),
+      }));
+      const cycle = detectCanvasNestingCycle(nestingGraph);
+      if (cycle) {
+        report.issues.push({
+          severity: LINT_SEVERITY_ERROR,
+          code: LINT_CODE_MIRROR_CANVAS_CYCLE,
+          path: `mirror/canvas`,
+          message: `自由画布存在循环嵌套：${cycle.join(" → ")}`,
+        });
+      }
+      for (const canvasItem of fullCanvasItems) {
+        const refs = collectCanvasPayloadRefs(canvasItem.payload as CanvasModulePayload);
+        for (const targetId of [...refs.moduleIds, ...refs.mirrorItemIds]) {
+          if (!activeMirrorIds.has(targetId)) {
+            report.issues.push({
+              severity: LINT_SEVERITY_WARNING,
+              code: LINT_CODE_MIRROR_CANVAS_DANGLING_REF,
+              path: `mirror/canvas/${canvasItem.slug}`,
+              message: `蓝图画布「${canvasItem.title}」引用了不存在或已删除的蓝图条目 "${targetId}"`,
+            });
+          }
+        }
+        for (const wikiId of refs.wikiDocIds) {
+          if (!activeWikiIds.has(wikiId)) {
+            report.issues.push({
+              severity: LINT_SEVERITY_WARNING,
+              code: LINT_CODE_MIRROR_CANVAS_DANGLING_REF,
+              path: `mirror/canvas/${canvasItem.slug}`,
+              message: `蓝图画布「${canvasItem.title}」引用了不存在或已归档的 Wiki 文档 "${wikiId}"`,
             });
           }
         }

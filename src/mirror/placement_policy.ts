@@ -6,6 +6,7 @@ import { MirrorValidationError } from "../store/postgres/mirror.js";
 import type { MirrorCategoryType, MirrorFolderWithCounts } from "../store/types.js";
 import {
   ancestorMirrorFolderPaths,
+  hasMirrorInteractiveCanvas,
   isMirrorAtlasCategory,
   normalizeMirrorFolderPath,
   parseMirrorCategory,
@@ -131,7 +132,7 @@ export async function validateMirrorFolderMutation(
     }
     if (
       mode === "enforce" &&
-      !isMirrorAtlasCategory(category) &&
+      !hasMirrorInteractiveCanvas(category) &&
       options.deleteMode === "move_to_parent" &&
       !normPath.includes("/")
     ) {
@@ -164,9 +165,9 @@ export async function evaluateMirrorItemFolderPlacement(
 
   validateMirrorFolderSegments(norm, mode);
 
-  // Atlas categories (architecture / flows) organize by parent_flow_id in the sidebar;
-  // empty folder_path is valid, while a non-empty folder_path must still be registered under enforce.
-  if (isMirrorAtlasCategory(category)) {
+  // Canvas & Atlas categories allow root-level entry items (empty folder_path),
+  // while a non-empty folder_path (e.g., project/domain grouping) must be registered under enforce.
+  if (hasMirrorInteractiveCanvas(category)) {
     if (!norm) {
       return { folderPath: norm, mode, warnings };
     }

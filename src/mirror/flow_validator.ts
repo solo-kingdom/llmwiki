@@ -66,21 +66,27 @@ const SECRET_PATTERNS: Array<{ label: string; re: RegExp }> = [
   },
 ];
 
-function checkSecretLeak(label: string, text: string, errors: FlowValidationIssue[], target?: string): void {
-  if (!text) return;
+export function findSecretLeakKind(text: string): string | null {
+  if (!text) return null;
   for (const { label: kind, re } of SECRET_PATTERNS) {
     const m = text.match(re);
     if (!m) continue;
     const captured = (m[1] ?? m[0] ?? "").trim();
     if (PLACEHOLDER_RE.test(captured)) continue;
-    errors.push({
-      severity: "error",
-      code: "SECRET_LEAK",
-      message: `${label} appears to contain a plaintext ${kind}; replace with <redacted>`,
-      target,
-    });
-    return;
+    return kind;
   }
+  return null;
+}
+
+function checkSecretLeak(label: string, text: string, errors: FlowValidationIssue[], target?: string): void {
+  const kind = findSecretLeakKind(text);
+  if (!kind) return;
+  errors.push({
+    severity: "error",
+    code: "SECRET_LEAK",
+    message: `${label} appears to contain a plaintext ${kind}; replace with <redacted>`,
+    target,
+  });
 }
 
 const MIXED_SERVICE_NAME_A =

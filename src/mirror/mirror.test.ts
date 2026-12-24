@@ -294,8 +294,9 @@ function createInMemoryMirrorStore() {
 }
 
 describe("mirror categories & helpers", () => {
-  it("defines 7 converged top-level categories (2 atlases + 5 registries) in canonical order", () => {
+  it("defines 8 converged top-level categories (canvas first + 2 atlases + 5 registries) in canonical order", () => {
     expect(MIRROR_CATEGORIES.map((c) => c.key)).toEqual([
+      "canvas",
       "architecture",
       "flows",
       "entities",
@@ -304,10 +305,14 @@ describe("mirror categories & helpers", () => {
       "data",
       "interfaces",
     ]);
+    expect(MIRROR_CATEGORIES.filter((c) => c.group === "canvas").map((c) => c.key)).toEqual([
+      "canvas",
+    ]);
     expect(MIRROR_CATEGORIES.filter((c) => c.group === "atlas").map((c) => c.key)).toEqual([
       "architecture",
       "flows",
     ]);
+    expect(parseMirrorCategory("CANVAS")).toBe("canvas");
     expect(parseMirrorCategory("FLOWS")).toBe("flows");
     expect(parseMirrorCategory("architecture")).toBe("architecture");
     expect(() => parseMirrorCategory("identifiers")).toThrow();

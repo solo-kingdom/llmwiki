@@ -1145,6 +1145,7 @@ export function parseSessionMsgEventsMaxCount(raw: string): number {
 // ---------------------------------------------------------------------------
 
 export type MirrorCategoryType =
+  | "canvas"
   | "architecture"
   | "flows"
   | "entities"
@@ -1153,7 +1154,7 @@ export type MirrorCategoryType =
   | "data"
   | "interfaces";
 
-export type MirrorCategoryGroupType = "atlas" | "registry";
+export type MirrorCategoryGroupType = "canvas" | "atlas" | "registry";
 
 export type MirrorItemStatusType = "draft" | "verified" | "deprecated";
 
@@ -1320,6 +1321,7 @@ export interface MirrorOverview {
   total_items: number;
   verified_items: number;
   categories: MirrorCategoryOverview[];
+  top_canvases?: MirrorItemSummary[];
   top_architectures?: MirrorItemSummary[];
   top_flows: MirrorItemSummary[];
   recent_items: MirrorItemSummary[];

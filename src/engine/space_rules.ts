@@ -198,10 +198,10 @@ export function formatSpaceRulesMarkdown(view: Omit<SpaceRulesView, "rendered_ma
 
   if (view.write_policies.mirror_enabled && view.mirror_folders && view.mirror_folders.length > 0) {
     lines.push("");
-    lines.push("## 蓝图已有字典目录（Mirror Registry Folders）");
+    lines.push("## 蓝图已有分组与字典目录（Mirror Folders）");
     lines.push("");
     lines.push(
-      "向 `entities` / `enums` / `configs` / `data` / `interfaces` 写条目或 `import-spec` 拆解资产时，优先复用以下已注册 `folder_path`（缺目录时先调 `POST /api/v1/mirror/folders` 或 MCP `mirror_folder` 补建并填写中文 `display_name` 与边界 `description`）：",
+      "向 `canvas`（按项目/业务域分组）或 `entities` / `enums` / `configs` / `data` / `interfaces` 写条目或导入时，优先复用以下已注册 `folder_path`（缺目录时先调 `POST /api/v1/mirror/folders` 或 MCP `mirror_folder` 补建并填写中文 `display_name` 与边界 `description`）：",
     );
     lines.push("");
     for (const mf of view.mirror_folders) {

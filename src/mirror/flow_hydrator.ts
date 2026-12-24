@@ -35,8 +35,10 @@ export interface HydratedFlowResult {
   >;
 }
 
-function relationForCategory(category?: string): string {
+export function relationForCategory(category?: string): string {
   switch (category) {
+    case "canvas":
+      return "uses_canvas";
     case "architecture":
       return "uses_architecture";
     case "entities":

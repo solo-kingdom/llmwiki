@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 
+export const MIRROR_CANVAS_CATEGORIES = ["canvas"] as const;
+export type MirrorCanvasCategory = (typeof MIRROR_CANVAS_CATEGORIES)[number];
+
 export const MIRROR_ATLAS_CATEGORIES = ["architecture", "flows"] as const;
 export type MirrorAtlasCategory = (typeof MIRROR_ATLAS_CATEGORIES)[number];
 
@@ -13,12 +16,13 @@ export const MIRROR_REGISTRY_CATEGORIES = [
 export type MirrorRegistryCategory = (typeof MIRROR_REGISTRY_CATEGORIES)[number];
 
 export const MIRROR_CATEGORY_KEYS = [
+  ...MIRROR_CANVAS_CATEGORIES,
   ...MIRROR_ATLAS_CATEGORIES,
   ...MIRROR_REGISTRY_CATEGORIES,
 ] as const;
 
 export type MirrorCategory = (typeof MIRROR_CATEGORY_KEYS)[number];
-export type MirrorCategoryGroup = "atlas" | "registry";
+export type MirrorCategoryGroup = "canvas" | "atlas" | "registry";
 
 export interface MirrorCategoryMeta {
   key: MirrorCategory;
@@ -31,12 +35,20 @@ export interface MirrorCategoryMeta {
 
 export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
   {
+    key: "canvas",
+    group: "canvas",
+    label: "画布",
+    enLabel: "Canvas",
+    description: "独立模块实体与可引用/可嵌套自由画布，梳理单或多项目完整业务逻辑，支持探索遨游与递归下钻",
+    order: 1,
+  },
+  {
     key: "architecture",
     group: "atlas",
     label: "架构",
     enLabel: "Architecture",
     description: "整体与局部系统架构交互图谱（支持 2D 分层嵌套架构图与 Flow Atlas），支持分层下钻与资产/流程联动",
-    order: 1,
+    order: 2,
   },
   {
     key: "flows",
@@ -44,7 +56,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
     label: "流程",
     enLabel: "Flows",
     description: "按层级树组织的业务与数据流 Flow Atlas 交互图谱，支持下钻与实时资产水合",
-    order: 2,
+    order: 3,
   },
   {
     key: "entities",
@@ -52,7 +64,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
     label: "实体",
     enLabel: "Entities",
     description: "核心业务对象、Proto/Struct 领域模型、多级存储位置与字段 Schema",
-    order: 3,
+    order: 4,
   },
   {
     key: "enums",
@@ -60,7 +72,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
     label: "枚举",
     enLabel: "Enums",
     description: "状态码、类型码、常量字典与跨枚举重号警示",
-    order: 4,
+    order: 5,
   },
   {
     key: "configs",
@@ -68,7 +80,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
     label: "配置",
     enLabel: "Configs",
     description: "动态规则、配置表、词表、开关/阈值与真实全量配置正文",
-    order: 5,
+    order: 6,
   },
   {
     key: "data",
@@ -76,7 +88,7 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
     label: "数据",
     enLabel: "Data",
     description: "物理存储库表、字段血缘账本、真实样本/抓包与组合矩阵",
-    order: 6,
+    order: 7,
   },
   {
     key: "interfaces",
@@ -84,11 +96,12 @@ export const MIRROR_CATEGORIES: readonly MirrorCategoryMeta[] = [
     label: "接口",
     enLabel: "Interfaces",
     description: "外部协议与内部 RPC / HTTP / MQ 接口契约",
-    order: 7,
+    order: 8,
   },
 ] as const;
 
 const CATEGORY_SET = new Set<string>(MIRROR_CATEGORY_KEYS);
+const CANVAS_CATEGORY_SET = new Set<string>(MIRROR_CANVAS_CATEGORIES);
 const ATLAS_CATEGORY_SET = new Set<string>(MIRROR_ATLAS_CATEGORIES);
 const CATEGORY_MAP = new Map<MirrorCategory, MirrorCategoryMeta>(
   MIRROR_CATEGORIES.map((c) => [c.key, c]),
@@ -98,8 +111,18 @@ export function isMirrorCategory(value: string): value is MirrorCategory {
   return CATEGORY_SET.has(value);
 }
 
+export function isMirrorCanvasCategory(value: string): value is MirrorCanvasCategory {
+  return CANVAS_CATEGORY_SET.has(value);
+}
+
 export function isMirrorAtlasCategory(value: string): value is MirrorAtlasCategory {
   return ATLAS_CATEGORY_SET.has(value);
+}
+
+export function hasMirrorInteractiveCanvas(
+  value: string,
+): value is MirrorCanvasCategory | MirrorAtlasCategory {
+  return CANVAS_CATEGORY_SET.has(value) || ATLAS_CATEGORY_SET.has(value);
 }
 
 export function getMirrorCategoryMeta(category: MirrorCategory): MirrorCategoryMeta {
@@ -206,6 +229,12 @@ const SKIP_PAYLOAD_KEYS = new Set([
   "badgeFg",
   "color",
   "radius",
+  "gridSize",
+  "defaultExpandDepth",
+  "tone",
+  "icon",
+  "fromPort",
+  "toPort",
 ]);
 
 /** Build flat searchable text across item metadata, payload, and markdown body. */

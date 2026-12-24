@@ -10,9 +10,13 @@ import {
   MIRROR_CATEGORY_KEYS,
   collectFlowSpecDrillDownSlugs,
   collectFlowSpecRefIds,
+  hydrateCanvasItem,
   hydrateFlowSpec,
   isMirrorAtlasCategory,
+  isMirrorCanvasCategory,
   parseMirrorCategory,
+  type CanvasHydratedResult,
+  type CanvasModulePayload,
   type ConfigsPayload,
   type DataPayload,
   type EntitiesPayload,
@@ -824,10 +828,83 @@ function formatAtlasSpecSummary(
   return parts.join("\n").trim();
 }
 
+function formatCanvasModuleSummary(
+  payload: CanvasModulePayload,
+  hydrated?: CanvasHydratedResult,
+): string {
+  const lines: string[] = [];
+  if (payload.moduleKind) lines.push(`Module Kind: ${payload.moduleKind}`);
+  if (payload.owner) lines.push(`Owner: ${payload.owner}`);
+  if (payload.metrics && Object.keys(payload.metrics).length > 0) {
+    lines.push(
+      `Metrics: ${Object.entries(payload.metrics)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(" · ")}`,
+    );
+  }
+  const logic = payload.logic;
+  if (logic) {
+    if (logic.summary) lines.push(`\n## Business Logic\n${logic.summary}`);
+    if (logic.triggers?.length) lines.push(`- Triggers: ${logic.triggers.join("; ")}`);
+    if (logic.inputs) lines.push(`- Inputs: ${logic.inputs}`);
+    if (logic.outputs) lines.push(`- Outputs: ${logic.outputs}`);
+    if (logic.rules?.length) {
+      lines.push("\n### Rules");
+      for (const r of logic.rules.slice(0, 20)) {
+        lines.push(
+          `- **${r.title}**${r.tag ? ` [${r.tag}]` : ""}: ${r.condition ? `IF ${r.condition} → ` : ""}${r.action}`,
+        );
+      }
+    }
+    if (logic.steps?.length) {
+      lines.push("\n### Steps");
+      for (const s of logic.steps.slice(0, 20)) {
+        if (typeof s === "string") lines.push(`- ${s}`);
+        else lines.push(`${"  ".repeat(s.depth ?? 0)}- ${s.tag ? `[${s.tag}] ` : ""}${s.text}`);
+      }
+    }
+    if (logic.pseudocode) {
+      lines.push(`\n### Pseudocode\n\`\`\`\n${logic.pseudocode.slice(0, 3000)}\n\`\`\``);
+    }
+  }
+  const nodes = payload.canvas?.nodes ?? [];
+  const edges = payload.canvas?.edges ?? [];
+  if (nodes.length > 0) {
+    lines.push(`\n## Canvas Modules & References (${nodes.length} nodes · ${edges.length} edges)`);
+    for (const n of nodes.slice(0, 40)) {
+      if (n.nodeType === "module") {
+        const target = n.targetId ? hydrated?.modules[n.targetId] : undefined;
+        const label = target ? `${target.title} (canvas/${target.slug})` : n.targetSlug || n.targetId || n.id;
+        const mode = n.displayMode === "nested" ? "nested" : "card";
+        lines.push(`- [${mode}] **${label}**${n.roleLabel ? ` (${n.roleLabel})` : ""}${target?.plain ? `: ${target.plain}` : ""}`);
+      } else if (n.nodeType === "mirror_item") {
+        const target = n.targetId ? hydrated?.mirror_items[n.targetId] : undefined;
+        const label = target ? `${target.title} (${target.category}/${target.slug})` : `${n.targetCategory ?? "mirror"}/${n.targetSlug ?? n.targetId ?? n.id}`;
+        lines.push(`- [ref] ${label}${n.roleLabel ? ` (${n.roleLabel})` : ""}`);
+      } else if (n.nodeType === "wiki_document") {
+        const target = n.targetId ? hydrated?.wiki_docs[n.targetId] : undefined;
+        lines.push(`- [wiki] ${target ? `${target.title} (${target.relative_path})` : n.targetSlug || n.targetId || n.id}`);
+      } else if (n.nodeType === "note") {
+        lines.push(`- [note] ${n.title || n.id}: ${(n.body ?? "").slice(0, 120)}`);
+      }
+    }
+  }
+  if (edges.length > 0) {
+    lines.push("\n### Flows & Connections");
+    for (const e of edges.slice(0, 30)) {
+      lines.push(
+        `- \`${e.from}\` ${e.bidirectional ? "↔" : "→"} \`${e.to}\` [${e.edgeKind ?? "flow"}]${e.label ? ` **${e.label}**` : ""}${e.condition ? ` (if ${e.condition})` : ""}${e.plain ? `: ${e.plain}` : ""}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
 export function formatMirrorItemForChat(
   item: MirrorItem,
   opts: {
     hydratedSpec?: FlowAtlasSpec;
+    hydratedCanvas?: CanvasHydratedResult;
     drillDownFlows?: Record<string, { id: string; category: string; slug: string; title: string }>;
     breadcrumbs?: Array<{ id: string; slug: string; title: string }>;
     references?: { outgoing: MirrorLinkView[]; incoming: MirrorLinkView[] };
@@ -848,7 +925,10 @@ export function formatMirrorItemForChat(
   if (item.plain) lines.push(`\n> ${item.plain}`);
 
   lines.push("\n---");
-  if (isMirrorAtlasCategory(item.category)) {
+  if (isMirrorCanvasCategory(item.category)) {
+    const p = (opts.hydratedCanvas?.payload ?? item.payload) as CanvasModulePayload;
+    lines.push(formatCanvasModuleSummary(p, opts.hydratedCanvas));
+  } else if (isMirrorAtlasCategory(item.category)) {
     const spec = opts.hydratedSpec ?? (item.payload as { spec?: FlowAtlasSpec }).spec;
     if (spec) {
       lines.push(formatAtlasSpecSummary(spec, opts.drillDownFlows ?? {}));
@@ -978,10 +1058,13 @@ export async function executeLocalMirrorRead(
   const references =
     typeof ownerDb.listMirrorLinks === "function" ? await ownerDb.listMirrorLinks(item.id) : undefined;
   let hydratedSpec: FlowAtlasSpec | undefined;
+  let hydratedCanvas: CanvasHydratedResult | undefined;
   let drillDownFlows: Record<string, { id: string; category: string; slug: string; title: string }> | undefined;
   let breadcrumbs: Array<{ id: string; slug: string; title: string }> | undefined;
 
-  if (isMirrorAtlasCategory(item.category)) {
+  if (isMirrorCanvasCategory(item.category)) {
+    hydratedCanvas = await hydrateCanvasItem(item, ownerDb, { depth: 2, references });
+  } else if (isMirrorAtlasCategory(item.category)) {
     const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
     if (spec && typeof ownerDb.batchGetMirrorItems === "function") {
       const refIds = collectFlowSpecRefIds(spec);
@@ -1006,7 +1089,7 @@ export async function executeLocalMirrorRead(
     }
   }
 
-  return formatMirrorItemForChat(item, { hydratedSpec, drillDownFlows, breadcrumbs, references });
+  return formatMirrorItemForChat(item, { hydratedSpec, hydratedCanvas, drillDownFlows, breadcrumbs, references });
 }
 
 export function formatLintMcp(report: LintReport): string {

@@ -44,6 +44,8 @@ export const LINT_CODE_MIRROR_DEAD_LINK = "mirror_dead_link";
 export const LINT_CODE_MIRROR_DANGLING_LINK = "mirror_dangling_link";
 export const LINT_CODE_MIRROR_VERIFICATION_OVERDUE = "mirror_verification_overdue";
 export const LINT_CODE_MIRROR_FLOW_DANGLING_REF = "mirror_flow_dangling_ref";
+export const LINT_CODE_MIRROR_CANVAS_DANGLING_REF = "mirror_canvas_dangling_ref";
+export const LINT_CODE_MIRROR_CANVAS_CYCLE = "mirror_canvas_cycle";
 
 export interface LintIssue {
   severity: string;

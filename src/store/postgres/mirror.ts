@@ -424,6 +424,14 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         };
       });
 
+      const topCanvasRows = await queryRows<unknown[]>(
+        pool,
+        `SELECT ${ITEM_SUMMARY_SELECT} FROM mirror_items
+         WHERE space_id = $1 AND category = 'canvas' AND deleted_at = ''
+         ORDER BY sort_order ASC, updated_at DESC
+         LIMIT 12`,
+        [primarySpaceId],
+      );
       const topArchRows = await queryRows<unknown[]>(
         pool,
         `SELECT ${ITEM_SUMMARY_SELECT} FROM mirror_items
@@ -454,6 +462,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         total_items: totalItems,
         verified_items: verifiedItems,
         categories,
+        top_canvases: topCanvasRows.map(scanItemSummary),
         top_architectures: topArchRows.map(scanItemSummary),
         top_flows: topFlowRows.map(scanItemSummary),
         recent_items: recentRows.map(scanItemSummary),

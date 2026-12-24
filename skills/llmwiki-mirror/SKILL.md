@@ -1,10 +1,10 @@
 ---
 name: llmwiki-mirror
-description: Build and maintain a system digital twin in llmwiki Mirror (1 Space = 1 Mirror): 2 interactive Atlas dimensions (architecture, flows) supporting 2D layered Architecture Atlas, 1D Flow Atlas, and Left-to-Right Wide Matrix Atlas paradigms + 5 structured spec registries (entities, enums, configs, data, interfaces), built-in server-side auto-layout & validation, dedup import, semantic/hybrid search, and Chat integration.
+description: Build and maintain a system digital twin in llmwiki Mirror (1 Space = 1 Mirror): 1 leading Free Canvas dimension (canvas: independent reusable/nestable module entities for exploring multi-project business logic) + 2 interactive Atlas dimensions (architecture, flows) + 5 structured spec registries (entities, enums, configs, data, interfaces), built-in server-side auto-layout & validation, declarative batch import, semantic/hybrid search, and Chat integration.
 license: MIT
 metadata:
   author: llmwiki
-  version: "3.0"
+  version: "4.0"
 ---
 
 # llmwiki-mirror
@@ -31,10 +31,11 @@ Before writing to `architecture`, **verify that the content genuinely belongs in
 
 > All write paths (`POST/PATCH /api/v1/mirror/items`, `POST /api/v1/mirror/items/batch`, `import-spec`, MCP `mirror_upsert`) strictly reject missing/empty `spec`, `< 2` nodes (including single-service cards and `node_legacy` stubs), and isolated nodes with no topology structure.
 
-## Fixed 7 Dimensions (2 Atlases + 5 Registries)
+## Fixed 8 Dimensions (1 Free Canvas + 2 Atlases + 5 Registries)
 
 | Group | Category | Chinese | Purpose |
 | --- | --- | --- | --- |
+| Canvas | `canvas` | 画布 | **Leading dimension**: Independent business module entities with recursive freeform canvases, cross-canvas references (`card`), inline nesting (`nested`), project folder grouping & dynamic drill-down |
 | Atlas | `architecture` | 架构 | Hierarchical interactive Atlas (2D Architecture Atlas or 1D subsystem view) for system/subdomain/service architecture with drill-down & asset links |
 | Atlas | `flows` | 流程 | Hierarchical interactive Flow Atlas for end-to-end business/data flows with step-level detail & live asset hydration |
 | Registry | `entities` | 实体 | Domain objects, Proto/Struct schemas, multi-layer `storage[]`, and `fields[]` |
@@ -47,8 +48,9 @@ Before writing to `architecture`, **verify that the content genuinely belongs in
 
 Before drafting a spec, choose among llmwiki's **three built-in authoring skills** based on the actual shape of the system — never force a multi-axis architecture into a 1D ribbon, never flatten a step-by-step execution pipeline into static boxes, and never cram dozens of input-type × config × enum combinations into unreadable prose cards:
 
-| Scenario / Visual Goal | Paradigm (`meta.diagramType`) | Built-in Authoring Skill | Typical `target_category` |
+| Scenario / Visual Goal | Paradigm (`category` / `meta.diagramType`) | Built-in Authoring Skill | Typical `target_category` |
 | --- | --- | --- | --- |
+| Map complete business logic across one or multiple projects as independent reusable module entities with cross-canvas references, inline recursive nesting, project grouping & exploratory roaming | **`canvas` (Free Canvas & Composable Modules)** | **`llmwiki-canvas-atlas`** (`GET /skills/llmwiki-canvas-atlas.md`) | `canvas` |
 | Complex multi-axis system panorama divisible by runtime layers (Online / Nearline / Offline, Control / Data / Infra) × business domains (e.g., Supply / Core Engine / Tracking / DW / MLOps), multi-entry topology, bidirectional RPCs & cross-layer feedback loops | **`"architecture"`** (2D layered & nested-zone sand-table) | **`llmwiki-arch-atlas`** (`GET /skills/llmwiki-arch-atlas.md`) | `architecture` |
 | Single-spine left→right end-to-end request, data pipeline, or state machine where indented `flow[]` steps, tri-color `uses[]`, pseudocode, and before/after data samples matter most | **`"flow"`** (1D stage swimlanes + single-service boxes) | **`llmwiki-flow-atlas`** (`GET /skills/llmwiki-flow-atlas.md`) | `flows` (or linear pipeline under `architecture`) |
 | Many input types × stages × configs × enum/template pools where readers must trace **left-to-right across a row**, inspect conversion rules & matched config excerpts via `⇄` bridge modals, and optionally explore cross-column linkage or PM governance (drift/coupling/SOP/refactor) | **`"matrix"`** (Frozen-column Logical Wide Matrix + conversion bridges) | **`llmwiki-matrix-atlas`** (`GET /skills/llmwiki-matrix-atlas.md`) | `flows` (companion to an E2E Flow Atlas) |
@@ -93,6 +95,8 @@ Always pass `X-LLMWiki-Space: <space_id>` (or `?space=<space_id>`), and read `GE
 - `POST /api/v1/mirror/items/batch-get`, `POST /api/v1/mirror/items/batch` (`dry_run: true` supported)
 - `GET /api/v1/mirror/items/:id/references`, `POST/DELETE /api/v1/mirror/items/:id/links*`
   - Create link request body: `{ target_type: "mirror_item" | "wiki_document" | "archive_file", target_id: "<uuid>", relation: "documented_by" | "references" | ..., meta?: {} }` (field name is **`relation`**, not `link_type`)
+- `POST /api/v1/mirror/canvas/layout` — pure read-only Free Canvas deterministic auto-layout & validation (`{ payload, force_layout? }` → `{ payload, layout_applied, validation }`)
+- `POST /api/v1/mirror/canvas/import` — declaratively batch-import `1..100` interconnected Free Canvas module entities (`dry_run`, forward `targetSlug` resolution, space-wide nesting cycle checks, auto-layout & `mirror_links` sync)
 - `POST /api/v1/mirror/flows/layout` — pure read-only built-in 1D Flow / 2D Architecture auto-layout + paradigm-aware validation (`{ spec, force_layout? }` → `{ spec, layout_applied, diagram_type, validation }`)
 - `POST /api/v1/mirror/flows/validate` — validate a logical or coordinate-materialized spec (`auto_layout`, `force_layout`, secret leak check, paradigm- & `meta.mode`-aware quality warnings)
 - `POST /api/v1/mirror/flows/import-spec` — auto-layout (when coords omitted or `force_layout: true`), validate (including folder placement), deduplicate & extract configs/entities/enums/data/interfaces, bind `refItemId`, resolve `parent_flow_slug` and node `drillDownFlowSlug`, and persist into `target_category` (`flows` or `architecture`).
@@ -102,5 +106,5 @@ Always pass `X-LLMWiki-Space: <space_id>` (or `?space=<space_id>`), and read `GE
 
 ## MCP Tools
 
-- Read-only (`r`): `mirror_tree`, `mirror_read`, `mirror_search` (`mode: hybrid|keyword|semantic`), `mirror_references`, `mirror_layout_spec`
-- Read-write (`rw`): `mirror_upsert`, `mirror_delete`, `mirror_folder`, `mirror_link`, `mirror_import_flow_spec` (`target_category: flows|architecture`, built-in `auto_layout`/`force_layout`)
+- Read-only (`r`): `mirror_tree`, `mirror_read` (`resolve=true, depth=1..4` for recursive `canvas` hydration), `mirror_search` (`mode: hybrid|keyword|semantic`), `mirror_references`, `mirror_layout_spec`, `mirror_layout_canvas`
+- Read-write (`rw`): `mirror_upsert`, `mirror_delete`, `mirror_folder`, `mirror_link`, `mirror_import_flow_spec` (`target_category: flows|architecture`, built-in `auto_layout`/`force_layout`), `mirror_import_canvas`

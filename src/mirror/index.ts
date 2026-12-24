@@ -9,4 +9,5 @@ export * from "./flow_importer.js";
 export * from "./canvas_validator.js";
 export * from "./canvas_layout.js";
 export * from "./canvas_hydrator.js";
+export * from "./canvas_importer.js";
 export * from "./wiki_sync.js";

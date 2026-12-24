@@ -3,16 +3,27 @@ import {
   MIRROR_DISABLED_MESSAGE,
   collectFlowSpecRefIds,
   evaluateMirrorItemFolderPlacement,
+  extractDerivedLinksFromCanvasPayload,
   extractDerivedLinksFromFlowSpec,
+  findCanvasNestingCycleInSpace,
+  hydrateCanvasItem,
   hydrateFlowSpec,
+  importCanvasModules,
   importFlowAtlasSpec,
   isMirrorAtlasCategory,
+  isMirrorCanvasCategory,
   isSpaceMirrorEnabled,
   layoutAtlasSpec,
+  layoutCanvasPayload,
+  needsCanvasAutoLayout,
   parseMirrorCategory,
+  validateCanvasPayload,
   validateFlowAtlasSpec,
   validateMirrorAtlasPayload,
   validateMirrorFolderMutation,
+  type CanvasImportConflictStrategy,
+  type CanvasImportModuleInput,
+  type CanvasModulePayload,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
   type MirrorAtlasCategory,
@@ -30,6 +41,7 @@ const READONLY_MIRROR_TOOLS = new Set([
   "mirror_search",
   "mirror_references",
   "mirror_layout_spec",
+  "mirror_layout_canvas",
 ]);
 
 export function registerMirrorTools(
@@ -71,7 +83,7 @@ export function registerMirrorTools(
     {
       name: "mirror_tree",
       description:
-        "Return the Mirror digital-twin overview and directory tree (7 fixed categories: 2 Flow Atlas categories [architecture, flows] + 5 structured registries [entities, enums, configs, data, interfaces]).",
+        "Return the Mirror digital-twin overview and directory tree (8 fixed categories: 1 Free Canvas module dimension [canvas] + 2 Flow Atlas categories [architecture, flows] + 5 structured registries [entities, enums, configs, data, interfaces]).",
       inputSchema: {
         type: "object",
         properties: {
@@ -99,14 +111,15 @@ export function registerMirrorTools(
     {
       name: "mirror_read",
       description:
-        "Read a Mirror item by id or by (category + slug). For architecture/flows, set resolve=true to hydrate referenced entities/enums/configs and drill-down breadcrumbs.",
+        "Read a Mirror item by id or by (category + slug). For canvas, set resolve=true (and optional depth=1..4) to recursively hydrate referenced/nested modules, registries, wiki docs, and used_by backlinks. For architecture/flows, set resolve=true to hydrate referenced entities/enums/configs and drill-down breadcrumbs.",
       inputSchema: {
         type: "object",
         properties: {
           id: { type: "string", description: "Mirror item ID" },
           category: { type: "string", enum: [...MIRROR_CATEGORY_KEYS] },
           slug: { type: "string", description: "Item slug within category" },
-          resolve: { type: "boolean", description: "Hydrate references and flow breadcrumbs" },
+          resolve: { type: "boolean", description: "Hydrate references, nested canvas modules, and breadcrumbs" },
+          depth: { type: "number", description: "Recursive hydration depth for canvas items (1-4, default 2)" },
         },
       },
     },
@@ -125,8 +138,12 @@ export function registerMirrorTools(
 
       const references = typeof db.listMirrorLinks === "function" ? await db.listMirrorLinks(item.id) : { outgoing: [], incoming: [] };
       let hydrated: unknown;
+      let canvasHydrated: unknown;
       let breadcrumbs: unknown;
-      if (isMirrorAtlasCategory(item.category)) {
+      if (isMirrorCanvasCategory(item.category)) {
+        const depth = typeof args.depth === "number" ? args.depth : 2;
+        canvasHydrated = await hydrateCanvasItem(item, db, { depth, references });
+      } else if (isMirrorAtlasCategory(item.category)) {
         const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
         if (spec && typeof db.batchGetMirrorItems === "function") {
           const refIds = collectFlowSpecRefIds(spec);
@@ -137,7 +154,17 @@ export function registerMirrorTools(
           breadcrumbs = await db.getMirrorFlowBreadcrumbs(item.id);
         }
       }
-      return JSON.stringify({ ...item, references, hydrated, breadcrumbs }, null, 2);
+      return JSON.stringify(
+        {
+          ...item,
+          references,
+          ...(hydrated ? { hydrated } : {}),
+          ...(canvasHydrated ? { canvas_hydrated: canvasHydrated } : {}),
+          ...(breadcrumbs ? { breadcrumbs } : {}),
+        },
+        null,
+        2,
+      );
     },
   );
 
@@ -250,7 +277,7 @@ export function registerMirrorTools(
       const slug = String(args.slug ?? "");
       const title = String(args.title ?? "");
       const hasPayload = args.payload !== undefined;
-      const payload = (args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+      let payload = (args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
         ? args.payload
         : {}) as Record<string, unknown>;
 
@@ -259,7 +286,44 @@ export function registerMirrorTools(
       const effectiveMarkdown =
         typeof args.markdown_body === "string" ? args.markdown_body : (existing?.markdown_body ?? "");
 
-      if (isMirrorAtlasCategory(category) && (!existing || hasPayload)) {
+      if (isMirrorCanvasCategory(category) && (!existing || hasPayload)) {
+        if (needsCanvasAutoLayout(payload)) {
+          try {
+            payload = layoutCanvasPayload(payload) as unknown as Record<string, unknown>;
+          } catch {
+            // fall through to structured validation
+          }
+        }
+        const check = validateCanvasPayload(payload, {
+          selfId: existing?.id,
+          selfSlug: slug,
+          markdownBody: effectiveMarkdown,
+        });
+        if (!check.valid) {
+          const first = check.errors[0];
+          return JSON.stringify(
+            {
+              error: first ? `[${first.code}] ${first.message}` : "invalid canvas payload",
+              validation: check,
+            },
+            null,
+            2,
+          );
+        }
+        const cycle = await findCanvasNestingCycleInSpace(db, [
+          { id: existing?.id, slug, title: title || slug, payload },
+        ]);
+        if (cycle) {
+          return JSON.stringify(
+            {
+              error: `[CANVAS_NESTING_CYCLE] nested canvas cycle detected: ${cycle.join(" -> ")}`,
+              cycle,
+            },
+            null,
+            2,
+          );
+        }
+      } else if (isMirrorAtlasCategory(category) && (!existing || hasPayload)) {
         const check = validateMirrorAtlasPayload(category, payload, effectiveMarkdown);
         if (!check.valid) {
           const first = check.errors[0];
@@ -325,7 +389,12 @@ export function registerMirrorTools(
             markdown_body: typeof args.markdown_body === "string" ? args.markdown_body : "",
           });
 
-      if (saved && isMirrorAtlasCategory(saved.category) && typeof db.syncAutoMirrorLinks === "function") {
+      if (saved && isMirrorCanvasCategory(saved.category) && typeof db.syncAutoMirrorLinks === "function") {
+        await db.syncAutoMirrorLinks(
+          saved.id,
+          extractDerivedLinksFromCanvasPayload(saved.payload as CanvasModulePayload),
+        );
+      } else if (saved && isMirrorAtlasCategory(saved.category) && typeof db.syncAutoMirrorLinks === "function") {
         const spec = (saved.payload as { spec?: FlowAtlasSpec }).spec;
         if (spec) {
           await db.syncAutoMirrorLinks(saved.id, extractDerivedLinksFromFlowSpec(spec));
@@ -628,6 +697,114 @@ export function registerMirrorTools(
         },
       );
       if (!res.dry_run && res.validation.valid) {
+        wakeEmbeddingWorker?.();
+      }
+      return JSON.stringify(res, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_layout_canvas",
+      description:
+        "Run built-in deterministic auto-layout and validation on a Free Canvas module payload (category='canvas') without persisting anything. Computes 12px-snapped positions, group boxes, and nested container dimensions when x/y/w/h are omitted.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          payload: {
+            type: "object",
+            description: "Free Canvas module payload ({ moduleKind, logic?, canvas?: { groups?, nodes, edges } }).",
+          },
+          force: { type: "boolean", description: "Force recomputing all node and group coordinates" },
+        },
+        required: ["payload"],
+      },
+    },
+    async (args) => {
+      const force = args.force === true;
+      const layoutApplied = force || needsCanvasAutoLayout(args.payload);
+      const laidOut = layoutCanvasPayload(args.payload, { force });
+      const validation = validateCanvasPayload(laidOut);
+      return JSON.stringify({ payload: laidOut, layout_applied: layoutApplied, validation }, null, 2);
+    },
+  );
+
+  reg(
+    {
+      name: "mirror_import_canvas",
+      description:
+        "Declaratively batch-import 1-100 interconnected Free Canvas module entities (category='canvas') into Mirror. Modules can reference or nest each other by targetSlug without hand-computed pixel coordinates; validates schemas, prevents nesting cycles across the space, auto-layouts missing coordinates, resolves forward references, and syncs mirror_links. Supports dry_run=true.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          modules: {
+            type: "array",
+            description: "Array of 1-100 canvas module definitions ({ slug?, title, subtitle?, plain?, folder_path?, status?, tags?, payload, markdown_body? }).",
+            items: { type: "object" },
+          },
+          folder_path: {
+            type: "string",
+            description: "Optional default registered project/domain folder_path under canvas (empty allowed for top-level entry canvases).",
+          },
+          status: { type: "string", enum: ["draft", "verified", "deprecated"] },
+          verified_at: { type: "string" },
+          tags: { type: "array", items: { type: "string" } },
+          conflict_strategy: { type: "string", enum: ["update", "reuse", "skip"] },
+          dry_run: { type: "boolean" },
+          auto_layout: { type: "boolean" },
+          force_layout: { type: "boolean" },
+        },
+        required: ["modules"],
+      },
+    },
+    async (args, db) => {
+      if (
+        typeof db.getMirrorItemBySlug !== "function" ||
+        typeof db.createMirrorItem !== "function" ||
+        typeof db.updateMirrorItem !== "function" ||
+        typeof db.syncAutoMirrorLinks !== "function"
+      ) {
+        return "Error: mirror not supported";
+      }
+      if (!Array.isArray(args.modules)) {
+        return "Error: modules array is required";
+      }
+      const strategy: CanvasImportConflictStrategy =
+        args.conflict_strategy === "reuse" || args.conflict_strategy === "skip"
+          ? args.conflict_strategy
+          : "update";
+      const res = await importCanvasModules(
+        {
+          spaceId: db.spaceId,
+          getConfig: typeof db.getConfig === "function" ? db.getConfig.bind(db) : undefined,
+          getSpace: typeof db.getSpace === "function" ? db.getSpace.bind(db) : undefined,
+          listMirrorFolders: typeof db.listMirrorFolders === "function" ? db.listMirrorFolders.bind(db) : undefined,
+          listMirrorItems: typeof db.listMirrorItems === "function" ? db.listMirrorItems.bind(db) : undefined,
+          batchGetMirrorItems: typeof db.batchGetMirrorItems === "function" ? db.batchGetMirrorItems.bind(db) : undefined,
+          getMirrorItem: typeof db.getMirrorItem === "function" ? db.getMirrorItem.bind(db) : undefined,
+          getMirrorItemBySlug: db.getMirrorItemBySlug.bind(db),
+          createMirrorItem: db.createMirrorItem.bind(db),
+          updateMirrorItem: db.updateMirrorItem.bind(db),
+          syncAutoMirrorLinks: db.syncAutoMirrorLinks.bind(db),
+          getDocumentByRelativePath:
+            typeof db.getDocumentByRelativePath === "function" ? db.getDocumentByRelativePath.bind(db) : undefined,
+        },
+        {
+          modules: args.modules as CanvasImportModuleInput[],
+          folder_path: typeof args.folder_path === "string" ? args.folder_path : "",
+          status:
+            args.status === "draft" || args.status === "verified" || args.status === "deprecated"
+              ? args.status
+              : "verified",
+          verified_at: typeof args.verified_at === "string" ? args.verified_at : "",
+          tags: Array.isArray(args.tags) ? (args.tags as string[]) : [],
+          conflict_strategy: strategy,
+          dry_run: args.dry_run === true,
+          auto_layout: args.auto_layout !== false,
+          force_layout: args.force_layout === true,
+        },
+      );
+      if (!res.dry_run && res.valid) {
         wakeEmbeddingWorker?.();
       }
       return JSON.stringify(res, null, 2);

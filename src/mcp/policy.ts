@@ -63,6 +63,7 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "mirror_search",
       "mirror_references",
       "mirror_layout_spec",
+      "mirror_layout_canvas",
     ]),
     writeTools: new Set([
       "write",
@@ -88,6 +89,7 @@ export function defaultToolPolicy(allowWrite: boolean): ToolPolicy {
       "mirror_folder",
       "mirror_link",
       "mirror_import_flow_spec",
+      "mirror_import_canvas",
     ]),
   };
 }

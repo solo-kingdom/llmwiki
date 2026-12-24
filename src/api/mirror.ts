@@ -7,18 +7,29 @@ import {
   collectFlowSpecDrillDownSlugs,
   collectFlowSpecRefIds,
   evaluateMirrorItemFolderPlacement,
+  extractDerivedLinksFromCanvasPayload,
   extractDerivedLinksFromFlowSpec,
+  findCanvasNestingCycleInSpace,
+  hydrateCanvasItem,
   hydrateFlowSpec,
+  importCanvasModules,
   importFlowAtlasSpec,
   importFlowAtlasSpecBatch,
   isMirrorAtlasCategory,
+  isMirrorCanvasCategory,
   isSpaceMirrorEnabled,
   layoutAtlasSpec,
+  layoutCanvasPayload,
   needsAutoLayout,
+  needsCanvasAutoLayout,
   parseMirrorCategory,
+  validateCanvasPayload,
   validateFlowAtlasSpec,
   validateMirrorAtlasPayload,
   validateMirrorFolderMutation,
+  type CanvasImportConflictStrategy,
+  type CanvasImportModuleInput,
+  type CanvasModulePayload,
   type FlowAtlasSpec,
   type FlowImportConflictStrategy,
   type FlowImportOptions,
@@ -315,10 +326,15 @@ export function mirrorApi(ctx: ApiContext) {
             : { outgoing: [], incoming: [] };
 
         let hydrated: Record<string, unknown> | undefined;
+        let canvasHydrated: Record<string, unknown> | undefined;
         let breadcrumbs: Array<{ id: string; slug: string; title: string }> | undefined;
         let childFlows: unknown[] | undefined;
 
-        if (isMirrorAtlasCategory(item.category)) {
+        if (isMirrorCanvasCategory(item.category)) {
+          const depth = parseQueryInt(c, "depth", 2);
+          const res = await hydrateCanvasItem(item, ctx.db, { depth, references });
+          canvasHydrated = res as unknown as Record<string, unknown>;
+        } else if (isMirrorAtlasCategory(item.category)) {
           const spec = (item.payload as { spec?: FlowAtlasSpec }).spec;
           if (spec && typeof ctx.db.batchGetMirrorItems === "function") {
             const refIds = collectFlowSpecRefIds(spec);
@@ -354,6 +370,7 @@ export function mirrorApi(ctx: ApiContext) {
           ...item,
           references,
           ...(hydrated ? { hydrated } : {}),
+          ...(canvasHydrated ? { canvas_hydrated: canvasHydrated } : {}),
           ...(breadcrumbs ? { breadcrumbs } : {}),
           ...(childFlows ? { child_flows: childFlows } : {}),
         });
@@ -392,14 +409,42 @@ export function mirrorApi(ctx: ApiContext) {
         if (!category) throw new MirrorValidationError("category is required");
         const slug = typeof body.slug === "string" ? body.slug : "";
         const title = typeof body.title === "string" ? body.title : "";
-        const payload =
+        let payload =
           body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
             ? (body.payload as Record<string, unknown>)
             : {};
 
         const markdownBody = typeof body.markdown_body === "string" ? body.markdown_body : "";
 
-        if (isMirrorAtlasCategory(category)) {
+        if (isMirrorCanvasCategory(category)) {
+          if (needsCanvasAutoLayout(payload)) {
+            try {
+              payload = layoutCanvasPayload(payload) as unknown as Record<string, unknown>;
+            } catch {
+              // Let validateCanvasPayload return structured errors below
+            }
+          }
+          const check = validateCanvasPayload(payload, {
+            selfSlug: slug,
+            markdownBody,
+          });
+          if (!check.valid) {
+            const first = check.errors[0];
+            return writeJson(c, 400, {
+              error: first ? `[${first.code}] ${first.message}` : "invalid canvas payload",
+              validation: check,
+            });
+          }
+          const cycle = await findCanvasNestingCycleInSpace(ctx.db, [
+            { slug, title: title || slug, payload },
+          ]);
+          if (cycle) {
+            return writeJson(c, 400, {
+              error: `[CANVAS_NESTING_CYCLE] nested canvas cycle detected: ${cycle.join(" -> ")}`,
+              cycle,
+            });
+          }
+        } else if (isMirrorAtlasCategory(category)) {
           const check = validateMirrorAtlasPayload(category, payload, markdownBody);
           if (!check.valid) {
             const first = check.errors[0];
@@ -438,7 +483,10 @@ export function mirrorApi(ctx: ApiContext) {
           markdown_body: markdownBody,
         });
 
-        if (isMirrorAtlasCategory(created.category) && typeof ctx.db.syncAutoMirrorLinks === "function") {
+        if (isMirrorCanvasCategory(created.category) && typeof ctx.db.syncAutoMirrorLinks === "function") {
+          const derived = extractDerivedLinksFromCanvasPayload(created.payload as CanvasModulePayload);
+          await ctx.db.syncAutoMirrorLinks(created.id, derived);
+        } else if (isMirrorAtlasCategory(created.category) && typeof ctx.db.syncAutoMirrorLinks === "function") {
           const spec = (created.payload as { spec?: FlowAtlasSpec }).spec;
           if (spec) {
             await ctx.db.syncAutoMirrorLinks(created.id, extractDerivedLinksFromFlowSpec(spec));
@@ -552,7 +600,45 @@ export function mirrorApi(ctx: ApiContext) {
         }
 
         const nextMarkdown = typeof body.markdown_body === "string" ? body.markdown_body : existing.markdown_body;
-        if (isMirrorAtlasCategory(existing.category) && payload !== undefined) {
+        if (isMirrorCanvasCategory(existing.category) && payload !== undefined) {
+          if (needsCanvasAutoLayout(payload)) {
+            try {
+              payload = layoutCanvasPayload(payload) as unknown as Record<string, unknown>;
+            } catch {
+              // Let validateCanvasPayload return structured errors below
+            }
+          }
+          const nextSlug = typeof body.slug === "string" ? body.slug : existing.slug;
+          const nextTitle = typeof body.title === "string" ? body.title : existing.title;
+          const check = validateCanvasPayload(payload, {
+            selfId: existing.id,
+            selfSlug: nextSlug,
+            markdownBody: nextMarkdown,
+          });
+          if (!check.valid) {
+            const first = check.errors[0];
+            return writeJson(c, 400, {
+              error: first ? `[${first.code}] ${first.message}` : "invalid canvas payload",
+              validation: check,
+            });
+          }
+          if (hasRawPayload && typeof body.expected_version !== "number") {
+            return writeJson(c, 428, {
+              error: "expected_version is required when replacing canvas payload",
+              code: "PRECONDITION_REQUIRED",
+              current_version: existing.version,
+            });
+          }
+          const cycle = await findCanvasNestingCycleInSpace(ctx.db, [
+            { id: existing.id, slug: nextSlug, title: nextTitle, payload },
+          ]);
+          if (cycle) {
+            return writeJson(c, 400, {
+              error: `[CANVAS_NESTING_CYCLE] nested canvas cycle detected: ${cycle.join(" -> ")}`,
+              cycle,
+            });
+          }
+        } else if (isMirrorAtlasCategory(existing.category) && payload !== undefined) {
           const check = validateMirrorAtlasPayload(existing.category, payload, nextMarkdown);
           if (!check.valid) {
             const first = check.errors[0];
@@ -604,6 +690,13 @@ export function mirrorApi(ctx: ApiContext) {
         if (!updated) return writeError(c, 404, "mirror item not found");
 
         if (
+          isMirrorCanvasCategory(updated.category) &&
+          payload !== undefined &&
+          typeof ctx.db.syncAutoMirrorLinks === "function"
+        ) {
+          const derived = extractDerivedLinksFromCanvasPayload(updated.payload as CanvasModulePayload);
+          await ctx.db.syncAutoMirrorLinks(updated.id, derived);
+        } else if (
           isMirrorAtlasCategory(updated.category) &&
           payload?.spec !== undefined &&
           typeof ctx.db.syncAutoMirrorLinks === "function"
@@ -701,7 +794,30 @@ export function mirrorApi(ctx: ApiContext) {
                   : undefined;
             const opMarkdown =
               typeof op.markdown_body === "string" ? op.markdown_body : (existing?.markdown_body ?? "");
-            if (isMirrorAtlasCategory(category) && (!existing || hasOpPayload)) {
+            let resolvedOpPayload = opPayload;
+            if (isMirrorCanvasCategory(category) && (!existing || hasOpPayload)) {
+              const candidatePayload = resolvedOpPayload ?? {};
+              if (needsCanvasAutoLayout(candidatePayload)) {
+                try {
+                  resolvedOpPayload = layoutCanvasPayload(candidatePayload) as unknown as Record<string, unknown>;
+                } catch {
+                  // Let validateCanvasPayload report exact error
+                }
+              }
+              const check = validateCanvasPayload(resolvedOpPayload ?? candidatePayload, {
+                selfId: existing?.id,
+                selfSlug: slug,
+                markdownBody: opMarkdown,
+              });
+              if (!check.valid) {
+                const first = check.errors[0];
+                throw new MirrorValidationError(
+                  first
+                    ? `[${first.code}] ${first.message}`
+                    : `invalid canvas payload for "${slug}"`,
+                );
+              }
+            } else if (isMirrorAtlasCategory(category) && (!existing || hasOpPayload)) {
               const check = validateMirrorAtlasPayload(category, opPayload ?? {}, opMarkdown);
               if (!check.valid) {
                 const first = check.errors[0];
@@ -735,7 +851,7 @@ export function mirrorApi(ctx: ApiContext) {
               title,
               existing,
               op,
-              opPayload,
+              opPayload: resolvedOpPayload,
               validatedFolderPath,
             });
           } else if (action === "delete") {
@@ -744,6 +860,26 @@ export function mirrorApi(ctx: ApiContext) {
             preparedOps.push({ action: "delete", id });
           } else {
             throw new MirrorValidationError(`unsupported batch action: "${action}"`);
+          }
+        }
+
+        const canvasBatchCandidates = preparedOps
+          .filter(
+            (item): item is Extract<PreparedBatchOp, { action: "upsert" }> =>
+              item.action === "upsert" && isMirrorCanvasCategory(item.category) && (!item.existing || item.opPayload !== undefined),
+          )
+          .map((item) => ({
+            id: item.existing?.id,
+            slug: item.slug,
+            title: item.title || item.existing?.title || item.slug,
+            payload: item.opPayload ?? {},
+          }));
+        if (canvasBatchCandidates.length > 0) {
+          const cycle = await findCanvasNestingCycleInSpace(ctx.db, canvasBatchCandidates);
+          if (cycle) {
+            throw new MirrorValidationError(
+              `[CANVAS_NESTING_CYCLE] nested canvas cycle detected: ${cycle.join(" -> ")}`,
+            );
           }
         }
 
@@ -774,6 +910,16 @@ export function mirrorApi(ctx: ApiContext) {
                   markdown_body: typeof op.markdown_body === "string" ? op.markdown_body : undefined,
                 });
                 if (
+                  updated &&
+                  isMirrorCanvasCategory(updated.category) &&
+                  opPayload !== undefined &&
+                  typeof ctx.db.syncAutoMirrorLinks === "function"
+                ) {
+                  await ctx.db.syncAutoMirrorLinks(
+                    updated.id,
+                    extractDerivedLinksFromCanvasPayload(updated.payload as CanvasModulePayload),
+                  );
+                } else if (
                   updated &&
                   isMirrorAtlasCategory(updated.category) &&
                   opPayload?.spec !== undefined &&
@@ -806,6 +952,14 @@ export function mirrorApi(ctx: ApiContext) {
                   markdown_body: typeof op.markdown_body === "string" ? op.markdown_body : "",
                 });
                 if (
+                  isMirrorCanvasCategory(created.category) &&
+                  typeof ctx.db.syncAutoMirrorLinks === "function"
+                ) {
+                  await ctx.db.syncAutoMirrorLinks(
+                    created.id,
+                    extractDerivedLinksFromCanvasPayload(created.payload as CanvasModulePayload),
+                  );
+                } else if (
                   isMirrorAtlasCategory(created.category) &&
                   typeof ctx.db.syncAutoMirrorLinks === "function"
                 ) {
@@ -1199,6 +1353,132 @@ export function mirrorApi(ctx: ApiContext) {
           ...result,
           ...(resolvedArchiveFileId ? { archive_file_id: resolvedArchiveFileId } : {}),
         });
+      } catch (err) {
+        return handleMirrorError(c, err);
+      }
+    },
+
+    async layoutMirrorCanvas(c: Context): Promise<Response> {
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body) return writeError(c, 400, "invalid request body");
+      const force = body.force === true || body.force_layout === true;
+      const rawPayload = body.payload !== undefined ? body.payload : body;
+      const selfId = typeof body.self_id === "string" ? body.self_id : undefined;
+      const selfSlug = typeof body.self_slug === "string" ? body.self_slug : undefined;
+      try {
+        const layoutApplied = force || needsCanvasAutoLayout(rawPayload);
+        const laidOut = layoutCanvasPayload(rawPayload, { force });
+        const validation = validateCanvasPayload(laidOut, { selfId, selfSlug });
+        return writeJson(c, 200, {
+          payload: laidOut,
+          layout_applied: layoutApplied,
+          validation,
+        });
+      } catch (err) {
+        const validation = validateCanvasPayload(rawPayload, { selfId, selfSlug, allowMissingCoords: true });
+        return writeJson(c, 400, {
+          error: errorMessage(err),
+          validation,
+        });
+      }
+    },
+
+    async importMirrorCanvas(c: Context): Promise<Response> {
+      if (
+        typeof ctx.db.getMirrorItemBySlug !== "function" ||
+        typeof ctx.db.createMirrorItem !== "function" ||
+        typeof ctx.db.updateMirrorItem !== "function" ||
+        typeof ctx.db.syncAutoMirrorLinks !== "function"
+      ) {
+        return writeError(c, 501, "mirror is not supported by this store");
+      }
+      if (!(await isSpaceMirrorEnabled(ctx.db))) {
+        return writeError(c, 403, MIRROR_DISABLED_MESSAGE);
+      }
+      const body = await readJsonBody<Record<string, unknown>>(c);
+      if (!body || !Array.isArray(body.modules)) {
+        return writeError(c, 400, "modules array is required");
+      }
+      try {
+        const rawStrategy = String(body.conflict_strategy ?? "update") as CanvasImportConflictStrategy;
+        if (!VALID_CONFLICT_STRATEGIES.has(rawStrategy)) {
+          throw new MirrorValidationError("conflict_strategy must be update, reuse, or skip");
+        }
+        const modules: CanvasImportModuleInput[] = body.modules.map((rawEntry) => {
+          if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+            throw new MirrorValidationError("each entry in modules must be an object");
+          }
+          const entry = rawEntry as Record<string, unknown>;
+          return {
+            slug: typeof entry.slug === "string" ? entry.slug : undefined,
+            title: typeof entry.title === "string" ? entry.title : "",
+            subtitle: typeof entry.subtitle === "string" ? entry.subtitle : undefined,
+            plain: typeof entry.plain === "string" ? entry.plain : undefined,
+            aliases: parseStringArray(entry.aliases),
+            source_ref: typeof entry.source_ref === "string" ? entry.source_ref : undefined,
+            folder_path: typeof entry.folder_path === "string" ? entry.folder_path : undefined,
+            status: parseOptionalStatus(typeof entry.status === "string" ? entry.status : undefined),
+            verified_at: typeof entry.verified_at === "string" ? entry.verified_at : undefined,
+            tags: parseStringArray(entry.tags),
+            sort_order: typeof entry.sort_order === "number" ? entry.sort_order : undefined,
+            markdown_body: typeof entry.markdown_body === "string" ? entry.markdown_body : undefined,
+            payload:
+              entry.payload && typeof entry.payload === "object" && !Array.isArray(entry.payload)
+                ? (entry.payload as Record<string, unknown>)
+                : {},
+          };
+        });
+
+        const result = await importCanvasModules(
+          {
+            spaceId: ctx.db.spaceId,
+            getConfig: typeof ctx.db.getConfig === "function" ? ctx.db.getConfig.bind(ctx.db) : undefined,
+            getSpace: typeof ctx.db.getSpace === "function" ? ctx.db.getSpace.bind(ctx.db) : undefined,
+            listMirrorFolders:
+              typeof ctx.db.listMirrorFolders === "function" ? ctx.db.listMirrorFolders.bind(ctx.db) : undefined,
+            listMirrorItems:
+              typeof ctx.db.listMirrorItems === "function" ? ctx.db.listMirrorItems.bind(ctx.db) : undefined,
+            batchGetMirrorItems:
+              typeof ctx.db.batchGetMirrorItems === "function" ? ctx.db.batchGetMirrorItems.bind(ctx.db) : undefined,
+            getMirrorItem:
+              typeof ctx.db.getMirrorItem === "function" ? ctx.db.getMirrorItem.bind(ctx.db) : undefined,
+            getMirrorItemBySlug: ctx.db.getMirrorItemBySlug.bind(ctx.db),
+            createMirrorItem: ctx.db.createMirrorItem.bind(ctx.db),
+            updateMirrorItem: ctx.db.updateMirrorItem.bind(ctx.db),
+            syncAutoMirrorLinks: ctx.db.syncAutoMirrorLinks.bind(ctx.db),
+            getDocumentByRelativePath:
+              typeof ctx.db.getDocumentByRelativePath === "function"
+                ? ctx.db.getDocumentByRelativePath.bind(ctx.db)
+                : undefined,
+          },
+          {
+            modules,
+            folder_path: typeof body.folder_path === "string" ? body.folder_path : "",
+            status: parseOptionalStatus(typeof body.status === "string" ? body.status : undefined) ?? "verified",
+            verified_at: typeof body.verified_at === "string" ? body.verified_at : "",
+            tags: parseStringArray(body.tags) ?? [],
+            conflict_strategy: rawStrategy,
+            dry_run: body.dry_run === true,
+            auto_layout: body.auto_layout !== false,
+            force_layout: body.force_layout === true,
+          },
+        );
+        if (!result.valid) {
+          return writeJson(c, 400, result);
+        }
+        if (!result.dry_run) {
+          ctx.wakeEmbeddingWorker?.();
+          record(ctx.db, {
+            level: "info",
+            category: "system",
+            action: "mirror_canvas_imported",
+            message: `批量导入蓝图自由画布模块 ${result.summary.total} 个（新建 ${result.summary.created} / 更新 ${result.summary.updated} / 复用 ${result.summary.reused}）`,
+            resourceType: "mirror_item",
+            resourceId: result.items[0]?.id ?? "",
+            source: "api",
+          });
+        }
+        return writeJson(c, result.dry_run ? 200 : 201, result);
       } catch (err) {
         return handleMirrorError(c, err);
       }

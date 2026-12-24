@@ -1,10 +1,10 @@
 ---
 name: llmwiki-mirror
-description: 操作 llmwiki「蓝图」（Mirror）结构化系统域（1 空间 = 1 蓝图）：围绕 2 类交互图谱（架构、流程，原生支持 2D 分层 Architecture Atlas、1D 流程 Flow Atlas 与左→右逻辑宽表 Wide Matrix Atlas 三范式）与 5 类强结构化字典（实体、枚举、配置、数据、接口）维护系统现行态规格，内置服务端确定性自动布局与校验、一键拆解导入、层级下钻、向量混合检索与 Chat 对话联动。
+description: 操作 llmwiki「蓝图」（Mirror）结构化系统域（1 空间 = 1 蓝图）：围绕首位自由画布模块维度（canvas，独立可引用/可嵌套模块实体与多项目探索遨游）、2 类交互图谱（architecture、flows，支持 2D 架构、1D 流程与 Wide Matrix 宽表）与 5 类强结构化字典（entities、enums、configs、data、interfaces）维护系统现行态规格，内置服务端确定性自动布局与校验、批量声明式导入、递归下钻、向量混合检索与 Chat 对话联动。
 license: MIT
 metadata:
   author: llmwiki
-  version: "3.0"
+  version: "4.0"
   lang: zh
 ---
 
@@ -32,10 +32,11 @@ metadata:
 
 > 服务端所有写入入口（`POST/PATCH /api/v1/mirror/items`、`POST /api/v1/mirror/items/batch`、`import-spec`、MCP `mirror_upsert`）均强制拦截缺省/空 `spec`、`< 2` 节点（含单服务卡片与历史 `node_legacy` 占位壳）以及无拓扑关系（无连线/无嵌套/无分层/无服务边界）的伪图谱。
 
-## 固定 7 大维度（2 图谱 + 5 字典）
+## 固定 8 大维度（1 自由画布 + 2 图谱 + 5 字典）
 
 | 分组 | category | 中文名 | 职责边界 |
 | --- | --- | --- | --- |
+| 自由画布 | `canvas` | 画布 | **独立模块实体 + 可引用/可嵌套自由画布（排在首位）**：按项目/业务域多级目录分组，承载业务逻辑规则/步骤/伪代码与递归子画布，支持探索遨游与动态路径下钻 |
 | 交互图谱 | `architecture` | 架构 | **2D 分层/分区架构图（Architecture Atlas）或子系统图 + 层级树**：整体系统架构 → 局部子域架构 / 业务流程下钻 |
 | 交互图谱 | `flows` | 流程 | **1D 端到端流程图（Flow Atlas）+ 层级树**：业务/数据执行链 → 子流程下钻，支持步骤三色 `uses[]`、伪代码、数据样例与核心逻辑解读 |
 | 结构化字典 | `entities` | 实体 | 核心业务对象、Proto/Struct 领域模型、多级存储位置（`storage[]`）与字段表（`fields[]`） |
@@ -48,8 +49,9 @@ metadata:
 
 编写 spec 前，必须根据系统真实形态在 llmwiki **内置的三套作图规范**中选型——不要把多维分层复杂系统硬塞进一维横向长条流程，不要把端到端请求执行步骤简化成静态模块框，也不要把多输入形态 × 多配置 × 多枚举的对照映射堆成大段文字卡片：
 
-| 场景特征与表达目标 | 范式（`meta.diagramType`） | 内置作图规范 Skill | 典型 `target_category` |
+| 场景特征与表达目标 | 范式（`category` / `meta.diagramType`） | 内置作图规范 Skill | 典型 `target_category` |
 | --- | --- | --- | --- |
+| 梳理**一个或多个项目的完整业务逻辑**供人探索与遨游：每个业务模块为独立持久化实体，支持跨画布引用（`card`）与原位递归嵌套（`nested`）、多项目目录分组与动态路径下钻 | **`canvas`（自由画布与可嵌套模块实体）** | **`llmwiki-canvas-atlas`**（`GET /skills/llmwiki-canvas-atlas.zh.md`） | `canvas` |
 | 可按**正交多维**切分的复杂系统全景：如运行态分层（在线 / 近线 / 离线、控制面 / 数据面 / 底座）× 业务域嵌套分区（供给 / 核心引擎 / 追踪 / 数仓 / MLOps）、多入口、双向 RPC 与跨层回流闭环 | **`"architecture"`**（2D 分层与嵌套分区沙盘图） | **`llmwiki-arch-atlas`**（`GET /skills/llmwiki-arch-atlas.zh.md`） | `architecture` |
 | 沿**单一主干从左到右**推进的端到端请求链、数据流水线或状态机，重点表达嵌套步骤 `flow[]`、三色 `uses[]`、伪代码与输入输出数据样例 | **`"flow"`**（1D 阶段泳道 + 单服务虚线框） | **`llmwiki-flow-atlas`**（`GET /skills/llmwiki-flow-atlas.zh.md`） | `flows`（或线性子系统链路） |
 | 多种源输入形态 × 多环节实体 × 大量配置/枚举/模板池，需要**从左到右按行一眼拉通**映射关系、点列间 `⇄` 图标弹窗看转换规则与按行切片配置原文，并按需附带环节总表、跨列联动与漂移/耦合/SOP/重构治理 | **`"matrix"`**（冻结首列逻辑宽表 + 转换桥弹窗） | **`llmwiki-matrix-atlas`**（`GET /skills/llmwiki-matrix-atlas.zh.md`） | `flows`（常与端到端流程图互链并列） |
@@ -95,6 +97,8 @@ llmwiki 已将 1D 流程与 2D 架构的规范、确定性自动布局与校验�
 - `GET/POST /api/v1/mirror/items`、`GET /api/v1/mirror/items/by-slug`、`GET/PATCH/DELETE /api/v1/mirror/items/:id`（`?resolve=1` 自动水合引用资产与节点 `drillDownFlowSlug` 懒解析）
 - `POST /api/v1/mirror/items/{batch,batch-get}`、`GET /api/v1/mirror/items/:id/references`、`POST/DELETE /api/v1/mirror/items/:id/links*`
   - 建立关联请求体：`{ target_type: "mirror_item"|"wiki_document"|"archive_file", target_id: "<uuid>", relation: "documented_by"|"references"|..., meta?: {} }`（关系字段名为 **`relation`**，不是 `link_type`）
+- `POST /api/v1/mirror/canvas/layout` — 纯只读自由画布自动排布与校验（`{ payload, force_layout? }` → `{ payload, layout_applied, validation }`）
+- `POST /api/v1/mirror/canvas/import` — 批量声明式导入 1–100 个互联/嵌套自由画布模块（支持 `dry_run`、前向 `targetSlug` 两阶段解析、全图循环嵌套强检、自动排布与 `mirror_links` 同步）
 - `POST /api/v1/mirror/flows/layout` — 纯只读内置 1D 流程 / 2D 架构自动布局 + 范式感知校验（`{ spec, force_layout? }` → `{ spec, layout_applied, diagram_type, validation }`）
 - `POST /api/v1/mirror/flows/validate` — 校验逻辑或物化 spec（支持 `auto_layout` / `force_layout`、明文凭据拦截、范式与 `meta.mode` 告警）
 - `POST /api/v1/mirror/flows/import-spec` — 自动布局 + 校验 + 去重拆解字典 + 解析 `parent_flow_slug`/节点 `drillDownFlowSlug` 并落库：
@@ -104,5 +108,5 @@ llmwiki 已将 1D 流程与 2D 架构的规范、确定性自动布局与校验�
 
 ## MCP 工具
 
-- 只读（`r`）：`mirror_tree`、`mirror_read`、`mirror_search`、`mirror_references`、`mirror_layout_spec`
-- 读写（`rw`）：`mirror_upsert`、`mirror_delete`、`mirror_folder`、`mirror_link`、`mirror_import_flow_spec`（内置 `auto_layout` / `force_layout`）
+- 只读（`r`）：`mirror_tree`、`mirror_read`（`canvas` 支持 `resolve=true, depth=1..4` 递归水合）、`mirror_search`、`mirror_references`、`mirror_layout_spec`、`mirror_layout_canvas`
+- 读写（`rw`）：`mirror_upsert`、`mirror_delete`、`mirror_folder`、`mirror_link`、`mirror_import_flow_spec`（内置 `auto_layout` / `force_layout`）、`mirror_import_canvas`

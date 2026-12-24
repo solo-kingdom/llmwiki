@@ -404,6 +404,8 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/mirror/flows/layout", api.layoutMirrorFlow);
   app.post("/api/v1/mirror/flows/validate", api.validateMirrorFlow);
   app.post("/api/v1/mirror/flows/import-spec", api.importMirrorFlowSpec);
+  app.post("/api/v1/mirror/canvas/layout", api.layoutMirrorCanvas);
+  app.post("/api/v1/mirror/canvas/import", api.importMirrorCanvas);
 
   // History and revisions
   app.get("/api/v1/history", api.listHistory);

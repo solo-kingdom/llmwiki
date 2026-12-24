@@ -1233,5 +1233,237 @@ describe("Mirror HTTP API, Unified Search, Spaces toggle, Skills & MCP", () => {
     };
     expect(oneStepReuseJson.linked_documents[0]?.action).toBe("reuse");
     expect(oneStepReuseJson.linked_documents[0]?.link_id).toBe(oneStepJson.linked_documents[0]?.link_id);
+
+    // 17. Free Canvas (category="canvas"): layout, declarative batch import, recursive hydration,
+    //     multi-parent used_by, 428/409 optimistic lock, DFS cycle rejection, and MCP tools
+    const canvasFolderRes = await app.request("/api/v1/mirror/folders", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        category: "canvas",
+        path: "commerce",
+        display_name: "电商主业务",
+        description: "电商履约与支付域自由画布模块",
+      }),
+    });
+    expect(canvasFolderRes.status).toBe(201);
+
+    const canvasLayoutRes = await app.request("/api/v1/mirror/canvas/layout", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        payload: {
+          moduleKind: "project",
+          canvas: {
+            groups: [{ id: "g_core", title: "核心域" }],
+            nodes: [
+              { id: "n1", nodeType: "module", targetSlug: "pay-core", displayMode: "nested", parentGroupId: "g_core" },
+              { id: "n2", nodeType: "module", targetSlug: "risk-shared", displayMode: "card", parentGroupId: "g_core" },
+            ],
+            edges: [{ id: "e1", from: "n2", to: "n1", edgeKind: "control", label: "PASS" }],
+          },
+        },
+      }),
+    });
+    expect(canvasLayoutRes.status).toBe(200);
+    const canvasLayoutJson = (await canvasLayoutRes.json()) as {
+      layout_applied: boolean;
+      validation: { valid: boolean };
+      payload: { canvas: { nodes: Array<{ x: number; y: number; w: number; h: number }> } };
+    };
+    expect(canvasLayoutJson.layout_applied).toBe(true);
+    expect(canvasLayoutJson.validation.valid).toBe(true);
+    expect(canvasLayoutJson.payload.canvas.nodes.every((n) => typeof n.x === "number" && n.w >= 120)).toBe(true);
+
+    // Declarative batch import with forward slugs + multi-parent reuse of risk-shared
+    const canvasImportPayload = {
+      folder_path: "commerce",
+      conflict_strategy: "update",
+      modules: [
+        {
+          slug: "commerce-root",
+          title: "多项目交易全景",
+          folder_path: "",
+          plain: "顶层总入口画布",
+          payload: {
+            moduleKind: "project",
+            tone: "indigo",
+            logic: { summary: "总览全链路业务" },
+            canvas: {
+              defaultExpandDepth: 2,
+              groups: [{ id: "g_trade", title: "交易主干" }],
+              nodes: [
+                { id: "n_pay", nodeType: "module", targetSlug: "pay-core", displayMode: "nested", parentGroupId: "g_trade" },
+                { id: "n_risk", nodeType: "module", targetSlug: "risk-shared", displayMode: "card", parentGroupId: "g_trade", roleLabel: "下单风控" },
+              ],
+              edges: [{ id: "e_rp", from: "n_risk", to: "n_pay", edgeKind: "control", label: "放行" }],
+            },
+          },
+        },
+        {
+          slug: "pay-core",
+          title: "支付清算核心",
+          plain: "嵌套子模块示例",
+          payload: {
+            moduleKind: "domain",
+            tone: "teal",
+            logic: {
+              rules: [{ id: "r1", title: "防重扣", condition: "order_id 已支付", action: "幂等返回", severity: "guard" }],
+            },
+            canvas: {
+              nodes: [
+                { id: "n_risk_pay", nodeType: "module", targetSlug: "risk-shared", displayMode: "card", roleLabel: "支付复核" },
+              ],
+              edges: [],
+            },
+          },
+        },
+        {
+          slug: "risk-shared",
+          title: "共享风控引擎",
+          plain: "被多个画布共同引用的原子风控模块",
+          payload: {
+            moduleKind: "rule",
+            tone: "amber",
+            logic: {
+              inputs: "RiskRequest",
+              outputs: "PASS | REVIEW | REJECT",
+              rules: [{ id: "r_hi", title: "大额复核", condition: "amount > 50000", action: "转人工复核", severity: "guard" }],
+            },
+          },
+        },
+      ],
+    };
+
+    const dryImportRes = await app.request("/api/v1/mirror/canvas/import", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({ ...canvasImportPayload, dry_run: true }),
+    });
+    expect(dryImportRes.status).toBe(200);
+    const dryImportJson = (await dryImportRes.json()) as { dry_run: boolean; valid: boolean; summary: { created: number } };
+    expect(dryImportJson.dry_run).toBe(true);
+    expect(dryImportJson.valid).toBe(true);
+    expect(dryImportJson.summary.created).toBe(3);
+
+    const realImportRes = await app.request("/api/v1/mirror/canvas/import", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify(canvasImportPayload),
+    });
+    expect(realImportRes.status).toBe(201);
+    const realImportJson = (await realImportRes.json()) as {
+      valid: boolean;
+      items: Array<{ slug: string; id: string }>;
+    };
+    expect(realImportJson.valid).toBe(true);
+    const rootCanvasId = realImportJson.items.find((i) => i.slug === "commerce-root")!.id;
+    const payCoreId = realImportJson.items.find((i) => i.slug === "pay-core")!.id;
+    const riskSharedId = realImportJson.items.find((i) => i.slug === "risk-shared")!.id;
+
+    // Resolve root canvas recursively (depth=2) -> gets pay-core AND risk-shared
+    const rootResolveRes = await app.request(`/api/v1/mirror/items/${rootCanvasId}?resolve=1&depth=2`, { headers: hdr });
+    expect(rootResolveRes.status).toBe(200);
+    const rootResolved = (await rootResolveRes.json()) as {
+      canvas_hydrated: {
+        modules: Record<string, { title: string; stats: { ruleCount: number } }>;
+        total_resolved: number;
+      };
+    };
+    expect(rootResolved.canvas_hydrated.modules[payCoreId]?.title).toBe("支付清算核心");
+    expect(rootResolved.canvas_hydrated.modules[riskSharedId]?.title).toBe("共享风控引擎");
+    expect(rootResolved.canvas_hydrated.modules[riskSharedId]?.stats.ruleCount).toBe(1);
+
+    // Multi-parent used_by on shared module lists BOTH commerce-root and pay-core
+    const riskResolveRes = await app.request(`/api/v1/mirror/items/${riskSharedId}?resolve=1`, { headers: hdr });
+    expect(riskResolveRes.status).toBe(200);
+    const riskResolved = (await riskResolveRes.json()) as {
+      version: number;
+      canvas_hydrated: { used_by: Array<{ source_item_id: string; role_label?: string }> };
+    };
+    const usedByIds = riskResolved.canvas_hydrated.used_by.map((u) => u.source_item_id);
+    expect(usedByIds).toContain(rootCanvasId);
+    expect(usedByIds).toContain(payCoreId);
+
+    // Replacing canvas payload without expected_version returns 428
+    const missingVerCanvas = await app.request(`/api/v1/mirror/items/${riskSharedId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({ payload: { moduleKind: "rule" } }),
+    });
+    expect(missingVerCanvas.status).toBe(428);
+
+    // Attempting indirect nesting cycle (pay-core nesting commerce-root) is rejected with 400
+    const payDetailRes = await app.request(`/api/v1/mirror/items/${payCoreId}`, { headers: hdr });
+    const payDetail = (await payDetailRes.json()) as { version: number };
+    const cyclePatchRes = await app.request(`/api/v1/mirror/items/${payCoreId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        expected_version: payDetail.version,
+        payload: {
+          moduleKind: "domain",
+          canvas: {
+            gridSize: 12,
+            defaultExpandDepth: 1,
+            groups: [],
+            nodes: [
+              { id: "n_bad", nodeType: "module", targetId: rootCanvasId, displayMode: "nested", x: 60, y: 60, w: 360, h: 240 },
+            ],
+            edges: [],
+          },
+        },
+      }),
+    });
+    expect(cyclePatchRes.status).toBe(400);
+    const cyclePatchJson = (await cyclePatchRes.json()) as { error: string; cycle?: string[] };
+    expect(cyclePatchJson.error).toContain("CANVAS_NESTING_CYCLE");
+    expect(cyclePatchJson.cycle?.length).toBeGreaterThanOrEqual(3);
+
+    // MCP mirror_layout_canvas and mirror_import_canvas work end-to-end
+    const mcpCanvasLayoutRes = await app.request("/mcp", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "mirror_layout_canvas",
+          arguments: {
+            payload: {
+              moduleKind: "capability",
+              canvas: {
+                nodes: [{ id: "n_a", nodeType: "note", title: "Note A", body: "Hello" }],
+                edges: [],
+              },
+            },
+          },
+        },
+      }),
+    });
+    expect(mcpCanvasLayoutRes.status).toBe(200);
+    const mcpCanvasLayoutJson = (await mcpCanvasLayoutRes.json()) as { result: { content: Array<{ text: string }> } };
+    expect(JSON.parse(mcpCanvasLayoutJson.result.content[0]!.text).validation.valid).toBe(true);
+
+    const mcpCanvasImportRes = await app.request("/mcp", {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "mirror_import_canvas",
+          arguments: {
+            dry_run: true,
+            modules: [{ slug: "mcp-mod", title: "MCP Module", payload: { moduleKind: "service" } }],
+          },
+        },
+      }),
+    });
+    expect(mcpCanvasImportRes.status).toBe(200);
+    const mcpCanvasImportJson = (await mcpCanvasImportRes.json()) as { result: { content: Array<{ text: string }> } };
+    expect(JSON.parse(mcpCanvasImportJson.result.content[0]!.text).valid).toBe(true);
   });
 });

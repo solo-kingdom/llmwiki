@@ -165,8 +165,14 @@ export class JobProcessor {
       logger.error({ error }, "ingest processor: dispatch");
       notifyHelaEventAsync(this.db, {
         type: "server_error",
-        title: "[llmwiki] 摄入调度循环异常",
+        module: "ingest",
+        title: "摄入调度循环异常",
+        summary: `JobProcessor claimLoop 异常：${errorMessage(error)}`,
         content: `JobProcessor claimLoop 发生异常：\n\n- 错误：${errorMessage(error)}`,
+        fields: [
+          { label: "组件", value: "JobProcessor.claimLoop", mono: true },
+          { label: "错误", value: errorMessage(error), tone: "error" },
+        ],
         dedupeKey: `server_error:claim_loop:${errorMessage(error).slice(0, 80)}`,
       });
     }
@@ -449,8 +455,16 @@ export class JobProcessor {
     if (ids.length > 0) {
       notifyHelaEventAsync(this.db, {
         type: "server_error",
-        title: `[llmwiki] 恢复 ${ids.length} 个心跳超时任务`,
+        level: "warning",
+        module: "ingest",
+        title: `恢复 ${ids.length} 个心跳超时任务`,
+        summary: `检测到 ${ids.length} 个任务心跳超时（>${STALE_HEARTBEAT_SECONDS}s），已重新入队`,
         content: `检测到心跳超时（>${STALE_HEARTBEAT_SECONDS}s），已重新入队以下任务：\n\n- ${ids.join(", ")}`,
+        fields: [
+          { label: "恢复数量", value: String(ids.length), tone: "warning", mono: true },
+          { label: "超时阈值", value: `${STALE_HEARTBEAT_SECONDS}s`, mono: true },
+          { label: "任务 ID", value: ids.join(", "), mono: true },
+        ],
         dedupeKey: `server_error:stale_recovered:${ids.join(",")}`,
       });
     }
@@ -488,9 +502,22 @@ export class JobProcessor {
     ].filter(Boolean);
     notifyHelaEventAsync(this.db, {
       type: "ingest_failed",
+      module: "ingest",
       spaceId: failed.space_id || this.db.spaceId || undefined,
-      title: `[llmwiki] 摄入任务失败：${failed.source_path || failed.id}`,
+      title: `摄入任务失败：${failed.source_path || failed.id}`,
+      summary: failed.error_message || failed.error_code || `任务 ${failed.id} 执行失败`,
       content: summaryLines.join("\n"),
+      fields: [
+        { label: "任务 ID", value: failed.id, mono: true },
+        { label: "输入类型", value: failed.input_type, mono: true },
+        ...(failed.source_path ? [{ label: "来源", value: failed.source_path, mono: true }] : []),
+        ...(failed.error_code
+          ? [{ label: "错误码", value: failed.error_code, tone: "error" as const, mono: true }]
+          : []),
+        ...(failed.error_message
+          ? [{ label: "错误详情", value: failed.error_message, tone: "error" as const }]
+          : []),
+      ],
       dedupeKey: `ingest:${failed.id}:${failed.error_code || "failed"}`,
     });
     if (failed.input_type === "rollback") {

@@ -281,9 +281,15 @@ export function createApp(deps: AppDeps): Hono {
       });
       notifyHelaEventAsync(spaceDb, {
         type: "server_error",
+        module: "server",
         spaceId,
-        title: "[llmwiki] 索引重建失败",
+        title: "索引重建失败",
+        summary: `POST /api/v1/reindex 失败：${message}`,
         content: `POST /api/v1/reindex 失败：\n\n- 错误：${message}`,
+        fields: [
+          { label: "接口", value: "POST /api/v1/reindex", mono: true },
+          { label: "错误", value: message, tone: "error" },
+        ],
         dedupeKey: `server_error:reindex:${spaceId}:${message.slice(0, 80)}`,
       });
       return c.json({ error: message }, 500);

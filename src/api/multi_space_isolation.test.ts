@@ -614,9 +614,17 @@ describe("S3 Multi-Space Routing, Federated Search, Chat QA, JobProcessor, Hela 
       redaction_terms: ["ProjectXSecret"],
     });
 
-    const sent: Array<{ title: string; content: string }> = [];
+    const sent: Array<{
+      title: string;
+      content: string;
+      source?: string;
+      level?: string;
+      groupKey?: string;
+      tags?: string[];
+      meta?: Record<string, unknown>;
+    }> = [];
     const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "{}")) as { title: string; content: string };
+      const body = JSON.parse(String(init?.body ?? "{}")) as (typeof sent)[number];
       sent.push(body);
       return new Response(JSON.stringify({ id: "msg-1" }), { status: 201 });
     });
@@ -640,8 +648,14 @@ describe("S3 Multi-Space Routing, Federated Search, Chat QA, JobProcessor, Hela 
       { fetchImpl: fetchMock as unknown as typeof fetch, retryDelayMs: 0 },
     );
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.title).toBe("[space:redacted-space] [llmwiki] ingest_failed");
+    expect(sent[0]?.title).toBe("redacted-space 空间：摄入任务失败");
+    expect(sent[0]?.source).toBe("llmwiki");
+    expect(sent[0]?.level).toBe("error");
+    expect(sent[0]?.groupKey).toBe("llmwiki:redacted-space:ingest_failed");
+    expect(sent[0]?.tags).toEqual(["llmwiki", "知识库", "redacted-space"]);
     expect(sent[0]?.content).not.toContain("内部敏感信息");
+    expect(JSON.stringify(sent[0]?.meta)).not.toContain("internal-secret-file.pdf");
+    expect(JSON.stringify(sent[0]?.meta)).not.toContain("内部敏感信息");
 
     await notifyHelaEvent(
       store,
@@ -654,9 +668,13 @@ describe("S3 Multi-Space Routing, Federated Search, Chat QA, JobProcessor, Hela 
       { fetchImpl: fetchMock as unknown as typeof fetch, retryDelayMs: 0 },
     );
     expect(sent).toHaveLength(2);
-    expect(sent[1]?.title).toContain("[space:full-space]");
+    expect(sent[1]?.title).toBe("full-space 空间：任务失败");
+    expect(sent[1]?.source).toBe("llmwiki");
+    expect(sent[1]?.level).toBe("error");
+    expect(sent[1]?.groupKey).toBe("llmwiki:full-space:ingest_failed");
     expect(sent[1]?.content).toContain("<REDACTED>");
     expect(sent[1]?.content).not.toContain("ProjectXSecret");
+    expect(JSON.stringify(sent[1]?.meta)).not.toContain("ProjectXSecret");
   });
 
   it("sanitizes secrets/internal hosts/custom terms in promote preview & enforces unlinked apply", async () => {

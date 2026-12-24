@@ -208,8 +208,16 @@ export function ingestSessionsApi(ctx: ApiContext) {
         });
         notifyHelaEventAsync(ctx.db, {
           type: "server_error",
-          title: `[llmwiki] 会话 ${session.id} Runtime 初始化失败`,
+          module: "ingest",
+          spaceId: session.space_id || ctx.db.spaceId || undefined,
+          title: `会话 ${session.id} Runtime 初始化失败`,
+          summary: `Agent(${session.agent_kind}) Runtime 初始化失败：${errorMessage(error)}`,
           content: `- 会话：\`${session.id}\`\n- Agent：\`${session.agent_kind}\`\n- 错误：${errorMessage(error)}`,
+          fields: [
+            { label: "会话", value: session.id, mono: true },
+            { label: "Agent", value: session.agent_kind, mono: true },
+            { label: "错误", value: errorMessage(error), tone: "error" },
+          ],
           dedupeKey: `server_error:session_runtime:${session.id}`,
         });
         return writeError(c, 400, runtimeErrorMessage(error));
@@ -281,8 +289,16 @@ export function ingestSessionsApi(ctx: ApiContext) {
         if (!c.req.raw.signal.aborted) {
           notifyHelaEventAsync(ctx.db, {
             type: "server_error",
-            title: `[llmwiki] 会话 ${session.id} 流式执行失败`,
+            module: "ingest",
+            spaceId: session.space_id || ctx.db.spaceId || undefined,
+            title: `会话 ${session.id} 流式执行失败`,
+            summary: `Agent(${session.agent_kind}) 流式执行失败：${errorMessage(promptError)}`,
             content: `- 会话：\`${session.id}\`\n- Agent：\`${session.agent_kind}\`\n- 错误：${errorMessage(promptError)}`,
+            fields: [
+              { label: "会话", value: session.id, mono: true },
+              { label: "Agent", value: session.agent_kind, mono: true },
+              { label: "错误", value: errorMessage(promptError), tone: "error" },
+            ],
             dedupeKey: `server_error:session_stream:${session.id}:${assistantMsg.id}`,
           });
         }
@@ -312,8 +328,16 @@ export function ingestSessionsApi(ctx: ApiContext) {
       });
       notifyHelaEventAsync(ctx.db, {
         type: "server_error",
-        title: `[llmwiki] 会话 ${session.id} Runtime 初始化失败`,
+        module: "ingest",
+        spaceId: session.space_id || ctx.db.spaceId || undefined,
+        title: `会话 ${session.id} Runtime 初始化失败`,
+        summary: `Agent(${session.agent_kind}) Runtime 初始化失败：${errorMessage(error)}`,
         content: `- 会话：\`${session.id}\`\n- Agent：\`${session.agent_kind}\`\n- 错误：${errorMessage(error)}`,
+        fields: [
+          { label: "会话", value: session.id, mono: true },
+          { label: "Agent", value: session.agent_kind, mono: true },
+          { label: "错误", value: errorMessage(error), tone: "error" },
+        ],
         dedupeKey: `server_error:session_runtime:${session.id}`,
       });
       return writeError(c, 400, runtimeErrorMessage(error));

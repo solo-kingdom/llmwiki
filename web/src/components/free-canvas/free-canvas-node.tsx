@@ -47,7 +47,6 @@ export interface FreeCanvasNodeCardProps {
   onStartDragNode?: (e: React.PointerEvent, node: CanvasNode) => void
   onStartResizeNode?: (e: React.PointerEvent, node: CanvasNode) => void
   onStartConnectPort?: (e: React.PointerEvent, node: CanvasNode, side: Exclude<CanvasPortSide, "auto">) => void
-  onCompleteConnectPort?: (e: React.PointerEvent, node: CanvasNode, side: Exclude<CanvasPortSide, "auto">) => void
   onToggleDisplayMode?: (nodeId: string) => void
   onDeleteNode?: (nodeId: string) => void
 }
@@ -289,7 +288,6 @@ export function FreeCanvasNodeCard({
   onStartDragNode,
   onStartResizeNode,
   onStartConnectPort,
-  onCompleteConnectPort,
   onToggleDisplayMode,
   onDeleteNode,
 }: FreeCanvasNodeCardProps) {
@@ -568,10 +566,6 @@ export function FreeCanvasNodeCard({
               onPointerDown={(e) => {
                 e.stopPropagation()
                 onStartConnectPort?.(e, node, side)
-              }}
-              onPointerUp={(e) => {
-                e.stopPropagation()
-                onCompleteConnectPort?.(e, node, side)
               }}
             />
           ))

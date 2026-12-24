@@ -215,7 +215,7 @@ export function FreeCanvasWorkbench({
 
   const [editable, setEditable] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
-  const [inspectorOpen, setInspectorOpen] = React.useState(true)
+  const [inspectorOpen, setInspectorOpen] = React.useState(() => Boolean(initialFocusNodeId))
   const [minimapOpen, setMinimapOpen] = React.useState(true)
   const [expandOverride, setExpandOverride] = React.useState<"auto" | "expand_all" | "collapse_all">("auto")
   const [maxInlineDepth, setMaxInlineDepth] = React.useState<1 | 2>(2)
@@ -242,8 +242,18 @@ export function FreeCanvasWorkbench({
     scale: 1,
   })
   const [stageSize, setStageSize] = React.useState<{ w: number; h: number }>({ w: 960, h: 600 })
-  const [interaction, setInteraction] = React.useState<InteractionState | null>(null)
-  const [connectCursor, setConnectCursor] = React.useState<Point | null>(null)
+  const [interactionKind, setInteractionKind] = React.useState<InteractionState["kind"] | null>(null)
+  const [connectDraft, setConnectDraft] = React.useState<{
+    fromSide: Exclude<CanvasPortSide, "auto">
+    startWorld: Point
+    cursorWorld: Point
+  } | null>(null)
+
+  const activeGestureRef = React.useRef<InteractionState | null>(null)
+  const gridSizeRef = React.useRef(gridSize)
+  React.useEffect(() => {
+    gridSizeRef.current = gridSize
+  }, [gridSize])
 
   const viewportRef = React.useRef(viewport)
   React.useEffect(() => {
@@ -289,10 +299,11 @@ export function FreeCanvasWorkbench({
     return () => ro.disconnect()
   }, [])
 
-  const centerOnRect = React.useCallback((rect: Rect, padding = 76) => {
+  const centerOnRect = React.useCallback((rect: Rect, padding = 44, reserveInspector = false) => {
     const el = stageRef.current
-    const vw = Math.max(240, el?.clientWidth || 960)
+    const fullW = Math.max(240, el?.clientWidth || 960)
     const vh = Math.max(180, el?.clientHeight || 600)
+    const vw = reserveInspector && fullW > 560 ? Math.max(240, fullW - 356) : fullW
     const next = computeFitTransform(rect, vw, vh, padding)
     setViewport(next)
   }, [])
@@ -300,7 +311,7 @@ export function FreeCanvasWorkbench({
   const fitToViewport = React.useCallback(() => {
     const curBody = ensureCanvasBody(draftRef.current)
     const bounds = computeCanvasBounds(curBody.groups, curBody.nodes)
-    centerOnRect(bounds, 72)
+    centerOnRect(bounds, 44)
   }, [centerOnRect])
 
   // Initial fit / focus on mount (async timer avoids sync setState-in-effect)
@@ -716,13 +727,18 @@ export function FreeCanvasWorkbench({
     [commitDraft],
   )
 
-  // Pointer interaction lifecycle
+  // Pointer interaction lifecycle (synchronous ref-backed so fast drags & port connects never race)
+  const beginGesture = React.useCallback((gesture: InteractionState) => {
+    activeGestureRef.current = gesture
+    setInteractionKind(gesture.kind)
+  }, [])
+
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement | null)?.closest("[data-fc-hud='1']")) return
     setSearchFocused(false)
     setSelection({ kind: "root" })
-    setInteraction({
+    beginGesture({
       kind: "pan",
       startClientX: e.clientX,
       startClientY: e.clientY,
@@ -737,7 +753,7 @@ export function FreeCanvasWorkbench({
     preDragSnapshotRef.current = draftRef.current
     gestureMovedRef.current = false
     setSelection({ kind: "node", id: node.id })
-    setInteraction({
+    beginGesture({
       kind: "drag-node",
       nodeId: node.id,
       startClientX: e.clientX,
@@ -754,7 +770,7 @@ export function FreeCanvasWorkbench({
     gestureMovedRef.current = false
     setSelection({ kind: "node", id: node.id })
     const isNested = node.nodeType === "module" && node.displayMode === "nested"
-    setInteraction({
+    beginGesture({
       kind: "resize-node",
       nodeId: node.id,
       startClientX: e.clientX,
@@ -775,7 +791,7 @@ export function FreeCanvasWorkbench({
     const childOrig = body.nodes
       .filter((n) => n.parentGroupId === group.id)
       .map((n) => ({ id: n.id, x: n.x, y: n.y }))
-    setInteraction({
+    beginGesture({
       kind: "drag-group",
       groupId: group.id,
       startClientX: e.clientX,
@@ -792,7 +808,7 @@ export function FreeCanvasWorkbench({
     preDragSnapshotRef.current = draftRef.current
     gestureMovedRef.current = false
     setSelection({ kind: "group", id: group.id })
-    setInteraction({
+    beginGesture({
       kind: "resize-group",
       groupId: group.id,
       startClientX: e.clientX,
@@ -808,10 +824,12 @@ export function FreeCanvasWorkbench({
     side: Exclude<CanvasPortSide, "auto">,
   ) => {
     if (!editable || e.button !== 0) return
+    e.preventDefault()
     e.stopPropagation()
     const startWorld = resolvePortPoint(node, side)
-    setConnectCursor(clientToWorld(e.clientX, e.clientY))
-    setInteraction({
+    const cursorWorld = clientToWorld(e.clientX, e.clientY)
+    setConnectDraft({ fromSide: side, startWorld, cursorWorld })
+    beginGesture({
       kind: "connect",
       fromNodeId: node.id,
       fromSide: side,
@@ -820,68 +838,69 @@ export function FreeCanvasWorkbench({
   }
 
   React.useEffect(() => {
-    if (!interaction) return
-
     const onMove = (e: PointerEvent) => {
+      const gesture = activeGestureRef.current
+      if (!gesture) return
       const curScale = viewportRef.current.scale
-      if (interaction.kind === "pan") {
+      const gSize = gridSizeRef.current
+      if (gesture.kind === "pan") {
         setViewport((prev) => ({
           ...prev,
-          tx: interaction.origTx + (e.clientX - interaction.startClientX),
-          ty: interaction.origTy + (e.clientY - interaction.startClientY),
+          tx: gesture.origTx + (e.clientX - gesture.startClientX),
+          ty: gesture.origTy + (e.clientY - gesture.startClientY),
         }))
         return
       }
-      if (interaction.kind === "drag-node") {
-        const dx = (e.clientX - interaction.startClientX) / curScale
-        const dy = (e.clientY - interaction.startClientY) / curScale
-        const nextX = snapToGrid(interaction.origX + dx, gridSize)
-        const nextY = snapToGrid(interaction.origY + dy, gridSize)
-        gestureMovedRef.current = nextX !== interaction.origX || nextY !== interaction.origY
+      if (gesture.kind === "drag-node") {
+        const dx = (e.clientX - gesture.startClientX) / curScale
+        const dy = (e.clientY - gesture.startClientY) / curScale
+        const nextX = snapToGrid(gesture.origX + dx, gSize)
+        const nextY = snapToGrid(gesture.origY + dy, gSize)
+        gestureMovedRef.current = nextX !== gesture.origX || nextY !== gesture.origY
         applyTransientDraft((prev) => {
           const b = ensureCanvasBody(prev)
           return {
             ...prev,
             canvas: {
               ...b,
-              nodes: b.nodes.map((n) => (n.id === interaction.nodeId ? { ...n, x: nextX, y: nextY } : n)),
+              nodes: b.nodes.map((n) => (n.id === gesture.nodeId ? { ...n, x: nextX, y: nextY } : n)),
             },
           }
         })
         return
       }
-      if (interaction.kind === "resize-node") {
-        const dx = (e.clientX - interaction.startClientX) / curScale
-        const dy = (e.clientY - interaction.startClientY) / curScale
-        const nextW = Math.max(interaction.minW, snapToGrid(interaction.origW + dx, gridSize))
-        const nextH = Math.max(interaction.minH, snapToGrid(interaction.origH + dy, gridSize))
-        gestureMovedRef.current = nextW !== interaction.origW || nextH !== interaction.origH
+      if (gesture.kind === "resize-node") {
+        const dx = (e.clientX - gesture.startClientX) / curScale
+        const dy = (e.clientY - gesture.startClientY) / curScale
+        const nextW = Math.max(gesture.minW, snapToGrid(gesture.origW + dx, gSize))
+        const nextH = Math.max(gesture.minH, snapToGrid(gesture.origH + dy, gSize))
+        gestureMovedRef.current = nextW !== gesture.origW || nextH !== gesture.origH
         applyTransientDraft((prev) => {
           const b = ensureCanvasBody(prev)
           return {
             ...prev,
             canvas: {
               ...b,
-              nodes: b.nodes.map((n) => (n.id === interaction.nodeId ? { ...n, w: nextW, h: nextH } : n)),
+              nodes: b.nodes.map((n) => (n.id === gesture.nodeId ? { ...n, w: nextW, h: nextH } : n)),
             },
           }
         })
         return
       }
-      if (interaction.kind === "drag-group") {
-        const dx = snapToGrid((e.clientX - interaction.startClientX) / curScale, gridSize)
-        const dy = snapToGrid((e.clientY - interaction.startClientY) / curScale, gridSize)
-        const nextX = interaction.origX + dx
-        const nextY = interaction.origY + dy
+      if (gesture.kind === "drag-group") {
+        const dx = snapToGrid((e.clientX - gesture.startClientX) / curScale, gSize)
+        const dy = snapToGrid((e.clientY - gesture.startClientY) / curScale, gSize)
+        const nextX = gesture.origX + dx
+        const nextY = gesture.origY + dy
         gestureMovedRef.current = dx !== 0 || dy !== 0
-        const childMap = new Map(interaction.childOrig.map((c) => [c.id, c]))
+        const childMap = new Map(gesture.childOrig.map((c) => [c.id, c]))
         applyTransientDraft((prev) => {
           const b = ensureCanvasBody(prev)
           return {
             ...prev,
             canvas: {
               ...b,
-              groups: b.groups.map((g) => (g.id === interaction.groupId ? { ...g, x: nextX, y: nextY } : g)),
+              groups: b.groups.map((g) => (g.id === gesture.groupId ? { ...g, x: nextX, y: nextY } : g)),
               nodes: b.nodes.map((n) => {
                 const orig = childMap.get(n.id)
                 return orig ? { ...n, x: orig.x + dx, y: orig.y + dy } : n
@@ -891,35 +910,46 @@ export function FreeCanvasWorkbench({
         })
         return
       }
-      if (interaction.kind === "resize-group") {
-        const dx = (e.clientX - interaction.startClientX) / curScale
-        const dy = (e.clientY - interaction.startClientY) / curScale
-        const nextW = Math.max(240, snapToGrid(interaction.origW + dx, gridSize))
-        const nextH = Math.max(160, snapToGrid(interaction.origH + dy, gridSize))
-        gestureMovedRef.current = nextW !== interaction.origW || nextH !== interaction.origH
+      if (gesture.kind === "resize-group") {
+        const dx = (e.clientX - gesture.startClientX) / curScale
+        const dy = (e.clientY - gesture.startClientY) / curScale
+        const nextW = Math.max(240, snapToGrid(gesture.origW + dx, gSize))
+        const nextH = Math.max(160, snapToGrid(gesture.origH + dy, gSize))
+        gestureMovedRef.current = nextW !== gesture.origW || nextH !== gesture.origH
         applyTransientDraft((prev) => {
           const b = ensureCanvasBody(prev)
           return {
             ...prev,
             canvas: {
               ...b,
-              groups: b.groups.map((g) => (g.id === interaction.groupId ? { ...g, w: nextW, h: nextH } : g)),
+              groups: b.groups.map((g) => (g.id === gesture.groupId ? { ...g, w: nextW, h: nextH } : g)),
             },
           }
         })
         return
       }
-      if (interaction.kind === "connect") {
-        setConnectCursor(clientToWorld(e.clientX, e.clientY))
+      if (gesture.kind === "connect") {
+        const cursorWorld = clientToWorld(e.clientX, e.clientY)
+        setConnectDraft({
+          fromSide: gesture.fromSide,
+          startWorld: gesture.startWorld,
+          cursorWorld,
+        })
       }
     }
 
     const onUp = (e: PointerEvent) => {
+      const gesture = activeGestureRef.current
+      if (!gesture) return
+      activeGestureRef.current = null
+      setInteractionKind(null)
+      setConnectDraft(null)
+
       if (
-        (interaction.kind === "drag-node" ||
-          interaction.kind === "resize-node" ||
-          interaction.kind === "drag-group" ||
-          interaction.kind === "resize-group") &&
+        (gesture.kind === "drag-node" ||
+          gesture.kind === "resize-node" ||
+          gesture.kind === "drag-group" ||
+          gesture.kind === "resize-group") &&
         gestureMovedRef.current &&
         preDragSnapshotRef.current
       ) {
@@ -927,7 +957,9 @@ export function FreeCanvasWorkbench({
         setUndoStack((stack) => [...stack.slice(-39), snap])
         setRedoStack([])
       }
-      if (interaction.kind === "connect") {
+
+      if (gesture.kind === "connect") {
+        let connected = false
         const targetEl = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null
         const portEl = targetEl?.closest("[data-fc-port]") as HTMLElement | null
         if (portEl?.dataset.fcPort) {
@@ -935,30 +967,65 @@ export function FreeCanvasWorkbench({
             string,
             Exclude<CanvasPortSide, "auto">,
           ]
-          if (toNodeId && toNodeId !== interaction.fromNodeId) {
-            createEdgeBetween(interaction.fromNodeId, interaction.fromSide, toNodeId, toSide)
+          if (toNodeId && toNodeId !== gesture.fromNodeId) {
+            createEdgeBetween(gesture.fromNodeId, gesture.fromSide, toNodeId, toSide)
+            connected = true
           }
         } else {
           const nodeEl = targetEl?.closest("[data-fc-node]") as HTMLElement | null
           const toNodeId = nodeEl?.dataset.fcNode
-          if (toNodeId && toNodeId !== interaction.fromNodeId) {
-            createEdgeBetween(interaction.fromNodeId, interaction.fromSide, toNodeId, "auto")
+          if (toNodeId && toNodeId !== gesture.fromNodeId) {
+            createEdgeBetween(gesture.fromNodeId, gesture.fromSide, toNodeId, "auto")
+            connected = true
+          }
+        }
+        // Magnetic geometric fallback in world space so fast drops near ports always snap cleanly
+        if (!connected) {
+          const dropWorld = clientToWorld(e.clientX, e.clientY)
+          const curScale = Math.max(0.2, viewportRef.current.scale)
+          const portSnapDist = 28 / curScale
+          const curNodes = ensureCanvasBody(draftRef.current).nodes
+          const sides: ReadonlyArray<Exclude<CanvasPortSide, "auto">> = ["top", "right", "bottom", "left"]
+          let bestPort: { nodeId: string; side: Exclude<CanvasPortSide, "auto">; dist: number } | null = null
+          for (const n of curNodes) {
+            if (n.id === gesture.fromNodeId) continue
+            for (const s of sides) {
+              const p = resolvePortPoint(n, s)
+              const dist = Math.hypot(dropWorld.x - p.x, dropWorld.y - p.y)
+              if (dist <= portSnapDist && (!bestPort || dist < bestPort.dist)) {
+                bestPort = { nodeId: n.id, side: s, dist }
+              }
+            }
+          }
+          if (bestPort) {
+            createEdgeBetween(gesture.fromNodeId, gesture.fromSide, bestPort.nodeId, bestPort.side)
+          } else {
+            const pad = 10 / curScale
+            const hitNode = curNodes.find(
+              (n) =>
+                n.id !== gesture.fromNodeId &&
+                dropWorld.x >= n.x - pad &&
+                dropWorld.x <= n.x + n.w + pad &&
+                dropWorld.y >= n.y - pad &&
+                dropWorld.y <= n.y + n.h + pad,
+            )
+            if (hitNode) {
+              createEdgeBetween(gesture.fromNodeId, gesture.fromSide, hitNode.id, "auto")
+            }
           }
         }
       }
       preDragSnapshotRef.current = null
       gestureMovedRef.current = false
-      setConnectCursor(null)
-      setInteraction(null)
     }
 
     window.addEventListener("pointermove", onMove)
-    window.addEventListener("pointerup", onUp)
+    window.addEventListener("pointerup", onUp, true)
     return () => {
       window.removeEventListener("pointermove", onMove)
-      window.removeEventListener("pointerup", onUp)
+      window.removeEventListener("pointerup", onUp, true)
     }
-  }, [interaction, gridSize, applyTransientDraft, clientToWorld, createEdgeBetween])
+  }, [applyTransientDraft, clientToWorld, createEdgeBetween])
 
   // Keyboard shortcuts
   React.useEffect(() => {
@@ -1062,7 +1129,7 @@ export function FreeCanvasWorkbench({
     setInspectorOpen(true)
     if (hit.kind === "group" && hit.groupId) {
       const grp = body.groups.find((g) => g.id === hit.groupId)
-      if (grp) centerOnRect(grp, 84)
+      if (grp) centerOnRect(grp, 64, true)
       setSelection({ kind: "group", id: hit.groupId })
       return
     }
@@ -1072,7 +1139,7 @@ export function FreeCanvasWorkbench({
         const src = nodeById.get(edge.from)
         const dst = nodeById.get(edge.to)
         if (src && dst) {
-          centerOnRect(computeCanvasBounds([], [src, dst]), 96)
+          centerOnRect(computeCanvasBounds([], [src, dst]), 72, true)
         }
       }
       setSelection({ kind: "edge", id: hit.edgeId })
@@ -1081,7 +1148,7 @@ export function FreeCanvasWorkbench({
     if (hit.focusNodeId) {
       const target = nodeById.get(hit.focusNodeId)
       if (target) {
-        centerOnRect({ x: target.x - 80, y: target.y - 60, w: target.w + 160, h: target.h + 120 }, 72)
+        centerOnRect({ x: target.x - 48, y: target.y - 48, w: target.w + 96, h: target.h + 96 }, 44, true)
         triggerPulse(target.id)
       }
       if (hit.kind === "nested_node" && hit.nestedModuleId) {
@@ -1186,8 +1253,8 @@ export function FreeCanvasWorkbench({
 
   const stageClass = [
     "fc-stage",
-    interaction?.kind === "pan" ? "fc-stage--panning" : "",
-    interaction?.kind === "connect" ? "fc-stage--connecting" : "",
+    interactionKind === "pan" ? "fc-stage--panning" : "",
+    interactionKind === "connect" ? "fc-stage--connecting" : "",
   ]
     .filter(Boolean)
     .join(" ")
@@ -1217,63 +1284,65 @@ export function FreeCanvasWorkbench({
               </button>
             </div>
 
-            <div className="fc-search-wrap">
-              <SearchIcon className="fc-search-icon" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                className="fc-search-input"
-                placeholder="搜模块、嵌套子项或连线…"
-                aria-label="搜索画布节点与嵌套模块"
-                value={searchQuery}
-                onFocus={() => setSearchFocused(true)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value)
-                  setSearchFocused(true)
-                }}
-              />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  className="absolute right-1.5 text-muted-foreground hover:text-foreground"
-                  aria-label="清空搜索"
-                  onClick={() => setSearchQuery("")}
-                >
-                  <XIcon className="size-3" />
-                </button>
-              ) : (
-                <span className="fc-search-kbd">/</span>
-              )}
-              {searchFocused && searchHits.length > 0 ? (
-                <div className="fc-search-dropdown" role="listbox" aria-label="画布搜索结果">
-                  {searchHits.map((hit) => (
-                    <button
-                      key={hit.key}
-                      type="button"
-                      className="fc-search-hit"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => handlePickSearchHit(hit)}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-medium">{hit.title}</span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {hit.kind === "nested_node"
-                            ? `嵌套于 ${hit.nestedPath}`
-                            : hit.kind === "edge"
-                              ? "连线"
-                              : hit.kind === "group"
-                                ? "分组"
-                                : "节点"}
-                        </Badge>
-                      </div>
-                      {hit.subtitle ? (
-                        <span className="truncate text-[11px] text-muted-foreground">{hit.subtitle}</span>
-                      ) : null}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            {!editable ? (
+              <div className="fc-search-wrap">
+                <SearchIcon className="fc-search-icon" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="fc-search-input"
+                  placeholder="搜模块、嵌套子项或连线…"
+                  aria-label="搜索画布节点与嵌套模块"
+                  value={searchQuery}
+                  onFocus={() => setSearchFocused(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value)
+                    setSearchFocused(true)
+                  }}
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    className="absolute right-1.5 text-muted-foreground hover:text-foreground"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                ) : (
+                  <span className="fc-search-kbd">/</span>
+                )}
+                {searchFocused && searchHits.length > 0 ? (
+                  <div className="fc-search-dropdown" role="listbox" aria-label="画布搜索结果">
+                    {searchHits.map((hit) => (
+                      <button
+                        key={hit.key}
+                        type="button"
+                        className="fc-search-hit"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handlePickSearchHit(hit)}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-medium">{hit.title}</span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {hit.kind === "nested_node"
+                              ? `嵌套于 ${hit.nestedPath}`
+                              : hit.kind === "edge"
+                                ? "连线"
+                                : hit.kind === "group"
+                                  ? "分组"
+                                  : "节点"}
+                          </Badge>
+                        </div>
+                        {hit.subtitle ? (
+                          <span className="truncate text-[11px] text-muted-foreground">{hit.subtitle}</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {!editable && hasAnyNestedCapable ? (
               <>
@@ -1320,23 +1389,25 @@ export function FreeCanvasWorkbench({
                   type="button"
                   size="xs"
                   variant="outline"
+                  title="向画布插入已有模块、蓝图资产或 Wiki 文档"
                   onClick={() => setPickerState((p) => ({ open: true, tab: "pick", nonce: p.nonce + 1 }))}
                 >
                   <PlusIcon />
-                  <span>插入引用</span>
+                  <span>引用</span>
                 </Button>
                 <Button
                   type="button"
                   size="xs"
                   variant="outline"
+                  title="原地创建独立业务模块实体并放入画布"
                   onClick={() => setPickerState((p) => ({ open: true, tab: "create", nonce: p.nonce + 1 }))}
                 >
                   <PlusIcon />
-                  <span>新建模块</span>
+                  <span>新建</span>
                 </Button>
                 <Button type="button" size="xs" variant="ghost" onClick={handleAddGroup} title="添加业务分组框">
                   <FolderPlusIcon />
-                  <span>分组框</span>
+                  <span>分组</span>
                 </Button>
                 <Button type="button" size="xs" variant="ghost" onClick={handleAddNote} title="添加画布便签">
                   <StickyNoteIcon />
@@ -1431,13 +1502,14 @@ export function FreeCanvasWorkbench({
 
             <Button
               type="button"
-              size="icon-xs"
+              size="xs"
               variant={inspectorOpen ? "secondary" : "ghost"}
               onClick={() => setInspectorOpen((v) => !v)}
               aria-label={inspectorOpen ? "收起业务逻辑面板" : "展开业务逻辑面板"}
               title={inspectorOpen ? "收起业务逻辑面板" : "展开业务逻辑面板"}
             >
               {inspectorOpen ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
+              <span>逻辑</span>
             </Button>
           </div>
         </div>
@@ -1546,9 +1618,9 @@ export function FreeCanvasWorkbench({
               )
             })}
 
-            {interaction?.kind === "connect" && connectCursor ? (
+            {connectDraft ? (
               <path
-                d={buildDraftEdgeCurve(interaction.startWorld, interaction.fromSide, connectCursor)}
+                d={buildDraftEdgeCurve(connectDraft.startWorld, connectDraft.fromSide, connectDraft.cursorWorld)}
                 className="fc-edge-path fc-edge-path--draft"
                 markerEnd="url(#fc-arrow-selected)"
               />
@@ -1637,6 +1709,18 @@ export function FreeCanvasWorkbench({
                 <Button
                   type="button"
                   size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setSelection({ kind: "root" })
+                    setInspectorOpen(true)
+                  }}
+                >
+                  <PanelRightOpenIcon />
+                  <span>查看业务逻辑</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
                   onClick={() => {
                     setEditable(true)
                     setPickerState((p) => ({ open: true, tab: "pick", nonce: p.nonce + 1 }))
@@ -1711,7 +1795,11 @@ export function FreeCanvasWorkbench({
 
         {/* Bottom-right Minimap */}
         {minimapOpen && (body.nodes.length > 0 || body.groups.length > 0) ? (
-          <div className="fc-minimap" data-fc-hud="1" aria-label="画布鹰眼缩略图">
+          <div
+            className={`fc-minimap ${inspectorOpen ? "fc-minimap--shifted" : ""}`}
+            data-fc-hud="1"
+            aria-label="画布鹰眼缩略图"
+          >
             <svg
               viewBox={`${mmVx} ${mmVy} ${mmVw} ${mmVh}`}
               preserveAspectRatio="xMidYMid meet"

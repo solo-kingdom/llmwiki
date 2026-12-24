@@ -536,7 +536,7 @@ export function MirrorSearchDialog({
       open={open}
       onOpenChange={handleOpenChange}
       title="搜索蓝图"
-      description="按标题、标识、摘要或结构化内容检索蓝图条目（支持语义/混合召回与 7 大维度筛选）"
+      description="按标题、标识、摘要或结构化内容检索蓝图条目（支持语义/混合召回与 8 大维度筛选）"
       placeholder="搜索蓝图标题、标识、摘要或正文内容…"
       query={query}
       onQueryChange={setQuery}

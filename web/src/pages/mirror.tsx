@@ -1908,17 +1908,7 @@ export function MirrorPage() {
                 </Inline>
               }
             >
-              <Badge variant={activeItem.status === "verified" ? "secondary" : "outline"} className="llmwiki-mirror-header-meta">
-                {mirrorStatusLabel(activeItem.status)}
-              </Badge>
-              <Badge variant="outline" className="llmwiki-mirror-header-meta">
-                {activeItem.folder_path || "顶层入口"}
-              </Badge>
-              {activeItem.verified_at ? (
-                <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
-                  核实于 {activeItem.verified_at}
-                </span>
-              ) : null}
+              {null}
             </Toolbar>
           ),
           actions,

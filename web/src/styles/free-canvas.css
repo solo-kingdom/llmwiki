@@ -252,6 +252,7 @@
   position: absolute;
   top: 0;
   left: 0;
+  z-index: 2;
   overflow: visible;
   pointer-events: none;
 }
@@ -292,6 +293,10 @@
 .fc-edge-path--selected {
   stroke: var(--primary);
   stroke-width: 2.3;
+}
+
+.fc-edge-path--background {
+  opacity: 0.32;
 }
 
 .fc-edge-path--dimmed {
@@ -340,7 +345,6 @@
 /* ---- Inline-Expanded Sub-Canvas Halo (Explore Mode) ---- */
 .fc-subcanvas-halo {
   position: absolute;
-  z-index: 1;
   border-radius: 14px;
   border: 1px dashed color-mix(in oklch, var(--fc-accent, var(--primary)) 46%, var(--border));
   background: color-mix(in oklch, var(--fc-accent-soft, var(--muted)) 22%, transparent);
@@ -352,6 +356,8 @@
 }
 
 .fc-subcanvas-halo-head {
+  position: relative;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -457,6 +463,58 @@
 .fc-fold-btn--open {
   color: var(--primary);
   background: color-mix(in oklch, var(--primary) 16%, transparent);
+}
+
+/* Mind-map downstream multi-branch fold handle attached to right outgoing anchor */
+.fc-node--has-branch-toggle .fc-bar-inner,
+.fc-node--has-branch-toggle .fc-pill-inner {
+  padding-right: 14px;
+}
+
+.fc-branch-fold-btn {
+  position: absolute;
+  right: -11px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklch, var(--fc-accent, var(--border)) 48%, var(--border));
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-family: var(--fa-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.fc-node:hover > .fc-branch-fold-btn,
+.fc-branch-fold-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card));
+}
+
+.fc-branch-fold-btn--collapsed {
+  right: -15px;
+  min-width: 24px;
+  padding: 0 5px;
+  border-color: color-mix(in oklch, var(--primary) 65%, var(--border));
+  background: color-mix(in oklch, var(--primary) 14%, var(--card));
+  color: var(--primary);
+}
+
+.fc-branch-fold-btn--collapsed:hover {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 22%, var(--card));
 }
 
 .fc-node:hover {

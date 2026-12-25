@@ -11,12 +11,12 @@ import { MODULE_KIND_META, ensureCanvasBody, resolveNodeVariant, type Rect } fro
 
 export const COLLAPSED_BAR_H = 38
 export const COLLAPSED_SUBCANVAS_H = 40
-const SUBCANVAS_BRANCH_GAP_X = 52
-const SUBCANVAS_COL_GAP = 44
-const SUBCANVAS_ROW_GAP = 14
-const HALO_PAD_X = 16
-const HALO_PAD_TOP = 34
-const HALO_PAD_BOTTOM = 16
+const SUBCANVAS_BRANCH_GAP_X = 68
+const SUBCANVAS_COL_GAP = 72
+const SUBCANVAS_ROW_GAP = 18
+const HALO_PAD_X = 26
+const HALO_PAD_TOP = 36
+const HALO_PAD_BOTTOM = 18
 
 export interface ProjectedNode {
   /** Stable render ID: root node id, or `${parentProjId}::${childNode.id}` for inline expanded nodes */
@@ -37,6 +37,14 @@ export interface ProjectedNode {
   collapsed: boolean
   /** True when its child canvas is currently expanded inline on this canvas */
   subcanvasExpanded: boolean
+  /** Number of distinct downstream outgoing branches from this node in its canvas scope */
+  branchCount: number
+  /** True when this node has >= 2 downstream branches that can be folded/unfolded */
+  branchCollapsible: boolean
+  /** True when downstream branches of this node are currently collapsed */
+  branchCollapsed: boolean
+  /** Count shown on collapsed downstream branch badge (max of exclusive hidden downstream nodes & direct branches) */
+  hiddenBranchCount: number
   /** Resolved target module ID for module nodes */
   targetModuleId?: string
 }
@@ -78,8 +86,139 @@ export interface ProjectionOptions {
   blockExpandedMap: Readonly<Record<string, boolean>>
   /** Set of projIds whose child canvas is currently expanded inline on this canvas. */
   expandedSubcanvasIds: ReadonlySet<string>
+  /** Set of projIds whose multi-branch downstream subtree is currently folded in Explore mode. */
+  collapsedBranchIds?: ReadonlySet<string>
   /** Global default when a node does not specify `defaultCollapsed` (`false` = default collapsed). */
   defaultExpandBlocks?: boolean
+}
+
+interface BranchFoldingResult {
+  visibleIds: Set<string>
+  outCounts: Map<string, number>
+  effectiveCollapsed: Set<string>
+  hiddenCounts: Map<string, number>
+}
+
+/**
+ * Cycle-safe multi-branch downstream visibility resolver for both DAGs and cyclic feedback graphs:
+ * - Only nodes with >= 2 distinct outgoing targets in the current scope are branch-collapsible.
+ * - Entry nodes are all 0-indegree nodes plus the leftmost/topmost node of any uncovered cyclic component.
+ * - Cutting outgoing edges of collapsed nodes hides exclusively downstream nodes while keeping nodes
+ *   still reachable via another active uncollapsed path visible.
+ */
+function computeBranchFolding(
+  nodes: ReadonlyArray<Pick<CanvasNode, "id" | "x" | "y">>,
+  edges: ReadonlyArray<Pick<CanvasEdge, "from" | "to">>,
+  collapsedLocalIds: ReadonlySet<string>,
+): BranchFoldingResult {
+  const idSet = new Set(nodes.map((n) => n.id))
+  const outTargets = new Map<string, string[]>()
+  const inDeg = new Map<string, number>()
+  for (const n of nodes) {
+    outTargets.set(n.id, [])
+    inDeg.set(n.id, 0)
+  }
+  for (const e of edges) {
+    if (!idSet.has(e.from) || !idSet.has(e.to) || e.from === e.to) continue
+    const list = outTargets.get(e.from)!
+    if (!list.includes(e.to)) {
+      list.push(e.to)
+      inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1)
+    }
+  }
+
+  const outCounts = new Map<string, number>()
+  const effectiveCollapsed = new Set<string>()
+  for (const n of nodes) {
+    const cnt = outTargets.get(n.id)?.length ?? 0
+    outCounts.set(n.id, cnt)
+    if (cnt >= 2 && collapsedLocalIds.has(n.id)) {
+      effectiveCollapsed.add(n.id)
+    }
+  }
+
+  if (effectiveCollapsed.size === 0) {
+    return {
+      visibleIds: new Set(idSet),
+      outCounts,
+      effectiveCollapsed,
+      hiddenCounts: new Map(),
+    }
+  }
+
+  // Determine true entry nodes BEFORE cutting any edges so cyclic graphs always retain their leftmost root
+  const entries: string[] = []
+  const covered = new Set<string>()
+  const markReachable = (seed: string) => {
+    const q: string[] = [seed]
+    covered.add(seed)
+    while (q.length > 0) {
+      const u = q.shift()!
+      for (const v of outTargets.get(u) ?? []) {
+        if (!covered.has(v)) {
+          covered.add(v)
+          q.push(v)
+        }
+      }
+    }
+  }
+
+  for (const n of nodes) {
+    if ((inDeg.get(n.id) ?? 0) === 0) {
+      entries.push(n.id)
+      markReachable(n.id)
+    }
+  }
+  const byPos = [...nodes].sort((a, b) => (a.x !== b.x ? a.x - b.x : a.y - b.y))
+  for (const n of byPos) {
+    if (!covered.has(n.id)) {
+      entries.push(n.id)
+      markReachable(n.id)
+    }
+  }
+
+  // BFS from entries without traversing outgoing edges of collapsed branch owners
+  const visibleIds = new Set<string>()
+  const queue: string[] = []
+  for (const id of entries) {
+    if (!visibleIds.has(id)) {
+      visibleIds.add(id)
+      queue.push(id)
+    }
+  }
+  while (queue.length > 0) {
+    const u = queue.shift()!
+    if (effectiveCollapsed.has(u)) continue
+    for (const v of outTargets.get(u) ?? []) {
+      if (!visibleIds.has(v)) {
+        visibleIds.add(v)
+        queue.push(v)
+      }
+    }
+  }
+
+  // Compute hidden downstream count per visible collapsed branch owner
+  const hiddenCounts = new Map<string, number>()
+  for (const u of effectiveCollapsed) {
+    if (!visibleIds.has(u)) continue
+    const visited = new Set<string>([u])
+    const hidden = new Set<string>()
+    const q = [...(outTargets.get(u) ?? [])]
+    while (q.length > 0) {
+      const cur = q.shift()!
+      if (visited.has(cur)) continue
+      visited.add(cur)
+      if (!visibleIds.has(cur)) {
+        hidden.add(cur)
+        for (const nxt of outTargets.get(cur) ?? []) {
+          if (!visited.has(nxt)) q.push(nxt)
+        }
+      }
+    }
+    hiddenCounts.set(u, Math.max(hidden.size, outCounts.get(u) ?? 0))
+  }
+
+  return { visibleIds, outCounts, effectiveCollapsed, hiddenCounts }
 }
 
 function estimateNoteSize(node: CanvasNode): { w: number; h: number } {
@@ -272,14 +411,34 @@ function buildInlineSubtree(
   options: ProjectionOptions,
 ): SubtreeBuildResult {
   const childBody = ensureCanvasBody(mod.payload)
-  const rawNodes = childBody.nodes
-  const rawEdges = childBody.edges
-  if (rawNodes.length === 0) {
+  const allRawNodes = childBody.nodes
+  const allRawEdges = childBody.edges
+  if (allRawNodes.length === 0) {
     return { nodes: [], edges: [], halos: [], haloW: 240, haloH: 80, entryProjIds: [] }
   }
 
   const nextAncestors = new Set(ancestors)
   nextAncestors.add(mod.id)
+
+  // Apply multi-branch downstream folding inside this sub-canvas before laying out visible columns
+  const localCollapsedBranches = new Set<string>()
+  const prefix = `${parentProjId}::`
+  if (options.collapsedBranchIds && options.collapsedBranchIds.size > 0) {
+    for (const id of options.collapsedBranchIds) {
+      if (id.startsWith(prefix)) {
+        const rest = id.slice(prefix.length)
+        if (!rest.includes("::")) localCollapsedBranches.add(rest)
+      }
+    }
+  }
+  const branchFold = computeBranchFolding(allRawNodes, allRawEdges, localCollapsedBranches)
+  const rawNodes = allRawNodes.filter((n) => branchFold.visibleIds.has(n.id))
+  const rawEdges = allRawEdges.filter(
+    (e) =>
+      branchFold.visibleIds.has(e.from) &&
+      branchFold.visibleIds.has(e.to) &&
+      !branchFold.effectiveCollapsed.has(e.from),
+  )
 
   const idSet = new Set(rawNodes.map((n) => n.id))
   const indeg = new Map<string, number>()
@@ -437,6 +596,8 @@ function buildInlineSubtree(
   for (const n of rawNodes) {
     const d = draftById.get(n.id)!
     const pos = localPos.get(n.id) ?? { x: HALO_PAD_X, y: HALO_PAD_TOP }
+    const bCount = branchFold.outCounts.get(n.id) ?? 0
+    const bCollapsed = branchFold.effectiveCollapsed.has(n.id)
     const projected: ProjectedNode = {
       projId: d.projId,
       node: { ...n, x: pos.x, y: pos.y, w: d.w, h: d.h },
@@ -448,6 +609,10 @@ function buildInlineSubtree(
       hasSubcanvas: d.hasSubcanvas,
       collapsed: d.collapsed,
       subcanvasExpanded: d.subcanvasExpanded,
+      branchCount: bCount,
+      branchCollapsible: bCount >= 2,
+      branchCollapsed: bCollapsed,
+      hiddenBranchCount: bCollapsed ? (branchFold.hiddenCounts.get(n.id) ?? bCount) : 0,
       ...(d.targetModuleId ? { targetModuleId: d.targetModuleId } : {}),
     }
     outNodes.push(projected)
@@ -544,12 +709,22 @@ function buildInlineSubtree(
  */
 export function computeProjectedFreeCanvas(options: ProjectionOptions): ProjectedFreeCanvasScene {
   const { rootItemId, body, hydrated, expandedSubcanvasIds } = options
-  const rawNodes = body.nodes
-  if (rawNodes.length === 0) {
+  const allRawNodes = body.nodes
+  if (allRawNodes.length === 0) {
     return { nodes: [], edges: [], groups: body.groups, halos: [] }
   }
 
-  // 1. Compute base projected dimensions for each root node
+  // Apply root-level multi-branch downstream folding before computing projected positions
+  const rootCollapsedBranches = new Set<string>()
+  if (options.collapsedBranchIds && options.collapsedBranchIds.size > 0) {
+    for (const id of options.collapsedBranchIds) {
+      if (!id.includes("::")) rootCollapsedBranches.add(id)
+    }
+  }
+  const rootBranchFold = computeBranchFolding(allRawNodes, body.edges, rootCollapsedBranches)
+  const rawNodes = allRawNodes.filter((n) => rootBranchFold.visibleIds.has(n.id))
+
+  // 1. Compute base projected dimensions for each visible root node
   interface RootWorking {
     raw: CanvasNode
     x: number
@@ -560,6 +735,10 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
     hasSubcanvas: boolean
     collapsed: boolean
     subcanvasExpanded: boolean
+    branchCount: number
+    branchCollapsible: boolean
+    branchCollapsed: boolean
+    hiddenBranchCount: number
     targetModuleId?: string
     mod?: CanvasHydratedModule
     subtree?: SubtreeBuildResult
@@ -580,6 +759,8 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
       subExpanded && meta.mod
         ? buildInlineSubtree(n.id, meta.mod, 1, rootAncestors, options)
         : undefined
+    const bCount = rootBranchFold.outCounts.get(n.id) ?? 0
+    const bCollapsed = rootBranchFold.effectiveCollapsed.has(n.id)
     return {
       raw: n,
       x: n.x,
@@ -590,6 +771,10 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
       hasSubcanvas: meta.hasSubcanvas,
       collapsed: meta.hasSubcanvas ? !subExpanded : meta.collapsible ? !expandedBlock : false,
       subcanvasExpanded: subExpanded,
+      branchCount: bCount,
+      branchCollapsible: bCount >= 2,
+      branchCollapsed: bCollapsed,
+      hiddenBranchCount: bCollapsed ? (rootBranchFold.hiddenCounts.get(n.id) ?? bCount) : 0,
       ...(n.nodeType === "module" && n.targetId ? { targetModuleId: n.targetId } : {}),
       ...(meta.mod ? { mod: meta.mod } : {}),
       ...(subtree ? { subtree } : {}),
@@ -694,20 +879,51 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
     const haloRect: Rect = { x: haloX, y: haloY, w: sub.haloW, h: sub.haloH }
     placedHalos.push({ owner, ...haloRect })
 
-    // Push any root node to the right of `owner` that collides horizontally with the expanded halo
+    // Push ONLY true right neighbors (starting at or past owner's right edge) past the expanded halo.
+    // Same-column nodes staggered slightly below `owner` stay in their column instead of being flung across the halo.
     const rightCandidates = working.filter(
-      (other) => other !== owner && other.raw.x >= owner.raw.x + 24 && other.x < haloRect.x + haloRect.w + 48,
+      (other) =>
+        other !== owner &&
+        other.raw.x >= owner.raw.x + owner.w - 16 &&
+        other.x < haloRect.x + haloRect.w + 56,
     )
     if (rightCandidates.length > 0) {
       const collidesAny = rightCandidates.some((r) => rectsOverlap(r, haloRect, 40, 20))
       if (collidesAny) {
         const minRightX = Math.min(...rightCandidates.map((r) => r.x))
-        const pushRight = Math.max(0, haloRect.x + haloRect.w + 48 - minRightX)
+        const pushRight = Math.max(0, haloRect.x + haloRect.w + 56 - minRightX)
         if (pushRight > 0) {
           for (const other of working) {
             if (other !== owner && other.x >= minRightX - 8) {
               other.x += pushRight
             }
+          }
+        }
+      }
+    }
+
+    // If a same-column wide node directly below `owner` still clips the left edge of `haloRect`, push it gently down
+    const sameColColliders = working
+      .filter(
+        (other) =>
+          other !== owner &&
+          other.raw.x < owner.raw.x + owner.w - 16 &&
+          other.y >= owner.y &&
+          rectsOverlap(other, haloRect, 8, 12),
+      )
+      .sort((a, b) => a.y - b.y)
+    if (sameColColliders.length > 0) {
+      const firstHitY = sameColColliders[0]!.y
+      const pushDown = Math.max(0, haloRect.y + haloRect.h + 24 - firstHitY)
+      if (pushDown > 0) {
+        for (const other of working) {
+          if (
+            other !== owner &&
+            other.raw.x < owner.raw.x + owner.w - 16 &&
+            other.x + other.w > haloRect.x - 16 &&
+            other.y >= firstHitY - 4
+          ) {
+            other.y += pushDown
           }
         }
       }
@@ -743,6 +959,10 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
       hasSubcanvas: w.hasSubcanvas,
       collapsed: w.collapsed,
       subcanvasExpanded: w.subcanvasExpanded,
+      branchCount: w.branchCount,
+      branchCollapsible: w.branchCollapsible,
+      branchCollapsed: w.branchCollapsed,
+      hiddenBranchCount: w.hiddenBranchCount,
       ...(w.targetModuleId ? { targetModuleId: w.targetModuleId } : {}),
     })
   }
@@ -750,6 +970,7 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
   const rootIdSet = new Set(working.map((w) => w.raw.id))
   for (const e of body.edges) {
     if (!rootIdSet.has(e.from) || !rootIdSet.has(e.to)) continue
+    if (rootBranchFold.effectiveCollapsed.has(e.from)) continue
     outEdges.push({
       id: e.id,
       fromProjId: e.from,

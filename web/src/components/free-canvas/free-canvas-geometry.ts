@@ -321,6 +321,374 @@ export function buildEdgeCurve(
   }
 }
 
+export interface RoutableEdgeInput {
+  id: string
+  fromId: string
+  toId: string
+  fromRect: Rect
+  toRect: Rect
+  edge: Pick<CanvasEdge, "fromPort" | "toPort">
+  /** Grouping scope for shared-trunk mind-map bundling (e.g. "root" | "branch" | "inline:<owner>") */
+  bundleScope?: string
+  /** Obstacles this edge should detour around (excluding its own endpoints) */
+  obstacles?: readonly Rect[]
+}
+
+function offsetPortPoint(
+  rect: Rect,
+  side: Exclude<CanvasPortSide, "auto">,
+  offset: number,
+): Point {
+  const base = resolvePortPoint(rect, side)
+  if (Math.abs(offset) < 0.1) return base
+  if (side === "left" || side === "right") {
+    return { x: base.x, y: base.y + offset }
+  }
+  return { x: base.x + offset, y: base.y }
+}
+
+function buildRoundedPolylinePath(rawPts: readonly Point[], maxRadius = 14): string {
+  const pts: Point[] = []
+  for (const p of rawPts) {
+    const prev = pts[pts.length - 1]
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) >= 1) {
+      pts.push(p)
+    }
+  }
+  if (pts.length === 0) return ""
+  if (pts.length === 1) return `M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)}`
+  if (pts.length === 2) {
+    return `M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)} L ${pts[1]!.x.toFixed(1)} ${pts[1]!.y.toFixed(1)}`
+  }
+
+  const cmds: string[] = [`M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)}`]
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1]!
+    const cur = pts[i]!
+    const next = pts[i + 1]!
+    const vx1 = cur.x - prev.x
+    const vy1 = cur.y - prev.y
+    const d1 = Math.hypot(vx1, vy1)
+    const vx2 = next.x - cur.x
+    const vy2 = next.y - cur.y
+    const d2 = Math.hypot(vx2, vy2)
+    const r = Math.min(maxRadius, d1 * 0.45, d2 * 0.45)
+    if (r < 1) {
+      cmds.push(`L ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}`)
+      continue
+    }
+    const ax = cur.x - (vx1 / d1) * r
+    const ay = cur.y - (vy1 / d1) * r
+    const bx = cur.x + (vx2 / d2) * r
+    const by = cur.y + (vy2 / d2) * r
+    cmds.push(
+      `L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}, ${bx.toFixed(1)} ${by.toFixed(1)}`,
+    )
+  }
+  const last = pts[pts.length - 1]!
+  cmds.push(`L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`)
+  return cmds.join(" ")
+}
+
+function computePortSpreadOffsets(
+  entries: ReadonlyArray<{ id: string; sortKey: number }>,
+  sideLen: number,
+): Map<string, number> {
+  const out = new Map<string, number>()
+  const n = entries.length
+  if (n < 2) return out
+  const sorted = [...entries].sort((a, b) => a.sortKey - b.sortKey)
+  const maxSpread = Math.min(11, Math.max(4, sideLen * 0.28), (n - 1) * 4.5)
+  for (let i = 0; i < n; i++) {
+    const t = (i / (n - 1)) * 2 - 1
+    out.set(sorted[i]!.id, t * maxSpread)
+  }
+  return out
+}
+
+/**
+ * Batch edge router for Explore & Edit views that eliminates line pile-ups:
+ * 1. Bundles multi-branch forward right->left fan-outs onto a shared mind-map stem before forking smoothly;
+ * 2. Distributes convergent fan-in arrival points along the target port so arrowheads never stack;
+ * 3. Routes obstacle-blocked / halo-crossing edges along distinct spaced rounded corridors so lines neither
+ *    slice through nodes/halos nor stack into a single rope.
+ */
+export function buildRoutedEdgeCurves(
+  inputs: readonly RoutableEdgeInput[],
+): Map<string, ComputedEdgeCurve> {
+  const result = new Map<string, ComputedEdgeCurve>()
+  if (inputs.length === 0) return result
+
+  interface PreparedEdge {
+    input: RoutableEdgeInput
+    fromSide: Exclude<CanvasPortSide, "auto">
+    toSide: Exclude<CanvasPortSide, "auto">
+    blocking: Rect[]
+    isSelf: boolean
+  }
+
+  const prepared: PreparedEdge[] = inputs.map((input) => {
+    const isSelf = rectsSame(input.fromRect, input.toRect)
+    const auto = pickAutoPorts(input.fromRect, input.toRect)
+    const fromSide =
+      input.edge.fromPort && input.edge.fromPort !== "auto" ? input.edge.fromPort : auto.fromSide
+    const toSide =
+      input.edge.toPort && input.edge.toPort !== "auto" ? input.edge.toPort : auto.toSide
+    const rawStart = resolvePortPoint(input.fromRect, fromSide)
+    const rawEnd = resolvePortPoint(input.toRect, toSide)
+    const dist = Math.hypot(rawEnd.x - rawStart.x, rawEnd.y - rawStart.y)
+    const blocking =
+      !isSelf && input.obstacles && input.obstacles.length > 0 && dist > 84
+        ? input.obstacles.filter(
+            (r) =>
+              !rectsSame(r, input.fromRect) &&
+              !rectsSame(r, input.toRect) &&
+              segmentIntersectsRect(rawStart, rawEnd, r, 6),
+          )
+        : []
+    return { input, fromSide, toSide, blocking, isSelf }
+  })
+
+  // 1. Distribute fan-in landing points along shared target ports
+  const fanInBuckets = new Map<string, { sideLen: number; entries: Array<{ id: string; sortKey: number }> }>()
+  for (const p of prepared) {
+    if (p.isSelf) continue
+    const key = `${p.input.toId}:${p.toSide}`
+    const sideLen = p.toSide === "left" || p.toSide === "right" ? p.input.toRect.h : p.input.toRect.w
+    const sortKey =
+      p.toSide === "left" || p.toSide === "right"
+        ? p.input.fromRect.y + p.input.fromRect.h / 2
+        : p.input.fromRect.x + p.input.fromRect.w / 2
+    const bucket = fanInBuckets.get(key) ?? { sideLen, entries: [] }
+    bucket.entries.push({ id: p.input.id, sortKey })
+    fanInBuckets.set(key, bucket)
+  }
+  const targetOffsetById = new Map<string, number>()
+  for (const bucket of fanInBuckets.values()) {
+    for (const [id, off] of computePortSpreadOffsets(bucket.entries, bucket.sideLen)) {
+      targetOffsetById.set(id, off)
+    }
+  }
+
+  // 2. Identify shared-trunk mind-map forward fan-out groups (>= 2 unblocked right->left edges from same source)
+  const trunkGroups = new Map<string, PreparedEdge[]>()
+  for (const p of prepared) {
+    if (
+      !p.isSelf &&
+      p.blocking.length === 0 &&
+      p.fromSide === "right" &&
+      p.toSide === "left" &&
+      p.input.toRect.x >= p.input.fromRect.x + p.input.fromRect.w + 20
+    ) {
+      const key = `${p.input.bundleScope ?? ""}::${p.input.fromId}`
+      const list = trunkGroups.get(key) ?? []
+      list.push(p)
+      trunkGroups.set(key, list)
+    }
+  }
+
+  const bundledIds = new Set<string>()
+  for (const group of trunkGroups.values()) {
+    if (group.length < 2) continue
+    const first = group[0]!
+    const fromRect = first.input.fromRect
+    const sx = fromRect.x + fromRect.w
+    const sy = fromRect.y + fromRect.h / 2
+    const minGap = Math.min(...group.map((g) => g.input.toRect.x - sx))
+    const forkX = sx + Math.max(20, Math.min(36, minGap * 0.42))
+
+    for (const p of group) {
+      bundledIds.add(p.input.id)
+      const endOff = targetOffsetById.get(p.input.id) ?? 0
+      const end = offsetPortPoint(p.input.toRect, "left", endOff)
+      const dist = Math.hypot(end.x - sx, end.y - sy)
+      if (Math.abs(end.y - sy) <= 1.5) {
+        result.set(p.input.id, {
+          path: `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+          start: { x: sx, y: sy },
+          end,
+          labelPos: { x: (forkX + end.x) / 2, y: sy },
+          length: dist,
+          fromSide: "right",
+          toSide: "left",
+        })
+        continue
+      }
+      const spanX = Math.max(16, end.x - forkX)
+      const c1x = forkX + spanX * 0.46
+      const c2x = end.x - spanX * 0.46
+      // Cubic midpoint at t = 0.52 along the split branch (keeps labels clear of the shared stem)
+      const t = 0.52
+      const mt = 1 - t
+      const lx =
+        mt * mt * mt * forkX +
+        3 * mt * mt * t * c1x +
+        3 * mt * t * t * c2x +
+        t * t * t * end.x
+      const ly =
+        mt * mt * mt * sy +
+        3 * mt * mt * t * sy +
+        3 * mt * t * t * end.y +
+        t * t * t * end.y
+      result.set(p.input.id, {
+        path: `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${forkX.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${sy.toFixed(1)}, ${c2x.toFixed(1)} ${end.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+        start: { x: sx, y: sy },
+        end,
+        labelPos: { x: lx, y: ly },
+        length: dist,
+        fromSide: "right",
+        toSide: "left",
+      })
+    }
+  }
+
+  // 3. Distribute fan-out departure offsets for non-bundled edges sharing a source port
+  const fanOutBuckets = new Map<string, { sideLen: number; entries: Array<{ id: string; sortKey: number }> }>()
+  for (const p of prepared) {
+    if (p.isSelf || bundledIds.has(p.input.id)) continue
+    const key = `${p.input.fromId}:${p.fromSide}`
+    const sideLen = p.fromSide === "left" || p.fromSide === "right" ? p.input.fromRect.h : p.input.fromRect.w
+    const sortKey =
+      p.fromSide === "left" || p.fromSide === "right"
+        ? p.input.toRect.y + p.input.toRect.h / 2
+        : p.input.toRect.x + p.input.toRect.w / 2
+    const bucket = fanOutBuckets.get(key) ?? { sideLen, entries: [] }
+    bucket.entries.push({ id: p.input.id, sortKey })
+    fanOutBuckets.set(key, bucket)
+  }
+  const sourceOffsetById = new Map<string, number>()
+  for (const bucket of fanOutBuckets.values()) {
+    for (const [id, off] of computePortSpreadOffsets(bucket.entries, bucket.sideLen)) {
+      sourceOffsetById.set(id, off)
+    }
+  }
+
+  // 4. Route remaining edges (multi-lane obstacle/halo corridors for blocked edges, clean spread Beziers otherwise)
+  const corridorLaneCounts = new Map<string, number>()
+
+  for (const p of prepared) {
+    if (bundledIds.has(p.input.id)) continue
+    if (p.isSelf) {
+      result.set(p.input.id, buildEdgeCurve(p.input.fromRect, p.input.toRect, p.input.edge))
+      continue
+    }
+
+    const start = offsetPortPoint(p.input.fromRect, p.fromSide, sourceOffsetById.get(p.input.id) ?? 0)
+    const end = offsetPortPoint(p.input.toRect, p.toSide, targetOffsetById.get(p.input.id) ?? 0)
+    const dist = Math.hypot(end.x - start.x, end.y - start.y)
+    const horizontalPair =
+      (p.fromSide === "right" && p.toSide === "left") ||
+      (p.fromSide === "left" && p.toSide === "right")
+    const n1 = portNormal(p.fromSide)
+    const n2 = portNormal(p.toSide)
+
+    if (p.blocking.length > 0) {
+      const obsTop = Math.min(...p.blocking.map((r) => r.y))
+      const obsBottom = Math.max(...p.blocking.map((r) => r.y + r.h))
+      const obsLeft = Math.min(...p.blocking.map((r) => r.x))
+      const obsRight = Math.max(...p.blocking.map((r) => r.x + r.w))
+
+      if (horizontalPair) {
+        const midY = (start.y + end.y) / 2
+        const goAbove = Math.abs(midY - (obsTop - 24)) <= Math.abs(obsBottom + 24 - midY)
+        const bucketKey = `h:${goAbove ? "up" : "dn"}:${Math.round((goAbove ? obsTop : obsBottom) / 48)}`
+        const laneIdx = corridorLaneCounts.get(bucketKey) ?? 0
+        corridorLaneCounts.set(bucketKey, laneIdx + 1)
+
+        const padY = 22 + laneIdx * 12
+        const railY = goAbove ? obsTop - padY : obsBottom + padY
+        const stub = 20 + laneIdx * 5
+        let x1 = start.x + n1.x * stub
+        let x2 = end.x + n2.x * stub
+        if (n1.x > 0 && obsLeft > start.x + 14) {
+          x1 = Math.min(x1, obsLeft - 12 - laneIdx * 4)
+        } else if (n1.x < 0 && obsRight < start.x - 14) {
+          x1 = Math.max(x1, obsRight + 12 + laneIdx * 4)
+        }
+        if (n2.x < 0 && obsRight < end.x - 14) {
+          x2 = Math.max(x2, obsRight + 12 + laneIdx * 4)
+        } else if (n2.x > 0 && obsLeft > end.x + 14) {
+          x2 = Math.min(x2, obsLeft - 12 - laneIdx * 4)
+        }
+
+        const path = buildRoundedPolylinePath(
+          [
+            start,
+            { x: x1, y: start.y },
+            { x: x1, y: railY },
+            { x: x2, y: railY },
+            { x: x2, y: end.y },
+            end,
+          ],
+          14,
+        )
+        result.set(p.input.id, {
+          path,
+          start,
+          end,
+          labelPos: { x: (x1 + x2) / 2, y: railY },
+          length: dist,
+          fromSide: p.fromSide,
+          toSide: p.toSide,
+        })
+        continue
+      }
+
+      const midX = (start.x + end.x) / 2
+      const goLeft = Math.abs(midX - (obsLeft - 24)) <= Math.abs(obsRight + 24 - midX)
+      const bucketKey = `v:${goLeft ? "lt" : "rt"}:${Math.round((goLeft ? obsLeft : obsRight) / 48)}`
+      const laneIdx = corridorLaneCounts.get(bucketKey) ?? 0
+      corridorLaneCounts.set(bucketKey, laneIdx + 1)
+
+      const padX = 24 + laneIdx * 12
+      const railX = goLeft ? obsLeft - padX : obsRight + padX
+      const stub = 18 + laneIdx * 5
+      const y1 = start.y + n1.y * stub
+      const y2 = end.y + n2.y * stub
+      const path = buildRoundedPolylinePath(
+        [
+          start,
+          { x: start.x, y: y1 },
+          { x: railX, y: y1 },
+          { x: railX, y: y2 },
+          { x: end.x, y: y2 },
+          end,
+        ],
+        14,
+      )
+      result.set(p.input.id, {
+        path,
+        start,
+        end,
+        labelPos: { x: railX, y: (y1 + y2) / 2 },
+        length: dist,
+        fromSide: p.fromSide,
+        toSide: p.toSide,
+      })
+      continue
+    }
+
+    const handle = horizontalPair
+      ? Math.max(28, Math.min(144, Math.abs(end.x - start.x) * 0.46))
+      : Math.max(28, Math.min(148, dist * 0.36))
+    const c1 = { x: start.x + n1.x * handle, y: start.y + n1.y * handle }
+    const c2 = { x: end.x + n2.x * handle, y: end.y + n2.y * handle }
+    const lx = 0.125 * start.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * end.x
+    const ly = 0.125 * start.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * end.y
+    result.set(p.input.id, {
+      path: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+      start,
+      end,
+      labelPos: { x: lx, y: ly },
+      length: dist,
+      fromSide: p.fromSide,
+      toSide: p.toSide,
+    })
+  }
+
+  return result
+}
+
 export function buildDraftEdgeCurve(
   start: Point,
   fromSide: Exclude<CanvasPortSide, "auto">,

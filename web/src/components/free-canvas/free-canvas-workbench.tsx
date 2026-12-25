@@ -54,8 +54,8 @@ import type {
 import {
   EDGE_KIND_META,
   buildDraftEdgeCurve,
-  buildEdgeCurve,
   buildFreeCanvasExportSvg,
+  buildRoutedEdgeCurves,
   collectCanvasSearchEntries,
   computeCanvasBounds,
   computeFitTransform,
@@ -66,8 +66,10 @@ import {
   traceCanvasLineage,
   type CanvasLineageDirection,
   type CanvasSearchEntry,
+  type ComputedEdgeCurve,
   type Point,
   type Rect,
+  type RoutableEdgeInput,
 } from "./free-canvas-geometry"
 import {
   FreeCanvasDetailDialog,
@@ -255,10 +257,11 @@ export function FreeCanvasWorkbench({
   const [quickCardOpen, setQuickCardOpen] = React.useState(() => Boolean(initialFocusNodeId))
   const [detailDialogOpen, setDetailDialogOpen] = React.useState(false)
   const [minimapOpen, setMinimapOpen] = React.useState(false)
-  // Explore-mode fold & inline sub-canvas expansion state (default: all content blocks folded to title bars)
+  // Explore-mode fold, downstream multi-branch fold & inline sub-canvas expansion state
   const [blockExpandedMap, setBlockExpandedMap] = React.useState<Record<string, boolean>>({})
   const [expandedSubcanvasIds, setExpandedSubcanvasIds] = React.useState<Set<string>>(() => new Set())
   const [loadingSubcanvasIds, setLoadingSubcanvasIds] = React.useState<Set<string>>(() => new Set())
+  const [collapsedBranchIds, setCollapsedBranchIds] = React.useState<Set<string>>(() => new Set())
   const [hoveredEdgeId, setHoveredEdgeId] = React.useState<string | null>(null)
   const [hoveredNodeId, setHoveredNodeId] = React.useState<string | null>(null)
   const [maxInlineDepth] = React.useState<1 | 2>(2)
@@ -358,13 +361,19 @@ export function FreeCanvasWorkbench({
       hydrated,
       blockExpandedMap,
       expandedSubcanvasIds,
+      collapsedBranchIds,
     })
-  }, [editable, item.id, body, hydrated, blockExpandedMap, expandedSubcanvasIds])
+  }, [editable, item.id, body, hydrated, blockExpandedMap, expandedSubcanvasIds, collapsedBranchIds])
 
   const projectedSceneRef = React.useRef(projectedScene)
-  React.useEffect(() => {
-    projectedSceneRef.current = projectedScene
-  }, [projectedScene])
+  const expandedSubcanvasIdsRef = React.useRef(expandedSubcanvasIds)
+  const loadingSubcanvasIdsRef = React.useRef(loadingSubcanvasIds)
+  const pendingViewportActionRef = React.useRef<
+    | { kind: "fit" }
+    | { kind: "focus-halo"; projId: string }
+    | { kind: "ensure-visible"; projId: string }
+    | null
+  >(null)
 
   const fitToViewport = React.useCallback(() => {
     const scene = projectedSceneRef.current
@@ -384,169 +393,221 @@ export function FreeCanvasWorkbench({
     centerOnRect(bounds, 44)
   }, [centerOnRect])
 
+  React.useLayoutEffect(() => {
+    expandedSubcanvasIdsRef.current = expandedSubcanvasIds
+  }, [expandedSubcanvasIds])
+
+  React.useLayoutEffect(() => {
+    loadingSubcanvasIdsRef.current = loadingSubcanvasIds
+  }, [loadingSubcanvasIds])
+
+  React.useLayoutEffect(() => {
+    projectedSceneRef.current = projectedScene
+    const action = pendingViewportActionRef.current
+    if (!action) return
+    pendingViewportActionRef.current = null
+    if (action.kind === "fit") {
+      fitToViewport()
+      return
+    }
+    if (action.kind === "focus-halo" && projectedScene) {
+      const el = stageRef.current
+      const halo = projectedScene.halos.find((h) => h.parentProjId === action.projId)
+      const owner = projectedScene.nodes.find((n) => n.projId === action.projId)?.node
+      if (!el || !halo) return
+      const curVp = viewportRef.current
+      const sw = Math.max(240, el.clientWidth || 960)
+      const sh = Math.max(180, el.clientHeight || 600)
+      const haloRightScreen = (halo.x + halo.w) * curVp.scale + curVp.tx
+      const haloBottomScreen = (halo.y + halo.h) * curVp.scale + curVp.ty
+      const haloTopScreen = halo.y * curVp.scale + curVp.ty
+      const haloLeftScreen = halo.x * curVp.scale + curVp.tx
+      const overflows =
+        haloRightScreen > sw - 28 ||
+        haloBottomScreen > sh - 28 ||
+        haloTopScreen < 60 ||
+        haloLeftScreen < 24
+      if (overflows) {
+        const focusRect: Rect = owner
+          ? {
+              x: Math.min(owner.x, halo.x) - 24,
+              y: Math.min(owner.y, halo.y) - 24,
+              w: Math.max(owner.x + owner.w, halo.x + halo.w) - Math.min(owner.x, halo.x) + 48,
+              h: Math.max(owner.y + owner.h, halo.y + halo.h) - Math.min(owner.y, halo.y) + 48,
+            }
+          : { x: halo.x - 24, y: halo.y - 24, w: halo.w + 48, h: halo.h + 48 }
+        centerOnRect(focusRect, 56)
+      }
+      return
+    }
+    if (action.kind === "ensure-visible" && projectedScene) {
+      const el = stageRef.current
+      const target = projectedScene.nodes.find((n) => n.projId === action.projId)?.node
+      if (!el || !target) return
+      const curVp = viewportRef.current
+      const sw = Math.max(240, el.clientWidth || 960)
+      const sh = Math.max(180, el.clientHeight || 600)
+      const sx1 = target.x * curVp.scale + curVp.tx
+      const sx2 = (target.x + target.w) * curVp.scale + curVp.tx
+      const sy1 = target.y * curVp.scale + curVp.ty
+      const sy2 = (target.y + target.h) * curVp.scale + curVp.ty
+      if (sx2 < 48 || sx1 > sw - 48 || sy2 < 60 || sy1 > sh - 48) {
+        fitToViewport()
+      }
+    }
+  }, [projectedScene, editable, fitToViewport, centerOnRect])
+
   const hydratedRef = React.useRef(hydrated)
   React.useEffect(() => {
     hydratedRef.current = hydrated
   }, [hydrated])
 
   const handleToggleBlockFold = React.useCallback((projId: string, currentlyExpanded?: boolean) => {
+    const projectedNode = projectedSceneRef.current?.nodes.find((n) => n.projId === projId)
     setBlockExpandedMap((prev) => {
       const cur =
         currentlyExpanded !== undefined
           ? currentlyExpanded
-          : Object.prototype.hasOwnProperty.call(prev, projId)
-            ? Boolean(prev[projId])
-            : false
+          : projectedNode
+            ? !projectedNode.collapsed
+            : Object.prototype.hasOwnProperty.call(prev, projId)
+              ? Boolean(prev[projId])
+              : false
       return { ...prev, [projId]: !cur }
     })
   }, [])
 
-  const handleToggleSubcanvas = React.useCallback(
-    async (projId: string, targetModuleId: string) => {
-      // Collapse if already expanded (also collapses nested descendants)
-      let wasExpanded = false
-      setExpandedSubcanvasIds((prev) => {
-        if (!prev.has(projId)) return prev
-        wasExpanded = true
-        const next = new Set<string>()
-        const prefix = `${projId}::`
-        for (const id of prev) {
-          if (id === projId || id.startsWith(prefix)) continue
-          next.add(id)
-        }
-        return next
-      })
-      if (wasExpanded) {
-        setSelection((cur) => {
-          if (cur.kind === "inline_node" && (cur.projId === projId || cur.projId.startsWith(`${projId}::`))) {
-            return projId.includes("::") ? { kind: "root" } : { kind: "node", id: projId }
-          }
-          if (cur.kind === "inline_edge" && cur.edgeId.startsWith(`${projId}::`)) {
-            return { kind: "root" }
-          }
-          return cur
-        })
-        window.requestAnimationFrame(() => {
-          const scene = projectedSceneRef.current
-          if (scene && scene.halos.length === 0) {
-            fitToViewport()
-          }
-        })
-        return
-      }
-
-      // Check whether this module and all its direct child references are already hydrated
-      const curHyd = hydratedRef.current
-      const existingMod = curHyd?.modules[targetModuleId]
-      const needsFetch = (() => {
-        if (!existingMod) return true
-        const childNodes = existingMod.payload.canvas?.nodes ?? []
-        if (childNodes.length === 0 && existingMod.stats.childCount > 0) return true
-        for (const cn of childNodes) {
-          if (!cn.targetId) continue
-          if (cn.nodeType === "module" && !curHyd?.modules[cn.targetId]) return true
-          if (cn.nodeType === "mirror_item" && !curHyd?.mirror_items[cn.targetId]) return true
-          if (cn.nodeType === "wiki_document" && !curHyd?.wiki_docs[cn.targetId]) return true
-        }
-        return false
-      })()
-
-      if (needsFetch) {
-        setLoadingSubcanvasIds((prev) => {
-          const next = new Set(prev)
-          next.add(projId)
-          return next
-        })
-        try {
-          const loaded = await getMirrorItem(targetModuleId, true, 1)
-          const loadedPayload = normalizeCanvasPayload(loaded.payload)
-          const loadedNodes = loadedPayload.canvas?.nodes ?? []
-          const loadedEntry: CanvasHydratedModule = {
-            id: loaded.id,
-            slug: loaded.slug,
-            title: loaded.title,
-            subtitle: loaded.subtitle,
-            plain: loaded.plain,
-            folder_path: loaded.folder_path,
-            status: loaded.status,
-            source_ref: loaded.source_ref,
-            verified_at: loaded.verified_at,
-            tags: loaded.tags,
-            version: loaded.version,
-            payload: loadedPayload,
-            stats: {
-              childCount: loadedNodes.length,
-              nestedCount: loadedNodes.filter((n) => n.displayMode === "nested").length,
-              edgeCount: loadedPayload.canvas?.edges?.length ?? 0,
-              groupCount: loadedPayload.canvas?.groups?.length ?? 0,
-              ruleCount: loadedPayload.logic?.rules?.length ?? 0,
-              stepCount: loadedPayload.logic?.steps?.length ?? 0,
-            },
-          }
-          const subHyd = loaded.canvas_hydrated
-          setExtraHydrated((prev) => ({
-            modules: {
-              ...prev.modules,
-              ...(subHyd?.modules ?? {}),
-              [loaded.id]: loadedEntry,
-            },
-            mirror_items: {
-              ...prev.mirror_items,
-              ...(subHyd?.mirror_items ?? {}),
-            },
-            wiki_docs: {
-              ...prev.wiki_docs,
-              ...(subHyd?.wiki_docs ?? {}),
-            },
-          }))
-        } catch (err) {
-          notify.error(err instanceof Error ? `加载子画布失败：${err.message}` : "加载子画布失败")
-          return
-        } finally {
-          setLoadingSubcanvasIds((prev) => {
-            const next = new Set(prev)
-            next.delete(projId)
-            return next
-          })
-        }
-      }
-
-      setExpandedSubcanvasIds((prev) => {
-        const next = new Set(prev)
+  const handleToggleBranchFold = React.useCallback((projId: string) => {
+    setCollapsedBranchIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(projId)) {
+        next.delete(projId)
+      } else {
         next.add(projId)
-        return next
-      })
-      // Gently bring the newly expanded sub-canvas halo into view if it extends past the current viewport
-      window.requestAnimationFrame(() => {
-        const scene = projectedSceneRef.current
-        const el = stageRef.current
-        if (!scene || !el) return
-        const halo = scene.halos.find((h) => h.parentProjId === projId)
-        const owner = scene.nodes.find((n) => n.projId === projId)?.node
-        if (!halo) return
-        const curVp = viewportRef.current
-        const sw = Math.max(240, el.clientWidth || 960)
-        const sh = Math.max(180, el.clientHeight || 600)
-        const haloRightScreen = (halo.x + halo.w) * curVp.scale + curVp.tx
-        const haloBottomScreen = (halo.y + halo.h) * curVp.scale + curVp.ty
-        const haloTopScreen = halo.y * curVp.scale + curVp.ty
-        const overflows =
-          haloRightScreen > sw - 28 || haloBottomScreen > sh - 28 || haloTopScreen < 60
-        if (overflows) {
-          const focusRect: Rect = owner
-            ? {
-                x: Math.min(owner.x, halo.x) - 24,
-                y: Math.min(owner.y, halo.y) - 24,
-                w: Math.max(owner.x + owner.w, halo.x + halo.w) - Math.min(owner.x, halo.x) + 48,
-                h: Math.max(owner.y + owner.h, halo.y + halo.h) - Math.min(owner.y, halo.y) + 48,
-              }
-            : { x: halo.x - 24, y: halo.y - 24, w: halo.w + 48, h: halo.h + 48 }
-          centerOnRect(focusRect, 56)
+      }
+      return next
+    })
+  }, [])
+
+  const handleToggleSubcanvas = React.useCallback(async (projId: string, targetModuleId: string) => {
+    // Check current expansion synchronously via ref (React 18/19 state updaters are queued asynchronously)
+    if (expandedSubcanvasIdsRef.current.has(projId)) {
+      const next = new Set<string>()
+      const prefix = `${projId}::`
+      for (const id of expandedSubcanvasIdsRef.current) {
+        if (id === projId || id.startsWith(prefix)) continue
+        next.add(id)
+      }
+      expandedSubcanvasIdsRef.current = next
+      pendingViewportActionRef.current =
+        next.size === 0 ? { kind: "fit" } : { kind: "ensure-visible", projId }
+      setExpandedSubcanvasIds(next)
+      setCollapsedBranchIds((prev) => {
+        let changed = false
+        const cleaned = new Set<string>()
+        for (const id of prev) {
+          if (id.startsWith(prefix)) {
+            changed = true
+            continue
+          }
+          cleaned.add(id)
         }
+        return changed ? cleaned : prev
       })
-    },
-    [centerOnRect, fitToViewport],
-  )
+      setSelection((cur) => {
+        if (cur.kind === "inline_node" && (cur.projId === projId || cur.projId.startsWith(prefix))) {
+          return projId.includes("::") ? { kind: "root" } : { kind: "node", id: projId }
+        }
+        if (cur.kind === "inline_edge" && cur.edgeId.startsWith(prefix)) {
+          return { kind: "root" }
+        }
+        return cur
+      })
+      return
+    }
+
+    if (loadingSubcanvasIdsRef.current.has(projId)) return
+
+    // Check whether this module and all its direct child references are already hydrated
+    const curHyd = hydratedRef.current
+    const existingMod = curHyd?.modules[targetModuleId]
+    const needsFetch = (() => {
+      if (!existingMod) return true
+      const childNodes = existingMod.payload.canvas?.nodes ?? []
+      if (childNodes.length === 0 && existingMod.stats.childCount > 0) return true
+      for (const cn of childNodes) {
+        if (!cn.targetId) continue
+        if (cn.nodeType === "module" && !curHyd?.modules[cn.targetId]) return true
+        if (cn.nodeType === "mirror_item" && !curHyd?.mirror_items[cn.targetId]) return true
+        if (cn.nodeType === "wiki_document" && !curHyd?.wiki_docs[cn.targetId]) return true
+      }
+      return false
+    })()
+
+    if (needsFetch) {
+      const nextLoading = new Set(loadingSubcanvasIdsRef.current)
+      nextLoading.add(projId)
+      loadingSubcanvasIdsRef.current = nextLoading
+      setLoadingSubcanvasIds(nextLoading)
+      try {
+        const loaded = await getMirrorItem(targetModuleId, true, 1)
+        const loadedPayload = normalizeCanvasPayload(loaded.payload)
+        const loadedNodes = loadedPayload.canvas?.nodes ?? []
+        const loadedEntry: CanvasHydratedModule = {
+          id: loaded.id,
+          slug: loaded.slug,
+          title: loaded.title,
+          subtitle: loaded.subtitle,
+          plain: loaded.plain,
+          folder_path: loaded.folder_path,
+          status: loaded.status,
+          source_ref: loaded.source_ref,
+          verified_at: loaded.verified_at,
+          tags: loaded.tags,
+          version: loaded.version,
+          payload: loadedPayload,
+          stats: {
+            childCount: loadedNodes.length,
+            nestedCount: loadedNodes.filter((n) => n.displayMode === "nested").length,
+            edgeCount: loadedPayload.canvas?.edges?.length ?? 0,
+            groupCount: loadedPayload.canvas?.groups?.length ?? 0,
+            ruleCount: loadedPayload.logic?.rules?.length ?? 0,
+            stepCount: loadedPayload.logic?.steps?.length ?? 0,
+          },
+        }
+        const subHyd = loaded.canvas_hydrated
+        setExtraHydrated((prev) => ({
+          modules: {
+            ...prev.modules,
+            ...(subHyd?.modules ?? {}),
+            [loaded.id]: loadedEntry,
+          },
+          mirror_items: {
+            ...prev.mirror_items,
+            ...(subHyd?.mirror_items ?? {}),
+          },
+          wiki_docs: {
+            ...prev.wiki_docs,
+            ...(subHyd?.wiki_docs ?? {}),
+          },
+        }))
+      } catch (err) {
+        notify.error(err instanceof Error ? `加载子画布失败：${err.message}` : "加载子画布失败")
+        return
+      } finally {
+        const cleaned = new Set(loadingSubcanvasIdsRef.current)
+        cleaned.delete(projId)
+        loadingSubcanvasIdsRef.current = cleaned
+        setLoadingSubcanvasIds(cleaned)
+      }
+    }
+
+    const nextExpanded = new Set(expandedSubcanvasIdsRef.current)
+    nextExpanded.add(projId)
+    expandedSubcanvasIdsRef.current = nextExpanded
+    pendingViewportActionRef.current = { kind: "focus-halo", projId }
+    setExpandedSubcanvasIds(nextExpanded)
+  }, [])
 
   const handleExpandAllBlocks = React.useCallback(() => {
     const next: Record<string, boolean> = {}
@@ -556,6 +617,7 @@ export function FreeCanvasWorkbench({
       }
     }
     setBlockExpandedMap((prev) => ({ ...prev, ...next }))
+    setCollapsedBranchIds(new Set())
   }, [body.nodes])
 
   const handleCollapseAll = React.useCallback(() => {
@@ -563,6 +625,8 @@ export function FreeCanvasWorkbench({
     for (const n of body.nodes) {
       next[n.id] = false
     }
+    expandedSubcanvasIdsRef.current = new Set()
+    pendingViewportActionRef.current = { kind: "fit" }
     setBlockExpandedMap(next)
     setExpandedSubcanvasIds(new Set())
     setSelection((cur) => (cur.kind === "inline_node" || cur.kind === "inline_edge" ? { kind: "root" } : cur))
@@ -676,10 +740,10 @@ export function FreeCanvasWorkbench({
         setUndoStack([])
         setRedoStack([])
       }
+      pendingViewportActionRef.current = { kind: "fit" }
       setEditable(nextEditable)
-      window.requestAnimationFrame(() => fitToViewport())
     },
-    [editable, isDirty, confirm, fitToViewport],
+    [editable, isDirty, confirm],
   )
 
   const layoutMut = useMutation({
@@ -1400,6 +1464,10 @@ export function FreeCanvasWorkbench({
       hasSubcanvas: false,
       collapsed: false,
       subcanvasExpanded: false,
+      branchCount: 0,
+      branchCollapsible: false,
+      branchCollapsed: false,
+      hiddenBranchCount: 0,
       ...(n.nodeType === "module" && n.targetId ? { targetModuleId: n.targetId } : {}),
     }))
   }, [projectedScene, body.nodes])
@@ -1450,6 +1518,9 @@ export function FreeCanvasWorkbench({
       return
     }
     if (hit.focusNodeId) {
+      if (!editable && collapsedBranchIds.size > 0 && !projectedNodeMap.has(hit.focusNodeId)) {
+        setCollapsedBranchIds(new Set())
+      }
       const parentRaw = nodeById.get(hit.focusNodeId)
       const target = projectedNodeMap.get(hit.focusNodeId)?.node ?? parentRaw
       if (target) {
@@ -1534,25 +1605,84 @@ export function FreeCanvasWorkbench({
   )
 
   const computedEdges = React.useMemo(() => {
-    return activeEdges
-      .map((pe) => {
-        const rawSrc = projectedNodeMap.get(pe.fromProjId)?.node
-        const dst = projectedNodeMap.get(pe.toProjId)?.node
-        if (!rawSrc || !dst) return null
-        // When a parent node's sub-canvas is expanded inline, re-anchor its outgoing downstream root edges
-        // to depart smoothly from the right edge of its expanded halo instead of jumping over the subtree.
-        const expandedHalo = pe.origin === "root" ? haloByOwner.get(pe.fromProjId) : undefined
-        const src: Rect =
-          expandedHalo && dst.x >= expandedHalo.x + expandedHalo.w - 12
-            ? { x: expandedHalo.x, y: expandedHalo.y, w: expandedHalo.w, h: expandedHalo.h }
-            : rawSrc
-        return {
-          projEdge: pe,
-          curve: buildEdgeCurve(src, dst, pe.edge, pe.origin === "root" ? activeNodeRects : undefined),
-        }
+    const rootNodeRects: Rect[] = []
+    const inlineRectsByOwner = new Map<string, Rect[]>()
+    for (const pn of activeNodes) {
+      const r: Rect = { x: pn.node.x, y: pn.node.y, w: pn.node.w, h: pn.node.h }
+      if (pn.origin === "root") {
+        rootNodeRects.push(r)
+      } else if (pn.parentProjId) {
+        const list = inlineRectsByOwner.get(pn.parentProjId) ?? []
+        list.push(r)
+        inlineRectsByOwner.set(pn.parentProjId, list)
+      }
+    }
+
+    const routable: Array<{ projEdge: ProjectedEdge; input: RoutableEdgeInput }> = []
+    for (const pe of activeEdges) {
+      const rawSrc = projectedNodeMap.get(pe.fromProjId)?.node
+      const dst = projectedNodeMap.get(pe.toProjId)?.node
+      if (!rawSrc || !dst) continue
+      // When a parent node's sub-canvas is expanded inline, re-anchor its outgoing downstream root edges
+      // to depart smoothly from the right edge of its expanded halo instead of jumping over the subtree.
+      const expandedHalo = pe.origin === "root" ? haloByOwner.get(pe.fromProjId) : undefined
+      const src: Rect =
+        expandedHalo && dst.x >= expandedHalo.x + expandedHalo.w - 12
+          ? { x: expandedHalo.x, y: expandedHalo.y, w: expandedHalo.w, h: expandedHalo.h }
+          : rawSrc
+
+      let obstacles: Rect[] | undefined
+      if (pe.origin === "root") {
+        const haloObstacles: Rect[] = activeHalos
+          .filter((h) => h.parentProjId !== pe.fromProjId && h.parentProjId !== pe.toProjId)
+          .map((h) => ({ x: h.x, y: h.y, w: h.w, h: h.h }))
+        obstacles = [...rootNodeRects, ...haloObstacles]
+      } else if (pe.origin === "inline_subcanvas" && pe.ownerProjId) {
+        obstacles = inlineRectsByOwner.get(pe.ownerProjId)
+      }
+
+      routable.push({
+        projEdge: pe,
+        input: {
+          id: pe.id,
+          fromId: pe.fromProjId,
+          toId: pe.toProjId,
+          fromRect: src,
+          toRect: dst,
+          edge: pe.edge,
+          bundleScope: pe.origin === "inline_subcanvas" ? `inline:${pe.ownerProjId ?? ""}` : pe.origin,
+          ...(obstacles ? { obstacles } : {}),
+        },
       })
-      .filter((x): x is { projEdge: ProjectedEdge; curve: ReturnType<typeof buildEdgeCurve> } => x !== null)
-  }, [activeEdges, projectedNodeMap, activeNodeRects, haloByOwner])
+    }
+
+    const curveMap = buildRoutedEdgeCurves(routable.map((r) => r.input))
+    const out: Array<{ projEdge: ProjectedEdge; curve: ComputedEdgeCurve }> = []
+    for (const r of routable) {
+      const curve = curveMap.get(r.projEdge.id)
+      if (curve) out.push({ projEdge: r.projEdge, curve })
+    }
+    return out
+  }, [activeEdges, activeNodes, activeHalos, projectedNodeMap, haloByOwner])
+
+  const selectedQuickBranchToggle = React.useMemo(() => {
+    if (editable) return null
+    const projId =
+      selection.kind === "node"
+        ? selection.id
+        : selection.kind === "inline_node"
+          ? selection.projId
+          : null
+    if (!projId) return null
+    const pn = projectedNodeMap.get(projId)
+    if (!pn || !pn.branchCollapsible) return null
+    return {
+      projId: pn.projId,
+      branchCount: pn.branchCount,
+      collapsed: pn.branchCollapsed,
+      hiddenCount: pn.hiddenBranchCount,
+    }
+  }, [editable, selection, projectedNodeMap])
 
   const hasAnyFoldable = React.useMemo(
     () =>
@@ -1724,6 +1854,18 @@ export function FreeCanvasWorkbench({
                       : "全部折叠"}
                   </span>
                 </Button>
+                {collapsedBranchIds.size > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => setCollapsedBranchIds(new Set())}
+                    title="展开所有已折叠的多下游分支"
+                  >
+                    <GitBranchIcon />
+                    <span>展开分支（{collapsedBranchIds.size}）</span>
+                  </Button>
+                ) : null}
               </>
             ) : null}
 
@@ -1926,6 +2068,7 @@ export function FreeCanvasWorkbench({
                       className="fc-subcanvas-halo-close"
                       aria-label={`收起子画布 ${halo.title}`}
                       title={`收起子画布 ${halo.title}`}
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation()
                         void handleToggleSubcanvas(halo.parentProjId, halo.moduleId)
@@ -1976,6 +2119,15 @@ export function FreeCanvasWorkbench({
               const isDimmed = Boolean(
                 lineageTrace && (projEdge.origin !== "root" || !lineageTrace.edgeIds.has(edge.id)),
               )
+              const isBackgroundRoot =
+                !isSelected &&
+                hoveredEdgeId !== projEdge.id &&
+                hoveredNodeId !== projEdge.fromProjId &&
+                hoveredNodeId !== projEdge.toProjId &&
+                activeHalos.length > 0 &&
+                projEdge.origin === "root" &&
+                !haloByOwner.has(projEdge.fromProjId) &&
+                !haloByOwner.has(projEdge.toProjId)
               const dashed =
                 projEdge.origin === "branch"
                   ? false
@@ -2037,6 +2189,7 @@ export function FreeCanvasWorkbench({
                         : `fc-edge-path--${edge.edgeKind ?? "flow"}`,
                       isSelected ? "fc-edge-path--selected" : "",
                       hoveredEdgeId === projEdge.id ? "fc-edge-path--hover" : "",
+                      isBackgroundRoot ? "fc-edge-path--background" : "",
                       isDimmed ? "fc-edge-path--dimmed" : "",
                     ]
                       .filter(Boolean)
@@ -2151,6 +2304,10 @@ export function FreeCanvasWorkbench({
                 hasSubcanvas={pn.hasSubcanvas}
                 subcanvasExpanded={pn.subcanvasExpanded}
                 loadingSubcanvas={loadingSubcanvasIds.has(projId)}
+                branchCount={pn.branchCount}
+                branchCollapsible={pn.branchCollapsible}
+                branchCollapsed={pn.branchCollapsed}
+                hiddenBranchCount={pn.hiddenBranchCount}
                 hydrated={hydrated}
                 selected={isSelected}
                 dimmed={isDimmed}
@@ -2179,6 +2336,7 @@ export function FreeCanvasWorkbench({
                 }}
                 onToggleFold={(id) => handleToggleBlockFold(id, !pn.collapsed)}
                 onToggleSubcanvas={(id, modId) => void handleToggleSubcanvas(id, modId)}
+                onToggleBranchFold={handleToggleBranchFold}
                 onHoverNode={setHoveredNodeId}
                 onDrillDownModule={onDrillDownModule}
                 onOpenMirrorItem={(id) => onOpenMirrorItem(id)}
@@ -2381,10 +2539,12 @@ export function FreeCanvasWorkbench({
           expandedSubcanvasIds={expandedSubcanvasIds}
           loadingSubcanvasIds={loadingSubcanvasIds}
           blockExpandedMap={blockExpandedMap}
+          selectedBranchToggle={selectedQuickBranchToggle}
           onClose={() => setQuickCardOpen(false)}
           onOpenDetail={() => setDetailDialogOpen(true)}
           onToggleSubcanvas={(projId, modId) => void handleToggleSubcanvas(projId, modId)}
           onToggleBlockFold={handleToggleBlockFold}
+          onToggleBranchFold={handleToggleBranchFold}
           onDrillDownModule={onDrillDownModule}
           onOpenMirrorItem={onOpenMirrorItem}
           onOpenWikiDoc={onOpenWikiDoc}

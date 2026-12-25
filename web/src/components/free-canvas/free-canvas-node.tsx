@@ -50,6 +50,14 @@ export interface FreeCanvasNodeCardProps {
   subcanvasExpanded?: boolean
   /** True while fetching this node's sub-canvas on demand. */
   loadingSubcanvas?: boolean
+  /** Number of distinct downstream outgoing branches from this node in Explore mode. */
+  branchCount?: number
+  /** True when this node has >= 2 downstream branches and supports folding them. */
+  branchCollapsible?: boolean
+  /** True when downstream branches of this node are currently collapsed. */
+  branchCollapsed?: boolean
+  /** Count shown on collapsed downstream branch pill. */
+  hiddenBranchCount?: number
   hydrated?: CanvasHydratedResult | undefined
   selected: boolean
   dimmed: boolean
@@ -66,6 +74,7 @@ export interface FreeCanvasNodeCardProps {
   onSelectNestedModule: (parentNodeId: string, nestedModuleId: string) => void
   onToggleFold?: (renderId: string) => void
   onToggleSubcanvas?: (renderId: string, targetModuleId: string) => void
+  onToggleBranchFold?: (renderId: string) => void
   onHoverNode?: (renderId: string | null) => void
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string) => void
@@ -396,6 +405,10 @@ export function FreeCanvasNodeCard({
   hasSubcanvas = false,
   subcanvasExpanded = false,
   loadingSubcanvas = false,
+  branchCount = 0,
+  branchCollapsible = false,
+  branchCollapsed = false,
+  hiddenBranchCount = 0,
   hydrated,
   selected,
   dimmed,
@@ -410,6 +423,7 @@ export function FreeCanvasNodeCard({
   onSelectNestedModule,
   onToggleFold,
   onToggleSubcanvas,
+  onToggleBranchFold,
   onHoverNode,
   onDrillDownModule,
   onOpenMirrorItem,
@@ -475,6 +489,7 @@ export function FreeCanvasNodeCard({
     exploreBarMode ? "fc-node--bar" : `fc-node--${variant}`,
     exploreCollapsedBlock ? "fc-node--collapsed" : "",
     exploreBarMode && subcanvasExpanded ? "fc-node--subcanvas-open" : "",
+    !editable && branchCollapsible ? "fc-node--has-branch-toggle" : "",
     isInlineChild ? "fc-node--inline-child" : "",
     !exploreBarMode && isNested ? "fc-node--nested" : "",
     isDangling ? "fc-node--dangling" : "",
@@ -829,6 +844,7 @@ export function FreeCanvasNodeCard({
       data-fc-variant={exploreBarMode ? "bar" : variant}
       data-fc-collapsed={exploreBarMode ? (subcanvasExpanded ? "0" : "1") : exploreCollapsedBlock ? "1" : "0"}
       data-fc-subcanvas-expanded={exploreBarMode && subcanvasExpanded ? "1" : undefined}
+      data-fc-branch-collapsed={!editable && branchCollapsible ? (branchCollapsed ? "1" : "0") : undefined}
       data-fc-inline-child={isInlineChild ? "1" : undefined}
       className={classNames}
       style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
@@ -841,6 +857,33 @@ export function FreeCanvasNodeCard({
       onDoubleClick={handleDoubleClick}
     >
       {renderContent()}
+
+      {!editable && branchCollapsible && onToggleBranchFold ? (
+        <button
+          type="button"
+          data-fc-branch-fold-btn={effectiveId}
+          data-fc-branch-collapsed={branchCollapsed ? "1" : "0"}
+          className={`fc-branch-fold-btn ${branchCollapsed ? "fc-branch-fold-btn--collapsed" : ""}`}
+          aria-expanded={!branchCollapsed}
+          aria-label={
+            branchCollapsed
+              ? `展开下游分支（已折叠 ${hiddenBranchCount || branchCount} 项）`
+              : `折叠下游分支（${branchCount} 条下游）`
+          }
+          title={
+            branchCollapsed
+              ? `展开下游分支（已折叠 ${hiddenBranchCount || branchCount} 项）`
+              : `折叠下游分支（${branchCount} 条下游）`
+          }
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleBranchFold(effectiveId)
+          }}
+        >
+          {branchCollapsed ? `+${hiddenBranchCount || branchCount}` : "−"}
+        </button>
+      ) : null}
 
       {editable
         ? PORT_SIDES.map((side) => (

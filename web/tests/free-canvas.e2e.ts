@@ -462,10 +462,21 @@ const payloadsById: Record<string, Record<string, unknown>> = {
           w: 228,
           h: 112,
         },
+        {
+          id: "p-audit-note",
+          nodeType: "note",
+          title: "清算对账边界",
+          body: "T+1 双边核账留痕，异常挂账走风控复核。",
+          x: 588,
+          y: 120,
+          w: 228,
+          h: 84,
+        },
       ],
       edges: [
         { id: "pe1", from: "p-router", to: "p-risk", label: "大额复核", edgeKind: "control", condition: "amount >= 50000" },
         { id: "pe2", from: "p-risk", to: "p-ledger", label: "扣款入账", edgeKind: "data" },
+        { id: "pe3", from: "p-risk", to: "p-audit-note", edgeKind: "async" },
       ],
     },
   },
@@ -866,6 +877,27 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await noteBar.getByRole("button", { name: "折叠 跨项目复用约定" }).click()
     await expect(noteBar).toHaveAttribute("data-fc-collapsed", "1")
 
+    // 2a-2. Multi-branch downstream folding on root node (`n-payment` has 3 downstream branches: n-ent, n-arch, n-wiki)
+    const payBranchBtn = workbench.locator("[data-fc-branch-fold-btn='n-payment']")
+    await expect(payBranchBtn).toBeVisible()
+    await expect(payBranchBtn).toHaveAttribute("data-fc-branch-collapsed", "0")
+    await payBranchBtn.click()
+    await expect(payBranchBtn).toHaveAttribute("data-fc-branch-collapsed", "1")
+    await expect(payBranchBtn).toHaveText("+3")
+    await expect(workbench.locator("[data-fc-node='n-ent']")).toHaveCount(0)
+    await expect(workbench.locator("[data-fc-node='n-arch']")).toHaveCount(0)
+    await expect(workbench.locator("[data-fc-node='n-wiki']")).toHaveCount(0)
+    await expect(workbench.getByRole("button", { name: "展开分支（1）" })).toBeVisible()
+
+    await captureVisual(page, "branch-folded-light", false)
+    await captureVisual(page, "branch-folded-dark", true)
+    await page.evaluate(() => document.documentElement.classList.remove("dark"))
+
+    await payBranchBtn.click()
+    await expect(payBranchBtn).toHaveAttribute("data-fc-branch-collapsed", "0")
+    await expect(workbench.locator("[data-fc-node='n-ent']")).toBeVisible()
+    await expect(workbench.locator("[data-fc-node='n-wiki']")).toBeVisible()
+
     // 2b. Expand sub-canvas inline on CURRENT canvas (ZERO route jump!)
     await paymentBar.getByRole("button", { name: "展开子画布 支付清算核心" }).click()
     await expect(page).toHaveURL(/\/mirror\/item\/canvas-panorama(?:\?|$)/)
@@ -889,6 +921,24 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await captureVisual(page, "inline-expanded-light", false)
     await captureVisual(page, "inline-expanded-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
+
+    // 2b-2. Fold multi-branch downstream node INSIDE inline-expanded sub-canvas (`p-risk` -> p-ledger & p-audit-note)
+    const haloWidthBeforeFold = (await halo.boundingBox())!.width
+    const inlineRiskBranchBtn = workbench.locator("[data-fc-branch-fold-btn='n-payment::p-risk']")
+    await expect(inlineRiskBranchBtn).toBeVisible()
+    await inlineRiskBranchBtn.click()
+    await expect(inlineRiskBranchBtn).toHaveText("+2")
+    await expect(inlineLedger).toHaveCount(0)
+    await expect
+      .poll(async () => {
+        const hb = await halo.boundingBox()
+        return hb ? haloWidthBeforeFold - hb.width : 0
+      })
+      .toBeGreaterThan(80)
+
+    await captureVisual(page, "inline-branch-folded-light", false)
+    await inlineRiskBranchBtn.click()
+    await expect(inlineLedger).toBeVisible()
 
     // 2c. Click inline-expanded child -> compact bottom-right Quick Preview Card (non-blocking)
     await inlineRouter.click()
@@ -930,10 +980,31 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await page.keyboard.press("Escape")
     await expect(detailDialog).not.toBeVisible()
 
-    // Collapse inline sub-canvas cleanly via halo header button
+    // Collapse inline sub-canvas cleanly via halo header button, bar chevron, QuickCard, and top HUD "全部折叠"
+    // 1) Hover parent bar first (queues hover state update before click — catches React 19 async updater bug!)
+    await paymentBar.hover()
+    await paymentBar.getByRole("button", { name: "收起子画布 支付清算核心" }).click()
+    await expect(halo).toHaveCount(0)
+    await expect(paymentBar).toHaveAttribute("data-fc-collapsed", "1")
+
+    // 2) Re-expand & collapse via halo header "收起 ×" button
+    await paymentBar.getByRole("button", { name: "展开子画布 支付清算核心" }).click()
+    await expect(halo).toBeVisible()
     await halo.getByRole("button", { name: "收起子画布 支付清算核心" }).click()
     await expect(halo).toHaveCount(0)
     await expect(paymentBar).toHaveAttribute("data-fc-collapsed", "1")
+
+    // 3) Re-expand & collapse via top HUD "全部折叠" and verify leftmost node refits cleanly into view
+    await paymentBar.getByRole("button", { name: "展开子画布 支付清算核心" }).click()
+    await expect(halo).toBeVisible()
+    await workbench.getByRole("button", { name: /全部折叠/ }).click()
+    await expect(halo).toHaveCount(0)
+    await expect
+      .poll(async () => {
+        const ob = await orderBar.boundingBox()
+        return ob ? ob.x : -999
+      })
+      .toBeGreaterThan(0)
 
     // Lineage highlighting from Quick Card on shared risk node
     await workbench.locator("[data-fc-node='n-risk']").click()

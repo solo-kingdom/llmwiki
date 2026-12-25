@@ -75,10 +75,17 @@ export interface FreeCanvasQuickCardProps {
   expandedSubcanvasIds?: ReadonlySet<string>
   loadingSubcanvasIds?: ReadonlySet<string>
   blockExpandedMap?: Readonly<Record<string, boolean>>
+  selectedBranchToggle?: {
+    projId: string
+    branchCount: number
+    collapsed: boolean
+    hiddenCount: number
+  } | null
   onClose: () => void
   onOpenDetail: () => void
   onToggleSubcanvas?: (projId: string, targetModuleId: string) => void
   onToggleBlockFold?: (projId: string, currentlyExpanded: boolean) => void
+  onToggleBranchFold?: (projId: string) => void
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string, focusNodeId?: string) => void
   onOpenWikiDoc: (docId: string) => void
@@ -312,10 +319,12 @@ export function FreeCanvasQuickCard({
   expandedSubcanvasIds,
   loadingSubcanvasIds,
   blockExpandedMap,
+  selectedBranchToggle,
   onClose,
   onOpenDetail,
   onToggleSubcanvas,
   onToggleBlockFold,
+  onToggleBranchFold,
   onDrillDownModule,
   onOpenMirrorItem,
   onOpenWikiDoc,
@@ -540,6 +549,27 @@ export function FreeCanvasQuickCard({
           >
             {foldToggle.expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
             <span>{foldToggle.expanded ? "折叠" : "展开内容"}</span>
+          </Button>
+        ) : null}
+
+        {!editable && selectedBranchToggle && onToggleBranchFold ? (
+          <Button
+            type="button"
+            size="xs"
+            variant={selectedBranchToggle.collapsed ? "secondary" : "ghost"}
+            onClick={() => onToggleBranchFold(selectedBranchToggle.projId)}
+            title={
+              selectedBranchToggle.collapsed
+                ? `展开该节点的 ${selectedBranchToggle.hiddenCount || selectedBranchToggle.branchCount} 个下游分支`
+                : `折叠该节点的 ${selectedBranchToggle.branchCount} 条下游分支`
+            }
+          >
+            <GitBranchIcon />
+            <span>
+              {selectedBranchToggle.collapsed
+                ? `展开下游 (+${selectedBranchToggle.hiddenCount || selectedBranchToggle.branchCount})`
+                : `折叠下游 (${selectedBranchToggle.branchCount})`}
+            </span>
           </Button>
         ) : null}
 

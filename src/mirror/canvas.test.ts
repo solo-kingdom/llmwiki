@@ -70,6 +70,21 @@ describe("canvas validator & cycle detection", () => {
     expect(res.errors).toEqual([]);
     expect(res.stats.rules).toBe(1);
     expect(res.stats.nodes).toBe(0);
+
+    const attachedNotePayload = {
+      moduleKind: "domain" as const,
+      canvas: {
+        nodes: [
+          { id: "n1", nodeType: "module" as const, targetSlug: "order-entry", x: 24, y: 24, w: 220, h: 40 },
+          { id: "note1", nodeType: "note" as const, attachedToNodeId: "n1", title: "Guard", body: "Keep idempotent", x: 24, y: 84, w: 220, h: 64 },
+        ],
+        edges: [],
+      },
+    };
+    const attachedNoteRes = validateCanvasPayload(attachedNotePayload);
+    expect(attachedNoteRes.valid).toBe(true);
+    const laidOutAttached = layoutCanvasPayload(attachedNotePayload, true);
+    expect(laidOutAttached.canvas?.nodes.find((n) => n.id === "note1")?.attachedToNodeId).toBe("n1");
   });
 
   it("rejects self-reference, unknown edge endpoints, duplicate IDs, and plaintext secrets", () => {

@@ -2025,6 +2025,7 @@ export interface CanvasNode {
   w: number
   h: number
   parentGroupId?: string
+  attachedToNodeId?: string
   roleLabel?: string
   localNote?: string
   title?: string

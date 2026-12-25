@@ -73,6 +73,7 @@ import {
 } from "./free-canvas-geometry"
 import {
   FreeCanvasDetailDialog,
+  FreeCanvasNotesDialog,
   FreeCanvasQuickCard,
   type FreeCanvasSelection,
 } from "./free-canvas-inspector"
@@ -82,6 +83,7 @@ import {
   computeProjectedFreeCanvas,
   type ProjectedEdge,
   type ProjectedNode,
+  type ProjectedNoteItem,
 } from "./free-canvas-projection"
 
 export interface FreeCanvasWorkbenchProps {
@@ -256,6 +258,12 @@ export function FreeCanvasWorkbench({
   const [fullscreen, setFullscreen] = React.useState(false)
   const [quickCardOpen, setQuickCardOpen] = React.useState(() => Boolean(initialFocusNodeId))
   const [detailDialogOpen, setDetailDialogOpen] = React.useState(false)
+  const [notesModal, setNotesModal] = React.useState<{
+    open: boolean
+    title: string
+    subtitle?: string
+    notes: readonly ProjectedNoteItem[]
+  }>({ open: false, title: "", notes: [] })
   const [minimapOpen, setMinimapOpen] = React.useState(false)
   // Explore-mode fold, downstream multi-branch fold & inline sub-canvas expansion state
   const [blockExpandedMap, setBlockExpandedMap] = React.useState<Record<string, boolean>>({})
@@ -462,6 +470,30 @@ export function FreeCanvasWorkbench({
     hydratedRef.current = hydrated
   }, [hydrated])
 
+  const handleOpenBlockNotes = React.useCallback(
+    (ownerTitle: string, notes: readonly ProjectedNoteItem[]) => {
+      setNotesModal({
+        open: true,
+        title: `${ownerTitle} · 便签`,
+        subtitle: "归属于该逻辑块的业务说明与边界约束",
+        notes,
+      })
+    },
+    [],
+  )
+
+  const handleOpenGlobalNotes = React.useCallback(
+    (notes: readonly ProjectedNoteItem[]) => {
+      setNotesModal({
+        open: true,
+        title: `${item.title} · 全局便签`,
+        subtitle: "当前画布全局说明、核心闭环与架构边界",
+        notes,
+      })
+    },
+    [item.title],
+  )
+
   const handleToggleBlockFold = React.useCallback((projId: string, currentlyExpanded?: boolean) => {
     const projectedNode = projectedSceneRef.current?.nodes.find((n) => n.projId === projId)
     setBlockExpandedMap((prev) => {
@@ -612,7 +644,7 @@ export function FreeCanvasWorkbench({
   const handleExpandAllBlocks = React.useCallback(() => {
     const next: Record<string, boolean> = {}
     for (const n of body.nodes) {
-      if (n.nodeType === "note" || (n.nodeType === "module" && n.displayMode !== "nested" && n.variant !== "pill")) {
+      if (n.nodeType === "module" && n.displayMode !== "nested" && n.variant !== "pill") {
         next[n.id] = true
       }
     }
@@ -1358,7 +1390,7 @@ export function FreeCanvasWorkbench({
   // Keyboard shortcuts
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (pickerState.open || detailDialogOpen) return
+      if (pickerState.open || detailDialogOpen || notesModal.open) return
       const target = e.target as HTMLElement | null
       const inInput =
         target &&
@@ -1414,6 +1446,7 @@ export function FreeCanvasWorkbench({
   }, [
     pickerState.open,
     detailDialogOpen,
+    notesModal.open,
     editable,
     isDirty,
     saving,
@@ -1468,6 +1501,7 @@ export function FreeCanvasWorkbench({
       branchCollapsible: false,
       branchCollapsed: false,
       hiddenBranchCount: 0,
+      attachedNotes: [],
       ...(n.nodeType === "module" && n.targetId ? { targetModuleId: n.targetId } : {}),
     }))
   }, [projectedScene, body.nodes])
@@ -1479,6 +1513,7 @@ export function FreeCanvasWorkbench({
 
   const activeGroups = projectedScene ? projectedScene.groups : body.groups
   const activeHalos = React.useMemo(() => projectedScene?.halos ?? [], [projectedScene])
+  const globalNotes = React.useMemo(() => projectedScene?.globalNotes ?? [], [projectedScene])
 
   const activeNodeRects = React.useMemo<Rect[]>(
     () => activeNodes.map((pn) => ({ x: pn.node.x, y: pn.node.y, w: pn.node.w, h: pn.node.h })),
@@ -1518,10 +1553,40 @@ export function FreeCanvasWorkbench({
       return
     }
     if (hit.focusNodeId) {
+      const parentRaw = nodeById.get(hit.focusNodeId)
+      // In Explore mode, note nodes live inside either the global Notes modal or their owning logic block's note icon
+      if (!editable && parentRaw?.nodeType === "note") {
+        const globalMatch = globalNotes.find((gn) => gn.nodeId === parentRaw.id)
+        if (globalMatch) {
+          setQuickCardOpen(false)
+          handleOpenGlobalNotes(globalNotes)
+          return
+        }
+        const ownerNode = activeNodes.find((pn) =>
+          pn.attachedNotes.some((an) => an.nodeId === parentRaw.id),
+        )
+        if (ownerNode) {
+          centerOnRect(
+            {
+              x: ownerNode.node.x - 48,
+              y: ownerNode.node.y - 48,
+              w: ownerNode.node.w + 96,
+              h: ownerNode.node.h + 96,
+            },
+            44,
+          )
+          triggerPulse(ownerNode.projId)
+          setQuickCardOpen(false)
+          handleOpenBlockNotes(
+            ownerNode.attachedNotes[0]?.ownerTitle ?? ownerNode.node.title ?? ownerNode.projId,
+            ownerNode.attachedNotes,
+          )
+          return
+        }
+      }
       if (!editable && collapsedBranchIds.size > 0 && !projectedNodeMap.has(hit.focusNodeId)) {
         setCollapsedBranchIds(new Set())
       }
-      const parentRaw = nodeById.get(hit.focusNodeId)
       const target = projectedNodeMap.get(hit.focusNodeId)?.node ?? parentRaw
       if (target) {
         centerOnRect({ x: target.x - 48, y: target.y - 48, w: target.w + 96, h: target.h + 96 }, 44)
@@ -1625,19 +1690,20 @@ export function FreeCanvasWorkbench({
       if (!rawSrc || !dst) continue
       // When a parent node's sub-canvas is expanded inline, re-anchor its outgoing downstream root edges
       // to depart smoothly from the right edge of its expanded halo instead of jumping over the subtree.
-      const expandedHalo = pe.origin === "root" ? haloByOwner.get(pe.fromProjId) : undefined
+      const isRootScopeEdge = pe.origin === "root" || (pe.origin === "rollup" && !pe.fromProjId.includes("::"))
+      const expandedHalo = isRootScopeEdge ? haloByOwner.get(pe.fromProjId) : undefined
       const src: Rect =
         expandedHalo && dst.x >= expandedHalo.x + expandedHalo.w - 12
           ? { x: expandedHalo.x, y: expandedHalo.y, w: expandedHalo.w, h: expandedHalo.h }
           : rawSrc
 
       let obstacles: Rect[] | undefined
-      if (pe.origin === "root") {
+      if (isRootScopeEdge) {
         const haloObstacles: Rect[] = activeHalos
           .filter((h) => h.parentProjId !== pe.fromProjId && h.parentProjId !== pe.toProjId)
           .map((h) => ({ x: h.x, y: h.y, w: h.w, h: h.h }))
         obstacles = [...rootNodeRects, ...haloObstacles]
-      } else if (pe.origin === "inline_subcanvas" && pe.ownerProjId) {
+      } else if ((pe.origin === "inline_subcanvas" || pe.origin === "rollup") && pe.ownerProjId) {
         obstacles = inlineRectsByOwner.get(pe.ownerProjId)
       }
 
@@ -1650,7 +1716,12 @@ export function FreeCanvasWorkbench({
           fromRect: src,
           toRect: dst,
           edge: pe.edge,
-          bundleScope: pe.origin === "inline_subcanvas" ? `inline:${pe.ownerProjId ?? ""}` : pe.origin,
+          bundleScope:
+            pe.origin === "inline_subcanvas" || (pe.origin === "rollup" && pe.fromProjId.includes("::"))
+              ? `inline:${pe.ownerProjId ?? ""}`
+              : pe.origin === "rollup"
+                ? "root"
+                : pe.origin,
           ...(obstacles ? { obstacles } : {}),
         },
       })
@@ -1682,6 +1753,21 @@ export function FreeCanvasWorkbench({
       collapsed: pn.branchCollapsed,
       hiddenCount: pn.hiddenBranchCount,
     }
+  }, [editable, selection, projectedNodeMap])
+
+  const selectedQuickNotes = React.useMemo(() => {
+    if (editable) return null
+    const projId =
+      selection.kind === "node"
+        ? selection.id
+        : selection.kind === "inline_node"
+          ? selection.projId
+          : null
+    if (!projId) return null
+    const pn = projectedNodeMap.get(projId)
+    if (!pn || pn.attachedNotes.length === 0) return null
+    const ownerTitle = pn.attachedNotes[0]?.ownerTitle ?? pn.node.title ?? pn.projId
+    return { ownerTitle, notes: pn.attachedNotes }
   }, [editable, selection, projectedNodeMap])
 
   const hasAnyFoldable = React.useMemo(
@@ -1986,6 +2072,23 @@ export function FreeCanvasWorkbench({
               {fullscreen ? <Minimize2Icon /> : <Maximize2Icon />}
             </Button>
 
+            {!editable && globalNotes.length > 0 ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-fc-global-notes-btn="1"
+                className="fc-global-notes-btn"
+                onClick={() => handleOpenGlobalNotes(globalNotes)}
+                aria-label={`查看全局便签（${globalNotes.length}）`}
+                title={`查看当前画布全局便签（${globalNotes.length} 条）`}
+              >
+                <StickyNoteIcon className="text-amber-600 dark:text-amber-400" />
+                <span>便签</span>
+                <span className="fc-global-notes-count">{globalNotes.length}</span>
+              </Button>
+            ) : null}
+
             <Button
               type="button"
               size="xs"
@@ -2049,37 +2152,57 @@ export function FreeCanvasWorkbench({
 
           {/* 1b. Inline-Expanded Sub-Canvas Halos (Explore Mode) */}
           {!editable
-            ? activeHalos.map((halo) => (
-                <div
-                  key={`halo-${halo.parentProjId}`}
-                  data-fc-subcanvas-halo={halo.parentProjId}
-                  className={`fc-subcanvas-halo fc-tone--${halo.tone}`}
-                  style={{ left: halo.x, top: halo.y, width: halo.w, height: halo.h }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  <div className="fc-subcanvas-halo-head">
-                    <span className="fc-panel-dot" aria-hidden="true" />
-                    <span className="truncate text-[11px] font-semibold text-foreground" title={halo.title}>
-                      {halo.title}
-                    </span>
-                    <span className="fc-panel-count">{halo.childCount}</span>
-                    <button
-                      type="button"
-                      className="fc-subcanvas-halo-close"
-                      aria-label={`收起子画布 ${halo.title}`}
-                      title={`收起子画布 ${halo.title}`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void handleToggleSubcanvas(halo.parentProjId, halo.moduleId)
-                      }}
-                    >
-                      <span>收起</span>
-                      <XIcon className="size-3" />
-                    </button>
+            ? activeHalos.map((halo) => {
+                const ownerNotes = projectedNodeMap.get(halo.parentProjId)?.attachedNotes ?? []
+                return (
+                  <div
+                    key={`halo-${halo.parentProjId}`}
+                    data-fc-subcanvas-halo={halo.parentProjId}
+                    className={`fc-subcanvas-halo fc-tone--${halo.tone}`}
+                    style={{ left: halo.x, top: halo.y, width: halo.w, height: halo.h }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <div className="fc-subcanvas-halo-head">
+                      <span className="fc-panel-dot" aria-hidden="true" />
+                      <span className="truncate text-[11px] font-semibold text-foreground" title={halo.title}>
+                        {halo.title}
+                      </span>
+                      <span className="fc-panel-count">{halo.childCount}</span>
+                      {ownerNotes.length > 0 ? (
+                        <button
+                          type="button"
+                          data-fc-halo-note-btn={halo.parentProjId}
+                          className="fc-note-badge-btn"
+                          aria-label={`查看 ${halo.title} 便签（${ownerNotes.length}）`}
+                          title={`查看 ${halo.title} 便签（${ownerNotes.length}）`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleOpenBlockNotes(halo.title, ownerNotes)
+                          }}
+                        >
+                          <StickyNoteIcon className="size-3" />
+                          {ownerNotes.length > 1 ? <span>{ownerNotes.length}</span> : null}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="fc-subcanvas-halo-close"
+                        aria-label={`收起子画布 ${halo.title}`}
+                        title={`收起子画布 ${halo.title}`}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void handleToggleSubcanvas(halo.parentProjId, halo.moduleId)
+                        }}
+                      >
+                        <span>收起</span>
+                        <XIcon className="size-3" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))
+                )
+              })
             : null}
 
           {/* 2. Edges SVG Layer */}
@@ -2113,7 +2236,7 @@ export function FreeCanvasWorkbench({
               const { edge } = projEdge
               const isSelected =
                 (projEdge.origin === "root" && selection.kind === "edge" && selection.id === edge.id) ||
-                (projEdge.origin === "inline_subcanvas" &&
+                ((projEdge.origin === "inline_subcanvas" || projEdge.origin === "rollup") &&
                   selection.kind === "inline_edge" &&
                   selection.edgeId === projEdge.id)
               const isDimmed = Boolean(
@@ -2125,13 +2248,15 @@ export function FreeCanvasWorkbench({
                 hoveredNodeId !== projEdge.fromProjId &&
                 hoveredNodeId !== projEdge.toProjId &&
                 activeHalos.length > 0 &&
-                projEdge.origin === "root" &&
+                (projEdge.origin === "root" || (projEdge.origin === "rollup" && !projEdge.fromProjId.includes("::"))) &&
                 !haloByOwner.has(projEdge.fromProjId) &&
                 !haloByOwner.has(projEdge.toProjId)
               const dashed =
                 projEdge.origin === "branch"
                   ? false
-                  : edge.dashed || EDGE_KIND_META[edge.edgeKind ?? "flow"].defaultDashed
+                  : projEdge.origin === "rollup"
+                    ? true
+                    : edge.dashed || EDGE_KIND_META[edge.edgeKind ?? "flow"].defaultDashed
               const marker =
                 projEdge.origin === "branch"
                   ? undefined
@@ -2142,6 +2267,7 @@ export function FreeCanvasWorkbench({
                 <g
                   key={projEdge.id}
                   data-fc-edge={projEdge.origin === "root" ? edge.id : undefined}
+                  data-fc-rollup-edge={projEdge.origin === "rollup" ? projEdge.id : undefined}
                   data-fc-inline-edge={projEdge.origin !== "root" ? projEdge.id : undefined}
                   onPointerEnter={() => setHoveredEdgeId(projEdge.id)}
                   onPointerLeave={() => setHoveredEdgeId((prev) => (prev === projEdge.id ? null : prev))}
@@ -2186,7 +2312,9 @@ export function FreeCanvasWorkbench({
                       "fc-edge-path",
                       projEdge.origin === "branch"
                         ? "fc-edge-path--branch"
-                        : `fc-edge-path--${edge.edgeKind ?? "flow"}`,
+                        : projEdge.origin === "rollup"
+                          ? "fc-edge-path--rollup"
+                          : `fc-edge-path--${edge.edgeKind ?? "flow"}`,
                       isSelected ? "fc-edge-path--selected" : "",
                       hoveredEdgeId === projEdge.id ? "fc-edge-path--hover" : "",
                       isBackgroundRoot ? "fc-edge-path--background" : "",
@@ -2194,7 +2322,7 @@ export function FreeCanvasWorkbench({
                     ]
                       .filter(Boolean)
                       .join(" ")}
-                    strokeDasharray={dashed ? "5 4" : undefined}
+                    strokeDasharray={projEdge.origin === "rollup" ? "4 3" : dashed ? "5 4" : undefined}
                     markerEnd={marker}
                     markerStart={edge.bidirectional && marker ? marker : undefined}
                   />
@@ -2217,7 +2345,7 @@ export function FreeCanvasWorkbench({
             if (!edge.label || projEdge.origin === "branch") return null
             const isSelected =
               (projEdge.origin === "root" && selection.kind === "edge" && selection.id === edge.id) ||
-              (projEdge.origin === "inline_subcanvas" &&
+              ((projEdge.origin === "inline_subcanvas" || projEdge.origin === "rollup") &&
                 selection.kind === "inline_edge" &&
                 selection.edgeId === projEdge.id)
             const isHovered =
@@ -2308,6 +2436,7 @@ export function FreeCanvasWorkbench({
                 branchCollapsible={pn.branchCollapsible}
                 branchCollapsed={pn.branchCollapsed}
                 hiddenBranchCount={pn.hiddenBranchCount}
+                attachedNotes={pn.attachedNotes}
                 hydrated={hydrated}
                 selected={isSelected}
                 dimmed={isDimmed}
@@ -2337,6 +2466,7 @@ export function FreeCanvasWorkbench({
                 onToggleFold={(id) => handleToggleBlockFold(id, !pn.collapsed)}
                 onToggleSubcanvas={(id, modId) => void handleToggleSubcanvas(id, modId)}
                 onToggleBranchFold={handleToggleBranchFold}
+                onOpenNotes={handleOpenBlockNotes}
                 onHoverNode={setHoveredNodeId}
                 onDrillDownModule={onDrillDownModule}
                 onOpenMirrorItem={(id) => onOpenMirrorItem(id)}
@@ -2540,11 +2670,13 @@ export function FreeCanvasWorkbench({
           loadingSubcanvasIds={loadingSubcanvasIds}
           blockExpandedMap={blockExpandedMap}
           selectedBranchToggle={selectedQuickBranchToggle}
+          selectedAttachedNotes={selectedQuickNotes}
           onClose={() => setQuickCardOpen(false)}
           onOpenDetail={() => setDetailDialogOpen(true)}
           onToggleSubcanvas={(projId, modId) => void handleToggleSubcanvas(projId, modId)}
           onToggleBlockFold={handleToggleBlockFold}
           onToggleBranchFold={handleToggleBranchFold}
+          onOpenNotes={handleOpenBlockNotes}
           onDrillDownModule={onDrillDownModule}
           onOpenMirrorItem={onOpenMirrorItem}
           onOpenWikiDoc={onOpenWikiDoc}
@@ -2580,6 +2712,15 @@ export function FreeCanvasWorkbench({
         onDeleteEdge={handleDeleteEdge}
         onUpdateGroup={handleUpdateGroup}
         onDeleteGroup={handleDeleteGroup}
+      />
+
+      {/* Centered Notes Modal (logic block attached notes or global canvas notes) */}
+      <FreeCanvasNotesDialog
+        open={notesModal.open}
+        onOpenChange={(open) => setNotesModal((prev) => ({ ...prev, open }))}
+        title={notesModal.title}
+        subtitle={notesModal.subtitle}
+        notes={notesModal.notes}
       />
 
       {/* Picker / Create Standalone Module Dialog */}

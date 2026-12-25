@@ -31,6 +31,7 @@ import {
   ensureCanvasBody,
   resolveNodeVariant,
 } from "./free-canvas-geometry"
+import type { ProjectedNoteItem } from "./free-canvas-projection"
 
 export type FreeCanvasNestedView = "list" | "mini"
 
@@ -58,6 +59,8 @@ export interface FreeCanvasNodeCardProps {
   branchCollapsed?: boolean
   /** Count shown on collapsed downstream branch pill. */
   hiddenBranchCount?: number
+  /** Sticky notes attached to this logic block (opens notes popup on click in Explore mode). */
+  attachedNotes?: readonly ProjectedNoteItem[]
   hydrated?: CanvasHydratedResult | undefined
   selected: boolean
   dimmed: boolean
@@ -75,6 +78,7 @@ export interface FreeCanvasNodeCardProps {
   onToggleFold?: (renderId: string) => void
   onToggleSubcanvas?: (renderId: string, targetModuleId: string) => void
   onToggleBranchFold?: (renderId: string) => void
+  onOpenNotes?: (ownerTitle: string, notes: readonly ProjectedNoteItem[]) => void
   onHoverNode?: (renderId: string | null) => void
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string) => void
@@ -409,6 +413,7 @@ export function FreeCanvasNodeCard({
   branchCollapsible = false,
   branchCollapsed = false,
   hiddenBranchCount = 0,
+  attachedNotes,
   hydrated,
   selected,
   dimmed,
@@ -424,6 +429,7 @@ export function FreeCanvasNodeCard({
   onToggleFold,
   onToggleSubcanvas,
   onToggleBranchFold,
+  onOpenNotes,
   onHoverNode,
   onDrillDownModule,
   onOpenMirrorItem,
@@ -499,6 +505,30 @@ export function FreeCanvasNodeCard({
   ]
     .filter(Boolean)
     .join(" ")
+
+  const renderNoteIconButton = (ownerTitle: string) => {
+    if (editable || !attachedNotes || attachedNotes.length === 0 || !onOpenNotes) return null
+    const count = attachedNotes.length
+    const firstTitle = attachedNotes[0]?.title
+    const tip = count === 1 && firstTitle ? `查看便签：${firstTitle}` : `查看 ${ownerTitle} 便签（${count}）`
+    return (
+      <button
+        type="button"
+        data-fc-note-btn={effectiveId}
+        className="fc-note-badge-btn"
+        title={tip}
+        aria-label={`查看 ${ownerTitle} 便签（${count}）`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation()
+          onOpenNotes(ownerTitle, attachedNotes)
+        }}
+      >
+        <StickyNoteIcon className="size-3" />
+        {count > 1 ? <span>{count}</span> : null}
+      </button>
+    )
+  }
 
   const renderFoldButton = (label: string, isOpen: boolean, onClick: () => void, isLoading = false) => (
     <button
@@ -624,7 +654,8 @@ export function FreeCanvasNodeCard({
 
     // 0. Explore-mode Sub-Canvas Mind-Map Title Bar (expands child canvas inline without navigating away)
     if (exploreBarMode && mod) {
-      const childCount = mod.payload.canvas?.nodes?.length ?? mod.stats.childCount
+      const childCount =
+        mod.payload.canvas?.nodes?.filter((cn) => cn.nodeType !== "note").length ?? mod.stats.childCount
       const label = subcanvasExpanded ? `收起子画布 ${mod.title}` : `展开子画布 ${mod.title}`
       return (
         <div className="fc-bar-inner">
@@ -632,6 +663,7 @@ export function FreeCanvasNodeCard({
           <span className="fc-node-title flex-1" title={mod.title}>
             {mod.title}
           </span>
+          {renderNoteIconButton(mod.title)}
           {childCount > 0 ? <span className="fc-panel-count">{childCount}</span> : null}
           {onToggleSubcanvas
             ? renderFoldButton(label, subcanvasExpanded, () => onToggleSubcanvas(effectiveId, mod.id), loadingSubcanvas)
@@ -676,6 +708,7 @@ export function FreeCanvasNodeCard({
           <span className="fc-node-title flex-1" title={title}>
             {title}
           </span>
+          {renderNoteIconButton(title)}
           {shortTag ? <span className="fc-pill-tag">{shortTag}</span> : null}
           {renderActionButtons(true)}
         </div>
@@ -805,6 +838,7 @@ export function FreeCanvasNodeCard({
           <span className="fc-node-title flex-1" title={title}>
             {title}
           </span>
+          {renderNoteIconButton(title)}
           <span className="fc-pill-tag">{badgeText}</span>
           {onToggleFold ? renderFoldButton(`展开 ${title}`, false, () => onToggleFold(effectiveId)) : null}
         </div>
@@ -823,6 +857,7 @@ export function FreeCanvasNodeCard({
           <span className="fc-node-title flex-1" title={title}>
             {title}
           </span>
+          {renderNoteIconButton(title)}
           <span className="fc-pill-tag">{badgeText}</span>
           {!editable && collapsible && onToggleFold
             ? renderFoldButton(`折叠 ${title}`, true, () => onToggleFold(effectiveId))

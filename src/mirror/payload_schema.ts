@@ -724,6 +724,7 @@ export const CanvasNodeSchema = z.object({
   w: z.number().min(96).max(4000),
   h: z.number().min(32).max(3000),
   parentGroupId: z.string().optional(),
+  attachedToNodeId: z.string().optional(),
   roleLabel: z.string().optional(),
   localNote: z.string().optional(),
   title: z.string().optional(),

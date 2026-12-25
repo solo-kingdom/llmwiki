@@ -386,6 +386,14 @@ const payloadsById: Record<string, Record<string, unknown>> = {
           edgeKind: "data",
           plain: "参考清结算对账规范文档",
         },
+        {
+          id: "e6",
+          from: "n-order",
+          to: "n-ent",
+          label: "初始落单",
+          edgeKind: "async",
+          plain: "下单即写入订单主表初始态",
+        },
       ],
     },
   },
@@ -463,12 +471,24 @@ const payloadsById: Record<string, Record<string, unknown>> = {
           h: 112,
         },
         {
+          id: "p-guide-doc",
+          nodeType: "wiki_document",
+          variant: "pill",
+          targetId: "doc-guide",
+          targetSlug: "payment-guide",
+          roleLabel: "对账规范",
+          x: 588,
+          y: 120,
+          w: 228,
+          h: 36,
+        },
+        {
           id: "p-audit-note",
           nodeType: "note",
           title: "清算对账边界",
           body: "T+1 双边核账留痕，异常挂账走风控复核。",
           x: 588,
-          y: 120,
+          y: 180,
           w: 228,
           h: 84,
         },
@@ -476,7 +496,8 @@ const payloadsById: Record<string, Record<string, unknown>> = {
       edges: [
         { id: "pe1", from: "p-router", to: "p-risk", label: "大额复核", edgeKind: "control", condition: "amount >= 50000" },
         { id: "pe2", from: "p-risk", to: "p-ledger", label: "扣款入账", edgeKind: "data" },
-        { id: "pe3", from: "p-risk", to: "p-audit-note", edgeKind: "async" },
+        { id: "pe3", from: "p-risk", to: "p-guide-doc", edgeKind: "async" },
+        { id: "pe4", from: "p-risk", to: "p-audit-note", edgeKind: "async" },
       ],
     },
   },
@@ -848,45 +869,66 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     const workbench = page.locator("[data-fc-workbench='1']")
     await expect(workbench).toBeVisible()
 
-    // Sub-canvas, summary card, and sticky note all start collapsed to slim horizontal title bars
+    // Sub-canvas and summary card start collapsed to slim horizontal bars; global note lives in top-right toolbar
     const paymentBar = workbench.locator("[data-fc-node='n-payment']")
     const orderBar = workbench.locator("[data-fc-node='n-order']")
-    const noteBar = workbench.locator("[data-fc-node='n-note']")
+    const riskBar = workbench.locator("[data-fc-node='n-risk']")
     await expect(paymentBar).toHaveAttribute("data-fc-variant", "bar")
     await expect(paymentBar).toHaveAttribute("data-fc-collapsed", "1")
     await expect(orderBar).toHaveAttribute("data-fc-collapsed", "1")
-    await expect(noteBar).toHaveAttribute("data-fc-collapsed", "1")
+    await expect(workbench.locator("[data-fc-node='n-note']")).toHaveCount(0)
     await expect(workbench.locator("[data-fc-subcanvas-halo='n-payment']")).toHaveCount(0)
 
     // Slim mind-map pill & ref chip variants render compactly
-    await expect(workbench.locator("[data-fc-node='n-risk']")).toHaveAttribute("data-fc-variant", "pill")
+    await expect(riskBar).toHaveAttribute("data-fc-variant", "pill")
     await expect(workbench.locator("[data-fc-node='n-wiki']")).toHaveAttribute("data-fc-variant", "pill")
 
-    // Capture clean default-collapsed Explore view (all title bars, zero square clutter)
+    // Capture clean default-collapsed Explore view (zero detached notes floating on canvas)
     await captureVisual(page, "default-collapsed-light", false)
     await captureVisual(page, "default-collapsed-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
-    // 2a. Unfold sticky note in-place -> natural wide non-square note -> fold back
-    await noteBar.getByRole("button", { name: "展开 跨项目复用约定" }).click()
-    await expect(noteBar).toHaveAttribute("data-fc-collapsed", "0")
-    await expect(noteBar).toContainText("共享风控引擎在下单前与大额支付时各复用一次")
-    const expandedNoteBox = await noteBar.boundingBox()
-    expect(expandedNoteBox).not.toBeNull()
-    expect(expandedNoteBox!.width).toBeGreaterThan(expandedNoteBox!.height * 1.4)
-    await noteBar.getByRole("button", { name: "折叠 跨项目复用约定" }).click()
-    await expect(noteBar).toHaveAttribute("data-fc-collapsed", "1")
+    // 2a-0. Global sticky notes live in the top-right toolbar button -> click opens centered Notes Modal
+    const globalNotesBtn = workbench.locator("[data-fc-global-notes-btn='1']")
+    await expect(globalNotesBtn).toBeVisible()
+    await expect(globalNotesBtn).toContainText("1")
+    await globalNotesBtn.click()
+    const notesDialog = page.locator("[data-fc-notes-dialog='1']")
+    await expect(notesDialog).toBeVisible()
+    await expect(notesDialog).toContainText("跨项目复用约定")
+    await expect(notesDialog).toContainText("共享风控引擎在下单前与大额支付时各复用一次")
+    await captureVisual(page, "global-notes-dialog-light", false)
+    await page.keyboard.press("Escape")
+    await expect(notesDialog).not.toBeVisible()
 
-    // 2a-2. Multi-branch downstream folding on root node (`n-payment` has 3 downstream branches: n-ent, n-arch, n-wiki)
+    // 2a-1. Logic block attached note icon (`n-risk` carries localNote) -> click opens block Notes Modal
+    const riskNoteBtn = workbench.locator("[data-fc-note-btn='n-risk']")
+    await expect(riskNoteBtn).toBeVisible()
+    await riskNoteBtn.click()
+    await expect(notesDialog).toBeVisible()
+    await expect(notesDialog).toContainText("共享风控引擎")
+    await expect(notesDialog).toContainText("毫秒级规则拦截")
+    await page.keyboard.press("Escape")
+    await expect(notesDialog).not.toBeVisible()
+
+    // 2a-2. Unfold summary card in-place -> wide non-square card -> fold back
+    await orderBar.getByRole("button", { name: "展开 订单接入中心" }).click()
+    await expect(orderBar).toHaveAttribute("data-fc-collapsed", "0")
+    await orderBar.getByRole("button", { name: "折叠 订单接入中心" }).click()
+    await expect(orderBar).toHaveAttribute("data-fc-collapsed", "1")
+
+    // 2a-3. Multi-branch downstream folding on `n-payment` (n-arch & n-wiki hide; shared `n-ent` AND edge `e3` stay intact!)
     const payBranchBtn = workbench.locator("[data-fc-branch-fold-btn='n-payment']")
     await expect(payBranchBtn).toBeVisible()
     await expect(payBranchBtn).toHaveAttribute("data-fc-branch-collapsed", "0")
     await payBranchBtn.click()
     await expect(payBranchBtn).toHaveAttribute("data-fc-branch-collapsed", "1")
-    await expect(payBranchBtn).toHaveText("+3")
-    await expect(workbench.locator("[data-fc-node='n-ent']")).toHaveCount(0)
+    await expect(payBranchBtn).toHaveText("+2")
     await expect(workbench.locator("[data-fc-node='n-arch']")).toHaveCount(0)
     await expect(workbench.locator("[data-fc-node='n-wiki']")).toHaveCount(0)
+    // Related visible block `n-ent` (also linked from `n-order`) AND its association edge `e3` from `n-payment` stay visible!
+    await expect(workbench.locator("[data-fc-node='n-ent']")).toBeVisible()
+    await expect(workbench.locator("[data-fc-edge='e3']")).toBeVisible()
     await expect(workbench.getByRole("button", { name: "展开分支（1）" })).toBeVisible()
 
     await captureVisual(page, "branch-folded-light", false)
@@ -895,7 +937,7 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
 
     await payBranchBtn.click()
     await expect(payBranchBtn).toHaveAttribute("data-fc-branch-collapsed", "0")
-    await expect(workbench.locator("[data-fc-node='n-ent']")).toBeVisible()
+    await expect(workbench.locator("[data-fc-node='n-arch']")).toBeVisible()
     await expect(workbench.locator("[data-fc-node='n-wiki']")).toBeVisible()
 
     // 2b. Expand sub-canvas inline on CURRENT canvas (ZERO route jump!)
@@ -907,6 +949,15 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     const inlineLedger = workbench.locator("[data-fc-node='n-payment::p-ledger']")
     await expect(inlineRouter).toBeVisible()
     await expect(inlineLedger).toBeVisible()
+    // Attached note `p-audit-note` does NOT float inside halo; appears as sticky-note icon on `p-risk`
+    await expect(workbench.locator("[data-fc-node='n-payment::p-audit-note']")).toHaveCount(0)
+    const inlineRiskNoteBtn = workbench.locator("[data-fc-note-btn='n-payment::p-risk']")
+    await expect(inlineRiskNoteBtn).toBeVisible()
+    await inlineRiskNoteBtn.click()
+    await expect(notesDialog).toBeVisible()
+    await expect(notesDialog).toContainText("清算对账边界")
+    await page.keyboard.press("Escape")
+    await expect(notesDialog).not.toBeVisible()
 
     // Right-side ref chip (`n-ent`) is cleanly pushed right of the expanded halo without overlap (after 180ms slide)
     await expect
@@ -922,7 +973,7 @@ test.describe("Mirror Free Canvas (canvas) E2E", () => {
     await captureVisual(page, "inline-expanded-dark", true)
     await page.evaluate(() => document.documentElement.classList.remove("dark"))
 
-    // 2b-2. Fold multi-branch downstream node INSIDE inline-expanded sub-canvas (`p-risk` -> p-ledger & p-audit-note)
+    // 2b-2. Fold multi-branch downstream node INSIDE inline-expanded sub-canvas (`p-risk` -> p-ledger & p-guide-doc)
     const haloWidthBeforeFold = (await halo.boundingBox())!.width
     const inlineRiskBranchBtn = workbench.locator("[data-fc-branch-fold-btn='n-payment::p-risk']")
     await expect(inlineRiskBranchBtn).toBeVisible()

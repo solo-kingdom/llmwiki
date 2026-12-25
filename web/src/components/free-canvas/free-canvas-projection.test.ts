@@ -58,7 +58,7 @@ function sampleHydrated(): CanvasHydratedResult {
         verified_at: "",
         tags: [],
         version: 1,
-        stats: { childCount: 1, nestedCount: 0, edgeCount: 0, groupCount: 0, ruleCount: 2, stepCount: 0 },
+        stats: { childCount: 2, nestedCount: 0, edgeCount: 0, groupCount: 0, ruleCount: 2, stepCount: 0 },
         payload: {
           moduleKind: "service",
           tone: "emerald",
@@ -66,7 +66,10 @@ function sampleHydrated(): CanvasHydratedResult {
             gridSize: 12,
             defaultExpandDepth: 1,
             groups: [],
-            nodes: [{ id: "g-note", nodeType: "note", title: "Routing Policy", body: "Prefer lowest fee", x: 24, y: 24, w: 220, h: 80 }],
+            nodes: [
+              { id: "g-step", nodeType: "module", targetId: "m-ledger", displayMode: "card", x: 24, y: 24, w: 220, h: 40 },
+              { id: "g-note", nodeType: "note", title: "Routing Policy", body: "Prefer lowest fee", x: 24, y: 80, w: 220, h: 80 },
+            ],
             edges: [],
           },
         },
@@ -106,57 +109,86 @@ describe("free-canvas exploration projection", () => {
     edges: [{ id: "e1", from: "n-pay", to: "n-right", label: "Settle", edgeKind: "flow" }],
   }
 
-  it("folds all collapsible blocks to slim title bars by default", () => {
+  it("folds logic blocks to slim bars, attaches owned notes as block icons, and moves global notes to toolbar", () => {
+    const bodyWithNotes: CanvasBody = {
+      gridSize: 12,
+      defaultExpandDepth: 1,
+      groups: [],
+      nodes: [
+        { id: "n-pay", nodeType: "module", targetId: "m-pay", displayMode: "nested", x: 40, y: 40, w: 256, h: 204 },
+        { id: "n-right", nodeType: "module", targetId: "m-ledger", displayMode: "card", localNote: "Local check", x: 348, y: 40, w: 240, h: 120 },
+        { id: "n-global-note", nodeType: "note", title: "Global Rule", body: "Line one\nLine two", x: 40, y: 280, w: 256, h: 180 },
+        { id: "n-bound-note", nodeType: "note", attachedToNodeId: "n-pay", title: "Pay Bound Note", body: "Attached directly", x: 40, y: 360, w: 220, h: 90 },
+        { id: "n-edge-note", nodeType: "note", title: "Ledger Edge Note", body: "Linked by single edge", x: 640, y: 40, w: 220, h: 90 },
+      ],
+      edges: [
+        { id: "e1", from: "n-pay", to: "n-right", label: "Settle", edgeKind: "flow" },
+        { id: "e-note", from: "n-right", to: "n-edge-note", edgeKind: "async" },
+      ],
+    }
+
     const scene = computeProjectedFreeCanvas({
       rootItemId: "m-root",
-      body: baseBody,
+      body: bodyWithNotes,
       hydrated: sampleHydrated(),
       blockExpandedMap: {},
       expandedSubcanvasIds: new Set(),
     })
 
+    // Zero floating note nodes on the Explore canvas
+    expect(scene.nodes.some((n) => n.node.nodeType === "note")).toBe(false)
     expect(scene.halos).toHaveLength(0)
+
+    // Unattached root note moved cleanly to globalNotes
+    expect(scene.globalNotes).toHaveLength(1)
+    expect(scene.globalNotes[0]!.title).toBe("Global Rule")
+
+    // Logic blocks start collapsed and carry their attached notes
     const pay = scene.nodes.find((n) => n.projId === "n-pay")!
     const right = scene.nodes.find((n) => n.projId === "n-right")!
-    const note = scene.nodes.find((n) => n.projId === "n-note")!
-
     expect(pay.collapsed).toBe(true)
     expect(pay.hasSubcanvas).toBe(true)
     expect(pay.node.h).toBe(COLLAPSED_SUBCANVAS_H)
+    expect(pay.attachedNotes.map((n) => n.title)).toContain("Pay Bound Note")
 
     expect(right.collapsed).toBe(true)
     expect(right.node.h).toBe(COLLAPSED_BAR_H)
-
-    expect(note.collapsed).toBe(true)
-    expect(note.node.h).toBe(COLLAPSED_BAR_H)
-    // Legacy 240px dead gap between y=40 and y=280 is gently compressed
-    expect(note.node.y - (pay.node.y + pay.node.h)).toBeLessThanOrEqual(48)
+    expect(right.attachedNotes.map((n) => n.title)).toEqual(["局部说明", "Ledger Edge Note"])
+    // Edge pointing to attached note is omitted since the note is now an icon on `n-right`
+    expect(scene.edges.some((e) => e.id === "e-note")).toBe(false)
   })
 
-  it("expands notes naturally (wide non-square) and expands sub-canvases inline while pushing right neighbors", () => {
+  it("expands summary cards naturally and expands sub-canvases inline while pushing right neighbors", () => {
     const scene = computeProjectedFreeCanvas({
       rootItemId: "m-root",
       body: baseBody,
       hydrated: sampleHydrated(),
-      blockExpandedMap: { "n-note": true },
+      blockExpandedMap: { "n-right": true },
       expandedSubcanvasIds: new Set(["n-pay"]),
     })
 
-    const note = scene.nodes.find((n) => n.projId === "n-note")!
-    expect(note.collapsed).toBe(false)
-    expect(note.node.w).toBeGreaterThan(note.node.h * 1.5)
+    // Unattached root note moved to globalNotes, not floating on canvas
+    expect(scene.globalNotes.map((n) => n.title)).toContain("Key Rule")
+    expect(scene.nodes.some((n) => n.projId === "n-note")).toBe(false)
+
+    // Expanded summary card has wide non-square dimensions
+    const right = scene.nodes.find((n) => n.projId === "n-right")!
+    expect(right.collapsed).toBe(false)
+    expect(right.node.w).toBeGreaterThan(right.node.h * 2)
 
     // Sub-canvas Payment Core expanded inline with halo + 2 children + branch edge + internal edge
     expect(scene.halos).toHaveLength(1)
     const halo = scene.halos[0]!
     expect(halo.parentProjId).toBe("n-pay")
-    expect(scene.nodes.some((n) => n.projId === "n-pay::c-router")).toBe(true)
+    const routerChild = scene.nodes.find((n) => n.projId === "n-pay::c-router")!
+    expect(routerChild).toBeDefined()
+    // Unattached note `g-note` inside hydrated child module `m-router` attaches automatically to `c-router`
+    expect(routerChild.attachedNotes.map((n) => n.title)).toContain("Routing Policy")
     expect(scene.nodes.some((n) => n.projId === "n-pay::c-ledger")).toBe(true)
     expect(scene.edges.some((e) => e.origin === "branch" && e.fromProjId === "n-pay")).toBe(true)
     expect(scene.edges.some((e) => e.origin === "inline_subcanvas")).toBe(true)
 
     // Neighbor to the right (`n-right`) is cleanly pushed past the expanded halo without overlap
-    const right = scene.nodes.find((n) => n.projId === "n-right")!
     expect(right.node.x).toBeGreaterThanOrEqual(halo.x + halo.w + 40)
   })
 
@@ -170,7 +202,9 @@ describe("free-canvas exploration projection", () => {
     })
 
     expect(scene.halos).toHaveLength(2)
-    expect(scene.nodes.some((n) => n.projId === "n-pay::c-router::g-note")).toBe(true)
+    expect(scene.nodes.some((n) => n.projId === "n-pay::c-router::g-step")).toBe(true)
+    // Child note `g-note` does not float detached inside the 2nd-level halo; it stays attached to `c-router`
+    expect(scene.nodes.some((n) => n.projId === "n-pay::c-router::g-note")).toBe(false)
 
     // Cycle safety: self-referencing root module never recurses infinitely
     const cyclic = computeProjectedFreeCanvas({
@@ -195,27 +229,27 @@ describe("free-canvas exploration projection", () => {
     expect(edgeLabelOverlapsAnyRect(detoured.labelPos, "Clear Label", [middle])).toBe(false)
   })
 
-  it("supports multi-branch downstream folding on root DAGs, cyclic graphs, and inside expanded sub-canvases", () => {
+  it("preserves visible-to-visible edges and rolls up cross-boundary edges when folding multi-branch subtrees", () => {
     const multiBranchBody: CanvasBody = {
       gridSize: 12,
       defaultExpandDepth: 1,
       groups: [],
       nodes: [
         { id: "n-hub", nodeType: "module", targetId: "m-pay", displayMode: "nested", x: 40, y: 40, w: 240, h: 40 },
-        { id: "n-a", nodeType: "note", title: "Leaf A", body: "A", x: 360, y: 20, w: 220, h: 38 },
-        { id: "n-b", nodeType: "note", title: "Leaf B", body: "B", x: 360, y: 76, w: 220, h: 38 },
-        { id: "n-shared", nodeType: "note", title: "Shared", body: "S", x: 360, y: 132, w: 220, h: 38 },
-        { id: "n-alt", nodeType: "note", title: "Alt Feeder", body: "F", x: 40, y: 132, w: 220, h: 38 },
+        { id: "n-a", nodeType: "mirror_item", targetId: "r-a", title: "Leaf A", x: 360, y: 20, w: 220, h: 36 },
+        { id: "n-b", nodeType: "mirror_item", targetId: "r-b", title: "Leaf B", x: 360, y: 76, w: 220, h: 36 },
+        { id: "n-shared", nodeType: "mirror_item", targetId: "r-s", title: "Shared", x: 360, y: 132, w: 220, h: 36 },
+        { id: "n-alt", nodeType: "mirror_item", targetId: "r-f", title: "Alt Feeder", x: 40, y: 132, w: 220, h: 36 },
       ],
       edges: [
         { id: "e1", from: "n-hub", to: "n-a", edgeKind: "flow" },
         { id: "e2", from: "n-hub", to: "n-b", edgeKind: "flow" },
-        { id: "e3", from: "n-hub", to: "n-shared", edgeKind: "flow" },
+        { id: "e3", from: "n-hub", to: "n-shared", edgeKind: "flow", label: "Shared Link" },
         { id: "e4", from: "n-alt", to: "n-shared", edgeKind: "flow" },
       ],
     }
 
-    // Expanded by default: hub has 3 outgoing branches, alt has 1 (not branch-collapsible)
+    // Expanded by default: hub has 3 outgoing branches (2 exclusive), alt has 1 (not branch-collapsible)
     const open = computeProjectedFreeCanvas({
       rootItemId: "m-root",
       body: multiBranchBody,
@@ -231,7 +265,7 @@ describe("free-canvas exploration projection", () => {
     expect(openHub.branchCollapsed).toBe(false)
     expect(openAlt.branchCollapsible).toBe(false)
 
-    // Fold hub's downstream branches: exclusive leaves A & B hide, shared leaf stays visible via Alt Feeder
+    // Fold hub: exclusive leaves A & B hide (+2), shared leaf stays visible AND direct edge n-hub -> n-shared stays intact!
     const folded = computeProjectedFreeCanvas({
       rootItemId: "m-root",
       body: multiBranchBody,
@@ -242,41 +276,51 @@ describe("free-canvas exploration projection", () => {
     })
     const foldedHub = folded.nodes.find((n) => n.projId === "n-hub")!
     expect(foldedHub.branchCollapsed).toBe(true)
-    expect(foldedHub.hiddenBranchCount).toBe(3)
+    expect(foldedHub.hiddenBranchCount).toBe(2)
     expect(folded.nodes.some((n) => n.projId === "n-a")).toBe(false)
     expect(folded.nodes.some((n) => n.projId === "n-b")).toBe(false)
     expect(folded.nodes.some((n) => n.projId === "n-shared")).toBe(true)
-    expect(folded.edges.some((e) => e.fromProjId === "n-hub")).toBe(false)
+    expect(folded.edges.some((e) => e.id === "e3" && e.fromProjId === "n-hub" && e.toProjId === "n-shared")).toBe(true)
     expect(folded.edges.some((e) => e.fromProjId === "n-alt" && e.toProjId === "n-shared")).toBe(true)
 
-    // Cyclic feedback graph retains its leftmost root when a sibling hub's branches are folded
+    // Cross-boundary rollup: folding `nearline` hides `dw` -> `mlops`, rolling up `dw -> ctrl` onto `nearline -> ctrl`
     const cyclicBody: CanvasBody = {
       gridSize: 12,
       defaultExpandDepth: 1,
       groups: [],
       nodes: [
-        { id: "c1", nodeType: "note", title: "Ctrl", body: "", x: 40, y: 40, w: 200, h: 38 },
-        { id: "c2", nodeType: "note", title: "Adx", body: "", x: 320, y: 40, w: 200, h: 38 },
-        { id: "inf", nodeType: "note", title: "Infra", body: "", x: 320, y: 140, w: 200, h: 38 },
-        { id: "r1", nodeType: "note", title: "Ref 1", body: "", x: 620, y: 120, w: 200, h: 38 },
-        { id: "r2", nodeType: "note", title: "Ref 2", body: "", x: 620, y: 176, w: 200, h: 38 },
+        { id: "ctrl", nodeType: "mirror_item", targetId: "c1", title: "Ctrl", x: 40, y: 40, w: 200, h: 38 },
+        { id: "adx", nodeType: "mirror_item", targetId: "c2", title: "Adx", x: 320, y: 40, w: 200, h: 38 },
+        { id: "nearline", nodeType: "mirror_item", targetId: "c3", title: "Nearline", x: 320, y: 140, w: 200, h: 38 },
+        { id: "dw", nodeType: "mirror_item", targetId: "c4", title: "DW", x: 620, y: 140, w: 200, h: 38 },
+        { id: "mlops", nodeType: "mirror_item", targetId: "c5", title: "MLOps", x: 900, y: 140, w: 200, h: 38 },
       ],
       edges: [
-        { id: "cy1", from: "c1", to: "c2" },
-        { id: "cy2", from: "c2", to: "c1" },
-        { id: "ir1", from: "inf", to: "r1" },
-        { id: "ir2", from: "inf", to: "r2" },
+        { id: "g1", from: "ctrl", to: "adx" },
+        { id: "g2", from: "adx", to: "nearline" },
+        { id: "g3", from: "nearline", to: "adx", label: "RUF回流" },
+        { id: "g4", from: "nearline", to: "dw", label: "S3全量" },
+        { id: "g5", from: "dw", to: "ctrl", label: "预算水位控量" },
+        { id: "g6", from: "dw", to: "mlops", label: "DWD供数" },
       ],
     }
-    const cyclicFolded = computeProjectedFreeCanvas({
+    const nearlineFolded = computeProjectedFreeCanvas({
       rootItemId: "m-root",
       body: cyclicBody,
       hydrated: sampleHydrated(),
       blockExpandedMap: {},
       expandedSubcanvasIds: new Set(),
-      collapsedBranchIds: new Set(["inf"]),
+      collapsedBranchIds: new Set(["nearline"]),
     })
-    expect(cyclicFolded.nodes.map((n) => n.projId).sort()).toEqual(["c1", "c2", "inf"])
+    expect(nearlineFolded.nodes.map((n) => n.projId).sort()).toEqual(["adx", "ctrl", "nearline"])
+    // Direct edge `nearline -> adx` preserved
+    expect(nearlineFolded.edges.some((e) => e.id === "g3")).toBe(true)
+    // Cross-boundary edge `dw -> ctrl` rolled up onto `nearline -> ctrl`
+    const rollup = nearlineFolded.edges.find(
+      (e) => e.origin === "rollup" && e.fromProjId === "nearline" && e.toProjId === "ctrl",
+    )
+    expect(rollup).toBeDefined()
+    expect(rollup!.edge.label).toBe("预算水位控量")
 
     // Folding multi-branch node inside an inline-expanded sub-canvas shrinks the halo cleanly
     const hyd = sampleHydrated()
@@ -287,11 +331,11 @@ describe("free-canvas exploration projection", () => {
       nodes: [
         { id: "c-router", nodeType: "module", targetId: "m-router", displayMode: "card", x: 24, y: 24, w: 220, h: 40 },
         { id: "c-ledger", nodeType: "module", targetId: "m-ledger", displayMode: "card", x: 300, y: 24, w: 220, h: 40 },
-        { id: "c-audit", nodeType: "note", title: "Audit", body: "Log", x: 300, y: 80, w: 220, h: 38 },
+        { id: "c-doc", nodeType: "wiki_document", targetId: "w-1", title: "Audit Doc", x: 300, y: 80, w: 220, h: 36 },
       ],
       edges: [
         { id: "ce1", from: "c-router", to: "c-ledger", edgeKind: "data" },
-        { id: "ce2", from: "c-router", to: "c-audit", edgeKind: "async" },
+        { id: "ce2", from: "c-router", to: "c-doc", edgeKind: "async" },
       ],
     }
     const subOpen = computeProjectedFreeCanvas({
@@ -310,7 +354,7 @@ describe("free-canvas exploration projection", () => {
       collapsedBranchIds: new Set(["n-pay::c-router"]),
     })
     expect(subFolded.nodes.some((n) => n.projId === "n-pay::c-ledger")).toBe(false)
-    expect(subFolded.nodes.some((n) => n.projId === "n-pay::c-audit")).toBe(false)
+    expect(subFolded.nodes.some((n) => n.projId === "n-pay::c-doc")).toBe(false)
     expect(subFolded.halos[0]!.w).toBeLessThan(subOpen.halos[0]!.w - 150)
   })
 
@@ -321,8 +365,8 @@ describe("free-canvas exploration projection", () => {
       groups: [],
       nodes: [
         { id: "n-trk", nodeType: "module", targetId: "m-pay", displayMode: "nested", x: 984, y: 48, w: 240, h: 40 },
-        { id: "n-ref1", nodeType: "note", title: "Ref 1", body: "", x: 1044, y: 120, w: 244, h: 36 },
-        { id: "n-ref2", nodeType: "note", title: "Ref 2", body: "", x: 1044, y: 168, w: 244, h: 36 },
+        { id: "n-ref1", nodeType: "wiki_document", targetId: "w1", title: "Ref 1", x: 1044, y: 120, w: 244, h: 36 },
+        { id: "n-ref2", nodeType: "wiki_document", targetId: "w2", title: "Ref 2", x: 1044, y: 168, w: 244, h: 36 },
       ],
       edges: [],
     }

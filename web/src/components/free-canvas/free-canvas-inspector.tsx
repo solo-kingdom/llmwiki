@@ -11,6 +11,7 @@ import {
   Minimize2Icon,
   PencilIcon,
   PlusIcon,
+  StickyNoteIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react"
@@ -55,6 +56,7 @@ import {
   NODE_VARIANT_OPTIONS,
   type CanvasLineageDirection,
 } from "./free-canvas-geometry"
+import type { ProjectedNoteItem } from "./free-canvas-projection"
 
 export type FreeCanvasSelection =
   | { kind: "root" }
@@ -81,11 +83,16 @@ export interface FreeCanvasQuickCardProps {
     collapsed: boolean
     hiddenCount: number
   } | null
+  selectedAttachedNotes?: {
+    ownerTitle: string
+    notes: readonly ProjectedNoteItem[]
+  } | null
   onClose: () => void
   onOpenDetail: () => void
   onToggleSubcanvas?: (projId: string, targetModuleId: string) => void
   onToggleBlockFold?: (projId: string, currentlyExpanded: boolean) => void
   onToggleBranchFold?: (projId: string) => void
+  onOpenNotes?: (ownerTitle: string, notes: readonly ProjectedNoteItem[]) => void
   onDrillDownModule: (targetModuleId: string, intermediateModuleId?: string) => void
   onOpenMirrorItem: (itemId: string, focusNodeId?: string) => void
   onOpenWikiDoc: (docId: string) => void
@@ -320,11 +327,13 @@ export function FreeCanvasQuickCard({
   loadingSubcanvasIds,
   blockExpandedMap,
   selectedBranchToggle,
+  selectedAttachedNotes,
   onClose,
   onOpenDetail,
   onToggleSubcanvas,
   onToggleBlockFold,
   onToggleBranchFold,
+  onOpenNotes,
   onDrillDownModule,
   onOpenMirrorItem,
   onOpenWikiDoc,
@@ -549,6 +558,19 @@ export function FreeCanvasQuickCard({
           >
             {foldToggle.expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
             <span>{foldToggle.expanded ? "折叠" : "展开内容"}</span>
+          </Button>
+        ) : null}
+
+        {!editable && selectedAttachedNotes && selectedAttachedNotes.notes.length > 0 && onOpenNotes ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => onOpenNotes(selectedAttachedNotes.ownerTitle, selectedAttachedNotes.notes)}
+            title={`查看 ${selectedAttachedNotes.ownerTitle} 的关联便签`}
+          >
+            <StickyNoteIcon />
+            <span>便签（{selectedAttachedNotes.notes.length}）</span>
           </Button>
         ) : null}
 
@@ -1184,6 +1206,42 @@ export function FreeCanvasDetailDialog({
                     <Stack gap="sm">
                       {editable ? (
                         <>
+                          <Label htmlFor="fc-note-owner">归属逻辑块</Label>
+                          <Select
+                            value={selectedNode.attachedToNodeId || "__global__"}
+                            onValueChange={(v) =>
+                              v === "__global__"
+                                ? onUpdateNode(selectedNode.id, {}, ["attachedToNodeId"])
+                                : onUpdateNode(selectedNode.id, { attachedToNodeId: v })
+                            }
+                          >
+                            <SelectTrigger id="fc-note-owner" size="sm">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="__global__">全局便签（顶部工具栏入口）</SelectItem>
+                              {nodes
+                                .filter((n) => n.nodeType !== "note")
+                                .map((n) => {
+                                  const label =
+                                    (n.nodeType === "module" && n.targetId && hydrated?.modules[n.targetId]?.title) ||
+                                    (n.nodeType === "mirror_item" &&
+                                      n.targetId &&
+                                      hydrated?.mirror_items[n.targetId]?.title) ||
+                                    (n.nodeType === "wiki_document" &&
+                                      n.targetId &&
+                                      hydrated?.wiki_docs[n.targetId]?.title) ||
+                                    n.title ||
+                                    n.targetSlug ||
+                                    n.id
+                                  return (
+                                    <SelectItem key={n.id} value={n.id}>
+                                      {label}
+                                    </SelectItem>
+                                  )
+                                })}
+                            </SelectContent>
+                          </Select>
                           <Label htmlFor="fc-note-title">便签标题</Label>
                           <Input
                             id="fc-note-title"
@@ -1585,6 +1643,81 @@ export function FreeCanvasDetailDialog({
                   />
                 )
               ) : null}
+            </div>
+          </ScrollRegion>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export interface FreeCanvasNotesDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  title: string
+  subtitle?: string | undefined
+  notes: readonly ProjectedNoteItem[]
+}
+
+const NOTE_SOURCE_LABEL: Record<ProjectedNoteItem["source"], string> = {
+  global_node: "全局便签",
+  attached_node: "逻辑块便签",
+  subcanvas_note: "模块便签",
+  local_note: "局部说明",
+}
+
+/**
+ * Clean centered modal showing either a logic block's attached sticky notes
+ * or the canvas's global sticky notes triggered from the top toolbar.
+ */
+export function FreeCanvasNotesDialog({
+  open,
+  onOpenChange,
+  title,
+  subtitle,
+  notes,
+}: FreeCanvasNotesDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="fc-detail-dialog-content sm:max-w-xl"
+        data-fc-notes-dialog="1"
+      >
+        <DialogHeader className="fc-detail-dialog-head">
+          <div className="flex items-center gap-2 pr-8">
+            <StickyNoteIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <DialogTitle className="truncate text-base">{title}</DialogTitle>
+            <Badge variant="secondary" className="shrink-0 text-[10px]">
+              {notes.length} 条
+            </Badge>
+          </div>
+          {subtitle ? (
+            <DialogDescription className="truncate text-xs">{subtitle}</DialogDescription>
+          ) : (
+            <DialogDescription className="sr-only">画布便签内容详情</DialogDescription>
+          )}
+        </DialogHeader>
+
+        <div className="fc-notes-dialog-scroll">
+          <ScrollRegion label="画布便签内容">
+            <div className="fc-inspector-body">
+              {notes.length === 0 ? (
+                <p className="text-xs text-muted-foreground">暂无便签内容。</p>
+              ) : (
+                notes.map((note) => (
+                  <div key={note.id} className="fc-notes-card">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground">{note.title}</span>
+                      <Badge variant="outline" className="shrink-0 text-[10px]">
+                        {NOTE_SOURCE_LABEL[note.source]}
+                      </Badge>
+                    </div>
+                    <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground/90">
+                      {note.body || "空白便签"}
+                    </p>
+                  </div>
+                ))
+              )}
             </div>
           </ScrollRegion>
         </div>

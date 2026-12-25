@@ -18,6 +18,21 @@ const HALO_PAD_X = 26
 const HALO_PAD_TOP = 36
 const HALO_PAD_BOTTOM = 18
 
+export interface ProjectedNoteItem {
+  /** Stable note ID (note node id, `${parentProjId}::${note.id}`, or `${projId}::localNote`) */
+  id: string
+  /** Underlying CanvasNode ID when backed by a persisted `note` node (omitted for `localNote`). */
+  nodeId?: string
+  title: string
+  body: string
+  tone?: CanvasTone
+  source: "attached_node" | "subcanvas_note" | "local_note" | "global_node"
+  /** Owning projected logic block ID when attached to a block; omitted for canvas-global notes. */
+  ownerProjId?: string
+  /** Human-readable title of the owning logic block. */
+  ownerTitle?: string
+}
+
 export interface ProjectedNode {
   /** Stable render ID: root node id, or `${parentProjId}::${childNode.id}` for inline expanded nodes */
   projId: string
@@ -29,9 +44,9 @@ export interface ProjectedNode {
   parentProjId?: string
   /** Source canvas module ID that owns this child node */
   ownerModuleId?: string
-  /** True when this block can fold/unfold (note / card / sub-canvas module) */
+  /** True when this block can fold/unfold (card / sub-canvas module) */
   collapsible: boolean
-  /** True when this module owns a child canvas that can expand inline */
+  /** True when this module owns a child canvas with logic blocks that can expand inline */
   hasSubcanvas: boolean
   /** True when content block is currently folded to slim title bar */
   collapsed: boolean
@@ -39,12 +54,14 @@ export interface ProjectedNode {
   subcanvasExpanded: boolean
   /** Number of distinct downstream outgoing branches from this node in its canvas scope */
   branchCount: number
-  /** True when this node has >= 2 downstream branches that can be folded/unfolded */
+  /** True when this node has >= 2 downstream branches and folding hides at least 1 exclusive downstream node */
   branchCollapsible: boolean
   /** True when downstream branches of this node are currently collapsed */
   branchCollapsed: boolean
-  /** Count shown on collapsed downstream branch badge (max of exclusive hidden downstream nodes & direct branches) */
+  /** Number of downstream logic nodes currently hidden by collapsing this node's branches */
   hiddenBranchCount: number
+  /** Notes attached to this logic block (explicitly bound, single-edge linked, sub-canvas notes, or localNote) */
+  attachedNotes: ProjectedNoteItem[]
   /** Resolved target module ID for module nodes */
   targetModuleId?: string
 }
@@ -54,8 +71,10 @@ export interface ProjectedEdge {
   fromProjId: string
   toProjId: string
   edge: CanvasEdge
-  origin: "root" | "branch" | "inline_subcanvas"
+  origin: "root" | "branch" | "inline_subcanvas" | "rollup"
   ownerProjId?: string
+  /** Underlying cross-boundary edges rolled up when `origin === "rollup"` */
+  rollupEdges?: CanvasEdge[]
 }
 
 export interface ProjectedSubcanvasHalo {
@@ -76,13 +95,15 @@ export interface ProjectedFreeCanvasScene {
   edges: ProjectedEdge[]
   groups: CanvasGroup[]
   halos: ProjectedSubcanvasHalo[]
+  /** Canvas-level global notes displayed via the top toolbar Notes button in Explore mode */
+  globalNotes: ProjectedNoteItem[]
 }
 
 export interface ProjectionOptions {
   rootItemId: string
   body: CanvasBody
   hydrated?: CanvasHydratedResult | undefined
-  /** Explicit per-projId fold overrides for note/card blocks (`true` = expanded, `false` = collapsed). */
+  /** Explicit per-projId fold overrides for card blocks (`true` = expanded, `false` = collapsed). */
   blockExpandedMap: Readonly<Record<string, boolean>>
   /** Set of projIds whose child canvas is currently expanded inline on this canvas. */
   expandedSubcanvasIds: ReadonlySet<string>
@@ -92,23 +113,200 @@ export interface ProjectionOptions {
   defaultExpandBlocks?: boolean
 }
 
+function resolveLogicNodeTitle(node: CanvasNode, hydrated?: CanvasHydratedResult): string {
+  if (node.nodeType === "module" && node.targetId) {
+    return hydrated?.modules[node.targetId]?.title ?? node.title ?? node.targetSlug ?? node.id
+  }
+  if (node.nodeType === "mirror_item" && node.targetId) {
+    return hydrated?.mirror_items[node.targetId]?.title ?? node.title ?? node.targetSlug ?? node.id
+  }
+  if (node.nodeType === "wiki_document" && node.targetId) {
+    return hydrated?.wiki_docs[node.targetId]?.title ?? node.title ?? node.targetSlug ?? node.id
+  }
+  return node.title ?? node.targetSlug ?? node.id
+}
+
+function extractUnattachedNotesFromModule(
+  mod: CanvasHydratedModule,
+  ownerProjId: string,
+  ownerTitle: string,
+): ProjectedNoteItem[] {
+  const childBody = ensureCanvasBody(mod.payload)
+  const logicIds = new Set(childBody.nodes.filter((n) => n.nodeType !== "note").map((n) => n.id))
+  const noteNodes = childBody.nodes.filter((n) => n.nodeType === "note")
+  if (noteNodes.length === 0) return []
+
+  const out: ProjectedNoteItem[] = []
+  for (const nn of noteNodes) {
+    if (nn.attachedToNodeId && logicIds.has(nn.attachedToNodeId)) continue
+    const connectedLogic = new Set<string>()
+    for (const e of childBody.edges) {
+      if (e.from === nn.id && logicIds.has(e.to)) connectedLogic.add(e.to)
+      else if (e.to === nn.id && logicIds.has(e.from)) connectedLogic.add(e.from)
+    }
+    if (connectedLogic.size === 1) continue
+    out.push({
+      id: `${ownerProjId}::subnote::${nn.id}`,
+      nodeId: nn.id,
+      title: nn.title || "模块便签",
+      body: nn.body || "",
+      ...(nn.tone ? { tone: nn.tone } : {}),
+      source: "subcanvas_note",
+      ownerProjId,
+      ownerTitle,
+    })
+  }
+  return out
+}
+
+interface ScopeNoteClassification {
+  logicNodes: CanvasNode[]
+  logicEdges: CanvasEdge[]
+  attachedNotesByLogicId: Map<string, ProjectedNoteItem[]>
+  unattachedNotes: ProjectedNoteItem[]
+}
+
+/**
+ * Separates sticky notes (`nodeType === "note"`) from logic blocks so notes never float detached in Explore mode:
+ * - Notes with `attachedToNodeId` or connected by edge(s) to a single logic block attach as an icon on that block;
+ * - Logic blocks' own `localNote` and unattached child-canvas notes also attach directly onto the logic block;
+ * - Remaining unattached root notes become global canvas notes accessible from the top toolbar.
+ */
+function classifyScopeNotes(
+  allNodes: readonly CanvasNode[],
+  allEdges: readonly CanvasEdge[],
+  hydrated: CanvasHydratedResult | undefined,
+  scopePrefix: string,
+  scopeKind: "root" | "subcanvas",
+  parentOwner?: { projId: string; title: string },
+): ScopeNoteClassification {
+  const logicNodes: CanvasNode[] = []
+  const noteNodes: CanvasNode[] = []
+  for (const n of allNodes) {
+    if (n.nodeType === "note") noteNodes.push(n)
+    else logicNodes.push(n)
+  }
+
+  const logicIds = new Set(logicNodes.map((n) => n.id))
+  const logicTitleById = new Map<string, string>()
+  const attachedNotesByLogicId = new Map<string, ProjectedNoteItem[]>()
+  const pushAttached = (logicId: string, item: ProjectedNoteItem) => {
+    const list = attachedNotesByLogicId.get(logicId) ?? []
+    if (!list.some((x) => x.id === item.id)) {
+      list.push(item)
+      attachedNotesByLogicId.set(logicId, list)
+    }
+  }
+
+  for (const ln of logicNodes) {
+    const projId = scopePrefix ? `${scopePrefix}::${ln.id}` : ln.id
+    const title = resolveLogicNodeTitle(ln, hydrated)
+    logicTitleById.set(ln.id, title)
+    if (ln.localNote?.trim()) {
+      pushAttached(ln.id, {
+        id: `${projId}::localNote`,
+        title: "局部说明",
+        body: ln.localNote.trim(),
+        tone: "amber",
+        source: "local_note",
+        ownerProjId: projId,
+        ownerTitle: title,
+      })
+    }
+    if (ln.nodeType === "module" && ln.targetId) {
+      const mod = hydrated?.modules[ln.targetId]
+      if (mod) {
+        for (const subNote of extractUnattachedNotesFromModule(mod, projId, title)) {
+          pushAttached(ln.id, subNote)
+        }
+      }
+    }
+  }
+
+  const unattachedNotes: ProjectedNoteItem[] = []
+  for (const nn of noteNodes) {
+    const noteProjId = scopePrefix ? `${scopePrefix}::${nn.id}` : nn.id
+    let ownerId: string | null = null
+    if (nn.attachedToNodeId && logicIds.has(nn.attachedToNodeId)) {
+      ownerId = nn.attachedToNodeId
+    } else {
+      const connectedLogic = new Set<string>()
+      for (const e of allEdges) {
+        if (e.from === nn.id && logicIds.has(e.to)) connectedLogic.add(e.to)
+        else if (e.to === nn.id && logicIds.has(e.from)) connectedLogic.add(e.from)
+      }
+      if (connectedLogic.size === 1) {
+        ownerId = [...connectedLogic][0]!
+      }
+    }
+
+    if (ownerId) {
+      const ownerProjId = scopePrefix ? `${scopePrefix}::${ownerId}` : ownerId
+      pushAttached(ownerId, {
+        id: noteProjId,
+        nodeId: nn.id,
+        title: nn.title || "逻辑便签",
+        body: nn.body || "",
+        ...(nn.tone ? { tone: nn.tone } : {}),
+        source: "attached_node",
+        ownerProjId,
+        ownerTitle: logicTitleById.get(ownerId) ?? ownerId,
+      })
+    } else if (scopeKind === "subcanvas" && parentOwner) {
+      unattachedNotes.push({
+        id: `${parentOwner.projId}::subnote::${nn.id}`,
+        nodeId: nn.id,
+        title: nn.title || "模块便签",
+        body: nn.body || "",
+        ...(nn.tone ? { tone: nn.tone } : {}),
+        source: "subcanvas_note",
+        ownerProjId: parentOwner.projId,
+        ownerTitle: parentOwner.title,
+      })
+    } else {
+      unattachedNotes.push({
+        id: noteProjId,
+        nodeId: nn.id,
+        title: nn.title || "全局便签",
+        body: nn.body || "",
+        ...(nn.tone ? { tone: nn.tone } : {}),
+        source: "global_node",
+      })
+    }
+  }
+
+  const logicEdges = allEdges.filter((e) => logicIds.has(e.from) && logicIds.has(e.to))
+  return { logicNodes, logicEdges, attachedNotesByLogicId, unattachedNotes }
+}
+
+interface RollupEdgeEntry {
+  from: string
+  to: string
+  edge: CanvasEdge
+  sourceEdges: CanvasEdge[]
+}
+
 interface BranchFoldingResult {
   visibleIds: Set<string>
   outCounts: Map<string, number>
+  foldableIds: Set<string>
   effectiveCollapsed: Set<string>
   hiddenCounts: Map<string, number>
+  rollupEdges: RollupEdgeEntry[]
 }
 
 /**
  * Cycle-safe multi-branch downstream visibility resolver for both DAGs and cyclic feedback graphs:
- * - Only nodes with >= 2 distinct outgoing targets in the current scope are branch-collapsible.
- * - Entry nodes are all 0-indegree nodes plus the leftmost/topmost node of any uncovered cyclic component.
- * - Cutting outgoing edges of collapsed nodes hides exclusively downstream nodes while keeping nodes
- *   still reachable via another active uncollapsed path visible.
+ * - A node is branch-collapsible when it has >= 2 distinct outgoing targets AND folding it actually hides
+ *   at least 1 exclusive downstream node;
+ * - Entry nodes are all 0-indegree nodes plus the leftmost/topmost node of any uncovered cyclic component;
+ * - Edges between two still-visible logic blocks are ALWAYS preserved (never erased by folding);
+ * - Cross-boundary edges from hidden nodes inside a folded subtree back to still-visible logic blocks are
+ *   rolled up onto the folded owner node as summary dashed association lines so no relation is ever lost.
  */
 function computeBranchFolding(
   nodes: ReadonlyArray<Pick<CanvasNode, "id" | "x" | "y">>,
-  edges: ReadonlyArray<Pick<CanvasEdge, "from" | "to">>,
+  edges: ReadonlyArray<CanvasEdge>,
   collapsedLocalIds: ReadonlySet<string>,
 ): BranchFoldingResult {
   const idSet = new Set(nodes.map((n) => n.id))
@@ -128,22 +326,8 @@ function computeBranchFolding(
   }
 
   const outCounts = new Map<string, number>()
-  const effectiveCollapsed = new Set<string>()
   for (const n of nodes) {
-    const cnt = outTargets.get(n.id)?.length ?? 0
-    outCounts.set(n.id, cnt)
-    if (cnt >= 2 && collapsedLocalIds.has(n.id)) {
-      effectiveCollapsed.add(n.id)
-    }
-  }
-
-  if (effectiveCollapsed.size === 0) {
-    return {
-      visibleIds: new Set(idSet),
-      outCounts,
-      effectiveCollapsed,
-      hiddenCounts: new Map(),
-    }
+    outCounts.set(n.id, outTargets.get(n.id)?.length ?? 0)
   }
 
   // Determine true entry nodes BEFORE cutting any edges so cyclic graphs always retain their leftmost root
@@ -177,28 +361,58 @@ function computeBranchFolding(
     }
   }
 
-  // BFS from entries without traversing outgoing edges of collapsed branch owners
-  const visibleIds = new Set<string>()
-  const queue: string[] = []
-  for (const id of entries) {
-    if (!visibleIds.has(id)) {
-      visibleIds.add(id)
-      queue.push(id)
+  const computeReachableWithout = (cutSet: ReadonlySet<string>): Set<string> => {
+    const vis = new Set<string>()
+    const queue: string[] = []
+    for (const id of entries) {
+      if (!vis.has(id)) {
+        vis.add(id)
+        queue.push(id)
+      }
     }
+    while (queue.length > 0) {
+      const u = queue.shift()!
+      if (cutSet.has(u)) continue
+      for (const v of outTargets.get(u) ?? []) {
+        if (!vis.has(v)) {
+          vis.add(v)
+          queue.push(v)
+        }
+      }
+    }
+    return vis
   }
-  while (queue.length > 0) {
-    const u = queue.shift()!
-    if (effectiveCollapsed.has(u)) continue
-    for (const v of outTargets.get(u) ?? []) {
-      if (!visibleIds.has(v)) {
-        visibleIds.add(v)
-        queue.push(v)
+
+  // Only nodes with >= 2 outgoing branches whose cut hides >= 1 exclusive downstream node are branch-collapsible
+  const foldableIds = new Set<string>()
+  const effectiveCollapsed = new Set<string>()
+  for (const n of nodes) {
+    if ((outCounts.get(n.id) ?? 0) < 2) continue
+    const reachableIfCut = computeReachableWithout(new Set([n.id]))
+    if (reachableIfCut.size < idSet.size) {
+      foldableIds.add(n.id)
+      if (collapsedLocalIds.has(n.id)) {
+        effectiveCollapsed.add(n.id)
       }
     }
   }
 
-  // Compute hidden downstream count per visible collapsed branch owner
+  if (effectiveCollapsed.size === 0) {
+    return {
+      visibleIds: new Set(idSet),
+      outCounts,
+      foldableIds,
+      effectiveCollapsed,
+      hiddenCounts: new Map(),
+      rollupEdges: [],
+    }
+  }
+
+  const visibleIds = computeReachableWithout(effectiveCollapsed)
+
+  // Track which visible collapsed owner(s) hide each hidden node & exact hidden node counts
   const hiddenCounts = new Map<string, number>()
+  const ownersOfHidden = new Map<string, Set<string>>()
   for (const u of effectiveCollapsed) {
     if (!visibleIds.has(u)) continue
     const visited = new Set<string>([u])
@@ -210,15 +424,71 @@ function computeBranchFolding(
       visited.add(cur)
       if (!visibleIds.has(cur)) {
         hidden.add(cur)
+        const set = ownersOfHidden.get(cur) ?? new Set<string>()
+        set.add(u)
+        ownersOfHidden.set(cur, set)
         for (const nxt of outTargets.get(cur) ?? []) {
           if (!visited.has(nxt)) q.push(nxt)
         }
       }
     }
-    hiddenCounts.set(u, Math.max(hidden.size, outCounts.get(u) ?? 0))
+    hiddenCounts.set(u, hidden.size)
   }
 
-  return { visibleIds, outCounts, effectiveCollapsed, hiddenCounts }
+  // Record existing direct visible-to-visible pairs so rolled-up edges never duplicate a direct association
+  const directVisiblePairs = new Set<string>()
+  for (const e of edges) {
+    if (visibleIds.has(e.from) && visibleIds.has(e.to)) {
+      directVisiblePairs.add(`${e.from}->${e.to}`)
+    }
+  }
+
+  // Roll up cross-boundary edges from hidden nodes back to still-visible logic blocks onto the collapsed owner
+  const rollupBuckets = new Map<string, { from: string; to: string; sourceEdges: CanvasEdge[] }>()
+  for (const e of edges) {
+    if (visibleIds.has(e.from) || !visibleIds.has(e.to)) continue
+    const owners = ownersOfHidden.get(e.from)
+    if (!owners) continue
+    for (const owner of owners) {
+      if (owner === e.to) continue
+      const pairKey = `${owner}->${e.to}`
+      if (directVisiblePairs.has(pairKey)) continue
+      const bucket = rollupBuckets.get(pairKey) ?? { from: owner, to: e.to, sourceEdges: [] }
+      bucket.sourceEdges.push(e)
+      rollupBuckets.set(pairKey, bucket)
+    }
+  }
+
+  const rollupEdges: RollupEdgeEntry[] = []
+  for (const { from, to, sourceEdges } of rollupBuckets.values()) {
+    const primary = sourceEdges[0]!
+    const labeled = sourceEdges.map((s) => s.label?.trim()).filter((v): v is string => Boolean(v))
+    const summaryLabel =
+      sourceEdges.length === 1
+        ? (labeled[0] ?? "折叠关联")
+        : labeled[0]
+          ? `${labeled[0]} (+${sourceEdges.length - 1})`
+          : `${sourceEdges.length} 条折叠关联`
+    const summaryPlain = sourceEdges
+      .map((s) => s.plain || s.label || `${s.from} → ${s.to}`)
+      .join("；")
+    rollupEdges.push({
+      from,
+      to,
+      sourceEdges,
+      edge: {
+        id: `rollup::${from}->${to}`,
+        from,
+        to,
+        edgeKind: primary.edgeKind ?? "async",
+        dashed: true,
+        label: summaryLabel,
+        plain: `折叠分支关联：${summaryPlain}`,
+      },
+    })
+  }
+
+  return { visibleIds, outCounts, foldableIds, effectiveCollapsed, hiddenCounts, rollupEdges }
 }
 
 function estimateNoteSize(node: CanvasNode): { w: number; h: number } {
@@ -242,8 +512,12 @@ function estimateCardSize(node: CanvasNode): { w: number; h: number } {
 function resolveHasSubcanvas(node: CanvasNode, mod?: CanvasHydratedModule): boolean {
   if (node.nodeType !== "module") return false
   if (mod) {
+    const childNodes = mod.payload.canvas?.nodes
+    if (childNodes && childNodes.length > 0) {
+      // Only treat as expandable sub-canvas when there is at least 1 non-note logic block inside
+      return childNodes.some((cn) => cn.nodeType !== "note")
+    }
     if (mod.stats.childCount > 0) return true
-    if ((mod.payload.canvas?.nodes?.length ?? 0) > 0) return true
   }
   return node.displayMode === "nested"
 }
@@ -411,8 +685,16 @@ function buildInlineSubtree(
   options: ProjectionOptions,
 ): SubtreeBuildResult {
   const childBody = ensureCanvasBody(mod.payload)
-  const allRawNodes = childBody.nodes
-  const allRawEdges = childBody.edges
+  const classified = classifyScopeNotes(
+    childBody.nodes,
+    childBody.edges,
+    options.hydrated,
+    parentProjId,
+    "subcanvas",
+    { projId: parentProjId, title: mod.title },
+  )
+  const allRawNodes = classified.logicNodes
+  const allRawEdges = classified.logicEdges
   if (allRawNodes.length === 0) {
     return { nodes: [], edges: [], halos: [], haloW: 240, haloH: 80, entryProjIds: [] }
   }
@@ -433,11 +715,9 @@ function buildInlineSubtree(
   }
   const branchFold = computeBranchFolding(allRawNodes, allRawEdges, localCollapsedBranches)
   const rawNodes = allRawNodes.filter((n) => branchFold.visibleIds.has(n.id))
+  // Always keep edges between still-visible logic blocks even when one endpoint collapsed other branches
   const rawEdges = allRawEdges.filter(
-    (e) =>
-      branchFold.visibleIds.has(e.from) &&
-      branchFold.visibleIds.has(e.to) &&
-      !branchFold.effectiveCollapsed.has(e.from),
+    (e) => branchFold.visibleIds.has(e.from) && branchFold.visibleIds.has(e.to),
   )
 
   const idSet = new Set(rawNodes.map((n) => n.id))
@@ -502,7 +782,7 @@ function buildInlineSubtree(
       meta.hasSubcanvas &&
       Boolean(meta.mod) &&
       !nextAncestors.has(meta.mod!.id) &&
-      (meta.mod!.payload.canvas?.nodes?.length ?? 0) > 0
+      (meta.mod!.payload.canvas?.nodes?.some((cn) => cn.nodeType !== "note") ?? false)
     const subExpanded = canExpandSub && options.expandedSubcanvasIds.has(projId)
     const size = expandedBlock ? meta.expandedSize : meta.collapsedSize
     const nested =
@@ -597,6 +877,7 @@ function buildInlineSubtree(
     const d = draftById.get(n.id)!
     const pos = localPos.get(n.id) ?? { x: HALO_PAD_X, y: HALO_PAD_TOP }
     const bCount = branchFold.outCounts.get(n.id) ?? 0
+    const bCollapsible = branchFold.foldableIds.has(n.id)
     const bCollapsed = branchFold.effectiveCollapsed.has(n.id)
     const projected: ProjectedNode = {
       projId: d.projId,
@@ -610,9 +891,10 @@ function buildInlineSubtree(
       collapsed: d.collapsed,
       subcanvasExpanded: d.subcanvasExpanded,
       branchCount: bCount,
-      branchCollapsible: bCount >= 2,
+      branchCollapsible: bCollapsible,
       branchCollapsed: bCollapsed,
-      hiddenBranchCount: bCollapsed ? (branchFold.hiddenCounts.get(n.id) ?? bCount) : 0,
+      hiddenBranchCount: bCollapsed ? (branchFold.hiddenCounts.get(n.id) ?? 0) : 0,
+      attachedNotes: classified.attachedNotesByLogicId.get(n.id) ?? [],
       ...(d.targetModuleId ? { targetModuleId: d.targetModuleId } : {}),
     }
     outNodes.push(projected)
@@ -636,12 +918,15 @@ function buildInlineSubtree(
         })
       }
       const tone = d.nestedMod.payload.tone ?? MODULE_KIND_META[d.nestedMod.payload.moduleKind ?? "capability"].defaultTone
+      const logicChildCount =
+        d.nestedMod.payload.canvas?.nodes?.filter((cn) => cn.nodeType !== "note").length ??
+        d.nestedMod.stats.childCount
       outHalos.push({
         parentProjId: d.projId,
         moduleId: d.nestedMod.id,
         title: d.nestedMod.title,
         tone,
-        childCount: d.nestedMod.payload.canvas?.nodes?.length ?? d.nestedMod.stats.childCount,
+        childCount: logicChildCount,
         depth: depth + 1,
         x: childHaloX,
         y: childHaloY,
@@ -683,6 +968,19 @@ function buildInlineSubtree(
     })
   }
 
+  for (const ru of branchFold.rollupEdges) {
+    if (!idSet.has(ru.from) || !idSet.has(ru.to)) continue
+    outEdges.push({
+      id: `${parentProjId}::${ru.edge.id}`,
+      fromProjId: `${parentProjId}::${ru.from}`,
+      toProjId: `${parentProjId}::${ru.to}`,
+      edge: ru.edge,
+      origin: "rollup",
+      ownerProjId: parentProjId,
+      rollupEdges: ru.sourceEdges,
+    })
+  }
+
   // Entry child nodes: in-degree 0 modules/cards (excluding standalone notes unless everything is notes), capped nicely
   const zeroIn = rawNodes.filter((n) => (indeg.get(n.id) ?? 0) === 0 && n.nodeType !== "note")
   const entryCandidates =
@@ -709,9 +1007,22 @@ function buildInlineSubtree(
  */
 export function computeProjectedFreeCanvas(options: ProjectionOptions): ProjectedFreeCanvasScene {
   const { rootItemId, body, hydrated, expandedSubcanvasIds } = options
-  const allRawNodes = body.nodes
+  if (body.nodes.length === 0) {
+    return { nodes: [], edges: [], groups: body.groups, halos: [], globalNotes: [] }
+  }
+
+  // Classify sticky notes first: attached notes become icons on logic blocks; unattached root notes move to toolbar
+  const rootClassified = classifyScopeNotes(body.nodes, body.edges, hydrated, "", "root")
+  const allRawNodes = rootClassified.logicNodes
+  const allLogicEdges = rootClassified.logicEdges
   if (allRawNodes.length === 0) {
-    return { nodes: [], edges: [], groups: body.groups, halos: [] }
+    return {
+      nodes: [],
+      edges: [],
+      groups: [],
+      halos: [],
+      globalNotes: rootClassified.unattachedNotes,
+    }
   }
 
   // Apply root-level multi-branch downstream folding before computing projected positions
@@ -721,7 +1032,7 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
       if (!id.includes("::")) rootCollapsedBranches.add(id)
     }
   }
-  const rootBranchFold = computeBranchFolding(allRawNodes, body.edges, rootCollapsedBranches)
+  const rootBranchFold = computeBranchFolding(allRawNodes, allLogicEdges, rootCollapsedBranches)
   const rawNodes = allRawNodes.filter((n) => rootBranchFold.visibleIds.has(n.id))
 
   // 1. Compute base projected dimensions for each visible root node
@@ -739,6 +1050,7 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
     branchCollapsible: boolean
     branchCollapsed: boolean
     hiddenBranchCount: number
+    attachedNotes: ProjectedNoteItem[]
     targetModuleId?: string
     mod?: CanvasHydratedModule
     subtree?: SubtreeBuildResult
@@ -752,7 +1064,7 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
       meta.hasSubcanvas &&
       Boolean(meta.mod) &&
       !rootAncestors.has(meta.mod!.id) &&
-      (meta.mod!.payload.canvas?.nodes?.length ?? 0) > 0
+      (meta.mod!.payload.canvas?.nodes?.some((cn) => cn.nodeType !== "note") ?? false)
     const subExpanded = canExpandSub && expandedSubcanvasIds.has(n.id)
     const size = expandedBlock ? meta.expandedSize : meta.collapsedSize
     const subtree =
@@ -760,6 +1072,7 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
         ? buildInlineSubtree(n.id, meta.mod, 1, rootAncestors, options)
         : undefined
     const bCount = rootBranchFold.outCounts.get(n.id) ?? 0
+    const bCollapsible = rootBranchFold.foldableIds.has(n.id)
     const bCollapsed = rootBranchFold.effectiveCollapsed.has(n.id)
     return {
       raw: n,
@@ -772,9 +1085,10 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
       collapsed: meta.hasSubcanvas ? !subExpanded : meta.collapsible ? !expandedBlock : false,
       subcanvasExpanded: subExpanded,
       branchCount: bCount,
-      branchCollapsible: bCount >= 2,
+      branchCollapsible: bCollapsible,
       branchCollapsed: bCollapsed,
-      hiddenBranchCount: bCollapsed ? (rootBranchFold.hiddenCounts.get(n.id) ?? bCount) : 0,
+      hiddenBranchCount: bCollapsed ? (rootBranchFold.hiddenCounts.get(n.id) ?? 0) : 0,
+      attachedNotes: rootClassified.attachedNotesByLogicId.get(n.id) ?? [],
       ...(n.nodeType === "module" && n.targetId ? { targetModuleId: n.targetId } : {}),
       ...(meta.mod ? { mod: meta.mod } : {}),
       ...(subtree ? { subtree } : {}),
@@ -963,14 +1277,15 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
       branchCollapsible: w.branchCollapsible,
       branchCollapsed: w.branchCollapsed,
       hiddenBranchCount: w.hiddenBranchCount,
+      attachedNotes: w.attachedNotes,
       ...(w.targetModuleId ? { targetModuleId: w.targetModuleId } : {}),
     })
   }
 
   const rootIdSet = new Set(working.map((w) => w.raw.id))
-  for (const e of body.edges) {
+  // Always keep edges between still-visible logic blocks (never drop visible-to-visible links on branch fold)
+  for (const e of allLogicEdges) {
     if (!rootIdSet.has(e.from) || !rootIdSet.has(e.to)) continue
-    if (rootBranchFold.effectiveCollapsed.has(e.from)) continue
     outEdges.push({
       id: e.id,
       fromProjId: e.from,
@@ -980,19 +1295,35 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
     })
   }
 
+  // Emit rolled-up association edges for cross-boundary links from folded subtrees back to visible logic blocks
+  for (const ru of rootBranchFold.rollupEdges) {
+    if (!rootIdSet.has(ru.from) || !rootIdSet.has(ru.to)) continue
+    outEdges.push({
+      id: ru.edge.id,
+      fromProjId: ru.from,
+      toProjId: ru.to,
+      edge: ru.edge,
+      origin: "rollup",
+      ownerProjId: ru.from,
+      rollupEdges: ru.sourceEdges,
+    })
+  }
+
   // Attach expanded sub-canvas nodes, halos, branch curves, and internal edges
   for (const placed of placedHalos) {
     const { owner, x: hx, y: hy, w: hw, h: hh } = placed
     const sub = owner.subtree!
     const mod = owner.mod!
     const tone = mod.payload.tone ?? MODULE_KIND_META[mod.payload.moduleKind ?? "capability"].defaultTone
+    const logicChildCount =
+      mod.payload.canvas?.nodes?.filter((cn) => cn.nodeType !== "note").length ?? mod.stats.childCount
 
     outHalos.push({
       parentProjId: owner.raw.id,
       moduleId: mod.id,
       title: mod.title,
       tone,
-      childCount: mod.payload.canvas?.nodes?.length ?? mod.stats.childCount,
+      childCount: logicChildCount,
       depth: 1,
       x: hx,
       y: hy,
@@ -1036,22 +1367,27 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
     outEdges.push(...sub.edges)
   }
 
-  // Recompute group boxes cleanly around their projected root members
-  const outGroups: CanvasGroup[] = body.groups.map((g) => {
+  // Recompute group boxes cleanly around their visible projected root members (omit groups with 0 visible members)
+  const outGroups: CanvasGroup[] = []
+  for (const g of body.groups) {
+    const hadAnyOrigMembers = body.nodes.some((n) => n.parentGroupId === g.id)
     const members = working.filter((w) => w.raw.parentGroupId === g.id)
-    if (members.length === 0) return g
+    if (members.length === 0) {
+      if (!hadAnyOrigMembers) outGroups.push(g)
+      continue
+    }
     const minX = Math.min(...members.map((m) => m.x))
     const minY = Math.min(...members.map((m) => m.y))
     const maxX = Math.max(...members.map((m) => m.x + m.w))
     const maxY = Math.max(...members.map((m) => m.y + m.h))
-    return {
+    outGroups.push({
       ...g,
       x: minX - 18,
       y: minY - 38,
       w: Math.max(220, maxX - minX + 36),
       h: Math.max(96, maxY - minY + 56),
-    }
-  })
+    })
+  }
 
   // Also ensure any outer halo wasn't collided by the root final pass
   void rootPosById
@@ -1061,5 +1397,6 @@ export function computeProjectedFreeCanvas(options: ProjectionOptions): Projecte
     edges: outEdges,
     groups: outGroups,
     halos: outHalos,
+    globalNotes: rootClassified.unattachedNotes,
   }
 }

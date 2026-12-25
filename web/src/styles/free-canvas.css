@@ -286,6 +286,12 @@
   opacity: 0.85;
 }
 
+.fc-edge-path--rollup {
+  stroke: color-mix(in oklch, var(--primary) 64%, var(--muted-foreground));
+  stroke-width: 1.45;
+  opacity: 0.86;
+}
+
 .fc-edge-path--hover {
   stroke-width: 2.1;
 }
@@ -463,6 +469,63 @@
 .fc-fold-btn--open {
   color: var(--primary);
   background: color-mix(in oklch, var(--primary) 16%, transparent);
+}
+
+/* Inline sticky-note icon attached to a logic block & global toolbar notes badge */
+.fc-note-badge-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 4px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in oklch, var(--llmwiki-tone-amber) 45%, var(--border));
+  background: color-mix(in oklch, var(--llmwiki-tone-amber-soft, var(--muted)) 65%, var(--card));
+  color: color-mix(in oklch, var(--llmwiki-tone-amber) 82%, var(--foreground));
+  font-family: var(--fa-mono);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.fc-note-badge-btn:hover {
+  border-color: var(--llmwiki-tone-amber);
+  background: color-mix(in oklch, var(--llmwiki-tone-amber) 18%, var(--card));
+  color: var(--foreground);
+}
+
+.fc-global-notes-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--llmwiki-tone-amber) 18%, transparent);
+  color: color-mix(in oklch, var(--llmwiki-tone-amber) 85%, var(--foreground));
+  font-family: var(--fa-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.fc-notes-dialog-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 62vh;
+}
+
+.fc-notes-card {
+  padding: 11px 13px;
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in oklch, var(--llmwiki-tone-amber) 42%, var(--border));
+  background: color-mix(in oklch, var(--llmwiki-tone-amber-soft, var(--muted)) 42%, var(--card));
 }
 
 /* Mind-map downstream multi-branch fold handle attached to right outgoing anchor */

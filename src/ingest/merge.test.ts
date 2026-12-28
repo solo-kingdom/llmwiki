@@ -41,12 +41,12 @@ describe("mergeFrontmatter", () => {
     expect(fm.confidence).toBe("high");
     expect(fm.status).toBe("validated");
     expect(fm.last_verified).toBe("2026-11-25");
-    expect(fm.review_after).toBe("2027-02-25");
+    expect(fm.review_after).toBe("");
     expect(fm.aliases).toEqual(["pg-pool", "pool-exhausted"]);
     expect(fm.symptoms).toEqual(["timeout", "too many clients"]);
   });
 
-  it("rolls stale review_after forward when ingest merge updates last_verified without review_after", () => {
+  it("strips legacy review_after during ingest merge", () => {
     const oldYaml = [
       "title: VisualDensity Pitfall",
       "type: experience",
@@ -63,7 +63,7 @@ describe("mergeFrontmatter", () => {
     const merged = mergeFrontmatter(oldYaml, newYaml);
     const fm = parseFrontmatter(`---\n${merged}---\n\nBody`);
     expect(fm.last_verified).toBe("2026-12-17");
-    expect(fm.review_after).toBe("2027-06-16");
+    expect(fm.review_after).toBe("");
   });
 });
 

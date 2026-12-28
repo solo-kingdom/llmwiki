@@ -281,7 +281,7 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
           fm.status ?? "",
           fm.kind ?? "",
           fm.last_verified ?? "",
-          fm.review_after ?? "",
+          "",
           fm.archived_at ?? "",
           fm.archive_reason ?? "",
           fm.superseded_by ?? "",
@@ -387,8 +387,7 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
         }
       }
       if (filter.review_overdue) {
-        args.push(filter.today || todayIsoDate());
-        sql += `AND COALESCE(archived_at, '') = '' AND COALESCE(review_after, '') != '' AND review_after < $${args.length} `;
+        sql += "AND 1 = 0 ";
       }
       if (filter.updated_after && filter.updated_after.trim()) {
         args.push(filter.updated_after.trim());

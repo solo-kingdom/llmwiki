@@ -12,7 +12,7 @@ The sidebar is organized into **Space Context → Knowledge Base → Workbench �
 
 | Group | Page | Purpose & Key Capabilities |
 | --- | --- | --- |
-| Home | **Dashboard (`/`)** | Multi-space strip with recent delta indicators, actionable pending attention bar (failed jobs, overdue reviews, dirty archives), three-domain coverage, health metrics, 90-day contribution heatmap, and deep-linked activity feeds |
+| Home | **Dashboard (`/`)** | Multi-space strip with recent delta indicators, actionable pending attention bar (failed jobs, dirty archives), three-domain coverage, health metrics, 90-day contribution heatmap, and deep-linked activity feeds |
 | Knowledge Base | **Blueprint (`/mirror`)** | Shown when `mirror_enabled` is on: 2 interactive Flow Atlas canvases (`architecture` / `flows` with split WYSIWYG spec editor, drag layout, and drill-down) + 5 structured registries (`entities` / `enums` / `configs` / `data` / `interfaces`) |
 | Knowledge Base | **Wiki (`/wiki`)** | Global & folder overviews (`/wiki/folder/*`), topic tree, rich reader (Callouts, Mermaid, KaTeX, inline Blueprint preview cards), and split Markdown editor (`E` to edit, `⌘S` to save, `[[` wikilink & `[[blueprint:...]]` autocomplete) |
 | Knowledge Base | **Archives (`/archives`)** | Raw file & multi-level folder tree, drag-and-drop upload, inline preview (Markdown, sandboxed HTML, images, range media, PDF, text edit), sync status banner, and bidirectional Wiki/Blueprint links |

@@ -156,9 +156,6 @@ export function workspaceApi(ctx: ApiContext) {
               if (doc.page_status === "draft") lifecycle.draft += 1;
               else if (doc.page_status === "validated") lifecycle.validated += 1;
               else if (doc.page_status === "deprecated") lifecycle.deprecated += 1;
-              if (!doc.archived_at && doc.review_after && doc.review_after < today) {
-                lifecycle.review_overdue += 1;
-              }
             }
           } else if (doc.source_kind === "source") {
             overview.counts.sources += 1;

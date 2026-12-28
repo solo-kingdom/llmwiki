@@ -1,5 +1,4 @@
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { rollForwardReviewAfter } from "../engine/frontmatter.js";
 import type { IngestRunner } from "../harness/ingest_runner.js";
 import { diffMergeBody } from "./diff_merge.js";
 import { composeSystemPrompt } from "./prompts.js";
@@ -26,7 +25,6 @@ const PREFER_NEW_IF_SET_KEYS = [
   "status",
   "kind",
   "last_verified",
-  "review_after",
 ];
 
 function splitWikiPage(content: string): { frontmatter: string; body: string; hasFrontmatter: boolean } {
@@ -112,16 +110,7 @@ export function mergeFrontmatter(
       out[key] = oldMap[key];
     }
   }
-  if (!isEmptyYamlValue(newMap.last_verified) && isEmptyYamlValue(newMap.review_after)) {
-    const asIso = (v: unknown) =>
-      v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "string" ? v.trim() : "";
-    const rolled = rollForwardReviewAfter({
-      oldLastVerified: asIso(oldMap.last_verified),
-      oldReviewAfter: asIso(oldMap.review_after),
-      newLastVerified: asIso(newMap.last_verified),
-    });
-    if (rolled) out.review_after = rolled;
-  }
+  delete out.review_after;
   return marshalYamlMap(out);
 }
 

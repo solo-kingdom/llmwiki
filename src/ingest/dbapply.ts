@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { chunkText, defaultChunkConfig, loadChunkConfig, type ChunkConfig } from "../engine/chunker.js";
-import { getMetadataJSON, parseFrontmatter, titleFromFilename } from "../engine/frontmatter.js";
+import {
+  getMetadataJSON,
+  parseFrontmatter,
+  titleFromFilename,
+  upsertFrontmatterFields,
+} from "../engine/frontmatter.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { ReferenceParser } from "../engine/references.js";
 import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
@@ -222,10 +227,15 @@ export async function pageDocument(db: Store, rel: string, data: Uint8Array): Pr
   const filename = path.basename(rel);
   let dir = `/${path.dirname(rel).replace(/^\.\/?/, "").replace(/\/+$/, "")}/`;
   if (dir === "//" || dir === "/./") dir = "/";
-  const content = new TextDecoder().decode(data);
-  const frontmatter = parseFrontmatter(content);
+  const rawContent = new TextDecoder().decode(data);
+  const rawFrontmatter = parseFrontmatter(rawContent);
+  const content = rawFrontmatter.review_after
+    ? upsertFrontmatterFields(rawContent, {}, ["review_after"])
+    : rawContent;
+  const frontmatter = rawFrontmatter.review_after ? parseFrontmatter(content) : rawFrontmatter;
   const title = frontmatter.title || titleFromFilename(filename);
-  const hash = createHash("sha256").update(data).digest("hex");
+  const contentBytes = rawFrontmatter.review_after ? new TextEncoder().encode(content) : data;
+  const hash = createHash("sha256").update(contentBytes).digest("hex");
   const pageType = resolvePageType(frontmatter.type, "", rel);
   const doc: Document = {
     id: "",
@@ -236,7 +246,7 @@ export async function pageDocument(db: Store, rel: string, data: Uint8Array): Pr
     relative_path: rel,
     source_kind: "wiki",
     file_type: "md",
-    file_size: data.length,
+    file_size: contentBytes.length,
     document_number: 0,
     status: "ready",
     page_count: 0,
@@ -257,7 +267,7 @@ export async function pageDocument(db: Store, rel: string, data: Uint8Array): Pr
     page_status: frontmatter.status ?? "",
     experience_kind: frontmatter.kind ?? "",
     last_verified: frontmatter.last_verified ?? "",
-    review_after: frontmatter.review_after ?? "",
+    review_after: "",
     archived_at: frontmatter.archived_at ?? "",
     archive_reason: frontmatter.archive_reason ?? "",
     superseded_by: frontmatter.superseded_by ?? "",

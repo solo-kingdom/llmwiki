@@ -244,7 +244,7 @@ function toPageItem(doc: Document, spaceId?: string, spaceName?: string): Dashbo
     confidence: doc.confidence ?? "",
     created_at: doc.created_at || "",
     updated_at: doc.updated_at || "",
-    review_after: doc.review_after ?? "",
+    review_after: "",
     ...(spaceId ? { space_id: spaceId } : {}),
     ...(spaceName ? { space_name: spaceName } : {}),
   };
@@ -357,7 +357,6 @@ async function collectSpaceDashboardData(
 
   const pageTypes = emptyPageTypes();
   const activePages: Document[] = [];
-  const overdueDocs: Document[] = [];
 
   let wikiArchived = 0;
   let wikiDraft = 0;
@@ -387,10 +386,6 @@ async function collectSpaceDashboardData(
     if (doc.page_status === "draft") wikiDraft += 1;
     else if (doc.page_status === "validated") wikiValidated += 1;
     else if (doc.page_status === "deprecated") wikiDeprecated += 1;
-
-    if (doc.review_after && doc.review_after < today) {
-      overdueDocs.push(doc);
-    }
 
     const createdMs = parseTimestampMs(doc.created_at || doc.updated_at);
     if (createdMs >= window.sinceMs) {
@@ -424,10 +419,7 @@ async function collectSpaceDashboardData(
     .slice(0, limit)
     .map((doc) => toPageItem(doc, spaceId, spaceName));
 
-  const overduePages = [...overdueDocs]
-    .sort((a, b) => (a.review_after ?? "").localeCompare(b.review_after ?? ""))
-    .slice(0, limit)
-    .map((doc) => toPageItem(doc, spaceId, spaceName));
+  const overduePages: DashboardPageItem[] = [];
 
   const spaceMeta = {
     ...(spaceId ? { space_id: spaceId } : {}),
@@ -542,7 +534,7 @@ async function collectSpaceDashboardData(
       wiki_draft: wikiDraft,
       wiki_validated: wikiValidated,
       wiki_deprecated: wikiDeprecated,
-      review_overdue: overdueDocs.length,
+      review_overdue: 0,
       archive_files: archiveFiles.length,
       recent_created_pages: recentCreatedPages,
       recent_updated_pages: recentUpdatedPages,
@@ -665,7 +657,6 @@ async function buildSpaceOverview(
   ]);
 
   let wikiActive = 0;
-  let reviewOverdue = 0;
   let recentCreatedPages = 0;
   let recentUpdatedPages = 0;
   let lastUpdated = "";
@@ -678,9 +669,6 @@ async function buildSpaceOverview(
       continue;
     }
     wikiActive += 1;
-    if (doc.review_after && doc.review_after < today) {
-      reviewOverdue += 1;
-    }
     const createdMs = parseTimestampMs(doc.created_at || doc.updated_at);
     if (createdMs >= sinceMs) {
       recentCreatedPages += 1;
@@ -705,7 +693,7 @@ async function buildSpaceOverview(
     jobs_running: (jobResult.counts.queued ?? 0) + (jobResult.counts.running ?? 0),
     jobs_failed: jobResult.counts.failed ?? 0,
     reviews_pending: 0,
-    review_overdue: reviewOverdue,
+    review_overdue: 0,
     last_updated: lastUpdated,
   };
 }

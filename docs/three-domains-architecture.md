@@ -77,7 +77,7 @@ Duplicating the same facts across domains creates immediate drift. `llmwiki` enf
 2. **Cross-Domain Knowledge Graph (`/wiki/graph`)**:
    - Visualizes Wiki documents alongside optional Blueprint (`mirror`) and Archive (`archives`) nodes and cross-domain edges, with orphan highlighting (`?orphans=1`) and multi-hop neighborhood inspection.
 3. **Continuous Lint & Self-Healing (`/lint`)**:
-   - `GET /api/v1/lint` audits all three domains in one pass, covering Wiki integrity (`dead_link`, `ambiguous_link`, `orphan_page`, `review_overdue`, `misplaced_wiki_page`, `folder_metadata_missing`) and Blueprint health:
+   - `GET /api/v1/lint` audits all three domains in one pass, covering Wiki integrity (`dead_link`, `ambiguous_link`, `orphan_page`, `misplaced_wiki_page`, `folder_metadata_missing`) and Blueprint health:
      - `mirror_dangling_link` (`error`): Wiki `[[blueprint:...]]` link or `mirror_links` record points to a deleted/missing target.
      - `mirror_flow_dangling_ref` (`warning`): Flow Atlas node or config `refItemId` references a deleted/missing registry item.
      - `mirror_verification_overdue` (`warning`): Verified Blueprint item exceeds its 90-day verification window, or a `draft` item stays unverified for more than 30 days.

@@ -11,7 +11,6 @@ import {
   isValidIsoDate,
   mergeFrontmatterPatch,
   parseFrontmatter,
-  rollForwardReviewAfter,
   upsertFrontmatterFields,
   type FrontmatterMergePatch,
 } from "../engine/frontmatter.js";
@@ -567,14 +566,17 @@ export function documentsApi(ctx: ApiContext) {
         if (conflict) return conflict;
 
         doc.content = req.content ?? "";
-        doc.content_hash = contentHash(doc.content);
         if (doc.source_kind === "wiki") {
           const fm = parseFrontmatter(doc.content);
+          if (fm.review_after) {
+            doc.content = upsertFrontmatterFields(doc.content, {}, ["review_after"]);
+          }
           if (fm.type) {
             doc.page_type = resolvePageType(fm.type, doc.page_type ?? "", doc.relative_path);
           }
           syncDocumentMetaFromContent(doc);
         }
+        doc.content_hash = contentHash(doc.content);
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
           applyPageWrite(ctx, "manual", "update page content", doc, "update"),
         );
@@ -627,31 +629,10 @@ export function documentsApi(ctx: ApiContext) {
               return writeError(c, 400, `invalid last_verified date: ${mergePatch.last_verified}`);
             }
           }
-          if (mergePatch.review_after !== undefined) {
-            const ra = mergePatch.review_after.trim();
-            if (ra && !isValidIsoDate(ra)) {
-              return writeError(c, 400, `invalid review_after date: ${mergePatch.review_after}`);
-            }
-          }
           if (mergePatch.date !== undefined) {
             const dt = mergePatch.date.trim();
             if (dt && !isValidIsoDate(dt)) {
               return writeError(c, 400, `invalid date: ${mergePatch.date}`);
-            }
-          }
-          if (mergePatch.review_after !== undefined) {
-            const ra = mergePatch.review_after.trim();
-            const currentFm = parseFrontmatter(doc.content ?? "");
-            const effectiveLv =
-              mergePatch.last_verified !== undefined
-                ? mergePatch.last_verified.trim()
-                : (currentFm.last_verified ?? "").trim();
-            if (ra && effectiveLv && isValidIsoDate(ra) && isValidIsoDate(effectiveLv) && ra < effectiveLv) {
-              return writeError(
-                c,
-                400,
-                `review_after (${ra}) cannot be earlier than last_verified (${effectiveLv})`,
-              );
             }
           }
         }
@@ -764,8 +745,6 @@ export function documentsApi(ctx: ApiContext) {
           existing.page_status = status;
           fmUpdates.status = status;
         }
-        const prevLastVerified = (existing.last_verified ?? "").trim();
-        const prevReviewAfter = (existing.review_after ?? "").trim();
         if (req.last_verified !== undefined) {
           const lv = req.last_verified.trim();
           if (lv && !isValidIsoDate(lv)) {
@@ -774,31 +753,9 @@ export function documentsApi(ctx: ApiContext) {
           existing.last_verified = lv;
           fmUpdates.last_verified = lv;
         }
-        if (req.review_after !== undefined) {
-          const ra = req.review_after.trim();
-          if (ra && !isValidIsoDate(ra)) {
-            return writeError(c, 400, `invalid review_after date: ${req.review_after}`);
-          }
-          const effectiveLv = (existing.last_verified ?? "").trim();
-          if (ra && effectiveLv && isValidIsoDate(effectiveLv) && ra < effectiveLv) {
-            return writeError(
-              c,
-              400,
-              `review_after (${ra}) cannot be earlier than last_verified (${effectiveLv})`,
-            );
-          }
-          existing.review_after = ra;
-          fmUpdates.review_after = ra;
-        } else if (req.last_verified !== undefined) {
-          const rolled = rollForwardReviewAfter({
-            oldLastVerified: prevLastVerified,
-            oldReviewAfter: prevReviewAfter,
-            newLastVerified: existing.last_verified,
-          });
-          if (rolled) {
-            existing.review_after = rolled;
-            fmUpdates.review_after = rolled;
-          }
+        if (existing.review_after || req.review_after !== undefined) {
+          existing.review_after = "";
+          fmUpdates.review_after = "";
         }
         if (req.aliases !== undefined) {
           existing.aliases = req.aliases.map((a) => a.trim()).filter(Boolean);

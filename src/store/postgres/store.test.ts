@@ -699,7 +699,7 @@ describe.skipIf(!databaseUrl)("postgres store integration", () => {
       review_overdue: true,
       today: "2026-11-25",
     });
-    expect(overdue.some((doc) => doc.id === pitfallId)).toBe(true);
+    expect(overdue).toEqual([]);
 
     // In-place archive isolates from default list & search, but keeps getDocument readable
     const archivedDoc = buildArchivedDocument(created!, {

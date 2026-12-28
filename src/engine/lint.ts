@@ -327,7 +327,6 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
         ["date", fm.date],
         ["created", fm.created ?? ""],
         ["last_verified", fm.last_verified ?? ""],
-        ["review_after", fm.review_after ?? ""],
         ["archived_at", fm.archived_at ?? ""],
         ["captured_at", fm.captured_at ?? ""],
       ] as const) {
@@ -339,21 +338,6 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
             message: `${field} 必须是有效的 YYYY-MM-DD，当前为 "${val}"`,
           });
         }
-      }
-
-      if (
-        fm.last_verified &&
-        fm.review_after &&
-        isValidIsoDate(fm.last_verified) &&
-        isValidIsoDate(fm.review_after) &&
-        fm.review_after < fm.last_verified
-      ) {
-        issues.push({
-          severity: LINT_SEVERITY_ERROR,
-          code: LINT_CODE_DATE_INVALID,
-          path: page.relPath,
-          message: `review_after (${fm.review_after}) 早于 last_verified (${fm.last_verified})`,
-        });
       }
 
       if (fm.confidence === "high" && !fm.last_verified) {
@@ -492,15 +476,6 @@ export function lintPages(pages: LintPageInput[], options: LintOptions = {}): Li
             });
           }
         }
-      }
-
-      if (!archived && fm.review_after && isValidIsoDate(fm.review_after) && fm.review_after < today) {
-        issues.push({
-          severity: LINT_SEVERITY_WARNING,
-          code: LINT_CODE_REVIEW_OVERDUE,
-          path: page.relPath,
-          message: `复审日期已过: ${fm.review_after}`,
-        });
       }
     }
 
@@ -897,13 +872,10 @@ function countActivePitfallInstances(
 
 function computeStatsFromParsed(
   parsedPages: ParsedLintPage[],
-  issues: LintIssue[],
+  _issues: LintIssue[],
   sourceCount: number,
 ): LintStats {
   const business = parsedPages.filter((p) => !p.page.isSystem);
-  const overduePaths = new Set(
-    issues.filter((i) => i.code === LINT_CODE_REVIEW_OVERDUE).map((i) => i.path),
-  );
   let lastUpdated = "";
   let active = 0;
   let archived = 0;
@@ -931,7 +903,7 @@ function computeStatsFromParsed(
     draft,
     validated,
     deprecated,
-    review_overdue: overduePaths.size,
+    review_overdue: 0,
   };
 }
 

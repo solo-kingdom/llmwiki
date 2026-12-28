@@ -222,7 +222,7 @@ describe("GET /api/v1/dashboard", () => {
       wiki_draft: 1,
       wiki_validated: 1,
       wiki_deprecated: 0,
-      review_overdue: 2,
+      review_overdue: 0,
       archive_files: 1,
       recent_created_pages: 1,
       recent_updated_pages: 2,
@@ -239,7 +239,7 @@ describe("GET /api/v1/dashboard", () => {
 
     expect(body.recent_created.map((p) => p.id)).toEqual(["newest-created", "newest-updated"]);
     expect(body.recent_updated.map((p) => p.id)).toEqual(["newest-updated", "newest-created"]);
-    expect(body.overdue_pages.map((p) => p.id)).toEqual(["newest-updated", "newest-created"]);
+    expect(body.overdue_pages).toEqual([]);
     expect(body.recent_changes).toHaveLength(1);
     expect(body.recent_jobs).toHaveLength(1);
     expect(body.recent_archives).toHaveLength(1);
@@ -414,7 +414,7 @@ describe("GET /api/v1/dashboard", () => {
       kind: "private",
       role: "admin",
       wiki_active: 1,
-      review_overdue: 1,
+      review_overdue: 0,
       jobs_running: 1,
     });
     expect(adminBody.spaces[1]).toMatchObject({
@@ -648,7 +648,7 @@ describe("GET /api/v1/dashboard", () => {
 
     expect(body.health).toEqual({
       verified_ratio: 0.3333,
-      overdue_count: 1,
+      overdue_count: 0,
       orphan_count: 1,
       dirty_archive_count: 1,
       untracked_archive_count: 1,
@@ -969,7 +969,7 @@ describe("GET /api/v1/dashboard", () => {
       wiki_draft: 1,
       wiki_validated: 2,
       wiki_deprecated: 1,
-      review_overdue: 2,
+      review_overdue: 0,
       archive_files: 2,
       recent_created_pages: 2,
       recent_updated_pages: 4,
@@ -992,7 +992,7 @@ describe("GET /api/v1/dashboard", () => {
     });
     expect(body.health).toEqual({
       verified_ratio: 0.5,
-      overdue_count: 2,
+      overdue_count: 0,
       orphan_count: 1,
       dirty_archive_count: 1,
       untracked_archive_count: 1,
@@ -1002,7 +1002,7 @@ describe("GET /api/v1/dashboard", () => {
       { id: "def-1", space_id: "default", space_name: "个人空间" },
     ]);
     expect(body.recent_updated.map((p) => p.id)).toEqual(["work-1", "com-1"]);
-    expect(body.overdue_pages.map((p) => p.id)).toEqual(["work-1", "def-1"]);
+    expect(body.overdue_pages).toEqual([]);
     expect(body.recent_changes.map((c) => ({ id: c.id, space_id: c.space_id }))).toEqual([
       { id: "cs-work", space_id: "work" },
       { id: "cs-default", space_id: "default" },

@@ -92,7 +92,7 @@ describe("ingest prompts A1 folder & path consistency", () => {
 
     const enOrg = composeSystemPrompt("session_organize", { ...baseContext, docLang: "en" });
     expect(enOrg).toContain("kind: pattern");
-    expect(enOrg).toContain("review_overdue");
+    expect(enOrg).not.toContain("review_overdue");
 
     const withRetiredStepAppend = composeSystemPrompt("analysis", {
       ...baseContext,

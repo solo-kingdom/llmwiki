@@ -1,12 +1,10 @@
 import * as React from "react"
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import {
   ActivityIcon,
   AlertCircleIcon,
-  ArchiveIcon,
   ArrowRightIcon,
   BookOpenIcon,
-  CheckCircle2Icon,
   FolderArchiveIcon,
   HeartPulseIcon,
   HistoryIcon,
@@ -17,9 +15,7 @@ import {
   SearchIcon,
   SparklesIcon,
 } from "lucide-react"
-import { useConfirm } from "@/components/blocks/confirm"
 import { Num, Time, formatBytes } from "@/components/blocks/format"
-import { notify } from "@/components/blocks/notify"
 import { AppLink, useAppNavigate } from "@/components/blocks/router"
 import { RowLink } from "@/components/blocks/row-link"
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/blocks/state-boundary"
@@ -30,7 +26,7 @@ import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useApp } from "@/context/app-context"
 import { useAuth } from "@/context/auth-context"
-import { archiveDocument, getDashboard, patchDocumentContent } from "@/lib/api"
+import { getDashboard } from "@/lib/api"
 import {
   buildDashboardAttentionItems,
   buildHealthIndicators,
@@ -44,7 +40,6 @@ import {
   formatActivityDateLabel,
   nonZeroPageTypes,
   resolveDashboardFolderNames,
-  resolveDashboardItemSpaceId,
   resolveDashboardSpaces,
   resolveDefaultOpsTab,
   resolveOpsTabAction,
@@ -502,73 +497,6 @@ export function DashboardPage() {
     () => resolveDashboardSpaces(data?.spaces, visibleSpaces),
     [data?.spaces, visibleSpaces],
   )
-  const spaceRoleById = React.useMemo(
-    () => new Map(spaces.map((s) => [s.id, s.role])),
-    [spaces],
-  )
-  const queryClient = useQueryClient()
-  const confirm = useConfirm()
-
-  const verifyOverdueMut = useMutation({
-    mutationFn: (page: DashboardPageItem) => {
-      const today = new Date().toISOString().slice(0, 10)
-      const targetSpaceId = resolveDashboardItemSpaceId(page.space_id, effectiveSelectedSpaceId)
-      return patchDocumentContent(
-        page.id,
-        { frontmatter_merge: { last_verified: today } },
-        targetSpaceId ? { spaceId: targetSpaceId } : undefined,
-      )
-    },
-    onSuccess: async (updated, page) => {
-      notify.success(
-        updated.review_after
-          ? `已确认仍有效，下次复审：${updated.review_after}`
-          : "已确认仍有效，核验日期已更新",
-      )
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
-        queryClient.invalidateQueries({ queryKey: ["lint"] }),
-        queryClient.invalidateQueries({ queryKey: ["wiki-tree"] }),
-        queryClient.invalidateQueries({ queryKey: ["document", page.id] }),
-      ])
-    },
-    onError: (err: Error) => notify.error(err, "确认复核失败"),
-  })
-
-  const archiveOverdueMut = useMutation({
-    mutationFn: (page: DashboardPageItem) => {
-      const targetSpaceId = resolveDashboardItemSpaceId(page.space_id, effectiveSelectedSpaceId)
-      return archiveDocument(
-        page.id,
-        { reason: "复审逾期归档" },
-        targetSpaceId ? { spaceId: targetSpaceId } : undefined,
-      )
-    },
-    onSuccess: async (_updated, page) => {
-      notify.success(`已归档「${dashboardPageTitle(page)}」`)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
-        queryClient.invalidateQueries({ queryKey: ["lint"] }),
-        queryClient.invalidateQueries({ queryKey: ["wiki-tree"] }),
-        queryClient.invalidateQueries({ queryKey: ["document", page.id] }),
-      ])
-    },
-    onError: (err: Error) => notify.error(err, "归档页面失败"),
-  })
-
-  const handleArchiveOverdue = React.useCallback(
-    async (page: DashboardPageItem) => {
-      const title = dashboardPageTitle(page)
-      const ok = await confirm({
-        title: `归档「${title}」？`,
-        description: "归档后该页面将退出活跃检索与复审提醒，随时可在知识库中重新启用。",
-        confirmLabel: "归档",
-      })
-      if (!ok) return
-      archiveOverdueMut.mutate(page)
-    },
-    [confirm, archiveOverdueMut],
-  )
   const showSpaceBadge = isAllSpacesMode && spaces.length > 1
   const healthIndicators = React.useMemo(() => buildHealthIndicators(data?.health), [data?.health])
   const attentionItems = React.useMemo(
@@ -735,9 +663,6 @@ export function DashboardPage() {
                     <span className="text-muted-foreground">已废弃 <Num value={data.summary.wiki_deprecated} /></span>
                   ) : null}
                   <span>已归档 <Num value={data.summary.wiki_archived} /></span>
-                  {data.summary.review_overdue > 0 ? (
-                    <span className="text-destructive">复审逾期 <Num value={data.summary.review_overdue} /></span>
-                  ) : null}
                 </div>
                 {typeEntries.length > 0 ? (
                   <div className="llmwiki-dash-type-list" aria-label="按页面类型快速筛选">
@@ -999,7 +924,7 @@ export function DashboardPage() {
 
             <Panel
               title="运行与待关注"
-              description="近期摄入任务、最新档案与待复核页面"
+              description="近期摄入任务与最新档案"
               padding="none"
               actions={
                 <Button variant="ghost" size="sm" asChild>
@@ -1015,9 +940,6 @@ export function DashboardPage() {
                   <TabsList>
                     <TabsTrigger value="jobs">摄入任务</TabsTrigger>
                     <TabsTrigger value="archives">最新档案</TabsTrigger>
-                    <TabsTrigger value="overdue">
-                      待复核{data.summary.review_overdue > 0 ? ` (${data.summary.review_overdue})` : ""}
-                    </TabsTrigger>
                   </TabsList>
                 </div>
 
@@ -1084,63 +1006,6 @@ export function DashboardPage() {
                             <div className="llmwiki-dash-row-meta">
                               <Time value={file.created_at || file.updated_at} />
                             </div>
-                          </li>
-                        )
-                      })}
-                    </Rows>
-                  )}
-                </TabsContent>
-
-                <TabsContent value="overdue" tabIndex={-1}>
-                  {data.overdue_pages.length === 0 ? (
-                    <EmptyState
-                      title="暂无待复核页面"
-                      description="所有设置过复审周期的页面均在有效期内。"
-                    />
-                  ) : (
-                    <Rows>
-                      {data.overdue_pages.map((page) => {
-                        const title = dashboardPageTitle(page)
-                        const targetSpaceId = resolveDashboardItemSpaceId(page.space_id, effectiveSelectedSpaceId)
-                        const canWrite = (targetSpaceId ? spaceRoleById.get(targetSpaceId) : undefined) !== "r"
-                        const isVerifying = verifyOverdueMut.isPending && verifyOverdueMut.variables?.id === page.id
-                        const isArchiving = archiveOverdueMut.isPending && archiveOverdueMut.variables?.id === page.id
-                        const isBusy = isVerifying || isArchiving
-                        return (
-                          <li key={`${page.space_id ?? ""}:${page.id}`} className="llmwiki-dash-row">
-                            <RowLink to={scopedTo(`/wiki/${page.id}`, page.space_id)} label={title} />
-                            <WikiFileIcon doc={{ filename: page.filename, relative_path: page.relative_path, page_type: page.page_type }} />
-                            <div className="llmwiki-dash-row-main">
-                              <span className="llmwiki-dash-row-title" title={title}>{title}</span>
-                              <div className="llmwiki-dash-row-sub">
-                                <SpaceTagBadge show={showSpaceBadge} spaceName={page.space_name} />
-                                <StatusBadge status="overdue" />
-                                <span>应复审：{page.review_after}</span>
-                              </div>
-                            </div>
-                            <div className="llmwiki-dash-row-meta">
-                              <Time value={page.updated_at} />
-                            </div>
-                            {canWrite ? (
-                              <div className="relative z-10 flex shrink-0 items-center gap-1">
-                                <Button
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={isBusy}
-                                  onClick={() => verifyOverdueMut.mutate(page)}
-                                >
-                                  <CheckCircle2Icon />{isVerifying ? "更新中…" : "确认仍有效"}
-                                </Button>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  disabled={isBusy}
-                                  onClick={() => void handleArchiveOverdue(page)}
-                                >
-                                  <ArchiveIcon />归档
-                                </Button>
-                              </div>
-                            ) : null}
                           </li>
                         )
                       })}

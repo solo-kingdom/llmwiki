@@ -81,14 +81,13 @@ describe("dashboard helpers", () => {
     expect(dashboardSpaceRecentLabel({ recent_created_pages: 0, recent_updated_pages: 0 }, 7)).toBe("")
 
     expect(
-      dashboardSpaceAlerts({ jobs_running: 1, jobs_failed: 1, review_overdue: 3 }),
+      dashboardSpaceAlerts({ jobs_running: 1, jobs_failed: 1 }),
     ).toEqual([
       { key: "running", label: "摄入中 1", tone: "primary" },
       { key: "failed", label: "失败 1", tone: "danger" },
-      { key: "overdue", label: "逾期 3", tone: "warning" },
     ])
     expect(
-      dashboardSpaceAlerts({ jobs_running: 0, jobs_failed: 0, review_overdue: 0 }),
+      dashboardSpaceAlerts({ jobs_running: 0, jobs_failed: 0 }),
     ).toEqual([])
   })
 
@@ -136,7 +135,6 @@ describe("dashboard helpers", () => {
     expect(indicators).toEqual([
       { key: "verified", label: "已验证率", valueText: "75%", to: "/lint", tone: "ok" },
       { key: "orphan", label: "孤立页", valueText: "3", to: "/wiki/graph?orphans=1", tone: "warning" },
-      { key: "overdue", label: "逾期复审", valueText: "2", to: "/lint?code=review_overdue", tone: "danger" },
       { key: "dirty", label: "待同步档案", valueText: "1", to: "/archives", tone: "warning" },
       { key: "untracked", label: "未纳管档案", valueText: "4", to: "/archives", tone: "neutral" },
     ])
@@ -146,25 +144,23 @@ describe("dashboard helpers", () => {
     expect(buildDashboardAttentionItems(undefined, undefined)).toEqual([])
     expect(
       buildDashboardAttentionItems(
-        { jobs_failed: 0, review_overdue: 0 },
-        { overdue_count: 0, dirty_archive_count: 0 },
+        { jobs_failed: 0 },
+        { dirty_archive_count: 0 },
       ),
     ).toEqual([])
     expect(
       buildDashboardAttentionItems(
-        { jobs_failed: 1, review_overdue: 3 },
-        { overdue_count: 3, dirty_archive_count: 4 },
+        { jobs_failed: 1 },
+        { dirty_archive_count: 4 },
       ),
     ).toEqual([
       { key: "failed_jobs", label: "失败任务 1 项", count: 1, to: "/jobs?status=failed", tone: "danger" },
-      { key: "overdue", label: "逾期复核 3 页", count: 3, to: "/lint?code=review_overdue", tone: "warning" },
       { key: "dirty_archives", label: "待同步档案 4 份", count: 4, to: "/archives", tone: "primary" },
     ])
 
     expect(resolveDefaultOpsTab()).toBe("jobs")
     expect(resolveOpsTabAction("jobs")).toEqual({ label: "查看任务", to: "/jobs" })
     expect(resolveOpsTabAction("archives")).toEqual({ label: "查看档案", to: "/archives" })
-    expect(resolveOpsTabAction("overdue")).toEqual({ label: "查看逾期", to: "/lint?code=review_overdue" })
   })
 
   it("toggles space selection and resolves item space id and folder names", () => {

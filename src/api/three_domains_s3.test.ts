@@ -1095,8 +1095,9 @@ describe("S3 API & scheduler three-domain synergy", () => {
     };
     expect(promotedBody.link_warnings).toEqual([]);
     expect(promotedBody.document.last_verified).toBe("2026-12-01");
-    expect(promotedBody.document.review_after).toBe("2027-03-01");
+    expect(promotedBody.document.review_after).toBeUndefined();
     const savedTarget = ctx.docs.get(promotedBody.document.id);
+    expect(savedTarget?.content).not.toContain("review_after:");
     expect(savedTarget?.content).toContain("私有页");
     expect(savedTarget?.content).not.toContain("[[private/only-here");
   });

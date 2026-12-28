@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
+import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { assertCanonicalWikiWritePath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { ReferenceParser } from "../engine/references.js";
 import { validateWikiWritePath } from "../engine/wiki_org.js";
@@ -247,6 +248,9 @@ export function promoteApi(ctx: ApiContext) {
         } catch (error) {
           return writeError(c, 400, errorMessage(error));
         }
+        if (parseFrontmatter(cleanContent).review_after) {
+          cleanContent = upsertFrontmatterFields(cleanContent, {}, ["review_after"]);
+        }
         const { path: dirPath, filename } = splitDirAndFilename(suggestedPath);
 
         const targetDoc: Document = {
@@ -280,7 +284,6 @@ export function promoteApi(ctx: ApiContext) {
           ...(doc.page_status ? { page_status: doc.page_status } : {}),
           ...(doc.experience_kind ? { experience_kind: doc.experience_kind } : {}),
           ...(doc.last_verified ? { last_verified: doc.last_verified } : {}),
-          ...(doc.review_after ? { review_after: doc.review_after } : {}),
           ...(doc.aliases ? { aliases: [...doc.aliases] } : {}),
           ...(doc.symptoms ? { symptoms: [...doc.symptoms] } : {}),
         };
@@ -309,7 +312,6 @@ export function promoteApi(ctx: ApiContext) {
             title: targetDoc.title,
             relative_path: targetDoc.relative_path,
             ...(targetDoc.last_verified ? { last_verified: targetDoc.last_verified } : {}),
-            ...(targetDoc.review_after ? { review_after: targetDoc.review_after } : {}),
           },
         });
       } catch (error) {

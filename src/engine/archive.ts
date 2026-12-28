@@ -88,15 +88,10 @@ export function buildReopenedDocument(doc: Document, opts: ReopenOptions): Docum
   if (lastVerified && !isValidIsoDate(lastVerified)) {
     throw new ArchiveValidationError(`invalid last_verified date: ${lastVerified}`);
   }
-  const reviewAfter = (opts.reviewAfter ?? "").trim();
-  if (reviewAfter && !isValidIsoDate(reviewAfter)) {
-    throw new ArchiveValidationError(`invalid review_after date: ${reviewAfter}`);
-  }
 
   const updates: Record<string, string> = { date: reopenDate };
   if (confidence) updates.confidence = confidence;
   if (lastVerified) updates.last_verified = lastVerified;
-  if (reviewAfter) updates.review_after = reviewAfter;
 
   const existingFm = parseFrontmatter(doc.content ?? "");
   const effectiveStatus = (doc.page_status || existingFm.status || "").trim().toLowerCase();
@@ -109,6 +104,7 @@ export function buildReopenedDocument(doc: Document, opts: ReopenOptions): Docum
     "archived_at",
     "archive_reason",
     "superseded_by",
+    "review_after",
   ]);
   const reason = (opts.reason ?? "").trim() || "重新启用";
   nextContent = appendArchiveHistoryEntry(nextContent, `- [${reopenDate}] 重开：${reason}`);
@@ -120,10 +116,10 @@ export function buildReopenedDocument(doc: Document, opts: ReopenOptions): Docum
     archived_at: "",
     archive_reason: "",
     superseded_by: "",
+    review_after: "",
     ...(restoreDeprecatedToActive ? { page_status: "active" } : {}),
     ...(confidence ? { confidence } : {}),
     ...(lastVerified ? { last_verified: lastVerified } : {}),
-    ...(reviewAfter ? { review_after: reviewAfter } : {}),
   };
   syncDocumentMetaFromContent(next);
   return next;

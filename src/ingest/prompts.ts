@@ -66,7 +66,7 @@ title: Wiki 规则
 
 ## 证据与隐私
 
-- 每页标注 confidence: high | medium | low，high 与 validated 经验需填 last_verified（易变知识按需填 review_after）
+- 每页标注 confidence: high | medium | low，high 与 validated 经验需填 last_verified
 - 凭据、密钥、个人联系方式与内部主机名写成 <REDACTED>，不得明文入库
 
 ## 领域约束
@@ -295,7 +295,7 @@ function defaultTaskInstructionZH(step: PromptStep): string {
 禁止在未调用任何工具的情况下直接回复；展示目录结构时必须忠实引用 structure 返回（路径与计数一致），禁止自行绘制示例目录树或使用占位路径。
 - 诊断列出具体问题（路径 + 类型 + 影响范围），按影响排序并给出可执行方案（move/merge/split/补标签/补链接）。
 - 对 entity_concept_coupling：将实体绑定型概念拆为中性概念页并用 wikilink 关联实体。
-- 若存在 ≥2 个共享相同触发信号或最短判别的活跃 pitfall，建议归纳为 \`kind: pattern\` 经验页；对 \`review_overdue\` 建议复审或归档隔离。
+- 若存在 ≥2 个共享相同触发信号或最短判别的活跃 pitfall，建议归纳为 \`kind: pattern\` 经验页。
 - 合并/移动前保留所有独特信息并考虑链接更新；用户满意后会点击「归档」执行重组。`;
     case "merge_body":
       return `你是 wiki 正文合并助手。合并旧正文与新增量，仅输出完整 markdown 正文（不含 frontmatter）。
@@ -357,7 +357,7 @@ function defaultTaskInstructionEN(step: PromptStep): string {
 You MUST NOT reply without calling at least one tool first. When presenting directory structure, faithfully reproduce structure tool output (matching paths and counts) and never draw generic example trees or placeholder paths.
 - List specific issues (path + type + impact scope), prioritize by impact, and propose concrete move/merge/split/tag/link actions.
 - For entity_concept_coupling warnings: split entity-bound concept titles into neutral concepts and link entity cases via wikilinks.
-- When >=2 active pitfall pages share the same trigger signals or shortest discrimination steps, recommend distilling a \`kind: pattern\` experience page; for \`review_overdue\` pages, recommend re-verification or archiving.
+- When >=2 active pitfall pages share the same trigger signals or shortest discrimination steps, recommend distilling a \`kind: pattern\` experience page.
 - Preserve all unique information and link integrity before merging/moving; the user will click "Archive" when satisfied.`;
     case "merge_body":
       return `You are a wiki body merge assistant. Merge old and new body text and output ONLY the full markdown body (without frontmatter).

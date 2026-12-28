@@ -55,7 +55,7 @@ Karpathy 给出的经典隐喻概括了三方分工：
 2. **编译知识层（The Wiki）**：**结构化、原子化、双向互链的知识产物**。由 LLM 按约定持续增量维护，人类负责审美把关、高风险审批与知识消费。核心组织原则包括：
    - **单一真相（Single Source of Truth per Topic）**：同一结论只在一个主页面维护，其他页面通过 `[[wikilink]]` 或结构化引用指向，不复制粘贴。
    - **原子化与职责分离**：区分具象实体（Entity）、中性概念（Concept）、可复用经验/踩坑（Experience）、跨对象综合/对比（Synthesis / Comparison）与演进台账（Ledger）。
-   - **显式元数据**：记录置信度（`confidence`）、生命周期状态（`draft / validated / deprecated / archived`）、核实日期（`last_verified`）与复审周期（`review_after`），防止过时结论继续被当成现行真理。
+   - **显式元数据**：记录置信度（`confidence`）、生命周期状态（`draft / validated / deprecated / archived`）与核实日期（`last_verified`），防止过时结论继续被当成现行真理。
 3. **规则与契约层（Schema / Rules）**：给 Agent 的操作手册与硬约束（在文件型实现中常为 `CLAUDE.md` / `AGENTS.md`，在服务型实现中为空间级 `purpose` / `rules`、代码校验器与内置 Skills），规定目录层级、命名格式、忠实性禁令（不编造源外事实）、脱敏与高风险门禁。
 
 ### 3.2 两大导航与审计骨架
@@ -86,7 +86,7 @@ Karpathy 给出的经典隐喻概括了三方分工：
 3. **Lint（周期性健康检查与整理）**：
    - 定期对全库执行机械校验 + 语义巡检：
      - **结构与契约**：死链、歧义链接、缺失必填元数据、非规范路径/命名、目录过载或过深、重复页。
-     - **内容与时效**：前后页矛盾、被新来源推翻的旧断言、超过 `review_after` 的过时页、无入链的孤立页（Orphan Pages）、实体-概念耦合。
+     - **内容与时效**：前后页矛盾、被新来源推翻的旧断言、无入链的孤立页（Orphan Pages）、实体-概念耦合。
      - **整理闭环**：从 Lint 发现的问题直接生成可审查的合并（merge）、移动（move）、归档（archive）或聚簇（cluster）计划。
 
 ---

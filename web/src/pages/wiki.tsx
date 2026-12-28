@@ -6,7 +6,6 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   BookOpenIcon,
-  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   CompassIcon,
@@ -75,7 +74,6 @@ import {
   listPageHistory,
   moveDocument,
   moveFolder,
-  patchDocumentContent,
   restoreRevision,
   triggerArchiveIngest,
   updateDocumentContent,
@@ -889,7 +887,6 @@ function PageInfoDialog({
   const [confidence, setConfidence] = React.useState(doc.confidence || "")
   const [pageStatus, setPageStatus] = React.useState(doc.page_status || "")
   const [lastVerified, setLastVerified] = React.useState(doc.last_verified || "")
-  const [reviewAfter, setReviewAfter] = React.useState(doc.review_after || "")
   const [tagsText, setTagsText] = React.useState((doc.tags ?? []).join(", "))
   const [aliasesText, setAliasesText] = React.useState((doc.aliases ?? []).join(", "))
 
@@ -903,7 +900,6 @@ function PageInfoDialog({
         confidence,
         page_status: pageStatus,
         last_verified: lastVerified.trim(),
-        review_after: reviewAfter.trim(),
         tags: parsedTags,
         aliases: parsedAliases,
         expected_version: doc.version,
@@ -981,16 +977,6 @@ function PageInfoDialog({
                 disabled={isReadOnly}
                 value={lastVerified}
                 onChange={(e) => setLastVerified(e.target.value)}
-              />
-            </Stack>
-            <Stack gap="xs">
-              <Label htmlFor="meta-review-after">计划复审日期</Label>
-              <Input
-                id="meta-review-after"
-                type="date"
-                disabled={isReadOnly}
-                value={reviewAfter}
-                onChange={(e) => setReviewAfter(e.target.value)}
               />
             </Stack>
           </div>
@@ -1543,31 +1529,6 @@ function Reader({
     onError: (err: Error) => notify.error(err, "触发增量同步失败"),
   })
 
-  const confirmStillValidMut = useMutation({
-    mutationFn: () => {
-      if (!doc) throw new Error("页面尚未加载完成")
-      const today = new Date().toISOString().slice(0, 10)
-      return patchDocumentContent(doc.id, {
-        frontmatter_merge: { last_verified: today },
-        expected_version: doc.version,
-      })
-    },
-    onSuccess: async (updated) => {
-      notify.success(
-        updated.review_after
-          ? `已确认仍有效，下次复审：${updated.review_after}`
-          : `已确认仍有效，已更新核验日期`,
-      )
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["document", docId] }),
-        queryClient.invalidateQueries({ queryKey: ["wiki-tree"] }),
-        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
-        queryClient.invalidateQueries({ queryKey: ["lint"] }),
-      ])
-    },
-    onError: (err: Error) => notify.error(err, "确认复核失败"),
-  })
-
   const onContentClick = React.useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const anchor = (event.target as HTMLElement).closest("a")
     if (anchor === null) return
@@ -1741,8 +1702,6 @@ function Reader({
     </NavItem>
   ))
 
-  const todayIso = new Date().toISOString().slice(0, 10)
-  const isOverdue = Boolean(doc?.review_after && !doc?.archived_at && doc.review_after < todayIso)
   const staleArchiveInfo = resolveWikiStaleArchiveSources(doc)
   const primaryArchiveSource = staleArchiveInfo.dirtySources[0] ?? doc.archive_sources?.[0]
   const supersededTarget = doc.superseded_by ? resolveWikiLinkTarget(doc.superseded_by, linkIndex) : null
@@ -1795,37 +1754,6 @@ function Reader({
                 <Button size="sm" variant="outline" onClick={() => setMoveDialog({ kind: "reopen-doc", doc })}>
                   <ArchiveRestoreIcon />重新启用
                 </Button>
-              ) : null}
-            </Actions>
-          </Panel>
-        ) : null}
-        {isOverdue ? (
-          <Panel padding="md">
-            <Actions align="between">
-              <Inline gap="xs" wrap>
-                <StatusBadge status="overdue" />
-                <span className="text-xs text-muted-foreground">
-                  计划复审日期 {doc?.review_after} 已到期，核实后可一键确认仍有效（自动顺延复审日期）或归档隔离。
-                </span>
-              </Inline>
-              {!isReadOnly ? (
-                <Actions align="end">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={confirmStillValidMut.isPending}
-                    onClick={() => confirmStillValidMut.mutate()}
-                  >
-                    <CheckCircle2Icon />{confirmStillValidMut.isPending ? "更新中…" : "确认仍有效"}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => setMoveDialog({ kind: "archive-doc", doc })}
-                  >
-                    <ArchiveIcon />归档
-                  </Button>
-                </Actions>
               ) : null}
             </Actions>
           </Panel>

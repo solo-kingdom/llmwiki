@@ -465,8 +465,7 @@ function buildSearchFilterClause(
     }
   }
   if (options.review_overdue) {
-    args.push(options.today || todayIsoDate());
-    sql += `AND COALESCE(d.archived_at, '') = '' AND COALESCE(d.review_after, '') != '' AND d.review_after < $${args.length} `;
+    sql += "AND 1 = 0 ";
   }
   if (options.updated_after && options.updated_after.trim()) {
     args.push(options.updated_after.trim());

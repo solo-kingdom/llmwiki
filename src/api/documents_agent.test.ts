@@ -409,7 +409,7 @@ describe("s1 HTTP API agent parity", () => {
     expect(updated.content).toContain("## Summary\n\nAdded summary");
   });
 
-  it("auto-fills required frontmatter on POST /api/v1/documents and enforces review_after >= last_verified", async () => {
+  it("auto-fills required frontmatter on POST /api/v1/documents and strips retired review_after", async () => {
     const app = makeStore();
 
     const createRes = await app.request("/api/v1/documents", {
@@ -421,7 +421,7 @@ describe("s1 HTTP API agent parity", () => {
         title: "New Pitfall",
         page_type: "experience",
         tags: ["api"],
-        content: "# New Pitfall\n\nBody text\n",
+        content: "---\ntitle: New Pitfall\nreview_after: 2026-05-18\n---\n\n# New Pitfall\n\nBody text\n",
       }),
     });
     expect(createRes.status).toBe(201);
@@ -430,9 +430,11 @@ describe("s1 HTTP API agent parity", () => {
     expect(created.content).toContain("type: experience");
     expect(created.content).toContain("status: draft");
     expect(created.content).toMatch(/date: \d{4}-\d{2}-\d{2}/);
+    expect(created.content).not.toContain("review_after:");
+    expect(created.review_after ?? "").toBe("");
 
-    // Reject inverted review_after < last_verified on PATCH /content
-    const invertedPatch = await app.request("/api/v1/documents/doc-1/content", {
+    // PATCH /content ignores incoming review_after and does not reject legacy payloads
+    const patchRes = await app.request("/api/v1/documents/doc-1/content", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -442,41 +444,26 @@ describe("s1 HTTP API agent parity", () => {
         },
       }),
     });
-    expect(invertedPatch.status).toBe(400);
+    expect(patchRes.status).toBe(200);
+    const patchedDoc = (await patchRes.json()) as Document;
+    expect(patchedDoc.last_verified).toBe("2026-12-18");
+    expect(patchedDoc.review_after ?? "").toBe("");
+    expect(patchedDoc.content).not.toContain("review_after:");
 
-    // Reject inverted review_after < last_verified on PATCH /documents/:id
-    const invertedMeta = await app.request("/api/v1/documents/doc-1", {
+    // PATCH /documents/:id ignores incoming review_after and keeps review_after empty
+    const metaRes = await app.request("/api/v1/documents/doc-1", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        last_verified: "2026-12-18",
-        review_after: "2026-06-01",
+        last_verified: "2026-12-19",
+        review_after: "2027-06-01",
       }),
     });
-    expect(invertedMeta.status).toBe(400);
-
-    // Seed an older review_after and verify updating last_verified rolls it forward automatically
-    const seedMeta = await app.request("/api/v1/documents/doc-1", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        last_verified: "2026-01-01",
-        review_after: "2026-04-01",
-      }),
-    });
-    expect(seedMeta.status).toBe(200);
-
-    const rollRes = await app.request("/api/v1/documents/doc-1", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        last_verified: "2026-12-18",
-      }),
-    });
-    expect(rollRes.status).toBe(200);
-    const rolled = (await rollRes.json()) as Document;
-    expect(rolled.last_verified).toBe("2026-12-18");
-    expect(rolled.review_after).toBe("2027-03-18");
+    expect(metaRes.status).toBe(200);
+    const updatedMeta = (await metaRes.json()) as Document;
+    expect(updatedMeta.last_verified).toBe("2026-12-19");
+    expect(updatedMeta.review_after ?? "").toBe("");
+    expect(updatedMeta.content).not.toContain("review_after:");
   });
 
   it("preserves existing document_reference_entries on manual PATCH/PUT updates and merges new trailing refs", async () => {

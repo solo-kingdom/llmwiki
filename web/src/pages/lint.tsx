@@ -511,8 +511,6 @@ export function LintPage() {
                     <span>活跃页：{report.stats.active}</span>
                     <span>·</span>
                     <span>已归档：{report.stats.archived}</span>
-                    <span>·</span>
-                    <span>逾期复审：{report.stats.review_overdue}</span>
                   </Inline>
                   <span>
                     上次体检：<Time value={report.checked_at} mode="datetime" />

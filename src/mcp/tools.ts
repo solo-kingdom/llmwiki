@@ -459,7 +459,7 @@ export function registerTools(
     {
       name: "reopen",
       description:
-        "Reopen an archived wiki page in-place (clears archived_at/archive_reason, optionally updates confidence/last_verified/review_after).",
+        "Reopen an archived wiki page in-place (clears archived_at/archive_reason, optionally updates confidence/last_verified).",
       inputSchema: {
         type: "object",
         properties: {
@@ -468,7 +468,6 @@ export function registerTools(
           reason: { type: "string" },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
           last_verified: { type: "string" },
-          review_after: { type: "string" },
         },
         required: ["id"],
       },
@@ -1449,7 +1448,6 @@ async function reopenToolHandler(
       reason: typeof args["reason"] === "string" ? args["reason"] : undefined,
       confidence: typeof args["confidence"] === "string" ? args["confidence"] : undefined,
       lastVerified: typeof args["last_verified"] === "string" ? args["last_verified"] : undefined,
-      reviewAfter: typeof args["review_after"] === "string" ? args["review_after"] : undefined,
     });
     const chunkConfig = await loadChunkConfig(db);
     await db.applyChangeSet(

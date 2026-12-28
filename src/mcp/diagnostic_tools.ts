@@ -166,7 +166,7 @@ export async function executeLocalAudit(
     if (db) {
       try {
         const report = await lintDocuments(db);
-        output += `\n- 活跃: ${report.stats.active} / 已归档: ${report.stats.archived} / 待复审: ${report.stats.review_overdue}\n`;
+        output += `\n- 活跃: ${report.stats.active} / 已归档: ${report.stats.archived}\n`;
         if (report.issues.length > 0) {
           output += formatAuditLintSection(report, focus);
         }

@@ -8,7 +8,6 @@ Lint checks help you find issues in your wiki. Currently supported checks:
 | Missing frontmatter | error | Required frontmatter fields missing (title/type/date) |
 | Misplaced page | warning | Business page placed at top-level `wiki/*.md` instead of a topic folder |
 | Orphan page | warning | No other active pages link to this page |
-| Review overdue | warning | Page is past its `review_after` date |
 
 **How to trigger**:
 - Via MCP Agent: call `search` tool with mode=`lint`

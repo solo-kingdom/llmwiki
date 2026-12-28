@@ -8,7 +8,6 @@ Lint 检查帮助发现 Wiki 中的问题。当前支持以下检查项：
 | 缺少 Frontmatter | error | 缺少必需的 frontmatter 字段（title/type/date） |
 | 错位页面 | warning | 业务页面写在 `wiki/` 顶层，未放入主题子目录 |
 | 孤立页面 | warning | 没有其他活跃页面链接到此页面 |
-| 复审过期 | warning | 已过 `review_after` 复审日期 |
 
 **触发方式**：
 - 通过 MCP Agent 调用 `search` 工具（mode=`lint`）

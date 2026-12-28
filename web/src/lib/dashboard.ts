@@ -105,7 +105,7 @@ export function dashboardSpaceRecentLabel(
 }
 
 export function dashboardSpaceAlerts(
-  space: Pick<DashboardSpaceOverview, "jobs_running" | "jobs_failed" | "review_overdue">,
+  space: Pick<DashboardSpaceOverview, "jobs_running" | "jobs_failed">,
 ): DashboardSpaceAlert[] {
   const out: DashboardSpaceAlert[] = []
   if (space.jobs_running > 0) {
@@ -113,9 +113,6 @@ export function dashboardSpaceAlerts(
   }
   if (space.jobs_failed > 0) {
     out.push({ key: "failed", label: `失败 ${space.jobs_failed}`, tone: "danger" })
-  }
-  if (space.review_overdue > 0) {
-    out.push({ key: "overdue", label: `逾期 ${space.review_overdue}`, tone: "warning" })
   }
   return out
 }
@@ -170,7 +167,7 @@ export function buildHeatmapWeeks(points: readonly DashboardHeatmapPoint[]): Arr
 }
 
 export interface DashboardHealthIndicator {
-  key: "verified" | "orphan" | "overdue" | "dirty" | "untracked"
+  key: "verified" | "orphan" | "dirty" | "untracked"
   label: string
   valueText: string
   to: string
@@ -196,13 +193,6 @@ export function buildHealthIndicators(health: DashboardHealthSummary | undefined
       tone: health.orphan_count === 0 ? "ok" : "warning",
     },
     {
-      key: "overdue",
-      label: "逾期复审",
-      valueText: `${health.overdue_count}`,
-      to: "/lint?code=review_overdue",
-      tone: health.overdue_count === 0 ? "ok" : "danger",
-    },
-    {
       key: "dirty",
       label: "待同步档案",
       valueText: `${health.dirty_archive_count}`,
@@ -219,7 +209,7 @@ export function buildHealthIndicators(health: DashboardHealthSummary | undefined
   ]
 }
 
-export type DashboardOpsTab = "jobs" | "archives" | "overdue"
+export type DashboardOpsTab = "jobs" | "archives"
 
 export function resolveDefaultOpsTab(): DashboardOpsTab {
   return "jobs"
@@ -231,13 +221,11 @@ export function resolveOpsTabAction(tab: DashboardOpsTab): { label: string; to: 
       return { label: "查看任务", to: "/jobs" }
     case "archives":
       return { label: "查看档案", to: "/archives" }
-    case "overdue":
-      return { label: "查看逾期", to: "/lint?code=review_overdue" }
   }
 }
 
 export interface DashboardAttentionItem {
-  key: "failed_jobs" | "overdue" | "dirty_archives"
+  key: "failed_jobs" | "dirty_archives"
   label: string
   count: number
   to: string
@@ -245,8 +233,8 @@ export interface DashboardAttentionItem {
 }
 
 export function buildDashboardAttentionItems(
-  summary: Pick<DashboardSummary, "jobs_failed" | "review_overdue"> | undefined,
-  health: Pick<DashboardHealthSummary, "overdue_count" | "dirty_archive_count"> | undefined,
+  summary: Pick<DashboardSummary, "jobs_failed"> | undefined,
+  health: Pick<DashboardHealthSummary, "dirty_archive_count"> | undefined,
 ): DashboardAttentionItem[] {
   if (!summary) return []
   const items: DashboardAttentionItem[] = []
@@ -257,16 +245,6 @@ export function buildDashboardAttentionItems(
       count: summary.jobs_failed,
       to: "/jobs?status=failed",
       tone: "danger",
-    })
-  }
-  const overdue = Math.max(summary.review_overdue, health?.overdue_count ?? 0)
-  if (overdue > 0) {
-    items.push({
-      key: "overdue",
-      label: `逾期复核 ${overdue} 页`,
-      count: overdue,
-      to: "/lint?code=review_overdue",
-      tone: "warning",
     })
   }
   const dirtyArchives = health?.dirty_archive_count ?? 0

@@ -33,7 +33,7 @@ export function syncDocumentMetaFromContent(doc: Document): void {
   doc.page_status = fm.status ?? "";
   doc.experience_kind = fm.kind ?? "";
   doc.last_verified = fm.last_verified ?? "";
-  doc.review_after = fm.review_after ?? "";
+  doc.review_after = "";
   doc.archived_at = fm.archived_at ?? "";
   doc.archive_reason = fm.archive_reason ?? "";
   doc.superseded_by = fm.superseded_by ?? "";

@@ -49,13 +49,13 @@ curl -fsS "${AUTH[@]}" "$LLMWIKI_URL/api/v1/lint"
 | `duplicate_page` | warning | 同目录下归一化文件名重复 | 合并成一页，改写入链，删掉多余页 |
 | `entity_concept_coupling` | warning | 概念页标题绑定到某个实体 | 把概念页标题改中性，用 `[[entities/…]]` 链案例 |
 | `confidence_invalid` / `confidence_missing` | error / warning | `confidence` 非法或活跃页缺失 | 补 `high`/`medium`/`low` |
-| `verification_missing` | error | `high` 缺 `last_verified` 或 `validated` 经验缺核实/复审日期 | 补齐 `last_verified` / `review_after` |
+| `verification_missing` | error | `high` 或 `validated` 经验缺 `last_verified` | 补齐 `last_verified` |
 | `date_invalid` | error | 日期非合法 `YYYY-MM-DD` | 修正日期格式 |
 | `archive_metadata_invalid` | error | 归档字段不成对（缺 `archive_reason` 或无 `archived_at`） | 补齐或改走 `/archive` / `/reopen` |
 | `kind_invalid` / `experience_status_invalid` | error | `kind` 或 `experience.status` 取值非法 | 修正为合法枚举 |
 | `ambiguous_link` | error | 短链接命中多页 | 改用路径限定链接 `[[folder/slug]]` |
 | `symptoms_missing` / `pattern_instances_insufficient` | warning | `pitfall`/`pattern` 缺现象词，或 `pattern` 活跃实例 `< 2` | 补 `symptoms` 或补充实例链接 |
-| `review_overdue` / `archived_reference` | warning | 已过复审日 / 活跃页引用了归档页 | 复审更新或改指替代页 |
+| `archived_reference` | warning | 活跃页引用了归档页 | 改指替代页 |
 | `mirror_dangling_link` | error | Wiki 正文中的 `[[blueprint:...]]` 引用或 `mirror_links` 关联指向已删除/已归档/不存在的 Wiki、档案或蓝图条目 | 修正或移除失效的 `[[blueprint:...]]` 链接，或经 `DELETE /api/v1/mirror/items/:id/links/:linkId` 清理失效关联 |
 | `mirror_verification_overdue` | warning | 已核实蓝图条目距 `verified_at` 超过 90 天，或 `draft` 条目超过 30 天未核验 | 对照系统现行态复核后，通过 `PATCH /api/v1/mirror/items/:id` 更新 `status` 与 `verified_at` |
 | `mirror_flow_dangling_ref` | warning | Flow Atlas 图谱节点或配置的 `refItemId` 指向已删除或不存在的蓝图字典条目 | 重新绑定有效 `refItemId` 或重新导入更新后的 `flow-spec.json` |

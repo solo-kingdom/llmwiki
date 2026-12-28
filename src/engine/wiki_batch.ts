@@ -447,13 +447,9 @@ export async function executeWikiBatch(
           doc.last_verified = lv;
           fmUpdates.last_verified = lv;
         }
-        if (item.review_after !== undefined) {
-          const ra = item.review_after.trim();
-          if (ra && !isValidIsoDate(ra)) {
-            throw new BatchOperationError(400, "INVALID_DATE", `op[${i}] invalid review_after`, i);
-          }
-          doc.review_after = ra;
-          fmUpdates.review_after = ra;
+        if (doc.review_after || item.review_after !== undefined) {
+          doc.review_after = "";
+          fmUpdates.review_after = "";
         }
         if (item.aliases !== undefined) {
           doc.aliases = item.aliases.map((a) => a.trim()).filter(Boolean);

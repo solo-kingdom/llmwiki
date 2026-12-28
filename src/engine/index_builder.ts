@@ -83,7 +83,7 @@ export function indexEntriesFromDocuments(
       confidence: doc.confidence || frontmatter.confidence || "",
       status: doc.page_status || frontmatter.status || "",
       last_verified: doc.last_verified || frontmatter.last_verified || "",
-      review_after: doc.review_after || frontmatter.review_after || "",
+      review_after: "",
       archived_at: doc.archived_at || frontmatter.archived_at || "",
       archive_reason: doc.archive_reason || frontmatter.archive_reason || "",
       superseded_by: doc.superseded_by || frontmatter.superseded_by || "",
@@ -129,11 +129,11 @@ export class IndexBuilder {
         return true;
       });
       output += `## ${heading}\n\n`;
-      output += "| 页面 | 标题 | 摘要 | 更新日期 | 置信度 | 状态 | 核实日期 | 复审日期 |\n";
-      output += "|------|------|------|----------|--------|------|----------|----------|\n";
+      output += "| 页面 | 标题 | 摘要 | 更新日期 | 置信度 | 状态 | 核实日期 |\n";
+      output += "|------|------|------|----------|--------|------|----------|\n";
       for (const entry of entries) {
         const link = `[[${entry.subdir}/${entry.slug}\\|${escapeGFMTableCell(entry.title)}]]`;
-        output += `| ${link} | ${escapeGFMTableCell(entry.title)} | ${escapeGFMTableCell(entry.description)} | ${escapeGFMTableCell(entry.date)} | ${escapeGFMTableCell(entry.confidence || "-")} | ${escapeGFMTableCell(entry.status || "-")} | ${escapeGFMTableCell(entry.last_verified || "-")} | ${escapeGFMTableCell(entry.review_after || "-")} |\n`;
+        output += `| ${link} | ${escapeGFMTableCell(entry.title)} | ${escapeGFMTableCell(entry.description)} | ${escapeGFMTableCell(entry.date)} | ${escapeGFMTableCell(entry.confidence || "-")} | ${escapeGFMTableCell(entry.status || "-")} | ${escapeGFMTableCell(entry.last_verified || "-")} |\n`;
       }
       output += "\n";
     }

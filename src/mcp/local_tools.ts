@@ -1101,7 +1101,6 @@ export function formatLintMcp(report: LintReport): string {
   }
   let output = `# Wiki Lint\n\n${errors} 错误, ${warnings} 警告\n\n`;
   output += `统计：${report.stats.page_count} 页（活跃 ${report.stats.active} / 已归档 ${report.stats.archived}）, ${report.stats.source_count} 源文件`;
-  if (report.stats.review_overdue > 0) output += `, 待复审 ${report.stats.review_overdue} 页`;
   if (report.stats.last_updated) output += `, 最后更新 ${report.stats.last_updated}`;
   output += "\n\n";
 

@@ -46,7 +46,7 @@ tags: [transformer, nlp]
 Rules the linter enforces:
 
 - `type` must be valid (`entity`, `concept`, `synthesis`, `comparison`, `query`, `experience`, `ledger`, `page`; legacy `source` is only for pre-existing `wiki/sources/` pages — do not create new `wiki/sources/` pages). Business pages can live in any nested topic folder under `wiki/`.
-- `experience` requires `status` (`draft`/`validated`/`deprecated`) and supports `kind` (`practice`/`pitfall`/`pattern`) and `symptoms`; `ledger` requires `status`; `confidence: high` requires `last_verified`, and `validated` experience requires `last_verified` and `review_after`.
+- `experience` requires `status` (`draft`/`validated`/`deprecated`) and supports `kind` (`practice`/`pitfall`/`pattern`) and `symptoms`; `ledger` requires `status`; `confidence: high` and `validated` experience require `last_verified`.
 - Business pages live inside topic subfolders (e.g. `wiki/ai-agent/agent-runtime/harness.md`) using lowercase English kebab-case slugs; store Chinese or human-readable titles in `display_name`. `wiki/foo.md` is `misplaced_wiki_page`; global and folder overviews are computed dynamically from PostgreSQL rather than stored as `overview.md` / `_overview.md` files.
 - Body headings: start with a single H1 matching frontmatter `title` (`# <title>`) and use `##` for all sections (never use `# Overview` or `# Definition` as H1). Reference archive files in `sources:` as `archive:<relative_path>`.
 - Links use Obsidian syntax: `[[ai-agent/agent-runtime/harness|Harness]]`, `[[entities/transformer|Transformer]]`, or bare `[[attention]]` when the slug is unique. Markdown links `[text](/wiki/concepts/attention.md)` work too. A link to a missing page is `dead_link`.

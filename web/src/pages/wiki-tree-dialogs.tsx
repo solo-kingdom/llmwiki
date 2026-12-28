@@ -736,7 +736,6 @@ function ReopenDocumentDialog({
   const [reason, setReason] = React.useState("")
   const [confidence, setConfidence] = React.useState(doc.confidence || "medium")
   const [lastVerified, setLastVerified] = React.useState(() => new Date().toISOString().slice(0, 10))
-  const [reviewAfter, setReviewAfter] = React.useState("")
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -744,7 +743,6 @@ function ReopenDocumentDialog({
         ...(reason.trim() ? { reason: reason.trim() } : {}),
         ...(confidence ? { confidence } : {}),
         ...(lastVerified.trim() ? { last_verified: lastVerified.trim() } : {}),
-        ...(reviewAfter.trim() ? { review_after: reviewAfter.trim() } : {}),
       }),
     onSuccess: async () => {
       notify.success("页面已重新启用")
@@ -785,10 +783,6 @@ function ReopenDocumentDialog({
           <Stack gap="xs">
             <Label htmlFor="reopen-doc-verified">最近核实日期</Label>
             <Input id="reopen-doc-verified" value={lastVerified} onChange={(e) => setLastVerified(e.target.value)} />
-          </Stack>
-          <Stack gap="xs">
-            <Label htmlFor="reopen-doc-review-after">下次复审日期（可选，YYYY-MM-DD）</Label>
-            <Input id="reopen-doc-review-after" placeholder="YYYY-MM-DD" value={reviewAfter} onChange={(e) => setReviewAfter(e.target.value)} />
           </Stack>
           <Actions align="end">
             <Button variant="outline" onClick={onClose}>取消</Button>

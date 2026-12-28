@@ -48,13 +48,13 @@ Severities: `error` (breaks navigation, indexing or the page contract), `warning
 | `duplicate_page` | warning | two pages in one dir share a normalized filename | merge into one, repoint inbound links, delete the loser |
 | `entity_concept_coupling` | warning | a concept page's title is bound to one entity | rename/generalize the concept and link the entity case as `[[entities/…]]` |
 | `confidence_invalid` / `confidence_missing` | error / warning | invalid or missing `confidence` on active page | set `high`/`medium`/`low` |
-| `verification_missing` | error | `high` missing `last_verified` or `validated` experience missing dates | add `last_verified` / `review_after` |
+| `verification_missing` | error | `high` or `validated` experience missing `last_verified` | add `last_verified` |
 | `date_invalid` | error | non-ISO or invalid calendar date | fix to `YYYY-MM-DD` |
 | `archive_metadata_invalid` | error | unpaired `archived_at` / `archive_reason` / `superseded_by` | use `/archive` or `/reopen` |
 | `kind_invalid` / `experience_status_invalid` | error | invalid `kind` or `experience.status` | fix enum value |
 | `ambiguous_link` | error | short link matches multiple pages | use path-qualified `[[folder/slug]]` |
 | `symptoms_missing` / `pattern_instances_insufficient` | warning | `pitfall`/`pattern` missing `symptoms`, or `pattern` has `< 2` active pitfalls | add `symptoms` or link instances |
-| `review_overdue` / `archived_reference` | warning | past `review_after` / active page links to archived page | re-verify or update link |
+| `archived_reference` | warning | active page links to archived page | update link to replacement page |
 | `mirror_dangling_link` | error | Wiki `[[blueprint:...]]` link or `mirror_links` record points to a deleted/archived/missing Wiki, Archive, or Mirror item | fix or remove the broken `[[blueprint:...]]` reference, or clean up the stale `mirror_links` entry via `DELETE /api/v1/mirror/items/:id/links/:linkId` |
 | `mirror_verification_overdue` | warning | verified Blueprint item exceeds 90 days since `verified_at`, or `draft` item stays unverified > 30 days | re-verify against current system state and update `status` / `verified_at` via `PATCH /api/v1/mirror/items/:id` |
 | `mirror_flow_dangling_ref` | warning | Flow Atlas node/config `refItemId` points to a deleted or missing Blueprint registry item | re-bind `refItemId` to the active registry item or re-import the updated flow spec |

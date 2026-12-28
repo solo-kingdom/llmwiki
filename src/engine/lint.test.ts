@@ -227,9 +227,7 @@ describe("lintPages wiki-data rules", () => {
     expect(warnings.some((w) => w.code === LINT_CODE_CONFIDENCE_MISSING && w.path === "wiki/concepts/legacy.md")).toBe(
       true,
     );
-    expect(warnings.some((w) => w.code === LINT_CODE_REVIEW_OVERDUE && w.path === "wiki/experiences/pitfall-1.md")).toBe(
-      true,
-    );
+    expect(warnings.some((w) => w.code === LINT_CODE_REVIEW_OVERDUE)).toBe(false);
     expect(
       warnings.some(
         (w) => w.code === LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT && w.path === "wiki/experiences/pattern-1.md",
@@ -248,7 +246,7 @@ describe("lintPages wiki-data rules", () => {
       draft: 1,
       validated: 1,
       deprecated: 0,
-      review_overdue: 1,
+      review_overdue: 0,
     });
   });
 
@@ -838,11 +836,13 @@ describe("lintPages pyramid structure", () => {
     expect(
       report.issues.some((i) => i.code === LINT_CODE_ARCHIVED_REFERENCE && i.path === "wiki/ai-agent/runtime/daemon.md"),
     ).toBe(true);
-    // Inverted review_after < last_verified surfaces date_invalid error
+    // Legacy review_after is retired and no longer triggers date_invalid or review_overdue
     expect(
       report.issues.some(
-        (i) => i.code === LINT_CODE_DATE_INVALID && i.path === "wiki/ai-agent/runtime/inverted-dates.md",
+        (i) =>
+          (i.code === LINT_CODE_DATE_INVALID || i.code === LINT_CODE_REVIEW_OVERDUE) &&
+          i.path === "wiki/ai-agent/runtime/inverted-dates.md",
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 });

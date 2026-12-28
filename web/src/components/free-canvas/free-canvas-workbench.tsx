@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { getMirrorItem, layoutMirrorCanvas } from "@/lib/api"
+import { computeWheelZoomFactor } from "@/lib/canvas-zoom"
 import type {
   CanvasDisplayMode,
   CanvasEdge,
@@ -694,18 +695,22 @@ export function FreeCanvasWorkbench({
     const onWheel = (e: WheelEvent) => {
       if ((e.target as HTMLElement | null)?.closest("[data-fc-hud='1']")) return
       e.preventDefault()
+      const factor = computeWheelZoomFactor(e)
+      if (factor === 1) return
       const rect = el.getBoundingClientRect()
       const mx = e.clientX - rect.left
       const my = e.clientY - rect.top
       const cur = viewportRef.current
-      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
       const nextScale = Math.max(0.2, Math.min(2.4, cur.scale * factor))
+      if (nextScale === cur.scale) return
       const ratio = nextScale / cur.scale
-      setViewport({
+      const next = {
         scale: nextScale,
         tx: mx - (mx - cur.tx) * ratio,
         ty: my - (my - cur.ty) * ratio,
-      })
+      }
+      viewportRef.current = next
+      setViewport(next)
     }
     el.addEventListener("wheel", onWheel, { passive: false })
     return () => el.removeEventListener("wheel", onWheel)

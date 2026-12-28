@@ -31,6 +31,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { computeWheelZoomFactor } from "@/lib/canvas-zoom"
 import type {
   EntityStorageLocation,
   FlowAtlasConcept,
@@ -942,12 +943,14 @@ export function FlowAtlasViewer({
     const onWheel = (e: WheelEvent) => {
       if ((e.target as HTMLElement | null)?.closest("[data-fa-hud='1']")) return
       e.preventDefault()
+      const factor = computeWheelZoomFactor(e)
+      if (factor === 1) return
       const rect = el.getBoundingClientRect()
       const cx = e.clientX - rect.left
       const cy = e.clientY - rect.top
       const cur = viewRef.current
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12
       const nextScale = Math.max(0.18, Math.min(2.6, cur.scale * factor))
+      if (nextScale === cur.scale) return
       const ratio = nextScale / cur.scale
       const nextTx = cx - (cx - cur.tx) * ratio
       const nextTy = cy - (cy - cur.ty) * ratio

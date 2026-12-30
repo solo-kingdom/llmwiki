@@ -46,21 +46,10 @@ export async function copyToClipboard(text: string): Promise<void> {
 }
 
 /**
- * 一键复制给 agent 的接入话术：保存 base/key + 指向应用自带的 /skill.md。
- * API 详情不内嵌：直接拉取 {base}/skill.md（随部署版本发布，权威且不漂移）。
+ * 一键复制给 Agent 的单行接入信息（纯陈述句，仅描述复制对象与关键接入要素，不叠加动作指令）。
+ * API 详情指向部署实例自带的 {base}/skill.md（随版本发布，权威且不漂移）。
  */
 export function agentHandoffText(apiBase: string, key: string): string {
   const base = normalizeApiBase(apiBase)
-  return [
-    "请完成 llmwiki 的 agent 接入，之后通过 HTTP API 帮我管理知识库（查询、读写页面、目录整理、摄取、Lint 检查与历史回滚等）：",
-    "",
-    "1. 将以下接入信息保存为本地长期配置（含密钥，勿写入公开仓或外发）：",
-    `   - API Base: ${base}`,
-    `   - API Key: ${key}`,
-    `   - Skill 文档: ${base}/skill.md（中文见 ${base}/skills/llmwiki.zh.md，各阶段文档索引见 ${base}/api/v1/skills，均免鉴权）`,
-    `2. 拉取 ${base}/skill.md（或中文版）阅读完整 API 与操作规范，按需加载对应阶段的 skill 文档。`,
-    "3. 所有 `/api/v1/*` 请求带 Header `Authorization: Bearer <API Key>`；先调用 `GET /api/v1/spaces` 查看可用空间，写入任意空间前必须先读 `GET /api/v1/spaces/{id}/rules`（或 MCP 工具 `space_rules`）遵循系统规范与空间边界。401 表示 Key 已失效，提醒我在 llmwiki 设置 › 访问控制 重建。",
-    "",
-    "注意：API Key 不能管理凭证（api-keys 与 settings.api_token），凭证管理请在 llmwiki Web 端进行。",
-  ].join("\n")
+  return `llmwiki Agent 接入信息：API Base ${base}，API Key ${key}，Skill 文档 ${base}/skill.md（中文 ${base}/skills/llmwiki.zh.md，索引 ${base}/api/v1/skills，均免鉴权；Bearer 鉴权；含密钥且不支持管理凭证）`
 }

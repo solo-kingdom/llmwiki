@@ -340,6 +340,8 @@ export interface IngestJobHints {
   deep_organize?: boolean;
 }
 
+export type IngestExecutionMode = "async" | "direct";
+
 export interface IngestJob {
   id: string;
   space_id?: string;
@@ -348,6 +350,7 @@ export interface IngestJob {
   source_path: string;
   source_ref: string;
   status: string;
+  execution_mode?: IngestExecutionMode;
   retries: number;
   max_retries: number;
   error: string;
@@ -644,12 +647,22 @@ export interface ChunkEmbedding {
   embedding: number[];
 }
 
+export interface PageWritePreconditions {
+  expected_version?: number;
+  expected_content_hash?: string;
+  must_not_exist?: boolean;
+}
+
 export interface PageWrite {
   relative_path: string;
   document: Document | null;
   operation: RevisionOperation;
   chunks: Chunk[];
   refs: RefEdge[];
+  expected_version?: number;
+  expected_content_hash?: string;
+  must_not_exist?: boolean;
+  preconditions?: PageWritePreconditions;
 }
 
 export type IngestReviewMode = "skip" | "auto";

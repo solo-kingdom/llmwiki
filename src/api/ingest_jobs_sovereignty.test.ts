@@ -36,7 +36,7 @@ describe("ingestJobsApi archive sovereignty", () => {
         ingest_job_id: "job-1",
       })),
       deleteArchiveFile,
-      insertActivityLog: vi.fn(async () => undefined),
+      createActivityLog: vi.fn(async () => undefined),
     } as unknown as Store;
 
     const api = ingestJobsApi(

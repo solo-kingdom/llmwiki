@@ -1158,6 +1158,29 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE mirror_items ADD CONSTRAINT mirror_items_category_check CHECK (category IN ('canvas','architecture','flows','entities','enums','configs','data','interfaces'))`,
     ],
   },
+  {
+    version: 28,
+    statements: [
+      // Isolate direct ingest audit records from async worker claiming, stale recovery, and retry
+      `ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS execution_mode TEXT NOT NULL DEFAULT 'async'`,
+      `DO $$
+      DECLARE
+        c RECORD;
+      BEGIN
+        FOR c IN
+          SELECT conname
+          FROM pg_constraint
+          WHERE conrelid = 'ingest_jobs'::regclass
+            AND contype = 'c'
+            AND pg_get_constraintdef(oid) LIKE '%execution_mode%'
+        LOOP
+          EXECUTE format('ALTER TABLE ingest_jobs DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+      END $$`,
+      `ALTER TABLE ingest_jobs ADD CONSTRAINT ingest_jobs_execution_mode_check CHECK (execution_mode IN ('async','direct'))`,
+      `CREATE INDEX IF NOT EXISTS idx_ingest_jobs_async_claim ON ingest_jobs(execution_mode, status, created_at, id) WHERE execution_mode = 'async'`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

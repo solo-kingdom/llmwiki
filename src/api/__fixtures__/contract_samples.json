@@ -1,0 +1,396 @@
+{
+  "schema_version": 1,
+  "description": "Sanitized, public-safe HTTP API contract fixtures for llmwiki ingest, document patch, unified search, and space RBAC.",
+  "fixtures": {
+    "ingest_200_deduplicated": {
+      "http_status": 200,
+      "required_keys": [
+        "job",
+        "archive_file",
+        "space_id",
+        "job_id",
+        "deduplicated",
+        "timed_out",
+        "status",
+        "error_code",
+        "remediation",
+        "document",
+        "mode"
+      ],
+      "sample": {
+        "space_id": "space-demo",
+        "job_id": "job-demo-active",
+        "deduplicated": true,
+        "timed_out": false,
+        "status": "running",
+        "error_code": "",
+        "remediation": "",
+        "mode": "full",
+        "document": null,
+        "job": {
+          "id": "job-demo-active",
+          "space_id": "space-demo",
+          "input_type": "text",
+          "source_path": "inbox/sample-note.md",
+          "status": "running",
+          "execution_mode": "async",
+          "error_code": "",
+          "remediation": ""
+        },
+        "archive_file": {
+          "id": "af-demo-1",
+          "relative_path": "inbox/sample-note.md"
+        }
+      }
+    },
+    "ingest_201_running_timed_out": {
+      "http_status": 201,
+      "required_keys": [
+        "job",
+        "archive_file",
+        "space_id",
+        "job_id",
+        "deduplicated",
+        "waited",
+        "timed_out",
+        "status",
+        "error_code",
+        "remediation",
+        "document",
+        "mode"
+      ],
+      "sample": {
+        "space_id": "space-demo",
+        "job_id": "job-demo-wait",
+        "deduplicated": false,
+        "waited": true,
+        "timed_out": true,
+        "status": "running",
+        "error_code": "",
+        "remediation": "",
+        "mode": "full",
+        "document": null,
+        "job": {
+          "id": "job-demo-wait",
+          "space_id": "space-demo",
+          "input_type": "text",
+          "source_path": "inbox/slow-note.md",
+          "status": "running",
+          "execution_mode": "async",
+          "error_code": "",
+          "remediation": ""
+        },
+        "archive_file": {
+          "id": "af-demo-2",
+          "relative_path": "inbox/slow-note.md"
+        }
+      }
+    },
+    "ingest_201_failed": {
+      "http_status": 201,
+      "required_keys": [
+        "job",
+        "archive_file",
+        "space_id",
+        "job_id",
+        "deduplicated",
+        "waited",
+        "timed_out",
+        "status",
+        "error_code",
+        "remediation",
+        "document",
+        "mode"
+      ],
+      "sample": {
+        "space_id": "space-demo",
+        "job_id": "job-demo-fail",
+        "deduplicated": false,
+        "waited": true,
+        "timed_out": false,
+        "status": "failed",
+        "error_code": "llm_timeout",
+        "remediation": "the LLM request timed out; try again or use a smaller input",
+        "mode": "full",
+        "document": null,
+        "job": {
+          "id": "job-demo-fail",
+          "space_id": "space-demo",
+          "input_type": "text",
+          "source_path": "inbox/failed-note.md",
+          "status": "failed",
+          "execution_mode": "async",
+          "error_code": "llm_timeout",
+          "remediation": "the LLM request timed out; try again or use a smaller input"
+        },
+        "archive_file": {
+          "id": "af-demo-3",
+          "relative_path": "inbox/failed-note.md"
+        }
+      }
+    },
+    "ingest_201_direct_succeeded": {
+      "http_status": 201,
+      "required_keys": [
+        "job",
+        "archive_file",
+        "space_id",
+        "job_id",
+        "deduplicated",
+        "timed_out",
+        "status",
+        "error_code",
+        "remediation",
+        "document",
+        "mode"
+      ],
+      "sample": {
+        "space_id": "space-demo",
+        "job_id": "job-demo-direct",
+        "deduplicated": false,
+        "timed_out": false,
+        "status": "succeeded",
+        "error_code": "",
+        "remediation": "",
+        "mode": "direct",
+        "document": {
+          "id": "doc-demo-1",
+          "relative_path": "wiki/engineering/caching/cache-pitfall.md",
+          "version": 1,
+          "page_type": "experience",
+          "experience_kind": "pitfall",
+          "page_status": "draft",
+          "symptoms": ["stale read", "timeout"],
+          "last_verified": "2026-12-30"
+        },
+        "job": {
+          "id": "job-demo-direct",
+          "space_id": "space-demo",
+          "input_type": "text",
+          "source_path": "engineering/caching/cache-pitfall.md",
+          "status": "succeeded",
+          "execution_mode": "direct",
+          "error_code": "",
+          "remediation": ""
+        },
+        "archive_file": {
+          "id": "af-demo-4",
+          "relative_path": "engineering/caching/cache-pitfall.md"
+        }
+      }
+    },
+    "ingest_terminal_states": {
+      "http_status": 201,
+      "statuses": ["cancelled", "dismissed", "superseded"],
+      "required_keys": [
+        "job",
+        "space_id",
+        "job_id",
+        "deduplicated",
+        "waited",
+        "timed_out",
+        "status",
+        "error_code",
+        "remediation",
+        "document"
+      ],
+      "samples": {
+        "cancelled": {
+          "space_id": "space-demo",
+          "job_id": "job-term-cancelled",
+          "deduplicated": false,
+          "waited": true,
+          "timed_out": false,
+          "status": "cancelled",
+          "error_code": "",
+          "remediation": "",
+          "document": null
+        },
+        "dismissed": {
+          "space_id": "space-demo",
+          "job_id": "job-term-dismissed",
+          "deduplicated": false,
+          "waited": true,
+          "timed_out": false,
+          "status": "dismissed",
+          "error_code": "",
+          "remediation": "",
+          "document": null
+        },
+        "superseded": {
+          "space_id": "space-demo",
+          "job_id": "job-term-superseded",
+          "deduplicated": false,
+          "waited": true,
+          "timed_out": false,
+          "status": "superseded",
+          "error_code": "",
+          "remediation": "",
+          "document": null
+        }
+      }
+    },
+    "ingest_batch_partial_failure": {
+      "http_status": 201,
+      "required_keys": ["accepted", "rejected"],
+      "accepted_item_keys": [
+        "index",
+        "space_id",
+        "filename",
+        "job_id",
+        "deduplicated",
+        "timed_out",
+        "status",
+        "error_code",
+        "remediation",
+        "archive_file_id",
+        "mode",
+        "document"
+      ],
+      "rejected_item_keys": ["index", "space_id", "filename", "error_code", "message"],
+      "sample": {
+        "accepted": [
+          {
+            "index": 0,
+            "space_id": "space-demo",
+            "filename": "ok-item.md",
+            "job_id": "job-batch-1",
+            "deduplicated": false,
+            "timed_out": false,
+            "status": "queued",
+            "error_code": "",
+            "remediation": "",
+            "archive_file_id": "af-batch-1",
+            "mode": "full",
+            "document": null
+          }
+        ],
+        "rejected": [
+          {
+            "index": 1,
+            "space_id": "space-readonly",
+            "filename": "denied-item.md",
+            "error_code": "forbidden",
+            "message": "forbidden: insufficient rw permission for space \"space-readonly\""
+          }
+        ]
+      }
+    },
+    "patch_409_version_conflict": {
+      "http_status": 409,
+      "required_keys": ["error", "code", "current_version", "expected_version", "current_content_hash"],
+      "sample": {
+        "error": "document version conflict",
+        "code": "VERSION_CONFLICT",
+        "current_version": 4,
+        "expected_version": 3,
+        "current_content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "patch_400_validation_error": {
+      "http_status": 400,
+      "required_keys": ["error", "code"],
+      "sample": {
+        "error": "edits or frontmatter_merge must be provided",
+        "code": "PATCH_VALIDATION_ERROR"
+      }
+    },
+    "search_mirror_only": {
+      "http_status": 200,
+      "required_keys": [
+        "query",
+        "scope",
+        "space_id",
+        "searched_spaces",
+        "mode",
+        "effective_mode",
+        "results",
+        "mirror_results",
+        "total",
+        "mirror_total",
+        "limit",
+        "offset",
+        "has_more",
+        "unified_has_more",
+        "total_is_lower_bound"
+      ],
+      "sample": {
+        "query": "order-flow",
+        "scope": "mirror",
+        "space_id": "space-demo",
+        "searched_spaces": ["space-demo"],
+        "mode": "keyword",
+        "effective_mode": "keyword",
+        "results": [],
+        "mirror_results": [
+          {
+            "item_id": "mirror-demo-1",
+            "space_id": "space-demo",
+            "space_name": "Demo Space",
+            "category": "canvas",
+            "slug": "order-flow",
+            "title": "Order Flow",
+            "status": "verified",
+            "score": 1.0,
+            "match_type": "keyword"
+          }
+        ],
+        "total": 0,
+        "mirror_total": 1,
+        "limit": 20,
+        "offset": 0,
+        "has_more": false,
+        "unified_has_more": false,
+        "total_is_lower_bound": false
+      }
+    },
+    "search_cross_domain_pagination": {
+      "http_status": 200,
+      "required_keys": [
+        "query",
+        "scope",
+        "space_id",
+        "searched_spaces",
+        "mode",
+        "effective_mode",
+        "results",
+        "archive_results",
+        "mirror_results",
+        "unified_results",
+        "total",
+        "archive_total",
+        "mirror_total",
+        "unified_total",
+        "limit",
+        "offset",
+        "has_more",
+        "unified_has_more",
+        "total_is_lower_bound"
+      ],
+      "sample": {
+        "query": "cache",
+        "scope": "all",
+        "space_id": "space-demo",
+        "searched_spaces": ["space-demo"],
+        "mode": "keyword",
+        "effective_mode": "keyword",
+        "total": 7,
+        "archive_total": 7,
+        "mirror_total": 11,
+        "unified_total": 25,
+        "limit": 20,
+        "offset": 0,
+        "has_more": false,
+        "unified_has_more": true,
+        "total_is_lower_bound": false
+      }
+    },
+    "space_permission_denied_403": {
+      "http_status": 403,
+      "required_keys": ["error"],
+      "sample": {
+        "error": "forbidden: insufficient space permission for requested spaces"
+      }
+    }
+  }
+}

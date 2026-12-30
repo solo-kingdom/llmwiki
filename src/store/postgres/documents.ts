@@ -8,8 +8,8 @@ import {
   wikiPageTypeFromPaths,
   WIKI_HIDDEN_SUBDIRS,
 } from "../../engine/wiki_org.js";
-import type { DocumentStore } from "../interfaces.js";
-import { DEFAULT_SPACE_ID, type Chunk, type Document, type ListDocumentsFilter } from "../types.js";
+import type { DocumentCatalogEntry, DocumentStore } from "../interfaces.js";
+import { DEFAULT_SPACE_ID, type ArchiveFilter, type Chunk, type Document, type ListDocumentsFilter } from "../types.js";
 import {
   parseStringArrayJson,
   stringArrayJson,
@@ -468,6 +468,41 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
         return docs.slice(offset, end);
       }
       return docs;
+    },
+
+    async listDocumentCatalog(
+      filter: { archived?: ArchiveFilter; source_kind?: string } = {},
+    ): Promise<DocumentCatalogEntry[]> {
+      let sql = `
+        SELECT COALESCE(id, ''), COALESCE(filename, ''), COALESCE(title, ''),
+          COALESCE(path, ''), COALESCE(relative_path, ''), COALESCE(source_kind, ''),
+          COALESCE(deleted_at, ''), COALESCE(archived_at, ''), COALESCE(aliases, '[]')
+        FROM documents
+        WHERE space_id = $1 AND status != 'failed' AND COALESCE(deleted_at, '') = '' `;
+      const args: unknown[] = [spaceId];
+      const archivedMode = filter.archived ?? "exclude";
+      if (archivedMode === "exclude") {
+        sql += "AND COALESCE(archived_at, '') = '' ";
+      } else if (archivedMode === "only") {
+        sql += "AND COALESCE(archived_at, '') != '' ";
+      }
+      if (filter.source_kind) {
+        args.push(filter.source_kind);
+        sql += `AND source_kind = $${args.length} `;
+      }
+      sql += "ORDER BY path, filename";
+      const rows = await queryRows(pool, sql, args);
+      return rows.map((row) => ({
+        id: asString(row[0]),
+        filename: asString(row[1]),
+        title: asString(row[2]),
+        path: asString(row[3]),
+        relative_path: asString(row[4]),
+        source_kind: asString(row[5]),
+        deleted_at: asUtcTimestamp(row[6]),
+        archived_at: asString(row[7]),
+        aliases: parseStringArrayJson(asString(row[8])),
+      }));
     },
 
     async listDocumentsWithContent(): Promise<Document[]> {

@@ -43,9 +43,9 @@ export interface WikiEditorProps {
   blueprintCardResolver?: MarkdownPreviewResolver | undefined
   spaceId: string
   saving: boolean
-  conflictInfo: { currentVersion?: number; message: string } | null
-  onSave: (content: string) => Promise<void>
-  onReloadLatest: () => Promise<string | undefined>
+  conflictInfo: { currentVersion?: number; expectedVersion?: number; message: string } | null
+  onSave: (content: string, expectedVersion: number) => Promise<{ version: number } | void>
+  onReloadLatest: () => Promise<{ content: string; version: number } | undefined>
   onExit: () => void
 }
 
@@ -101,6 +101,7 @@ export function WikiEditor({
   const confirm = useConfirm()
   const [draft, setDraft] = React.useState(doc.content ?? "")
   const [savedBaseline, setSavedBaseline] = React.useState(doc.content ?? "")
+  const [baseVersion, setBaseVersion] = React.useState(doc.version)
   const [mode, setMode] = React.useState<WikiEditorMode>("split")
   const [cursorPos, setCursorPos] = React.useState(0)
   const [selectedSuggestionIndex, setSelectedSuggestionIndex] = React.useState(0)
@@ -151,12 +152,15 @@ export function WikiEditor({
   const handleSave = React.useCallback(async () => {
     if (saving) return
     try {
-      await onSave(draft)
+      const saved = await onSave(draft, baseVersion)
       setSavedBaseline(draft)
+      if (saved && typeof saved.version === "number") {
+        setBaseVersion(saved.version)
+      }
     } catch {
-      // Error feedback is handled by parent mutation
+      // Error feedback is handled by parent mutation; keep draft & baseVersion intact
     }
-  }, [saving, onSave, draft])
+  }, [saving, onSave, draft, baseVersion])
 
   const handleExit = React.useCallback(async () => {
     if (isDirty) {
@@ -181,10 +185,11 @@ export function WikiEditor({
       })
       if (!ok) return
     }
-    const freshContent = await onReloadLatest()
-    if (freshContent !== undefined) {
-      setDraft(freshContent)
-      setSavedBaseline(freshContent)
+    const fresh = await onReloadLatest()
+    if (fresh !== undefined) {
+      setDraft(fresh.content)
+      setSavedBaseline(fresh.content)
+      setBaseVersion(fresh.version)
     }
   }, [isDirty, confirm, onReloadLatest])
 
@@ -447,7 +452,7 @@ export function WikiEditor({
           {isDirty ? (
             <Badge variant="outline" className="text-[11px]">未保存</Badge>
           ) : (
-            <Badge variant="secondary" className="text-[11px]">已同步 v{doc.version}</Badge>
+            <Badge variant="secondary" className="text-[11px]">已同步 v{baseVersion}</Badge>
           )}
           <Button
             type="button"
@@ -481,7 +486,7 @@ export function WikiEditor({
             <span>
               {conflictInfo.message}
               {conflictInfo.currentVersion !== undefined
-                ? `（服务器当前版本 v${conflictInfo.currentVersion}，你正在编辑 v${doc.version}）`
+                ? `（服务器当前版本 v${conflictInfo.currentVersion}，当前草稿基于 v${conflictInfo.expectedVersion ?? baseVersion}）`
                 : ""}
             </span>
           </div>

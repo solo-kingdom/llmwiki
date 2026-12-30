@@ -373,12 +373,16 @@ export interface FillMissingFrontmatterOptions {
   pageType: string;
   title?: string;
   tags?: string[];
+  experienceKind?: string;
+  symptoms?: string[];
+  lastVerified?: string;
   today: string;
 }
 
 /**
  * Fill missing required YAML frontmatter fields on non-system Wiki pages
  * without overwriting fields already present in rawContent.
+ * Never fabricates a "validated" status; missing experience/ledger status defaults to "draft".
  */
 export function fillMissingWikiFrontmatter(
   rawContent: string,
@@ -402,6 +406,15 @@ export function fillMissingWikiFrontmatter(
   }
   if (fm.tags.length === 0 && opts.tags && opts.tags.length > 0) {
     autoFm.tags = opts.tags;
+  }
+  if (!fm.kind && opts.experienceKind?.trim()) {
+    autoFm.kind = opts.experienceKind.trim().toLowerCase();
+  }
+  if ((fm.symptoms?.length ?? 0) === 0 && opts.symptoms && opts.symptoms.length > 0) {
+    autoFm.symptoms = opts.symptoms;
+  }
+  if (!fm.last_verified && opts.lastVerified?.trim()) {
+    autoFm.last_verified = opts.lastVerified.trim();
   }
   if ((opts.pageType === "experience" || opts.pageType === "ledger") && !fm.status) {
     autoFm.status = "draft";

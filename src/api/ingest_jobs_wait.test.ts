@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.js";
 import type { Store } from "../store/interfaces.js";
 import type { ArchiveFile, IngestJob } from "../store/types.js";
-import { parseWaitMs } from "./ingest_jobs.js";
+import { isTerminalIngestStatus, parseWaitMs } from "./ingest_jobs.js";
 
 const tempDirs: string[] = [];
 
@@ -55,8 +55,7 @@ function makeTextIngestApp(getIngestJob: (id: string) => Promise<IngestJob | nul
     getIngestJob,
     listRuleFiles: vi.fn(async () => []),
     insertIngestJobEvent: vi.fn(async () => undefined),
-    createActivity: vi.fn(async () => undefined),
-    insertActivity: vi.fn(async () => undefined),
+    createActivityLog: vi.fn(async () => undefined),
   } as unknown as Store;
 
   return createApp({
@@ -200,7 +199,25 @@ describe("POST /api/v1/ingest/jobs/text ?wait=", () => {
       }),
     });
     expect(ok.status).toBe(201);
-    const body = (await ok.json()) as { job: IngestJob };
+    const body = (await ok.json()) as {
+      job: IngestJob;
+      space_id: string;
+      job_id: string;
+      deduplicated: boolean;
+      timed_out: boolean;
+      status: string;
+      error_code: string;
+      remediation: string;
+      document: unknown;
+    };
+    expect(body.space_id).toBe("default");
+    expect(body.job_id).toBe("job-1");
+    expect(body.deduplicated).toBe(false);
+    expect(body.timed_out).toBe(false);
+    expect(body.status).toBe("queued");
+    expect(body.error_code).toBe("");
+    expect(body.remediation).toBe("");
+    expect(body.document).toBeNull();
     expect(JSON.parse(body.job.hints_json ?? "{}")).toEqual({
       page_type: "experience",
       experience_kind: "pitfall",
@@ -208,5 +225,57 @@ describe("POST /api/v1/ingest/jobs/text ?wait=", () => {
       tags: ["ops", "cache"],
       symptoms: ["cache miss", "timeout"],
     });
+  });
+
+  it("recognizes all 5 terminal states (including dismissed and superseded) in ?wait= polling", async () => {
+    for (const terminalStatus of ["succeeded", "failed", "cancelled", "dismissed", "superseded"] as const) {
+      expect(isTerminalIngestStatus(terminalStatus)).toBe(true);
+    }
+    expect(isTerminalIngestStatus("queued")).toBe(false);
+    expect(isTerminalIngestStatus("running")).toBe(false);
+
+    for (const terminalStatus of ["dismissed", "superseded"] as const) {
+      let calls = 0;
+      const getIngestJob = vi.fn(async (id: string): Promise<IngestJob | null> => {
+        calls += 1;
+        return {
+          id,
+          parent_job_id: "",
+          input_type: "text",
+          source_path: "experience/note.md",
+          source_ref: "test",
+          archive_file_id: "af-1",
+          status: calls >= 2 ? terminalStatus : "running",
+          retries: 0,
+          max_retries: 3,
+          error: "",
+          error_code: "",
+          error_message: "",
+          missing_dependency: "",
+          remediation: "",
+          result_summary: terminalStatus,
+          created_at: "2026-11-27T00:00:00Z",
+          updated_at: "2026-11-27T00:00:01Z",
+        };
+      });
+      const app = makeTextIngestApp(getIngestJob);
+      const res = await app.request("/api/v1/ingest/jobs/text?wait=2s", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: "# Note\nhello", title: "Note", archive_folder: "experience" }),
+      });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as {
+        status: string;
+        waited: boolean;
+        timed_out: boolean;
+        job_id: string;
+      };
+      expect(body.status).toBe(terminalStatus);
+      expect(body.waited).toBe(true);
+      expect(body.timed_out).toBe(false);
+      expect(body.job_id).toBe("job-1");
+      expect(getIngestJob).toHaveBeenCalledTimes(2);
+    }
   });
 });

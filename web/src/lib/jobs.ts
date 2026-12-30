@@ -6,6 +6,45 @@ export type JobStatusFilter =
   | "cancelled"
   | "superseded,dismissed"
 
+export const TERMINAL_JOB_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "dismissed",
+  "superseded",
+])
+
+export function isActiveJobStatus(status: string | null | undefined): boolean {
+  const normalized = (status ?? "").trim().toLowerCase()
+  return normalized === "queued" || normalized === "running"
+}
+
+export function isTerminalJobStatus(status: string | null | undefined): boolean {
+  return TERMINAL_JOB_STATUSES.has((status ?? "").trim().toLowerCase())
+}
+
+export function jobDetailQueryKey(spaceId: string, jobId: string) {
+  return ["ingest-job", spaceId, jobId] as const
+}
+
+export function jobEventsQueryKey(spaceId: string, jobId: string) {
+  return ["ingest-job-events", spaceId, jobId] as const
+}
+
+export function jobDetailRefetchInterval(
+  status: string | null | undefined,
+  intervalMs = 2000,
+): number | false {
+  return isActiveJobStatus(status) ? intervalMs : false
+}
+
+export function shouldFetchFinalJobEvents(
+  previousStatus: string | null | undefined,
+  currentStatus: string | null | undefined,
+): boolean {
+  return isActiveJobStatus(previousStatus) && isTerminalJobStatus(currentStatus)
+}
+
 export function parseJobStatusParam(raw: string | null | undefined): JobStatusFilter {
   const normalized = (raw ?? "").trim().toLowerCase()
   if (!normalized || normalized === "all") return ""

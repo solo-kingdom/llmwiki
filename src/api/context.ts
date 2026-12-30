@@ -13,7 +13,12 @@ import {
   type Runtime,
 } from "../harness/index.js";
 import { loadChunkConfig } from "../engine/chunker.js";
-import { buildPageChunks, rebuildReferences, storeReferenceEntries } from "../ingest/dbapply.js";
+import {
+  buildPageChunks,
+  loadSpaceReferenceCatalog,
+  rebuildReferences,
+  storeReferenceEntries,
+} from "../ingest/dbapply.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { isBlueprintLinkTarget, ReferenceParser, WIKI_DOUBLE_BRACKET_RE } from "../engine/references.js";
 import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
@@ -30,6 +35,7 @@ import {
   type Document,
   type IngestSession,
   type PageWrite,
+  type PageWritePreconditions,
   type RevisionOperation,
 } from "../store/types.js";
 
@@ -175,6 +181,7 @@ export async function applyPageWrite(
   summary: string,
   doc: Document,
   operation: RevisionOperation,
+  preconditions?: PageWritePreconditions,
 ): Promise<string> {
   if (!doc) throw new Error("nil document");
   // Trailing reference sections never persist in content; they are extracted
@@ -199,6 +206,7 @@ export async function applyPageWrite(
     operation,
     chunks: buildPageChunks(doc.id, doc.content, chunkConfig),
     refs: [],
+    ...(preconditions ? { preconditions } : {}),
   };
   await ctx.db.applyChangeSet(changeSet, [write]);
   invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId ?? doc.space_id);
@@ -207,12 +215,13 @@ export async function applyPageWrite(
     if (persisted?.id) doc.id = persisted.id;
   }
   const shouldStoreRefEntries = operation === "create" || norm.entries.length > 0;
+  const refCatalog = await loadSpaceReferenceCatalog(ctx.db, doc.id ? [doc] : []);
   if (shouldStoreRefEntries) {
     const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, norm.entries]]);
     const updatePaths = operation === "update" ? new Set([doc.relative_path]) : undefined;
-    await storeReferenceEntries(ctx.db, extracted, updatePaths);
+    await storeReferenceEntries(ctx.db, extracted, updatePaths, refCatalog);
   }
-  await rebuildReferences(ctx.db, [doc.relative_path]);
+  await rebuildReferences(ctx.db, [doc.relative_path], refCatalog);
   await syncWikiDocumentBlueprintLinksFromContent(ctx.db, doc, ctx.globalDb).catch(() => undefined);
   ctx.wakeEmbeddingWorker?.();
   return changeSet.id;

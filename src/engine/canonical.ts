@@ -1,11 +1,21 @@
 import path from "node:path";
-import type { Document } from "../store/types.js";
 import { classifyWikiPath, isFolderOverviewPath, normalizeWikiRelPath, wikiSubdirFromPath } from "./wiki_org.js";
+
+export interface CanonicalPageCandidate {
+  id: string;
+  filename: string;
+  title: string;
+  relative_path: string;
+  source_kind: string;
+  deleted_at?: string;
+  archived_at?: string;
+  aliases?: string[];
+}
 
 export class CanonicalPageConflictError extends Error {
   constructor(
     readonly candidatePath: string,
-    readonly existing: Document,
+    readonly existing: CanonicalPageCandidate,
   ) {
     super(`canonical page conflict: ${candidatePath} duplicates ${existing.relative_path} (${existing.id})`);
     this.name = "CanonicalPageConflictError";
@@ -16,7 +26,7 @@ export function normalizeCanonicalPageName(value: string): string {
   return value.normalize("NFKC").trim().toLowerCase().replace(/[\s_\-]+/gu, "");
 }
 
-export function canonicalKeysForDocument(doc: Document): string[] {
+export function canonicalKeysForDocument(doc: CanonicalPageCandidate): string[] {
   if (!isCanonicalBusinessDocument(doc)) return [];
   const values = [doc.title, path.posix.basename(doc.filename, path.posix.extname(doc.filename)), ...(doc.aliases ?? [])];
   const keys = new Set<string>();
@@ -33,9 +43,9 @@ export function canonicalPathLockKey(relativePath: string): string {
 }
 
 export function findCanonicalPageConflict(
-  candidate: Document,
-  existingDocuments: Document[],
-): Document | null {
+  candidate: CanonicalPageCandidate,
+  existingDocuments: readonly CanonicalPageCandidate[],
+): CanonicalPageCandidate | null {
   const candidateKeys = new Set(canonicalKeysForDocument(candidate));
   if (candidateKeys.size === 0) return null;
   for (const existing of existingDocuments) {
@@ -46,7 +56,7 @@ export function findCanonicalPageConflict(
   return null;
 }
 
-function isCanonicalBusinessDocument(doc: Document): boolean {
+function isCanonicalBusinessDocument(doc: CanonicalPageCandidate): boolean {
   if (doc.source_kind !== "wiki" || doc.deleted_at || doc.archived_at) return false;
   if (isFolderOverviewPath(doc.relative_path)) return false;
   if (classifyWikiPath(doc.relative_path) !== "typed_content") return false;

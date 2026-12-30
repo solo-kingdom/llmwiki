@@ -336,6 +336,19 @@ describe("api client", () => {
     );
   });
 
+  it("encodes view=unified for searchUnified and omits view when full or unset", async () => {
+    const fetchMock = mockFetch({ query: "rag", view: "unified", unified_results: [], unified_has_more: false });
+    await searchUnified({ q: "rag", scope: "all", view: "unified", limit: 20, offset: 0 });
+    await searchUnified({ q: "rag", scope: "all", view: "full", limit: 20, offset: 20 });
+    await searchUnified({ q: "rag", scope: "all", limit: 20 });
+    const [unifiedUrl] = fetchMock.mock.calls[0] as unknown as [string];
+    const [fullUrl] = fetchMock.mock.calls[1] as unknown as [string];
+    const [unsetUrl] = fetchMock.mock.calls[2] as unknown as [string];
+    expect(unifiedUrl).toBe("/api/v1/search?q=rag&scope=all&view=unified&limit=20");
+    expect(fullUrl).toBe("/api/v1/search?q=rag&scope=all&limit=20&offset=20");
+    expect(unsetUrl).toBe("/api/v1/search?q=rag&scope=all&limit=20");
+  });
+
   it("sends PUT/PATCH document content with optimistic lock and surfaces 409 ApiError details", async () => {
     const fetchMock = mockFetch({ id: "doc-1", version: 3 });
     await updateDocumentContent("doc-1", "# Body", { expected_version: 2 });

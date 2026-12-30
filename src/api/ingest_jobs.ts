@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Context } from "hono";
@@ -17,15 +17,23 @@ import {
   normalizeArchiveFolderPath,
   validateArchiveFilename,
 } from "../store/postgres/archives.js";
-import { fillMissingWikiFrontmatter, parseFrontmatter } from "../engine/frontmatter.js";
+import { CanonicalPageConflictError } from "../engine/canonical.js";
+import { loadChunkConfig } from "../engine/chunker.js";
+import {
+  fillMissingWikiFrontmatter,
+  isValidIsoDate,
+  parseFrontmatter,
+} from "../engine/frontmatter.js";
 import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import {
   assertCanonicalWikiFolderPath,
   assertCanonicalWikiWritePath,
   resolveSpaceIngestPolicy,
 } from "../engine/placement_policy.js";
+import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import {
   isValidExperienceKind,
+  isValidExperienceStatus,
   isValidPageType,
   isWikiSystemPath,
   PAGE_TYPE_TO_WIKI_SUBDIR,
@@ -33,9 +41,18 @@ import {
   resolvePageType,
   validateWikiWritePath,
 } from "../engine/wiki_org.js";
-import { todayIsoDate } from "../store/postgres/doc_meta.js";
+import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
+import { syncDocumentMetaFromContent, todayIsoDate } from "../store/postgres/doc_meta.js";
+import { DirectIngestStepError, VersionConflictError } from "../store/postgres/revisions.js";
+import {
+  buildPageChunks,
+  loadSpaceReferenceCatalog,
+  rebuildReferences,
+  storeReferenceEntries,
+} from "../ingest/dbapply.js";
 import { normalizeConversation, normalizeText, normalizeUpload, slug } from "../ingest/normalize.js";
-import { recordRulesSnapshot } from "../ingest/processor.js";
+import { computeRulesHash, loadWorkspaceRules } from "../ingest/prompts.js";
+import { recordRulesSnapshot, resolveDocLang } from "../ingest/processor.js";
 import { getAuthContext, hasSpaceRole } from "../server/auth.js";
 import { scopedStore } from "../store/interfaces.js";
 import {
@@ -50,13 +67,16 @@ import {
   type ArchiveFile,
   type ArchiveFileOrigin,
   type Document,
+  type IngestExecutionMode,
   type IngestJob,
   type IngestJobHints,
+  type PageWritePreconditions,
 } from "../store/types.js";
 import {
   applyPageWrite,
   contentHash,
   getID,
+  invalidateReferencesIndexCache,
   parseQueryInt,
   readJsonBody,
   writeError,
@@ -92,6 +112,7 @@ function newJob(
   sourcePath: string,
   sourceRef: string,
   archiveFileId = "",
+  executionMode: IngestExecutionMode = "async",
 ): IngestJob {
   return {
     id: "",
@@ -100,7 +121,8 @@ function newJob(
     source_path: sourcePath,
     source_ref: sourceRef,
     archive_file_id: archiveFileId,
-    status: "queued",
+    status: executionMode === "direct" ? "succeeded" : "queued",
+    execution_mode: executionMode,
     retries: 0,
     max_retries: 3,
     error: "",
@@ -116,10 +138,55 @@ function newJob(
 
 const MAX_WAIT_MS = 55_000;
 const DEFAULT_WAIT_POLL_MS = 200;
-const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
+export const TERMINAL_JOB_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "dismissed",
+  "superseded",
+]);
 
 export function isTerminalIngestStatus(status: string): boolean {
-  return TERMINAL_JOB_STATUSES.has(status);
+  return TERMINAL_JOB_STATUSES.has(status.trim().toLowerCase());
+}
+
+export interface IngestReceiptDocument {
+  id: string;
+  relative_path: string;
+  version: number;
+  page_type?: string;
+  experience_kind?: string;
+  page_status?: string;
+  symptoms?: string[];
+  last_verified?: string;
+}
+
+function buildIngestReceiptBody(params: {
+  spaceId?: string;
+  job: IngestJob;
+  archiveFile: ArchiveFile;
+  mode?: "full" | "direct";
+  deduplicated?: boolean;
+  waited?: boolean;
+  timedOut?: boolean;
+  document?: IngestReceiptDocument | null;
+}): Record<string, unknown> {
+  const spaceId = (params.job.space_id || params.spaceId || DEFAULT_SPACE_ID).trim() || DEFAULT_SPACE_ID;
+  const body: Record<string, unknown> = {
+    job: params.job,
+    archive_file: params.archiveFile,
+    space_id: spaceId,
+    job_id: params.job.id,
+    deduplicated: Boolean(params.deduplicated),
+    timed_out: Boolean(params.timedOut),
+    status: params.job.status,
+    error_code: params.job.error_code ?? "",
+    remediation: params.job.remediation ?? "",
+    document: params.document ?? null,
+  };
+  if (params.mode) body.mode = params.mode;
+  if (params.waited) body.waited = true;
+  return body;
 }
 
 /**
@@ -180,6 +247,8 @@ export interface TextIngestItemInput {
   page_type?: string;
   tags?: string[];
   on_conflict?: "fail" | "update";
+  expected_version?: number;
+  expected_content_hash?: string;
   hints?: IngestJobHints;
 }
 
@@ -291,7 +360,43 @@ export async function submitTextIngestItem(
 
   let directRelPath = "";
   let existingDoc: Document | null = null;
+  let directResolvedPageType = "";
+  let directHintExpKind: string | undefined;
+  let directHintSymptoms: string[] | undefined;
+  let directHintTags: string[] | undefined;
   if (mode === "direct") {
+    const rawFm = parseFrontmatter(req.content ?? "");
+    const reqPageType = req.hints?.page_type?.trim().toLowerCase() || req.page_type?.trim().toLowerCase() || "";
+    if (rawFm.type && reqPageType && rawFm.type !== reqPageType) {
+      const msg = `frontmatter/hints conflict on type: frontmatter has "${rawFm.type}", hints/request has "${reqPageType}"`;
+      return { status: 400, body: { error: msg, code: "FRONTMATTER_HINTS_CONFLICT" }, error_code: "FRONTMATTER_HINTS_CONFLICT", error_message: msg };
+    }
+    directHintExpKind = req.hints?.experience_kind?.trim().toLowerCase() || undefined;
+    if (rawFm.kind && !isValidExperienceKind(rawFm.kind)) {
+      const msg = `invalid frontmatter kind: ${rawFm.kind}`;
+      return { status: 400, body: { error: msg, code: "INVALID_EXPERIENCE_KIND" }, error_code: "INVALID_EXPERIENCE_KIND", error_message: msg };
+    }
+    if (rawFm.kind && directHintExpKind && rawFm.kind !== directHintExpKind) {
+      const msg = `frontmatter/hints conflict on kind: frontmatter has "${rawFm.kind}", hints has "${directHintExpKind}"`;
+      return { status: 400, body: { error: msg, code: "FRONTMATTER_HINTS_CONFLICT" }, error_code: "FRONTMATTER_HINTS_CONFLICT", error_message: msg };
+    }
+    directHintSymptoms = normalizeHintStrings(req.hints?.symptoms);
+    const fmSymptoms = normalizeHintStrings(rawFm.symptoms);
+    if (fmSymptoms && directHintSymptoms) {
+      const fmSet = new Set(fmSymptoms.map((s) => s.toLowerCase()));
+      const hintSet = new Set(directHintSymptoms.map((s) => s.toLowerCase()));
+      const same = fmSet.size === hintSet.size && [...fmSet].every((v) => hintSet.has(v));
+      if (!same) {
+        const msg = "frontmatter/hints conflict on symptoms: frontmatter and hints.symptoms specify different non-empty values";
+        return { status: 400, body: { error: msg, code: "FRONTMATTER_HINTS_CONFLICT" }, error_code: "FRONTMATTER_HINTS_CONFLICT", error_message: msg };
+      }
+    }
+    if (rawFm.last_verified && !isValidIsoDate(rawFm.last_verified)) {
+      const msg = `invalid frontmatter last_verified date: ${rawFm.last_verified}`;
+      return { status: 400, body: { error: msg, code: "INVALID_DATE" }, error_code: "INVALID_DATE", error_message: msg };
+    }
+    directHintTags = normalizeHintStrings(req.hints?.tags) ?? normalizeHintStrings(req.tags);
+
     const ingestPolicy = await resolveSpaceIngestPolicy(itemCtx.db);
     try {
       directRelPath = resolveDirectTargetPath(req, normalized.originalName, ingestPolicy.structurePolicyMode);
@@ -299,6 +404,11 @@ export async function submitTextIngestItem(
     } catch (error) {
       const msg = errorMessage(error);
       return { status: 400, body: { error: msg }, error_code: "invalid_target_path", error_message: msg };
+    }
+    directResolvedPageType = resolvePageType(rawFm.type, reqPageType, directRelPath);
+    if (directResolvedPageType === "experience" && rawFm.status && !isValidExperienceStatus(rawFm.status)) {
+      const msg = `invalid frontmatter experience status: ${rawFm.status}`;
+      return { status: 400, body: { error: msg, code: "INVALID_STATUS" }, error_code: "INVALID_STATUS", error_message: msg };
     }
     if (RESERVED_TOP_LEVEL_WIKI_PAGES.has(directRelPath) || isOverviewPseudoPath(directRelPath)) {
       const msg = `cannot overwrite reserved overview path in direct mode: ${directRelPath}`;
@@ -310,10 +420,54 @@ export async function submitTextIngestItem(
     if (existingDoc && req.on_conflict !== "update") {
       return {
         status: 409,
-        body: { error: `document already exists: ${directRelPath}`, code: "DOCUMENT_EXISTS", relative_path: directRelPath },
+        body: {
+          error: `document already exists: ${directRelPath}`,
+          code: "DOCUMENT_EXISTS",
+          relative_path: directRelPath,
+          current_version: existingDoc.version,
+        },
         error_code: "DOCUMENT_EXISTS",
         error_message: `document already exists: ${directRelPath}`,
       };
+    }
+    if (req.on_conflict === "update") {
+      if (
+        req.expected_version !== undefined &&
+        (!existingDoc || existingDoc.version !== req.expected_version)
+      ) {
+        const msg = existingDoc
+          ? `document version conflict: expected ${req.expected_version}, current ${existingDoc.version}`
+          : `document version conflict: expected ${req.expected_version}, document not found`;
+        return {
+          status: 409,
+          body: {
+            error: msg,
+            code: "VERSION_CONFLICT",
+            ...(existingDoc ? { current_version: existingDoc.version, current_content_hash: existingDoc.content_hash } : {}),
+            expected_version: req.expected_version,
+            relative_path: directRelPath,
+          },
+          error_code: "VERSION_CONFLICT",
+          error_message: msg,
+        };
+      }
+      const expectedHash = (req.expected_content_hash ?? "").trim();
+      if (expectedHash && (!existingDoc || existingDoc.content_hash !== expectedHash)) {
+        const msg = "document content hash conflict";
+        return {
+          status: 409,
+          body: {
+            error: msg,
+            code: "VERSION_CONFLICT",
+            ...(existingDoc ? { current_version: existingDoc.version, current_content_hash: existingDoc.content_hash } : {}),
+            ...(req.expected_version !== undefined ? { expected_version: req.expected_version } : {}),
+            expected_content_hash: expectedHash,
+            relative_path: directRelPath,
+          },
+          error_code: "VERSION_CONFLICT",
+          error_message: msg,
+        };
+      }
     }
     try {
       await assertCanonicalWikiWritePath(itemCtx.db, directRelPath, {
@@ -418,49 +572,46 @@ export async function submitTextIngestItem(
           );
           return {
             status: 200,
-            body: {
+            body: buildIngestReceiptBody({
+              spaceId: itemCtx.spaceId,
               job: latestJob,
-              archive_file: archiveFile,
-              waited: true,
-              timed_out: timedOut,
+              archiveFile,
+              mode: "full",
               deduplicated: true,
-            },
+              waited: true,
+              timedOut,
+              document: null,
+            }),
           };
         }
         return {
           status: 200,
-          body: {
+          body: buildIngestReceiptBody({
+            spaceId: itemCtx.spaceId,
             job: existingActive,
-            archive_file: archiveFile,
+            archiveFile,
+            mode: "full",
             deduplicated: true,
-          },
+            timedOut: false,
+            document: null,
+          }),
         };
       }
     }
 
-    const job = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id);
-    if (mode === "full") {
-      const mergedHints = buildFullIngestHints(req);
-      if (mergedHints) {
-        job.hints_json = JSON.stringify(mergedHints);
-      }
-    }
-    await itemCtx.db.createIngestJob(job);
-    if (archiveFile.id && typeof itemCtx.db.setArchiveFileIngestJobId === "function") {
-      await itemCtx.db.setArchiveFileIngestJobId(archiveFile.id, job.id).catch(() => undefined);
-    }
-    await recordRulesSnapshot(itemCtx.db, job.id, itemCtx.workspace);
-
     if (mode === "direct") {
       const rawContent = req.content ?? "";
       const fm = parseFrontmatter(rawContent);
-      const resolvedPageType = resolvePageType(fm.type, req.page_type ?? "", directRelPath);
+      const resolvedPageType =
+        directResolvedPageType || resolvePageType(fm.type, req.hints?.page_type ?? req.page_type ?? "", directRelPath);
       const pageContent = !isWikiSystemPath(directRelPath)
         ? fillMissingWikiFrontmatter(rawContent, {
             relPath: directRelPath,
             pageType: resolvedPageType,
             title: req.title,
-            tags: req.tags,
+            tags: directHintTags ?? req.tags,
+            experienceKind: directHintExpKind,
+            symptoms: directHintSymptoms,
             today: todayIsoDate(),
           })
         : rawContent;
@@ -473,7 +624,7 @@ export async function submitTextIngestItem(
             ...existingDoc,
             title: req.title || effectiveFm.title || existingDoc.title,
             content: pageContent,
-            tags: req.tags ?? effectiveFm.tags ?? existingDoc.tags,
+            tags: effectiveFm.tags.length > 0 ? effectiveFm.tags : (directHintTags ?? req.tags ?? existingDoc.tags),
             date: effectiveFm.date || existingDoc.date,
             page_type: resolvedPageType,
             content_hash: contentHash(pageContent),
@@ -492,7 +643,7 @@ export async function submitTextIngestItem(
             status: "ready",
             page_count: 0,
             content: pageContent,
-            tags: req.tags ?? effectiveFm.tags ?? [],
+            tags: effectiveFm.tags.length > 0 ? effectiveFm.tags : (directHintTags ?? req.tags ?? []),
             date: effectiveFm.date || "",
             metadata: "",
             error_message: "",
@@ -505,65 +656,187 @@ export async function submitTextIngestItem(
             updated_at: "",
             page_type: resolvedPageType,
           };
+      syncDocumentMetaFromContent(doc);
 
-      const release = itemCtx.lockMgr ? await itemCtx.lockMgr.lock(doc.relative_path) : null;
-      try {
-        await applyPageWrite(
-          itemCtx,
-          "ingest",
-          existingDoc ? "direct ingest update page" : "direct ingest create page",
-          doc,
-          existingDoc ? "update" : "create",
-        );
-      } finally {
-        release?.();
+      const preconditions: PageWritePreconditions = {};
+      if (req.on_conflict !== "update") {
+        preconditions.must_not_exist = true;
+      } else {
+        if (req.expected_version !== undefined) preconditions.expected_version = req.expected_version;
+        const cleanExpectedHash = (req.expected_content_hash ?? "").trim();
+        if (cleanExpectedHash) preconditions.expected_content_hash = cleanExpectedHash;
       }
-      const savedDoc = (doc.id ? await itemCtx.db.getDocument(doc.id).catch(() => null) : null) ?? doc;
-      if (savedDoc.id && archiveFile.id && typeof itemCtx.db.linkDocumentArchiveSource === "function") {
-        await itemCtx.db.linkDocumentArchiveSource(savedDoc.id, archiveFile.id).catch(() => undefined);
+      const hasPreconditions = Object.keys(preconditions).length > 0;
+      const operation = existingDoc ? "update" : "create";
+      const summary = `direct: ${directRelPath}`;
+
+      let savedDoc: Document;
+      let latestJob: IngestJob;
+
+      if (typeof itemCtx.db.commitDirectIngest === "function") {
+        const norm = normalizeWikiContent(doc.content ?? "", doc.source_kind, doc.file_type);
+        doc.content = norm.content;
+        doc.content_hash = contentHash(doc.content);
+        const chunkConfig = await loadChunkConfig(itemCtx.db);
+        let rulesHash = "";
+        try {
+          const [rulesBundle, docLang] = await Promise.all([
+            loadWorkspaceRules(itemCtx.db),
+            resolveDocLang(itemCtx.db),
+          ]);
+          rulesHash = computeRulesHash(rulesBundle, docLang);
+        } catch {
+          rulesHash = "";
+        }
+
+        const directJob = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id, "direct");
+        directJob.result_summary = summary;
+        const changeSet = {
+          id: randomUUID(),
+          kind: "ingest",
+          summary: existingDoc ? "direct ingest update page" : "direct ingest create page",
+          archive_file_id: archiveFile.id,
+          page_count: 1,
+          created_at: "",
+        };
+
+        const release = itemCtx.lockMgr ? await itemCtx.lockMgr.lock(doc.relative_path) : null;
+        let committed;
+        try {
+          committed = await itemCtx.db.commitDirectIngest({
+            changeSet,
+            write: {
+              relative_path: doc.relative_path,
+              document: doc,
+              operation,
+              chunks: buildPageChunks(doc.id, doc.content, chunkConfig),
+              refs: [],
+              ...(hasPreconditions ? { preconditions } : {}),
+            },
+            job: directJob,
+            archiveFileId: archiveFile.id,
+            archiveSha256: archiveFile.sha256,
+            linkRelation: "ingest_source",
+            supersedeReason: `superseded by direct ingest ${directJob.id}`,
+            rulesHash,
+          });
+        } finally {
+          release?.();
+        }
+
+        savedDoc = committed.document;
+        latestJob = committed.job;
+        invalidateReferencesIndexCache(itemCtx.globalDb ?? itemCtx.db, itemCtx.spaceId ?? savedDoc.space_id);
+        const shouldStoreRefEntries = operation === "create" || norm.entries.length > 0;
+        const refCatalog = await loadSpaceReferenceCatalog(itemCtx.db, savedDoc.id ? [savedDoc] : []);
+        if (shouldStoreRefEntries) {
+          const extracted = new Map<string, ExtractedReferenceEntry[]>([[savedDoc.relative_path, norm.entries]]);
+          const updatePaths = operation === "update" ? new Set([savedDoc.relative_path]) : undefined;
+          await storeReferenceEntries(itemCtx.db, extracted, updatePaths, refCatalog).catch(() => undefined);
+        }
+        await rebuildReferences(itemCtx.db, [savedDoc.relative_path], refCatalog).catch(() => undefined);
+        await syncWikiDocumentBlueprintLinksFromContent(itemCtx.db, savedDoc, itemCtx.globalDb).catch(() => undefined);
+        itemCtx.wakeEmbeddingWorker?.();
+      } else {
+        const release = itemCtx.lockMgr ? await itemCtx.lockMgr.lock(doc.relative_path) : null;
+        let changeSetId = "";
+        try {
+          changeSetId = await applyPageWrite(
+            itemCtx,
+            "ingest",
+            existingDoc ? "direct ingest update page" : "direct ingest create page",
+            doc,
+            operation,
+            hasPreconditions ? preconditions : undefined,
+          );
+        } finally {
+          release?.();
+        }
+        savedDoc = (doc.id ? await itemCtx.db.getDocument(doc.id).catch(() => null) : null) ?? doc;
+        if (savedDoc.id && archiveFile.id && typeof itemCtx.db.linkDocumentArchiveSource === "function") {
+          try {
+            await itemCtx.db.linkDocumentArchiveSource(savedDoc.id, archiveFile.id, changeSetId);
+          } catch (linkError) {
+            const msg = errorMessage(linkError);
+            throw new DirectIngestStepError(`link document archive source failed: ${msg}`, {
+              document_id: savedDoc.id,
+              change_set_id: changeSetId,
+              archive_file_id: archiveFile.id,
+              missing_step: "link_document_archive_source",
+              remediation:
+                "re-link document_archive_sources for this document_id and archive_file_id before marking archive synced, or retry direct ingest with on_conflict=update",
+              rolled_back: false,
+            });
+          }
+        }
+
+        const directJob = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id, "direct");
+        directJob.result_summary = `direct: ${savedDoc.relative_path}`;
+        await itemCtx.db.createIngestJob(directJob);
+        if (typeof itemCtx.db.markIngestJobSucceeded === "function") {
+          await itemCtx.db.markIngestJobSucceeded(directJob.id, directJob.result_summary);
+        }
+        if (typeof itemCtx.db.supersedeFailedJobsBySource === "function") {
+          await itemCtx.db
+            .supersedeFailedJobsBySource(
+              archiveFile.relative_path,
+              archiveFile.id,
+              directJob.id,
+              `superseded by direct ingest ${directJob.id}`,
+            )
+            .catch(() => undefined);
+        }
+        if (archiveFile.id && typeof itemCtx.db.updateArchiveFileSyncState === "function") {
+          await itemCtx.db
+            .updateArchiveFileSyncState(archiveFile.id, {
+              sync_status: "synced",
+              ingested_sha256: archiveFile.sha256,
+              last_synced_at: new Date().toISOString().replace("T", " ").slice(0, 19),
+              last_review_id: "",
+              ingest_job_id: directJob.id,
+            })
+            .catch(() => undefined);
+        }
+        directJob.status = "succeeded";
+        latestJob = (await itemCtx.db.getIngestJob(directJob.id).catch(() => null)) ?? directJob;
       }
+
       logDocument(itemCtx.db, existingDoc ? "updated" : "created", savedDoc.id, savedDoc.relative_path, opts.actor ?? "api");
-
-      const summary = `direct: ${savedDoc.relative_path}`;
-      if (typeof itemCtx.db.markIngestJobSucceeded === "function") {
-        await itemCtx.db.markIngestJobSucceeded(job.id, summary);
-      }
-      if (typeof itemCtx.db.supersedeFailedJobsBySource === "function") {
-        await itemCtx.db
-          .supersedeFailedJobsBySource(archiveFile.relative_path, archiveFile.id, job.id, `superseded by direct ingest ${job.id}`)
-          .catch(() => undefined);
-      }
-      if (archiveFile.id && typeof itemCtx.db.updateArchiveFileSyncState === "function") {
-        await itemCtx.db
-          .updateArchiveFileSyncState(archiveFile.id, {
-            sync_status: "synced",
-            ingested_sha256: archiveFile.sha256,
-            last_synced_at: new Date().toISOString().replace("T", " ").slice(0, 19),
-            last_review_id: "",
-            ingest_job_id: job.id,
-          })
-          .catch(() => undefined);
-      }
-      job.status = "succeeded";
-      job.result_summary = summary;
-      logIngestJob(itemCtx.db, job, "succeeded", opts.actor ?? "api");
-      const latestJob = (await itemCtx.db.getIngestJob(job.id).catch(() => null)) ?? job;
+      logIngestJob(itemCtx.db, latestJob, "succeeded", opts.actor ?? "api");
 
       return {
         status: 201,
-        body: {
+        body: buildIngestReceiptBody({
+          spaceId: itemCtx.spaceId,
           job: latestJob,
-          archive_file: archiveFile,
+          archiveFile,
           mode: "direct",
+          deduplicated: false,
+          timedOut: false,
           document: {
             id: savedDoc.id,
             relative_path: savedDoc.relative_path,
             version: savedDoc.version,
             page_type: savedDoc.page_type,
+            ...(savedDoc.experience_kind ? { experience_kind: savedDoc.experience_kind } : {}),
+            ...(savedDoc.page_status ? { page_status: savedDoc.page_status } : {}),
+            ...(savedDoc.symptoms && savedDoc.symptoms.length > 0 ? { symptoms: savedDoc.symptoms } : {}),
+            ...(savedDoc.last_verified ? { last_verified: savedDoc.last_verified } : {}),
           },
-        },
+        }),
       };
     }
+
+    const job = newJob("text", archiveFile.relative_path, normalized.sourceRef, archiveFile.id, "async");
+    const mergedHints = buildFullIngestHints(req);
+    if (mergedHints) {
+      job.hints_json = JSON.stringify(mergedHints);
+    }
+    await itemCtx.db.createIngestJob(job);
+    if (archiveFile.id && typeof itemCtx.db.setArchiveFileIngestJobId === "function") {
+      await itemCtx.db.setArchiveFileIngestJobId(archiveFile.id, job.id).catch(() => undefined);
+    }
+    await recordRulesSnapshot(itemCtx.db, job.id, itemCtx.workspace);
 
     logIngestJob(itemCtx.db, job, "queued", opts.actor ?? "api");
     const waitMs = opts.waitMs ?? 0;
@@ -575,16 +848,82 @@ export async function submitTextIngestItem(
       );
       return {
         status: 201,
-        body: {
+        body: buildIngestReceiptBody({
+          spaceId: itemCtx.spaceId,
           job: latestJob,
-          archive_file: archiveFile,
+          archiveFile,
+          mode: "full",
+          deduplicated: false,
           waited: true,
-          timed_out: timedOut,
-        },
+          timedOut,
+          document: null,
+        }),
       };
     }
-    return { status: 201, body: { job, archive_file: archiveFile } };
+    return {
+      status: 201,
+      body: buildIngestReceiptBody({
+        spaceId: itemCtx.spaceId,
+        job,
+        archiveFile,
+        mode: "full",
+        deduplicated: false,
+        timedOut: false,
+        document: null,
+      }),
+    };
   } catch (error) {
+    if (error instanceof VersionConflictError) {
+      const msg = error.message;
+      return {
+        status: 409,
+        body: {
+          error: msg,
+          code: error.code,
+          ...(error.current_version !== undefined ? { current_version: error.current_version } : {}),
+          ...(error.expected_version !== undefined ? { expected_version: error.expected_version } : {}),
+          ...(error.current_content_hash !== undefined ? { current_content_hash: error.current_content_hash } : {}),
+          ...(error.expected_content_hash ? { expected_content_hash: error.expected_content_hash } : {}),
+          ...(error.relative_path ? { relative_path: error.relative_path } : {}),
+        },
+        error_code: error.code,
+        error_message: msg,
+      };
+    }
+    if (error instanceof CanonicalPageConflictError) {
+      const msg = error.message;
+      return {
+        status: 409,
+        body: {
+          error: msg,
+          code: "CANONICAL_CONFLICT",
+          candidate_path: error.candidatePath,
+          existing_document_id: error.existing.id,
+          existing_relative_path: error.existing.relative_path,
+        },
+        error_code: "CANONICAL_CONFLICT",
+        error_message: msg,
+      };
+    }
+    if (error instanceof DirectIngestStepError) {
+      const msg = error.message;
+      return {
+        status: 500,
+        body: {
+          error: msg,
+          code: error.code,
+          status: "failed",
+          document_id: error.document_id,
+          change_set_id: error.change_set_id,
+          archive_file_id: error.archive_file_id,
+          missing_step: error.missing_step,
+          remediation: error.remediation,
+          rolled_back: error.rolled_back,
+        },
+        error_code: error.code,
+        error_message: msg,
+      };
+    }
     if (error instanceof ArchiveValidationError) {
       const msg = errorMessage(error);
       return { status: 400, body: { error: msg }, error_code: "invalid_archive_folder", error_message: msg };
@@ -672,14 +1011,34 @@ export function ingestJobsApi(ctx: ApiContext) {
             job,
             waitMs,
           );
-          return writeJson(c, 201, {
-            job: latestJob,
-            archive_file: archiveFile,
-            waited: true,
-            timed_out: timedOut,
-          });
+          return writeJson(
+            c,
+            201,
+            buildIngestReceiptBody({
+              spaceId: ctx.spaceId,
+              job: latestJob,
+              archiveFile,
+              mode: "full",
+              deduplicated: false,
+              waited: true,
+              timedOut,
+              document: null,
+            }),
+          );
         }
-        return writeJson(c, 201, { job, archive_file: archiveFile });
+        return writeJson(
+          c,
+          201,
+          buildIngestReceiptBody({
+            spaceId: ctx.spaceId,
+            job,
+            archiveFile,
+            mode: "full",
+            deduplicated: false,
+            timedOut: false,
+            document: null,
+          }),
+        );
       } catch (error) {
         return writeError(c, 500, `persist source failed: ${errorMessage(error)}`);
       }
@@ -737,13 +1096,16 @@ export function ingestJobsApi(ctx: ApiContext) {
             index: i,
             space_id: targetSpace,
             filename: item.filename ?? "",
-            job_id: job.id,
-            status: job.status,
+            job_id: String(res.body.job_id ?? job.id),
+            deduplicated: Boolean(res.body.deduplicated),
+            timed_out: Boolean(res.body.timed_out),
+            status: String(res.body.status ?? job.status),
+            error_code: String(res.body.error_code ?? job.error_code ?? ""),
+            remediation: String(res.body.remediation ?? job.remediation ?? ""),
             archive_file_id: af?.id ?? job.archive_file_id ?? "",
             mode: (res.body.mode as string | undefined) ?? "full",
+            document: res.body.document ?? null,
           };
-          if (res.body.deduplicated) entry.deduplicated = true;
-          if (res.body.document) entry.document = res.body.document;
           accepted.push(entry);
         } else {
           rejected.push({
@@ -765,18 +1127,19 @@ export function ingestJobsApi(ctx: ApiContext) {
         ids?: string[];
       }>(c);
       if (!req) return writeError(c, 400, "invalid request body");
-      const rawItems: Array<{ id: string; space_id: string }> = [];
+      const rawItems: Array<{ index: number; id: string; space_id: string }> = [];
       if (Array.isArray(req.items)) {
-        for (const it of req.items) {
+        for (let i = 0; i < req.items.length; i += 1) {
+          const it = req.items[i];
           const id = (it?.id ?? "").trim();
           const sp = (it?.space_id ?? "").trim() || ctx.spaceId || DEFAULT_SPACE_ID;
-          if (id) rawItems.push({ id, space_id: sp });
+          rawItems.push({ index: i, id, space_id: sp });
         }
       } else if (Array.isArray(req.ids)) {
         const sp = ctx.spaceId || DEFAULT_SPACE_ID;
-        for (const rawId of req.ids) {
-          const id = String(rawId ?? "").trim();
-          if (id) rawItems.push({ id, space_id: sp });
+        for (let i = 0; i < req.ids.length; i += 1) {
+          const id = String(req.ids[i] ?? "").trim();
+          rawItems.push({ index: i, id, space_id: sp });
         }
       }
       if (rawItems.length === 0) {
@@ -788,20 +1151,24 @@ export function ingestJobsApi(ctx: ApiContext) {
 
       const auth = getAuthContext(c);
       const rootDb = ctx.globalDb ?? ctx.db;
-      const jobs: Array<IngestJob & { space_id: string }> = [];
-      const notFound: Array<{ id: string; space_id: string; reason: string }> = [];
+      const jobs: Array<IngestJob & { index: number; space_id: string }> = [];
+      const notFound: Array<{ index: number; id: string; space_id: string; reason: string }> = [];
 
       for (const item of rawItems) {
+        if (!item.id) {
+          notFound.push({ index: item.index, id: "", space_id: item.space_id, reason: "invalid_id" });
+          continue;
+        }
         if (!hasSpaceRole(auth, item.space_id, "r")) {
-          notFound.push({ id: item.id, space_id: item.space_id, reason: "forbidden" });
+          notFound.push({ index: item.index, id: item.id, space_id: item.space_id, reason: "forbidden" });
           continue;
         }
         const scopedDb = scopedStore(rootDb, item.space_id);
         const job = await scopedDb.getIngestJob(item.id).catch(() => null);
         if (!job) {
-          notFound.push({ id: item.id, space_id: item.space_id, reason: "not_found" });
+          notFound.push({ index: item.index, id: item.id, space_id: item.space_id, reason: "not_found" });
         } else {
-          jobs.push({ ...job, space_id: item.space_id });
+          jobs.push({ ...job, index: item.index, space_id: item.space_id });
         }
       }
 

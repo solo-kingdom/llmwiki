@@ -70,7 +70,7 @@ describe("JobProcessor review & archive alignment helpers", () => {
       insertIngestJobEvent: vi.fn(async () => undefined),
       markIngestJobSucceeded: vi.fn(async () => undefined),
       getIngestJob: vi.fn(async () => null),
-      insertActivityLog: vi.fn(async () => undefined),
+      createActivityLog: vi.fn(async () => undefined),
     } as unknown as Store;
 
     const fakePipeline = {
@@ -158,6 +158,7 @@ describe("JobProcessor review & archive alignment helpers", () => {
       applyChangeSet: async () => undefined,
       getConfig: async () => "",
       insertIngestJobEvent: async () => undefined,
+      createActivityLog: vi.fn(async () => undefined),
     } as unknown as Store;
 
     const processor = new JobProcessor(db, "/tmp/unused");
@@ -181,6 +182,7 @@ describe("JobProcessor review & archive alignment helpers", () => {
     const db = {
       getArchiveFile: vi.fn(async () => ({ id: "arch-3", sha256: "sha-3" })),
       updateArchiveFileSyncState,
+      createActivityLog: vi.fn(async () => undefined),
     } as unknown as Store;
 
     const processor = new JobProcessor(db, "/tmp/unused");

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useSearchParams } from "react-router"
 import type { ColumnDef } from "@tanstack/react-table"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -41,7 +41,15 @@ import {
   listIngestJobs,
   retryIngestJob,
 } from "@/lib/api"
-import { parseJobStatusParam, type JobStatusFilter } from "@/lib/jobs"
+import {
+  isActiveJobStatus,
+  jobDetailQueryKey,
+  jobDetailRefetchInterval,
+  jobEventsQueryKey,
+  parseJobStatusParam,
+  shouldFetchFinalJobEvents,
+  type JobStatusFilter,
+} from "@/lib/jobs"
 import type { IngestJob, IngestJobStatusCounts } from "@/types"
 
 const PAGE_SIZE = 50
@@ -94,22 +102,45 @@ function JobSourceIcon({ inputType }: { inputType: string }) {
   return <span className="llmwiki-icon-chip llmwiki-icon-chip--amber" aria-hidden="true"><FileTextIcon /></span>
 }
 
-function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
+function JobDetail({ spaceId, jobId, onClose }: { spaceId: string; jobId: string; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const jobQuery = useQuery({ queryKey: ["ingest-job", jobId], queryFn: () => getIngestJob(jobId) })
+  const jobQuery = useQuery({
+    queryKey: jobDetailQueryKey(spaceId, jobId),
+    queryFn: () => getIngestJob(jobId),
+    refetchInterval: (query) => jobDetailRefetchInterval(query.state.data?.job.status, 2000),
+  })
+  const jobStatus = jobQuery.data?.job.status
   const eventsQuery = useQuery({
-    queryKey: ["ingest-job-events", jobId],
+    queryKey: jobEventsQueryKey(spaceId, jobId),
     queryFn: () => getIngestJobEvents(jobId),
-    refetchInterval: (query) => {
-      const status = query.state.data?.events === undefined ? "" : jobQuery.data?.job.status
-      return status === "running" || status === "queued" ? 2000 : false
-    },
+    enabled: jobQuery.data?.job !== undefined,
+    refetchInterval: () => jobDetailRefetchInterval(jobStatus, 2000),
   })
 
+  const prevStatusRef = useRef<string | undefined>(undefined)
+  const finalEventsFetchedRef = useRef(false)
+
+  useEffect(() => {
+    prevStatusRef.current = undefined
+    finalEventsFetchedRef.current = false
+  }, [spaceId, jobId])
+
+  useEffect(() => {
+    const prevStatus = prevStatusRef.current
+    prevStatusRef.current = jobStatus
+    if (shouldFetchFinalJobEvents(prevStatus, jobStatus) && !finalEventsFetchedRef.current) {
+      finalEventsFetchedRef.current = true
+      void queryClient.invalidateQueries({ queryKey: jobEventsQueryKey(spaceId, jobId) })
+      void queryClient.invalidateQueries({ queryKey: ["ingest-jobs", spaceId] })
+    } else if (isActiveJobStatus(jobStatus)) {
+      finalEventsFetchedRef.current = false
+    }
+  }, [jobStatus, queryClient, spaceId, jobId])
+
   const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: ["ingest-jobs"] })
-    void queryClient.invalidateQueries({ queryKey: ["ingest-job", jobId] })
-    void queryClient.invalidateQueries({ queryKey: ["ingest-job-events", jobId] })
+    void queryClient.invalidateQueries({ queryKey: ["ingest-jobs", spaceId] })
+    void queryClient.invalidateQueries({ queryKey: jobDetailQueryKey(spaceId, jobId) })
+    void queryClient.invalidateQueries({ queryKey: jobEventsQueryKey(spaceId, jobId) })
     void queryClient.invalidateQueries({ queryKey: ["dashboard"] })
   }
 
@@ -277,6 +308,18 @@ export function JobsPage() {
   const [inputType, setInputType] = useState("all")
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search.trim(), 300)
+  const prevSpaceIdRef = useRef(activeSpaceId)
+
+  useEffect(() => {
+    if (prevSpaceIdRef.current === activeSpaceId) return
+    prevSpaceIdRef.current = activeSpaceId
+    setPage(1)
+    if (searchParams.has("job")) {
+      const next = new URLSearchParams(searchParams)
+      next.delete("job")
+      setSearchParams(next, { replace: true })
+    }
+  }, [activeSpaceId, searchParams, setSearchParams])
 
   const setSelectedJob = (jobId: string) => {
     const next = new URLSearchParams(searchParams)
@@ -559,7 +602,14 @@ export function JobsPage() {
           </div>
         )}
       </div>
-      {selectedId !== "" ? <JobDetail jobId={selectedId} onClose={() => setSelectedJob("")} /> : null}
+      {selectedId !== "" ? (
+        <JobDetail
+          key={`${activeSpaceId}:${selectedId}`}
+          spaceId={activeSpaceId}
+          jobId={selectedId}
+          onClose={() => setSelectedJob("")}
+        />
+      ) : null}
     </Page>
   )
 }

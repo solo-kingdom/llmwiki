@@ -49,6 +49,7 @@ import {
   loadRecentSearches,
   matchTypeBadgeLabel,
   mergeSearchHitPages,
+  nextSearchPageOffset,
   normalizeSearchResponseHits,
   resolveApiSearchModeAndMatch,
   resolveSearchSpaceOptions,
@@ -217,6 +218,7 @@ export function GlobalSearchDialog({
       searchUnified({
         q: debouncedQuery,
         scope: effectiveScope,
+        ...(effectiveScope === "all" ? { view: "unified" as const } : {}),
         mode: apiMode,
         match: apiMatch,
         sort: sortMode,
@@ -227,10 +229,8 @@ export function GlobalSearchDialog({
         limit: PAGE_LIMIT,
         offset: pageParam,
       }),
-    getNextPageParam: (lastPage, allPages) => {
-      if (!lastPage.has_more) return undefined
-      return allPages.length * PAGE_LIMIT
-    },
+    getNextPageParam: (lastPage, allPages) =>
+      nextSearchPageOffset(lastPage, allPages.length, effectiveScope, PAGE_LIMIT),
     enabled: open && debouncedQuery.length > 0,
   })
 

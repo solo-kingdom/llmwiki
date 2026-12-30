@@ -226,6 +226,7 @@ export interface SearchChunk {
 }
 
 export type SearchMode = "keyword" | "semantic" | "hybrid"
+export type SearchViewMode = "full" | "unified"
 
 export interface UnifiedSearchResult {
   domain: "wiki" | "archives" | "mirror"
@@ -245,12 +246,13 @@ export interface UnifiedSearchResult {
 export interface SearchResponse {
   query: string
   scope?: SearchScope
+  view?: SearchViewMode
   space_id?: string
   searched_spaces?: string[]
   mode?: SearchMode
   effective_mode?: string
   degraded_reason?: string
-  results: SearchChunk[]
+  results?: SearchChunk[]
   archive_results?: ArchiveSearchHit[]
   mirror_results?: MirrorSearchHit[]
   unified_results?: UnifiedSearchResult[]
@@ -261,6 +263,9 @@ export interface SearchResponse {
   limit?: number
   offset?: number
   has_more?: boolean
+  unified_has_more?: boolean
+  total_is_lower_bound?: boolean
+  candidate_truncated?: boolean
 }
 
 export type TextEdit =
@@ -1152,11 +1157,13 @@ export interface TreeNode {
 
 export interface IngestJob {
   id: string
+  space_id?: string
   parent_job_id: string
   input_type: string
   source_path: string
   source_ref: string
   status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "superseded" | "dismissed"
+  execution_mode?: "async" | "direct"
   retries: number
   max_retries: number
   error: string
@@ -1171,13 +1178,20 @@ export interface IngestJob {
 
 export interface IngestJobResponse {
   job: IngestJob
+  space_id?: string
+  job_id?: string
+  deduplicated?: boolean
+  timed_out?: boolean
+  status?: IngestJob["status"]
+  error_code?: string
+  remediation?: string
   mode?: "full" | "direct"
   document?: {
     id: string
     relative_path: string
     version: number
     page_type?: string
-  }
+  } | null
 }
 
 export interface IngestJobStatusCounts {

@@ -1,5 +1,6 @@
 import type { ApiContext } from "../api/context.js";
 import {
+  buildUnifiedSearchResults,
   computeQueryEmbedding,
   hybridMirrorSearchDetailed,
   hybridSearchDetailed,
@@ -399,10 +400,16 @@ export async function executeLocalSearch(
 
       const currentSpaceId = db.spaceId ?? "default";
       const mountedIds = options?.mountedSpaceIds?.filter((id) => id && id !== currentSpaceId) ?? [];
+      const searchedSpaces = [currentSpaceId, ...mountedIds];
+      const offset =
+        typeof args["offset"] === "number" && Number.isFinite(args["offset"]) && args["offset"] > 0
+          ? Math.floor(args["offset"] as number)
+          : 0;
+      const fetchLimit = Math.min(500, Math.max(offset + limit + 1, limit + 1));
       const rootDb = options?.rootDb ?? db;
       const multiReader =
         mountedIds.length > 0 && typeof rootDb.forSpaces === "function"
-          ? rootDb.forSpaces([currentSpaceId, ...mountedIds])
+          ? rootDb.forSpaces(searchedSpaces)
           : undefined;
       const wikiReader = multiReader ?? db;
       const archiveReader = multiReader ?? db;
@@ -439,7 +446,7 @@ export async function executeLocalSearch(
           return hybridSearchDetailed(
             { db, globalDb: rootDb, workspace } as ApiContext,
             query,
-            limit,
+            fetchLimit,
             pathFilter,
             searchOptions,
             searchMode,
@@ -448,7 +455,7 @@ export async function executeLocalSearch(
             sharedEmbedding ? { precomputedEmbedding: sharedEmbedding } : undefined,
           );
         }
-        const kw = await wikiReader.searchChunks(query, limit, pathFilter, searchOptions);
+        const kw = await wikiReader.searchChunks(query, fetchLimit, pathFilter, searchOptions);
         return { results: kw, effectiveMode: "keyword" };
       })();
 
@@ -459,7 +466,7 @@ export async function executeLocalSearch(
               ...(searchOptions.tags?.length ? { tags: searchOptions.tags, tag_mode: tagMode } : {}),
               match: matchMode,
               case_sensitive: caseSensitive,
-              limit,
+              limit: fetchLimit,
             })
           : Promise.resolve([]);
 
@@ -472,7 +479,7 @@ export async function executeLocalSearch(
           ? hybridMirrorSearchDetailed(
               { db, globalDb: rootDb, workspace } as ApiContext,
               query.trim(),
-              limit,
+              fetchLimit,
               {
                 category: mirrorCategory,
                 status: mirrorStatus,
@@ -489,26 +496,75 @@ export async function executeLocalSearch(
               effectiveMode: "keyword",
             });
 
-      const [wikiOutcome, archiveHits, mirrorOutcome] = await Promise.all([
+      const [wikiOutcome, allArchiveHits, mirrorOutcome] = await Promise.all([
         wikiPromise,
         archivePromise,
         mirrorPromise,
       ]);
-      const results = wikiOutcome.results;
-      const mirrorHits = mirrorOutcome.results;
-      const effectiveMode = scope === "mirror" ? mirrorOutcome.effectiveMode : wikiOutcome.effectiveMode;
-      const degradedReason = scope === "mirror" ? mirrorOutcome.degradedReason : wikiOutcome.degradedReason;
+      const allWikiResults = wikiOutcome.results;
+      const allMirrorHits = mirrorOutcome.results;
 
-      if (results.length === 0 && archiveHits.length === 0 && mirrorHits.length === 0) {
-        return `No results found for: ${query}`;
+      const effectiveMode =
+        scope === "archives"
+          ? "keyword"
+          : scope === "mirror"
+            ? mirrorOutcome.effectiveMode
+            : scope === "all" && (wikiOutcome.effectiveMode === "hybrid" || mirrorOutcome.effectiveMode === "hybrid")
+              ? "hybrid"
+              : wikiOutcome.effectiveMode;
+      const degradedReason =
+        scope === "mirror"
+          ? mirrorOutcome.degradedReason
+          : scope === "all"
+            ? (wikiOutcome.degradedReason ?? mirrorOutcome.degradedReason)
+            : wikiOutcome.degradedReason;
+
+      let results: SearchChunk[];
+      let archiveHits: ArchiveSearchHit[];
+      let mirrorHits: MirrorSearchHit[];
+      let unifiedHasMore: boolean;
+
+      if (scope === "all") {
+        const unifiedAll = buildUnifiedSearchResults(allWikiResults, allArchiveHits, allMirrorHits, sortMode);
+        const unifiedPage = unifiedAll.slice(offset, offset + limit);
+        unifiedHasMore = offset + unifiedPage.length < unifiedAll.length;
+        results = unifiedPage.filter((u) => u.domain === "wiki").map((u) => u.item as SearchChunk);
+        archiveHits = unifiedPage.filter((u) => u.domain === "archives").map((u) => u.item as ArchiveSearchHit);
+        mirrorHits = unifiedPage.filter((u) => u.domain === "mirror").map((u) => u.item as MirrorSearchHit);
+      } else if (scope === "archives") {
+        archiveHits = allArchiveHits.slice(offset, offset + limit);
+        results = [];
+        mirrorHits = [];
+        unifiedHasMore = offset + archiveHits.length < allArchiveHits.length;
+      } else if (scope === "mirror") {
+        mirrorHits = allMirrorHits.slice(offset, offset + limit);
+        results = [];
+        archiveHits = [];
+        unifiedHasMore = offset + mirrorHits.length < allMirrorHits.length;
+      } else {
+        results = allWikiResults.slice(offset, offset + limit);
+        archiveHits = [];
+        mirrorHits = [];
+        unifiedHasMore = offset + results.length < allWikiResults.length;
       }
 
-      const modeNote = degradedReason ? ` [effective_mode: ${effectiveMode}; degraded: ${degradedReason}]` : "";
+      const metaParts = [
+        `searched_spaces: [${searchedSpaces.join(", ")}]`,
+        `effective_mode: ${effectiveMode}`,
+        ...(degradedReason ? [`degraded: ${degradedReason}`, `degraded_reason: ${degradedReason}`] : []),
+        `unified_has_more: ${unifiedHasMore}`,
+      ];
+      const metaHeader = `[${metaParts.join("; ")}]`;
+
+      if (results.length === 0 && archiveHits.length === 0 && mirrorHits.length === 0) {
+        return `No results found for: ${query} ${metaHeader}`;
+      }
+
       const summaryParts: string[] = [];
       if (scope === "wiki" || scope === "all") summaryParts.push(`${results.length} wiki results`);
       if (scope === "archives" || scope === "all") summaryParts.push(`${archiveHits.length} archive results`);
       if (scope === "mirror" || scope === "all") summaryParts.push(`${mirrorHits.length} mirror results`);
-      let output = `Found ${summaryParts.join(", ")} for "${query}"${modeNote}:\n\n`;
+      let output = `Found ${summaryParts.join(", ")} for "${query}" ${metaHeader}:\n\n`;
       for (const result of results) {
         const meta = [result.page_type, result.experience_kind, result.page_status, result.confidence]
           .filter(Boolean)

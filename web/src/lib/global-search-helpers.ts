@@ -187,7 +187,7 @@ export function normalizeSearchResponseHits(
     return (response.mirror_results ?? []).map((item) => fromMirrorHit(item, query, fallbackSpaceId))
   }
 
-  if (response.unified_results && response.unified_results.length > 0) {
+  if (Array.isArray(response.unified_results)) {
     return response.unified_results.map((entry) => {
       if (entry.domain === "wiki") {
         return fromWikiChunk(entry.item as SearchChunk, query, entry.space_id || fallbackSpaceId)
@@ -205,6 +205,40 @@ export function normalizeSearchResponseHits(
     ...(response.mirror_results ?? []).map((item) => fromMirrorHit(item, query, fallbackSpaceId)),
     ...(response.archive_results ?? []).map((item) => fromArchiveHit(item, query, fallbackSpaceId)),
   ]
+}
+
+export function hasMoreSearchResults(
+  page: SearchResponse | undefined,
+  scope: SearchScope,
+): boolean {
+  if (!page) return false
+  if (scope === "all") {
+    if (typeof page.unified_has_more === "boolean") {
+      return page.unified_has_more
+    }
+    const offset = page.offset ?? 0
+    const unifiedLen = page.unified_results?.length ?? 0
+    if (typeof page.unified_total === "number") {
+      return offset + unifiedLen < page.unified_total
+    }
+    return Boolean(page.has_more)
+  }
+  if (typeof page.unified_has_more === "boolean") {
+    return page.unified_has_more
+  }
+  return Boolean(page.has_more)
+}
+
+export function nextSearchPageOffset(
+  lastPage: SearchResponse | undefined,
+  allPagesCount: number,
+  scope: SearchScope,
+  pageLimit: number,
+): number | undefined {
+  if (!hasMoreSearchResults(lastPage, scope)) return undefined
+  const currentOffset = lastPage?.offset ?? Math.max(0, allPagesCount - 1) * pageLimit
+  const currentLimit = lastPage?.limit ?? pageLimit
+  return currentOffset + currentLimit
 }
 
 export function mergeSearchHitPages(

@@ -10,7 +10,7 @@ import {
   type IngestJobListResult,
   type IngestJobStatusCounts,
 } from "../job_list.js";
-import type { IngestJob } from "../types.js";
+import type { IngestExecutionMode, IngestJob } from "../types.js";
 import {
   DEFAULT_JOB_EVENTS_MAX_COUNT,
   DEFAULT_MAX_CONCURRENT_JOBS,
@@ -21,7 +21,7 @@ import {
 } from "../types.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
 
-const JOB_COLUMNS = `
+export const JOB_COLUMNS = `
   COALESCE(id, ''), COALESCE(parent_job_id, ''), COALESCE(input_type, ''),
   COALESCE(source_path, ''), COALESCE(source_ref, ''), COALESCE(status, ''),
   COALESCE(retries, 0), COALESCE(max_retries, 3), COALESCE(error, ''),
@@ -30,7 +30,7 @@ const JOB_COLUMNS = `
   COALESCE(result_summary, ''), COALESCE(runner_id, ''), COALESCE(heartbeat_at, ''),
   COALESCE(archive_file_id, ''),
   COALESCE(created_at, ''), COALESCE(updated_at, ''), COALESCE(space_id, 'default'),
-  COALESCE(run_after, ''), COALESCE(hints_json, '')`;
+  COALESCE(run_after, ''), COALESCE(hints_json, ''), COALESCE(execution_mode, 'async')`;
 
 const STALE_CUTOFF = `to_char((now() AT TIME ZONE 'utc') - interval '${STALE_HEARTBEAT_SECONDS} seconds', 'YYYY-MM-DD HH24:MI:SS')`;
 
@@ -41,7 +41,8 @@ const RECOVER_STALE_SQL = `
     missing_dependency = '', remediation = '', result_summary = '',
     runner_id = '', heartbeat_at = '',
     updated_at = ${NOW_TEXT}
-  WHERE status = 'running'
+  WHERE execution_mode = 'async'
+  AND status = 'running'
   AND (heartbeat_at = '' OR heartbeat_at < ${STALE_CUTOFF})`;
 
 const VALID_STATUS = new Set([
@@ -85,7 +86,11 @@ function validateJobStatus(status: string): void {
   }
 }
 
-function scanJob(row: unknown[]): IngestJob {
+export function normalizeExecutionMode(mode?: string): IngestExecutionMode {
+  return (mode ?? "").trim().toLowerCase() === "direct" ? "direct" : "async";
+}
+
+export function scanJob(row: unknown[]): IngestJob {
   return {
     id: asString(row[0]),
     parent_job_id: asString(row[1]),
@@ -109,6 +114,7 @@ function scanJob(row: unknown[]): IngestJob {
     space_id: asString(row[19]) || DEFAULT_SPACE_ID,
     run_after: asUtcTimestamp(row[20]),
     hints_json: asString(row[21]),
+    execution_mode: normalizeExecutionMode(asString(row[22])),
   };
 }
 
@@ -172,6 +178,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
       if (!job.status) job.status = "queued";
       job.status = normalizeJobStatus(job.status);
       validateJobStatus(job.status);
+      job.execution_mode = normalizeExecutionMode(job.execution_mode);
       if (job.max_retries <= 0) job.max_retries = 3;
 
       const targetSpace = job.space_id || spaceId;
@@ -179,19 +186,20 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
       const row = await queryOne(
         pool,
         `INSERT INTO ingest_jobs (
-          id, space_id, parent_job_id, input_type, source_path, source_ref, status,
+          id, space_id, parent_job_id, input_type, source_path, source_ref, status, execution_mode,
           retries, max_retries, error, error_code, error_message,
           missing_dependency, remediation, result_summary, archive_file_id, run_after, hints_json, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, ${NOW_TEXT}, ${NOW_TEXT})
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, ${NOW_TEXT}, ${NOW_TEXT})
         RETURNING ${JOB_COLUMNS}`,
         [
-          randomUUID(),
+          job.id?.trim() || randomUUID(),
           targetSpace,
           nullableID(job.parent_job_id),
           job.input_type.trim(),
           job.source_path,
           job.source_ref.trim(),
           job.status,
+          job.execution_mode,
           job.retries,
           job.max_retries,
           job.error,
@@ -370,7 +378,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
         `UPDATE ingest_jobs SET status='queued', error='', error_code='', error_message='',
           missing_dependency='', remediation='', result_summary='',
           runner_id='', heartbeat_at='', updated_at=(${NOW_TEXT})
-        WHERE id=$1 AND status='running'`,
+        WHERE id=$1 AND execution_mode='async' AND status='running'`,
         [id],
       );
     },
@@ -410,6 +418,9 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
     async retryIngestJob(id: string, opts?: { force?: boolean }): Promise<IngestJob | null> {
       const original = await this.getIngestJob(id);
       if (!original) return null;
+      if (original.execution_mode === "direct") {
+        throw new Error("direct ingest jobs cannot be retried asynchronously");
+      }
       if (original.status !== "failed" && original.status !== "cancelled") {
         throw new Error("only failed and cancelled jobs can be retried");
       }
@@ -428,7 +439,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
           runner_id = '', heartbeat_at = '', run_after = '',
           retries = retries + 1,
           updated_at = ${NOW_TEXT}
-        WHERE id = $1 AND space_id = $2 AND status IN ('failed', 'cancelled')`,
+        WHERE id = $1 AND space_id = $2 AND execution_mode = 'async' AND status IN ('failed', 'cancelled')`,
         [id, spaceId],
       );
       if (affected === 0) throw new Error("only failed and cancelled jobs can be retried");
@@ -453,6 +464,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
         pool,
         `SELECT ${JOB_COLUMNS} FROM ingest_jobs
          WHERE space_id = $1
+           AND execution_mode = 'async'
            AND status IN ('queued', 'running')
            AND (${conds.join(" OR ")})
          ORDER BY created_at DESC
@@ -473,6 +485,7 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
         pool,
         `SELECT COUNT(*)::int FROM ingest_jobs
          WHERE space_id = $1
+           AND execution_mode = 'async'
            AND status = 'running'
            AND input_type != 'auto_cluster'
            ${excludeClause}`,
@@ -590,7 +603,8 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
         const activeRow = await queryOne<[number]>(
           client,
           `SELECT COUNT(*) FROM ingest_jobs
-           WHERE status = 'running'
+           WHERE execution_mode = 'async'
+           AND status = 'running'
            AND heartbeat_at != ''
            AND heartbeat_at >= ${STALE_CUTOFF}`,
         );
@@ -604,7 +618,8 @@ export function ingestJobsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): JobStore
              heartbeat_at = ${NOW_TEXT}, updated_at = ${NOW_TEXT}
            WHERE id = (
              SELECT id FROM ingest_jobs
-             WHERE status = 'queued'
+             WHERE execution_mode = 'async'
+               AND status = 'queued'
                AND (COALESCE(run_after, '') = '' OR run_after <= ${NOW_TEXT})
              ORDER BY created_at ASC, id ASC
              FOR UPDATE SKIP LOCKED

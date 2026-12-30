@@ -29,12 +29,13 @@ import {
 } from "./wiki_org.js";
 import {
   buildPageChunks,
+  loadSpaceReferenceCatalog,
   rebuildReferences,
   storeReferenceEntries,
 } from "../ingest/dbapply.js";
 import type { Store } from "../store/interfaces.js";
 import { syncDocumentMetaFromContent } from "../store/postgres/doc_meta.js";
-import type { Document, PageWrite, RevisionOperation } from "../store/types.js";
+import type { Document, PageWrite, PageWritePreconditions, RevisionOperation } from "../store/types.js";
 
 export const MAX_BATCH_OPS = 100;
 export const MAX_BATCH_GET = 100;
@@ -262,8 +263,19 @@ export async function executeWikiBatch(
   const deletedPaths = new Set<string>();
   const staged = new Map<
     string,
-    { doc: Document | null; relPath: string; operation: RevisionOperation; oldRelPath?: string }
+    {
+      doc: Document | null;
+      relPath: string;
+      operation: RevisionOperation;
+      oldRelPath?: string;
+      preconditions?: PageWritePreconditions;
+    }
   >();
+  const recordPreconditions = (docId: string, next?: PageWritePreconditions): PageWritePreconditions | undefined => {
+    const prev = staged.get(docId)?.preconditions;
+    if (prev) return prev;
+    return next && Object.keys(next).length > 0 ? next : undefined;
+  };
   const rewrites: PathRewrite[] = [];
   const results: BatchExecuteResult["results"] = [];
   const affectedFolders = new Set<string>();
@@ -349,10 +361,16 @@ export async function executeWikiBatch(
           updated_at: "",
           page_type: resolvedPageType,
         };
+        const wasDeletedInBatch = deletedPaths.has(relPath);
         deletedPaths.delete(relPath);
         snapshotById.set(doc.id, doc);
         snapshotByPath.set(relPath, doc);
-        staged.set(doc.id, { doc, relPath, operation: "create" });
+        staged.set(doc.id, {
+          doc,
+          relPath,
+          operation: "create",
+          ...(!wasDeletedInBatch ? { preconditions: { must_not_exist: true } } : {}),
+        });
         const f = folderPathFromWikiRelPath(relPath);
         if (f) affectedFolders.add(f);
         results.push({ op_index: i, op: "create", document_id: doc.id, relative_path: relPath });
@@ -370,7 +388,16 @@ export async function executeWikiBatch(
         }
         snapshotById.set(doc.id, doc);
         snapshotByPath.set(doc.relative_path, doc);
-        staged.set(doc.id, { doc, relPath: doc.relative_path, operation: staged.get(doc.id)?.operation ?? "update" });
+        const replacePre = recordPreconditions(doc.id, {
+          ...(item.expected_version !== undefined ? { expected_version: item.expected_version } : {}),
+          ...(item.expected_content_hash?.trim() ? { expected_content_hash: item.expected_content_hash.trim() } : {}),
+        });
+        staged.set(doc.id, {
+          doc,
+          relPath: doc.relative_path,
+          operation: staged.get(doc.id)?.operation ?? "update",
+          ...(replacePre ? { preconditions: replacePre } : {}),
+        });
         const f = folderPathFromWikiRelPath(doc.relative_path);
         if (f) affectedFolders.add(f);
         results.push({ op_index: i, op: "replace", document_id: doc.id, relative_path: doc.relative_path });
@@ -397,7 +424,16 @@ export async function executeWikiBatch(
         }
         snapshotById.set(doc.id, doc);
         snapshotByPath.set(doc.relative_path, doc);
-        staged.set(doc.id, { doc, relPath: doc.relative_path, operation: staged.get(doc.id)?.operation ?? "update" });
+        const patchPre = recordPreconditions(doc.id, {
+          ...(item.expected_version !== undefined ? { expected_version: item.expected_version } : {}),
+          ...(item.expected_content_hash?.trim() ? { expected_content_hash: item.expected_content_hash.trim() } : {}),
+        });
+        staged.set(doc.id, {
+          doc,
+          relPath: doc.relative_path,
+          operation: staged.get(doc.id)?.operation ?? "update",
+          ...(patchPre ? { preconditions: patchPre } : {}),
+        });
         const f = folderPathFromWikiRelPath(doc.relative_path);
         if (f) affectedFolders.add(f);
         results.push({ op_index: i, op: "patch", document_id: doc.id, relative_path: doc.relative_path });
@@ -479,7 +515,16 @@ export async function executeWikiBatch(
         doc.content_hash = sha256(doc.content ?? "");
         snapshotById.set(doc.id, doc);
         snapshotByPath.set(doc.relative_path, doc);
-        staged.set(doc.id, { doc, relPath: doc.relative_path, operation: staged.get(doc.id)?.operation ?? "update" });
+        const metaPre = recordPreconditions(doc.id, {
+          ...(item.expected_version !== undefined ? { expected_version: item.expected_version } : {}),
+          ...(item.expected_content_hash?.trim() ? { expected_content_hash: item.expected_content_hash.trim() } : {}),
+        });
+        staged.set(doc.id, {
+          doc,
+          relPath: doc.relative_path,
+          operation: staged.get(doc.id)?.operation ?? "update",
+          ...(metaPre ? { preconditions: metaPre } : {}),
+        });
         results.push({ op_index: i, op: "update_meta", document_id: doc.id, relative_path: doc.relative_path });
         break;
       }
@@ -702,6 +747,7 @@ export async function executeWikiBatch(
         operation: "delete",
         chunks: [],
         refs: [],
+        ...(entry.preconditions ? { preconditions: entry.preconditions } : {}),
       });
       continue;
     }
@@ -714,6 +760,7 @@ export async function executeWikiBatch(
       operation: entry.operation,
       chunks: buildPageChunks(entry.doc.id, norm.content, chunkConfig),
       refs: [],
+      ...(entry.preconditions ? { preconditions: entry.preconditions } : {}),
     });
     extracted.set(entry.relPath, norm.entries);
     if (entry.operation !== "create") replaceExistingEntries.add(entry.relPath);
@@ -734,11 +781,17 @@ export async function executeWikiBatch(
     writes,
   );
 
-  if (extracted.size > 0) {
-    await storeReferenceEntries(db, extracted, replaceExistingEntries).catch(() => undefined);
-  }
-  if (rebuildPaths.size > 0) {
-    await rebuildReferences(db, [...rebuildPaths]).catch(() => undefined);
+  if (extracted.size > 0 || rebuildPaths.size > 0) {
+    const writtenDocs = [...staged.values()]
+      .map((entry) => entry.doc)
+      .filter((d): d is Document => Boolean(d && d.id));
+    const refCatalog = await loadSpaceReferenceCatalog(db, writtenDocs).catch(() => undefined);
+    if (extracted.size > 0) {
+      await storeReferenceEntries(db, extracted, replaceExistingEntries, refCatalog).catch(() => undefined);
+    }
+    if (rebuildPaths.size > 0) {
+      await rebuildReferences(db, [...rebuildPaths], refCatalog).catch(() => undefined);
+    }
   }
   for (const entry of staged.values()) {
     if (entry.doc) {

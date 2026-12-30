@@ -21,7 +21,21 @@ export function stringArrayJson(values: string[] | undefined): string {
 export function syncDocumentMetaFromContent(doc: Document): void {
   if (doc.source_kind !== "wiki" || !doc.content) return;
   const fm = parseFrontmatter(doc.content);
-  if (!fm.title && !fm.type && !fm.date && !fm.confidence && !fm.archived_at) return;
+  if (
+    !fm.title &&
+    !fm.type &&
+    !fm.date &&
+    !fm.confidence &&
+    !fm.archived_at &&
+    !fm.kind &&
+    !fm.status &&
+    !fm.last_verified &&
+    fm.tags.length === 0 &&
+    (fm.aliases?.length ?? 0) === 0 &&
+    (fm.symptoms?.length ?? 0) === 0
+  ) {
+    return;
+  }
 
   if (fm.title) doc.title = fm.title;
   if (fm.date) doc.date = fm.date;

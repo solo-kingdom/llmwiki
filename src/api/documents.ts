@@ -43,8 +43,9 @@ import {
   FolderNotFoundError,
   FolderValidationError,
 } from "../store/postgres/folders.js";
+import { VersionConflictError } from "../store/postgres/revisions.js";
 import { syncDocumentMetaFromContent, todayIsoDate } from "../store/postgres/doc_meta.js";
-import type { ArchiveFilter, Document } from "../store/types.js";
+import type { ArchiveFilter, Document, PageWritePreconditions } from "../store/types.js";
 import {
   applyPageDelete,
   applyPageDeletes,
@@ -131,12 +132,11 @@ function parseIfMatch(header?: string): string {
   return cleaned.trim();
 }
 
-function checkDocumentConcurrency(
+function resolveDocumentPreconditions(
   c: Context,
-  doc: Document,
   expectedVersion?: number,
   expectedHash?: string,
-): Response | null {
+): PageWritePreconditions | undefined {
   let targetVersion = expectedVersion;
   let targetHash = (expectedHash ?? "").trim();
   const ifMatch = parseIfMatch(c.req.header("if-match"));
@@ -147,20 +147,48 @@ function checkDocumentConcurrency(
       targetHash = ifMatch;
     }
   }
-  if (targetVersion !== undefined && doc.version !== targetVersion) {
+  if (targetVersion === undefined && !targetHash) return undefined;
+  return {
+    ...(targetVersion !== undefined ? { expected_version: targetVersion } : {}),
+    ...(targetHash ? { expected_content_hash: targetHash } : {}),
+  };
+}
+
+function versionConflictResponse(c: Context, err: VersionConflictError): Response {
+  return writeJson(c, 409, {
+    error: err.message,
+    code: err.code,
+    ...(err.current_version !== undefined ? { current_version: err.current_version } : {}),
+    ...(err.expected_version !== undefined ? { expected_version: err.expected_version } : {}),
+    ...(err.current_content_hash !== undefined ? { current_content_hash: err.current_content_hash } : {}),
+    ...(err.expected_content_hash ? { expected_content_hash: err.expected_content_hash } : {}),
+    ...(err.relative_path ? { relative_path: err.relative_path } : {}),
+  });
+}
+
+function checkDocumentConcurrency(
+  c: Context,
+  doc: Document,
+  preconditions?: PageWritePreconditions,
+): Response | null {
+  if (!preconditions) return null;
+  if (preconditions.expected_version !== undefined && doc.version !== preconditions.expected_version) {
     return writeJson(c, 409, {
       error: "document version conflict",
       code: "VERSION_CONFLICT",
       current_version: doc.version,
+      expected_version: preconditions.expected_version,
       current_content_hash: doc.content_hash,
     });
   }
-  if (targetHash && doc.content_hash !== targetHash) {
+  if (preconditions.expected_content_hash && doc.content_hash !== preconditions.expected_content_hash) {
     return writeJson(c, 409, {
       error: "document content hash conflict",
       code: "VERSION_CONFLICT",
       current_version: doc.version,
+      ...(preconditions.expected_version !== undefined ? { expected_version: preconditions.expected_version } : {}),
       current_content_hash: doc.content_hash,
+      expected_content_hash: preconditions.expected_content_hash,
     });
   }
   return null;
@@ -542,13 +570,17 @@ export function documentsApi(ctx: ApiContext) {
 
       try {
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
-          applyPageWrite(ctx, "manual", "create page", doc, "create"),
+          applyPageWrite(ctx, "manual", "create page", doc, "create", { must_not_exist: true }),
         );
         const saved = await ctx.db.getDocument(doc.id);
         if (saved) Object.assign(doc, saved);
         logDocument(ctx.db, "created", doc.id, doc.relative_path, "api");
         return writeJson(c, 201, { ...doc, change_set_id: changeSetId });
       } catch (error) {
+        if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
+        if (error instanceof CanonicalPageConflictError) {
+          return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
+        }
         return writeError(c, 500, errorMessage(error));
       }
     },
@@ -562,7 +594,8 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const doc = await ctx.db.getDocument(id);
         if (!doc) return writeError(c, 404, "document not found");
-        const conflict = checkDocumentConcurrency(c, doc, req.expected_version, req.expected_content_hash);
+        const preconditions = resolveDocumentPreconditions(c, req.expected_version, req.expected_content_hash);
+        const conflict = checkDocumentConcurrency(c, doc, preconditions);
         if (conflict) return conflict;
 
         doc.content = req.content ?? "";
@@ -578,12 +611,16 @@ export function documentsApi(ctx: ApiContext) {
         }
         doc.content_hash = contentHash(doc.content);
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
-          applyPageWrite(ctx, "manual", "update page content", doc, "update"),
+          applyPageWrite(ctx, "manual", "update page content", doc, "update", preconditions),
         );
         const updated = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, doc.relative_path, "api");
         return writeJson(c, 200, { ...(updated ?? doc), change_set_id: changeSetId });
       } catch (error) {
+        if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
+        if (error instanceof CanonicalPageConflictError) {
+          return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
+        }
         return writeError(c, 500, errorMessage(error));
       }
     },
@@ -597,7 +634,8 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const doc = await ctx.db.getDocument(id);
         if (!doc) return writeError(c, 404, "document not found");
-        const conflict = checkDocumentConcurrency(c, doc, req.expected_version, req.expected_content_hash);
+        const preconditions = resolveDocumentPreconditions(c, req.expected_version, req.expected_content_hash);
+        const conflict = checkDocumentConcurrency(c, doc, preconditions);
         if (conflict) return conflict;
 
         const edits = Array.isArray(req.edits) ? req.edits : [];
@@ -672,7 +710,7 @@ export function documentsApi(ctx: ApiContext) {
           syncDocumentMetaFromContent(doc);
         }
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
-          applyPageWrite(ctx, "manual", "patch page content", doc, "update"),
+          applyPageWrite(ctx, "manual", "patch page content", doc, "update", preconditions),
         );
         const updated = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, doc.relative_path, "api");
@@ -684,6 +722,10 @@ export function documentsApi(ctx: ApiContext) {
           change_set_id: changeSetId,
         });
       } catch (error) {
+        if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
+        if (error instanceof CanonicalPageConflictError) {
+          return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
+        }
         if (error instanceof TextPatchError) {
           return writeJson(c, error.status, {
             error: error.message,
@@ -704,12 +746,8 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const existing = await ctx.db.getDocument(id);
         if (!existing) return writeError(c, 404, "document not found");
-        const conflict = checkDocumentConcurrency(
-          c,
-          existing,
-          req.expected_version,
-          req.expected_content_hash,
-        );
+        const preconditions = resolveDocumentPreconditions(c, req.expected_version, req.expected_content_hash);
+        const conflict = checkDocumentConcurrency(c, existing, preconditions);
         if (conflict) return conflict;
 
         const fmUpdates: Record<string, string | string[] | undefined> = {};
@@ -784,12 +822,16 @@ export function documentsApi(ctx: ApiContext) {
           syncDocumentMetaFromContent(existing);
         }
         const changeSetId = await withPageLock(ctx, existing.relative_path, () =>
-          applyPageWrite(ctx, "manual", "update page metadata", existing, "update"),
+          applyPageWrite(ctx, "manual", "update page metadata", existing, "update", preconditions),
         );
         const doc = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, existing.relative_path, "api");
         return writeJson(c, 200, { ...(doc ?? existing), change_set_id: changeSetId });
       } catch (error) {
+        if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
+        if (error instanceof CanonicalPageConflictError) {
+          return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
+        }
         return writeError(c, 500, errorMessage(error));
       }
     },
@@ -802,12 +844,8 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const existing = await ctx.db.getDocument(id);
         if (!existing) return writeError(c, 404, "document not found");
-        const conflict = checkDocumentConcurrency(
-          c,
-          existing,
-          req.expected_version,
-          req.expected_content_hash,
-        );
+        const preconditions = resolveDocumentPreconditions(c, req.expected_version, req.expected_content_hash);
+        const conflict = checkDocumentConcurrency(c, existing, preconditions);
         if (conflict) return conflict;
         if (isSystemDocument(existing)) {
           return writeError(c, 400, `system page cannot be archived: ${existing.relative_path}`);
@@ -818,12 +856,13 @@ export function documentsApi(ctx: ApiContext) {
           date: req.date,
         });
         const changeSetId = await withPageLock(ctx, existing.relative_path, () =>
-          applyPageWrite(ctx, "manual", `archive page: ${archived.archive_reason}`, archived, "archive"),
+          applyPageWrite(ctx, "manual", `archive page: ${archived.archive_reason}`, archived, "archive", preconditions),
         );
         const doc = await ctx.db.getDocument(id);
         logDocument(ctx.db, "archived", id, existing.relative_path, "api");
         return writeJson(c, 200, { ...(doc ?? archived), change_set_id: changeSetId });
       } catch (error) {
+        if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
         if (error instanceof ArchiveValidationError) return writeError(c, 400, error.message);
         return writeError(c, 500, errorMessage(error));
       }
@@ -836,12 +875,8 @@ export function documentsApi(ctx: ApiContext) {
       try {
         const existing = await ctx.db.getDocument(id);
         if (!existing) return writeError(c, 404, "document not found");
-        const conflict = checkDocumentConcurrency(
-          c,
-          existing,
-          req.expected_version,
-          req.expected_content_hash,
-        );
+        const preconditions = resolveDocumentPreconditions(c, req.expected_version, req.expected_content_hash);
+        const conflict = checkDocumentConcurrency(c, existing, preconditions);
         if (conflict) return conflict;
         const reopened = buildReopenedDocument(existing, {
           reason: req.reason,
@@ -851,12 +886,13 @@ export function documentsApi(ctx: ApiContext) {
           date: req.date,
         });
         const changeSetId = await withPageLock(ctx, existing.relative_path, () =>
-          applyPageWrite(ctx, "manual", "reopen page", reopened, "reopen"),
+          applyPageWrite(ctx, "manual", "reopen page", reopened, "reopen", preconditions),
         );
         const doc = await ctx.db.getDocument(id);
         logDocument(ctx.db, "reopened", id, existing.relative_path, "api");
         return writeJson(c, 200, { ...(doc ?? reopened), change_set_id: changeSetId });
       } catch (error) {
+        if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
         if (error instanceof ArchiveValidationError) return writeError(c, 400, error.message);
         return writeError(c, 500, errorMessage(error));
       }
@@ -1003,6 +1039,7 @@ export function documentsApi(ctx: ApiContext) {
             ...(error.details ? { details: error.details } : {}),
           });
         }
+        if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
         if (error instanceof CanonicalPageConflictError) {
           return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
         }

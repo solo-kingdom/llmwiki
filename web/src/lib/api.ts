@@ -56,6 +56,7 @@ import type {
   SearchMode,
   SearchScope,
   SearchSortMode,
+  SearchViewMode,
   TextEdit,
   ProviderCheckResult,
   ProviderDraftTestResult,
@@ -397,6 +398,7 @@ export function reopenDocument(
 export interface UnifiedSearchParams {
   q: string
   scope?: SearchScope
+  view?: SearchViewMode
   mode?: SearchMode
   match?: SearchMatchMode
   sort?: SearchSortMode
@@ -415,6 +417,7 @@ export interface UnifiedSearchParams {
 export function searchUnified(params: UnifiedSearchParams): Promise<SearchResponse> {
   const sp = new URLSearchParams({ q: params.q })
   if (params.scope) sp.set("scope", params.scope)
+  if (params.view && params.view !== "full") sp.set("view", params.view)
   if (params.mode) sp.set("mode", params.mode)
   if (params.match) sp.set("match", params.match)
   if (params.sort) sp.set("sort", params.sort)

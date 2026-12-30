@@ -6,10 +6,16 @@ import {
   canonicalKeysForDocument,
   canonicalPathLockKey,
   findCanonicalPageConflict,
+  type CanonicalPageCandidate,
 } from "../../engine/canonical.js";
 import { chunkText, type ChunkConfig } from "../../engine/chunker.js";
 import { folderPathFromWikiRelPath, resolvePageType } from "../../engine/wiki_org.js";
-import type { RevisionStore } from "../interfaces.js";
+import type {
+  DirectIngestCommitInput,
+  DirectIngestCommitResult,
+  RevisionStore,
+} from "../interfaces.js";
+import { JOB_COLUMNS, scanJob } from "./ingest_jobs.js";
 import {
   buildChangeSetListWhere,
   clampHistoryListLimit,
@@ -200,23 +206,41 @@ async function lockCanonicalPages(client: PoolClient, spaceId: string, writes: P
   }
 }
 
+export const CANONICAL_METADATA_COLUMNS = `
+  COALESCE(id, ''), COALESCE(filename, ''), COALESCE(title, ''),
+  COALESCE(relative_path, ''), COALESCE(source_kind, ''),
+  COALESCE(deleted_at, ''), COALESCE(archived_at, ''), COALESCE(aliases, '[]')`;
+
+function scanCanonicalCandidate(row: unknown[]): CanonicalPageCandidate {
+  return {
+    id: asString(row[0]),
+    filename: asString(row[1]),
+    title: asString(row[2]),
+    relative_path: asString(row[3]),
+    source_kind: asString(row[4]),
+    deleted_at: asUtcTimestamp(row[5]),
+    archived_at: asString(row[6]),
+    aliases: parseStringArrayJson(asString(row[7])),
+  };
+}
+
 async function assertNoCanonicalPageConflicts(
   client: PoolClient,
   spaceId: string,
   writes: PageWrite[],
 ): Promise<void> {
-  if (!writes.some((write) => write.document)) return;
+  if (!writes.some((write) => write.document && canonicalKeysForDocument(write.document).length > 0)) return;
   const rows = await queryRows(
     client,
-    `SELECT ${REVISION_DOCUMENT_COLUMNS} FROM documents
+    `SELECT ${CANONICAL_METADATA_COLUMNS} FROM documents
      WHERE space_id = $1 AND source_kind='wiki' AND COALESCE(deleted_at,'')='' AND COALESCE(archived_at,'')=''`,
     [spaceId],
   );
   const deletingPaths = new Set(
     writes.filter((w) => w.operation === "delete" || !w.document).map((w) => writePath(w)),
   );
-  const existing = rows.map(scanRevisionDocument).filter((doc) => !deletingPaths.has(doc.relative_path));
-  const accepted: Document[] = [];
+  const existing = rows.map(scanCanonicalCandidate).filter((doc) => !deletingPaths.has(doc.relative_path));
+  const accepted: CanonicalPageCandidate[] = [];
   for (const write of writes) {
     if (!write.document) continue;
     const conflict = findCanonicalPageConflict(write.document, [...existing, ...accepted]);
@@ -343,17 +367,145 @@ async function replaceRefs(client: PoolClient, sourceID: string, refs: RefEdge[]
   }
 }
 
+export class VersionConflictError extends Error {
+  readonly code = "VERSION_CONFLICT";
+  readonly status = 409;
+  readonly reason: "version_mismatch" | "content_hash_mismatch" | "already_exists";
+  readonly current_version?: number;
+  readonly expected_version?: number;
+  readonly current_content_hash?: string;
+  readonly expected_content_hash?: string;
+  readonly relative_path?: string;
+  readonly document_id?: string;
+
+  constructor(
+    message: string,
+    details: {
+      reason: "version_mismatch" | "content_hash_mismatch" | "already_exists";
+      current_version?: number;
+      expected_version?: number;
+      current_content_hash?: string;
+      expected_content_hash?: string;
+      relative_path?: string;
+      document_id?: string;
+    },
+  ) {
+    super(message);
+    this.name = "VersionConflictError";
+    this.reason = details.reason;
+    if (details.current_version !== undefined) this.current_version = details.current_version;
+    if (details.expected_version !== undefined) this.expected_version = details.expected_version;
+    if (details.current_content_hash !== undefined) this.current_content_hash = details.current_content_hash;
+    if (details.expected_content_hash !== undefined) this.expected_content_hash = details.expected_content_hash;
+    if (details.relative_path !== undefined) this.relative_path = details.relative_path;
+    if (details.document_id !== undefined) this.document_id = details.document_id;
+  }
+}
+
+export class DirectIngestStepError extends Error {
+  readonly code: string;
+  readonly status = 500;
+  readonly document_id: string;
+  readonly change_set_id: string;
+  readonly archive_file_id: string;
+  readonly missing_step: string;
+  readonly remediation: string;
+  readonly rolled_back: boolean;
+
+  constructor(
+    message: string,
+    details: {
+      code?: string;
+      document_id: string;
+      change_set_id: string;
+      archive_file_id: string;
+      missing_step: string;
+      remediation: string;
+      rolled_back: boolean;
+    },
+  ) {
+    super(message);
+    this.name = "DirectIngestStepError";
+    this.code = details.code ?? "DIRECT_INGEST_LINK_FAILED";
+    this.document_id = details.document_id;
+    this.change_set_id = details.change_set_id;
+    this.archive_file_id = details.archive_file_id;
+    this.missing_step = details.missing_step;
+    this.remediation = details.remediation;
+    this.rolled_back = details.rolled_back;
+  }
+}
+
+function enforceWritePreconditions(
+  write: PageWrite,
+  existing: Document | null,
+  relPath: string,
+): void {
+  const expectedVersion = write.preconditions?.expected_version ?? write.expected_version;
+  const expectedHash = (
+    write.preconditions?.expected_content_hash ??
+    write.expected_content_hash ??
+    ""
+  ).trim();
+  const mustNotExist = Boolean(write.preconditions?.must_not_exist ?? write.must_not_exist);
+  const activeExisting = existing && !existing.deleted_at ? existing : null;
+
+  if (mustNotExist && activeExisting) {
+    throw new VersionConflictError(`document already exists: ${relPath}`, {
+      reason: "already_exists",
+      current_version: activeExisting.version,
+      ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+      current_content_hash: activeExisting.content_hash,
+      relative_path: relPath,
+      document_id: activeExisting.id,
+    });
+  }
+
+  if (expectedVersion !== undefined) {
+    if (!activeExisting || activeExisting.version !== expectedVersion) {
+      throw new VersionConflictError(
+        activeExisting
+          ? `document version conflict: expected ${expectedVersion}, current ${activeExisting.version}`
+          : `document version conflict: expected ${expectedVersion}, document not found`,
+        {
+          reason: "version_mismatch",
+          ...(activeExisting ? { current_version: activeExisting.version } : {}),
+          expected_version: expectedVersion,
+          ...(activeExisting ? { current_content_hash: activeExisting.content_hash } : {}),
+          relative_path: relPath,
+          ...(activeExisting ? { document_id: activeExisting.id } : {}),
+        },
+      );
+    }
+  }
+
+  if (expectedHash) {
+    if (!activeExisting || activeExisting.content_hash !== expectedHash) {
+      throw new VersionConflictError("document content hash conflict", {
+        reason: "content_hash_mismatch",
+        ...(activeExisting ? { current_version: activeExisting.version } : {}),
+        ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+        current_content_hash: activeExisting?.content_hash ?? "",
+        expected_content_hash: expectedHash,
+        relative_path: relPath,
+        ...(activeExisting ? { document_id: activeExisting.id } : {}),
+      });
+    }
+  }
+}
+
 async function applyPageWrite(
   client: PoolClient,
   spaceId: string,
   changeSetID: string,
   kind: string,
   write: PageWrite,
-): Promise<void> {
+): Promise<Document | null> {
   const relPath = writePath(write);
   if (!relPath) throw new Error("relative path is required");
 
   const existing = await findDocumentForUpdate(client, spaceId, write.document?.id ?? "", relPath);
+  enforceWritePreconditions(write, existing, relPath);
 
   if (!write.document) {
     if (!existing) throw new Error(`document not found: ${relPath}`);
@@ -377,7 +529,7 @@ async function applyPageWrite(
       write.operation || "delete",
       existing,
     );
-    return;
+    return null;
   }
 
   const doc: Document = { ...write.document, space_id: spaceId, tags: [...(write.document.tags ?? [])] };
@@ -513,6 +665,9 @@ async function applyPageWrite(
   await insertRevision(client, spaceId, changeSetID, kind, doc.id, relPath, operation, doc);
   await replaceChunksInTx(client, doc.id, write.chunks, doc.title || doc.filename);
   await replaceRefs(client, doc.id, write.refs);
+  write.document.id = doc.id;
+  write.document.version = doc.version;
+  return doc;
 }
 
 async function queryRevisions(client: Pool | PoolClient, suffix: string, args: unknown[]): Promise<PageRevision[]> {
@@ -565,6 +720,150 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
           if (write.document && !write.document.id) write.document.id = randomUUID();
           await applyPageWrite(client, spaceId, changeSet.id, changeSet.kind, write);
         }
+      });
+    },
+
+    async commitDirectIngest(input: DirectIngestCommitInput): Promise<DirectIngestCommitResult> {
+      const { changeSet, write, job } = input;
+      if (!changeSet) throw new Error("nil change set");
+      if (!changeSet.kind) throw new Error("change set kind is required");
+      const targetDoc = write.document;
+      if (!targetDoc) throw new Error("direct ingest requires a document write");
+      if (!job) throw new Error("nil ingest job");
+
+      return withTransaction(pool, async (client) => {
+        await lockCanonicalPages(client, spaceId, [write]);
+        await assertNoCanonicalPageConflicts(client, spaceId, [write]);
+
+        if (!changeSet.id) changeSet.id = randomUUID();
+        if (!job.id) job.id = randomUUID();
+        const archiveFileId = (input.archiveFileId ?? job.archive_file_id ?? "").trim();
+        changeSet.job_id = job.id;
+        if (archiveFileId) changeSet.archive_file_id = archiveFileId;
+
+        await insertChangeSet(client, spaceId, changeSet);
+        if (!targetDoc.id) targetDoc.id = randomUUID();
+        const savedDoc = await applyPageWrite(client, spaceId, changeSet.id, changeSet.kind, write);
+        if (!savedDoc) throw new Error("direct ingest write produced no document");
+
+        const summary = job.result_summary?.trim() || `direct: ${savedDoc.relative_path}`;
+        const jobRow = await queryOne(
+          client,
+          `INSERT INTO ingest_jobs (
+            id, space_id, parent_job_id, input_type, source_path, source_ref, status, execution_mode,
+            retries, max_retries, error, error_code, error_message,
+            missing_dependency, remediation, result_summary, archive_file_id, run_after, hints_json, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, 'succeeded', 'direct', 0, $7, '', '', '', '', '', $8, $9, '', '', ${NOW_TEXT}, ${NOW_TEXT})
+          RETURNING ${JOB_COLUMNS}`,
+          [
+            job.id,
+            spaceId,
+            job.parent_job_id?.trim() ? job.parent_job_id.trim() : null,
+            (job.input_type || "text").trim(),
+            job.source_path,
+            (job.source_ref ?? "").trim(),
+            job.max_retries > 0 ? job.max_retries : 3,
+            summary,
+            archiveFileId,
+          ],
+        );
+        if (!jobRow) throw new Error("create direct ingest job: no row returned");
+        const savedJob = scanJob(jobRow);
+        Object.assign(job, savedJob);
+
+        if (input.rulesHash) {
+          await client.query(
+            `INSERT INTO ingest_job_events (job_id, step, phase, message, payload, created_at)
+             VALUES ($1, 'system', 'direct', 'rules snapshot', $2, ${NOW_TEXT})`,
+            [savedJob.id, JSON.stringify({ rules_hash: input.rulesHash })],
+          );
+        }
+
+        if (archiveFileId) {
+          let archiveSha = (input.archiveSha256 ?? "").trim();
+          try {
+            const afRow = await queryOne<[string, string]>(
+              client,
+              `SELECT space_id, COALESCE(sha256, '') FROM archive_files WHERE id = $1 FOR UPDATE`,
+              [archiveFileId],
+            );
+            if (!afRow || asString(afRow[0]) !== spaceId) {
+              throw new Error(`archive file not found in space ${spaceId}: ${archiveFileId}`);
+            }
+            if (!archiveSha) archiveSha = asString(afRow[1]);
+
+            await client.query(
+              `INSERT INTO document_archive_sources (document_id, archive_file_id, change_set_id, relation, created_at)
+               VALUES ($1, $2, $3, $4, ${NOW_TEXT})
+               ON CONFLICT (document_id, archive_file_id)
+               DO UPDATE SET change_set_id = EXCLUDED.change_set_id, relation = EXCLUDED.relation`,
+              [savedDoc.id, archiveFileId, changeSet.id, input.linkRelation ?? "ingest_source"],
+            );
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            throw new DirectIngestStepError(`link document archive source failed: ${msg}`, {
+              document_id: savedDoc.id,
+              change_set_id: changeSet.id,
+              archive_file_id: archiveFileId,
+              missing_step: "link_document_archive_source",
+              remediation:
+                "verify archive_file_id exists in the target space and retry direct ingest; the transaction was rolled back so archive was not marked synced",
+              rolled_back: true,
+            });
+          }
+
+          await client.query(
+            `UPDATE archive_files
+             SET sync_status = 'synced',
+                 ingested_sha256 = $2,
+                 last_synced_at = ${NOW_TEXT},
+                 last_review_id = '',
+                 ingest_job_id = $3,
+                 updated_at = ${NOW_TEXT}
+             WHERE id = $1 AND space_id = $4`,
+            [archiveFileId, archiveSha, savedJob.id, spaceId],
+          );
+        }
+
+        const cleanPath = (savedJob.source_path ?? "").trim();
+        if (cleanPath || archiveFileId) {
+          const reason = (input.supersedeReason ?? "").trim() || `superseded by direct ingest ${savedJob.id}`;
+          const params: unknown[] = [reason, spaceId, savedJob.id];
+          const conds: string[] = [];
+          if (cleanPath) {
+            params.push(cleanPath);
+            conds.push(`source_path = $${params.length}`);
+          }
+          if (archiveFileId) {
+            params.push(archiveFileId);
+            conds.push(`archive_file_id = $${params.length}`);
+          }
+          await client.query(
+            `UPDATE ingest_jobs SET
+              status = 'superseded',
+              result_summary = CASE WHEN result_summary = '' THEN $1 ELSE result_summary || '; ' || $1 END,
+              runner_id = '',
+              heartbeat_at = '',
+              updated_at = ${NOW_TEXT}
+            WHERE space_id = $2
+              AND status = 'failed'
+              AND id != $3
+              AND (${conds.join(" OR ")})`,
+            params,
+          );
+        }
+
+        const persistedDocRow = await queryOne(
+          client,
+          `SELECT ${REVISION_DOCUMENT_COLUMNS} FROM documents WHERE id = $1 AND space_id = $2`,
+          [savedDoc.id, spaceId],
+        );
+        const finalDoc = persistedDocRow ? scanRevisionDocument(persistedDocRow) : savedDoc;
+        return {
+          change_set_id: changeSet.id,
+          document: finalDoc,
+          job: savedJob,
+        };
       });
     },
 

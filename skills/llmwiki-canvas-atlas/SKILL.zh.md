@@ -141,3 +141,13 @@ metadata:
 2. 如需单画布排布预览，调用只读接口 `POST /api/v1/mirror/canvas/layout`（或 MCP `mirror_layout_canvas`）。
 3. 调用 `POST /api/v1/mirror/canvas/import`（或 MCP `mirror_import_canvas`），先传 `dry_run: true` 检查 Schema、目录策略与全图循环嵌套；确认 `valid: true` 后改 `dry_run: false` 落库。
 4. 读取完整递归水合视图走 `GET /api/v1/mirror/items/:id?resolve=1&depth=2`（或 MCP `mirror_read` 传 `resolve: true, depth: 2`）；在 Wiki 中通过 `[[blueprint:canvas/<slug>]]` 引用模块；批改后跑 `GET /api/v1/lint` 核验无悬空引用与嵌套环。
+
+## 公开 Schema 字段与校验约束
+
+- **`CanvasModulePayload`**：`moduleKind`（`project` | `domain` | `capability` | `service` | `process` | `rule` | `data` | `external`）、`tone`（`indigo` | `violet` | `sky` | `teal` | `emerald` | `amber` | `orange` | `rose` | `slate`）、`icon`、`owner`、`metrics`（`Record<string, string>`）、`logic`、`canvas`。
+- **`CanvasModuleLogic`（`logic`）**：`summary`、`triggers`、`inputs`、`outputs`、`rules`（每项含 `id`、`title`、`condition`、`action`、`tag`、`severity`：`normal` | `key` | `edge` | `guard`）、`steps`、`pseudocode`、`notes`。
+- **`CanvasBody`（`canvas`）**：`gridSize`（整数 `4..48`，默认 `12`）、`defaultExpandDepth`（整数 `1..3`，默认 `1`）、`layoutMode`（`hybrid` | `mindmap` | `free`）、`groups`、`nodes`、`edges`。
+- **`CanvasGroup`（`canvas.groups[]`）**：`id`、`title`、`subtitle`、`tone`、`x`、`y`、`w`（`120..8000`）、`h`（`80..6000`）。
+- **`CanvasNode`（`canvas.nodes[]`）**：`id`、`nodeType`（`module` | `mirror_item` | `wiki_document` | `note`）、`targetId`、`targetCategory`、`targetSlug`、`displayMode`（`card` | `nested`）、`variant`（`pill` | `card` | `panel` | `note`）、`defaultCollapsed`、`x`、`y`、`w`（`96..4000`）、`h`（`32..3000`）、`parentGroupId`、`attachedToNodeId`、`roleLabel`、`localNote`、`title`、`body`、`tone`。
+- **`CanvasEdge`（`canvas.edges[]`）**：`id`、`from`、`to`、`fromPort`（`auto` | `top` | `right` | `bottom` | `left`）、`toPort`（`auto` | `top` | `right` | `bottom` | `left`）、`label`、`edgeKind`（`flow` | `sync` | `async` | `data` | `control` | `fallback`）、`dashed`、`bidirectional`、`condition`、`plain`、`desc`、`dataContract`、`steps`。
+- **校验上限与下钻（drilldown）约束**：单画布最多 `200` 个节点（`MAX_CANVAS_NODES`）、`500` 条连线（`MAX_CANVAS_EDGES`）、`50` 个分组（`MAX_CANVAS_GROUPS`）；强拦截循环嵌套（`CANVAS_NESTING_CYCLE`）与自引用（`CANVAS_SELF_REFERENCE`）；下钻按 `GET /api/v1/mirror/items/:id?resolve=1&depth=1..3` 递归水合，禁止明文密钥。

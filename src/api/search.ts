@@ -27,6 +27,7 @@ import {
 import { writeError, writeJson, type ApiContext } from "./context.js";
 
 const VALID_SEARCH_SCOPES = new Set(["wiki", "archives", "mirror", "all"]);
+const VALID_SEARCH_VIEWS = new Set(["full", "unified"]);
 const VALID_MATCH_MODES = new Set<SearchMatchMode>(["fuzzy", "all_terms", "phrase", "regex"]);
 const VALID_SORT_MODES = new Set<SearchSortMode>(["relevance", "updated_desc", "updated_asc"]);
 
@@ -250,10 +251,12 @@ export function fuseSearch(
   const semanticOnlyMinCosine =
     options.semanticOnlyMinCosine ?? resolveSemanticOnlyMinCosine(minCosine);
 
-  const keywordIds = new Set(keyword.map((item) => item.document_id));
+  const docKey = (item: { document_id: string; space_id?: string }) =>
+    `${item.space_id ?? ""}\0${item.document_id}`;
+  const keywordIds = new Set(keyword.map(docKey));
   const filteredSemantic = semantic.filter((item) => {
     if (minCosine > 0 && item.score < minCosine) return false;
-    if (keyword.length > 0 && semanticOnlyMinCosine > 0 && !keywordIds.has(item.document_id)) {
+    if (keyword.length > 0 && semanticOnlyMinCosine > 0 && !keywordIds.has(docKey(item))) {
       return item.score >= semanticOnlyMinCosine;
     }
     return true;
@@ -277,7 +280,8 @@ export function fuseSearch(
   };
 
   keyword.forEach((result, rank) => {
-    let entry = merged.get(result.document_id);
+    const key = docKey(result);
+    let entry = merged.get(key);
     if (!entry) {
       entry = {
         result: { ...result, match_type: "keyword" },
@@ -286,7 +290,7 @@ export function fuseSearch(
         hasKeyword: true,
         hasSemantic: false,
       };
-      merged.set(result.document_id, entry);
+      merged.set(key, entry);
     } else {
       entry.hasKeyword = true;
     }
@@ -306,7 +310,8 @@ export function fuseSearch(
   });
 
   filteredSemantic.forEach((result, rank) => {
-    let entry = merged.get(result.document_id);
+    const key = docKey(result);
+    let entry = merged.get(key);
     if (!entry) {
       entry = {
         result: { ...result, match_type: "semantic" },
@@ -315,7 +320,7 @@ export function fuseSearch(
         hasKeyword: false,
         hasSemantic: true,
       };
-      merged.set(result.document_id, entry);
+      merged.set(key, entry);
     } else {
       entry.hasSemantic = true;
     }
@@ -373,10 +378,12 @@ export function fuseMirrorSearch(
   const semanticOnlyMinCosine =
     options.semanticOnlyMinCosine ?? resolveSemanticOnlyMinCosine(minCosine);
 
-  const keywordIds = new Set(keyword.map((item) => item.item_id));
+  const itemKey = (item: { item_id: string; space_id?: string }) =>
+    `${item.space_id ?? ""}\0${item.item_id}`;
+  const keywordIds = new Set(keyword.map(itemKey));
   const filteredSemantic = semantic.filter((item) => {
     if (minCosine > 0 && item.score < minCosine) return false;
-    if (keyword.length > 0 && semanticOnlyMinCosine > 0 && !keywordIds.has(item.item_id)) {
+    if (keyword.length > 0 && semanticOnlyMinCosine > 0 && !keywordIds.has(itemKey(item))) {
       return item.score >= semanticOnlyMinCosine;
     }
     return true;
@@ -392,7 +399,8 @@ export function fuseMirrorSearch(
   const merged = new Map<string, Entry>();
 
   keyword.forEach((result, rank) => {
-    let entry = merged.get(result.item_id);
+    const key = itemKey(result);
+    let entry = merged.get(key);
     if (!entry) {
       entry = {
         result: { ...result, match_type: "keyword" },
@@ -401,7 +409,7 @@ export function fuseMirrorSearch(
         hasKeyword: true,
         hasSemantic: false,
       };
-      merged.set(result.item_id, entry);
+      merged.set(key, entry);
     } else {
       entry.hasKeyword = true;
     }
@@ -421,7 +429,8 @@ export function fuseMirrorSearch(
   });
 
   filteredSemantic.forEach((result, rank) => {
-    let entry = merged.get(result.item_id);
+    const key = itemKey(result);
+    let entry = merged.get(key);
     if (!entry) {
       entry = {
         result: { ...result, match_type: "semantic" },
@@ -430,7 +439,7 @@ export function fuseMirrorSearch(
         hasKeyword: false,
         hasSemantic: true,
       };
-      merged.set(result.item_id, entry);
+      merged.set(key, entry);
     } else {
       entry.hasSemantic = true;
     }
@@ -852,6 +861,12 @@ export function searchApi(ctx: ApiContext) {
       }
       const scope = rawScope as "wiki" | "archives" | "mirror" | "all";
 
+      const rawView = (c.req.query("view") ?? "full").trim().toLowerCase();
+      if (!VALID_SEARCH_VIEWS.has(rawView)) {
+        return writeError(c, 400, "view must be full or unified");
+      }
+      const view = rawView as "full" | "unified";
+
       const rawMatch = (c.req.query("match") ?? "fuzzy").trim().toLowerCase() as SearchMatchMode;
       if (!VALID_MATCH_MODES.has(rawMatch)) {
         return writeError(c, 400, "match must be fuzzy, all_terms, phrase, or regex");
@@ -948,12 +963,34 @@ export function searchApi(ctx: ApiContext) {
       const rootDb = ctx.globalDb ?? ctx.db;
       const currentSpaceId = ctx.spaceId ?? DEFAULT_SPACE_ID;
       const requestedSpaces = parseListParams(c, "spaces");
+      const wantsAllReadable = requestedSpaces.some((sid) => sid.toLowerCase() === "all_readable");
       const rawIncludeMounts = (c.req.query("include_mounts") ?? "").trim().toLowerCase();
       const includeMounts =
         requestedSpaces.length === 0 && rawIncludeMounts !== "false" && rawIncludeMounts !== "0";
 
       let effectiveSpaceIds: string[] = [currentSpaceId];
-      if (requestedSpaces.length > 0) {
+      if (wantsAllReadable) {
+        const readable: string[] = [];
+        if (typeof rootDb.listSpaces === "function") {
+          const allSpaces = await rootDb.listSpaces(false).catch(() => []);
+          for (const s of allSpaces) {
+            if (hasSpaceRole(auth, s.id, "r")) readable.push(s.id);
+          }
+        } else {
+          if (hasSpaceRole(auth, currentSpaceId, "r")) readable.push(currentSpaceId);
+          for (const sid of Object.keys(auth.spaceRoles ?? {})) {
+            if (sid !== "*" && hasSpaceRole(auth, sid, "r")) readable.push(sid);
+          }
+        }
+        const uniqueReadable = [...new Set(readable)];
+        if (uniqueReadable.length === 0) {
+          return writeError(c, 403, "forbidden: no readable spaces available");
+        }
+        // Keep currentSpaceId first if readable for deterministic ordering
+        effectiveSpaceIds = uniqueReadable.includes(currentSpaceId)
+          ? [currentSpaceId, ...uniqueReadable.filter((id) => id !== currentSpaceId)]
+          : uniqueReadable;
+      } else if (requestedSpaces.length > 0) {
         for (const sid of requestedSpaces) {
           if (!hasSpaceRole(auth, sid, "r")) {
             return writeError(c, 403, "forbidden: insufficient space permission for requested spaces");
@@ -1075,10 +1112,11 @@ export function searchApi(ctx: ApiContext) {
 
         const mirrorCategoryRaw = (c.req.query("mirror_category") ?? c.req.query("category") ?? "").trim() || undefined;
         const mirrorStatus = inferMirrorStatusFilter(c.req.query("mirror_status"), statuses);
-        const mirrorPromise =
-          (scope !== "mirror" && scope !== "all") || typeof mirrorSearchReader.searchMirrorItems !== "function"
-            ? Promise.resolve<HybridMirrorSearchResult>({ results: [], effectiveMode: mode })
-            : hybridMirrorSearchDetailed(
+        const hasMirrorSearch =
+          (scope === "mirror" || scope === "all") && typeof mirrorSearchReader.searchMirrorItems === "function";
+        const mirrorPromise = !hasMirrorSearch
+          ? Promise.resolve<HybridMirrorSearchResult>({ results: [], effectiveMode: "keyword" })
+          : hybridMirrorSearchDetailed(
                 ctx,
                 query.trim(),
                 fetchLimit,
@@ -1114,23 +1152,36 @@ export function searchApi(ctx: ApiContext) {
         const mirrorTotal = annotatedMirror.length;
         const mirrorPage = annotatedMirror.slice(offset, offset + limit);
 
+        const archiveCap = archiveOpts.limit ?? fetchLimit;
+        const wikiTruncated = (scope === "wiki" || scope === "all") && wikiTotal >= fetchLimit;
+        const archiveTruncated = (scope === "archives" || scope === "all") && archiveTotal >= archiveCap;
+        const mirrorTruncated = (scope === "mirror" || scope === "all") && mirrorTotal >= fetchLimit;
+        const totalIsLowerBound = wikiTruncated || archiveTruncated || mirrorTruncated;
+
         if (scope === "archives") {
+          const archiveHasMore = offset + archivePage.length < archiveTotal;
           return writeJson(c, 200, {
             query,
             scope,
             space_id: currentSpaceId,
             searched_spaces: effectiveSpaceIds,
+            mode,
+            effective_mode: "keyword",
             results: [],
             archive_results: archivePage,
             total: 0,
             archive_total: archiveTotal,
             limit,
             offset,
-            has_more: offset + archivePage.length < archiveTotal,
+            has_more: archiveHasMore,
+            unified_has_more: archiveHasMore,
+            total_is_lower_bound: totalIsLowerBound,
+            candidate_truncated: totalIsLowerBound,
           });
         }
 
         if (scope === "mirror") {
+          const mirrorHasMore = offset + mirrorPage.length < mirrorTotal;
           return writeJson(c, 200, {
             query,
             scope,
@@ -1145,7 +1196,10 @@ export function searchApi(ctx: ApiContext) {
             mirror_total: mirrorTotal,
             limit,
             offset,
-            has_more: offset + mirrorPage.length < mirrorTotal,
+            has_more: mirrorHasMore,
+            unified_has_more: mirrorHasMore,
+            total_is_lower_bound: totalIsLowerBound,
+            candidate_truncated: totalIsLowerBound,
           });
         }
 
@@ -1154,6 +1208,45 @@ export function searchApi(ctx: ApiContext) {
             ? buildUnifiedSearchResults(wikiItems, annotatedArchives, annotatedMirror, rawSort)
             : [];
         const unifiedPage = scope === "all" ? unifiedAll.slice(offset, offset + limit) : [];
+        const wikiHasMore = offset + wikiPage.length < wikiTotal;
+        const perDomainHasMore =
+          scope === "all"
+            ? wikiHasMore ||
+              offset + archivePage.length < archiveTotal ||
+              offset + mirrorPage.length < mirrorTotal
+            : wikiHasMore;
+        const unifiedHasMore =
+          scope === "all" ? offset + unifiedPage.length < unifiedAll.length : wikiHasMore;
+        const combinedEffectiveMode =
+          scope === "all" && hasMirrorSearch && (wikiRes.effectiveMode === "hybrid" || mirrorRes.effectiveMode === "hybrid")
+            ? "hybrid"
+            : wikiRes.effectiveMode;
+        const combinedDegradedReason =
+          wikiRes.degradedReason ?? (scope === "all" ? mirrorRes.degradedReason : undefined);
+
+        if (scope === "all" && view === "unified") {
+          return writeJson(c, 200, {
+            query,
+            scope,
+            view,
+            space_id: currentSpaceId,
+            searched_spaces: effectiveSpaceIds,
+            mode,
+            effective_mode: combinedEffectiveMode,
+            ...(combinedDegradedReason ? { degraded_reason: combinedDegradedReason } : {}),
+            total: wikiTotal,
+            archive_total: archiveTotal,
+            mirror_total: mirrorTotal,
+            unified_results: unifiedPage,
+            unified_total: unifiedAll.length,
+            limit,
+            offset,
+            has_more: perDomainHasMore,
+            unified_has_more: unifiedHasMore,
+            total_is_lower_bound: totalIsLowerBound,
+            candidate_truncated: totalIsLowerBound,
+          });
+        }
 
         const payload: Record<string, unknown> = {
           query,
@@ -1161,18 +1254,16 @@ export function searchApi(ctx: ApiContext) {
           space_id: currentSpaceId,
           searched_spaces: effectiveSpaceIds,
           mode,
-          effective_mode: wikiRes.effectiveMode,
-          ...(wikiRes.degradedReason ? { degraded_reason: wikiRes.degradedReason } : {}),
+          effective_mode: combinedEffectiveMode,
+          ...(combinedDegradedReason ? { degraded_reason: combinedDegradedReason } : {}),
           results: wikiPage,
           total: wikiTotal,
           limit,
           offset,
-          has_more:
-            scope === "all"
-              ? offset + wikiPage.length < wikiTotal ||
-                offset + archivePage.length < archiveTotal ||
-                offset + mirrorPage.length < mirrorTotal
-              : offset + wikiPage.length < wikiTotal,
+          has_more: perDomainHasMore,
+          unified_has_more: unifiedHasMore,
+          total_is_lower_bound: totalIsLowerBound,
+          candidate_truncated: totalIsLowerBound,
         };
         if (scope === "all") {
           payload["archive_results"] = archivePage;

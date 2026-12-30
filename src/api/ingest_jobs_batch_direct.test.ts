@@ -87,8 +87,7 @@ function makeTestStore() {
       getAllConfig: vi.fn(async () => ({})),
       listRuleFiles: vi.fn(async () => []),
       insertIngestJobEvent: vi.fn(async () => undefined),
-      createActivity: vi.fn(async () => undefined),
-      insertActivity: vi.fn(async () => undefined),
+      createActivityLog: vi.fn(async () => undefined),
       createArchiveFolder: vi.fn(async () => undefined),
       ensureArchiveFolderPath: vi.fn(async (p: string) => ({ id: nextId("afdir"), path: p })),
       getArchiveFileByRelativePath: vi.fn(async () => null),
@@ -332,6 +331,7 @@ describe("llmwiki batch, direct ingest, spaces?writable=1, and MCP tools", () =>
     };
     expect(okBody.mode).toBe("direct");
     expect(okBody.job.status).toBe("succeeded");
+    expect(okBody.job.execution_mode).toBe("direct");
     expect(okBody.document.relative_path).toBe("wiki/ops/fleet/fleet-probe.md");
     expect(docArchiveLinks.get(okBody.document.id)).toEqual([okBody.archive_file.id]);
 

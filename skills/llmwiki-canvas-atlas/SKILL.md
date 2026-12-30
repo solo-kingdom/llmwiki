@@ -45,3 +45,13 @@ Use `POST /api/v1/mirror/canvas/import` (or MCP `mirror_import_canvas`) to impor
 2. Optionally preview a single module layout via read-only `POST /api/v1/mirror/canvas/layout` (or MCP `mirror_layout_canvas`).
 3. Call `POST /api/v1/mirror/canvas/import` (or MCP `mirror_import_canvas`) with `dry_run: true` first to verify schema, folder policy, and space-wide nesting cycle checks; re-run with `dry_run: false` to persist.
 4. Read recursively hydrated canvases with `GET /api/v1/mirror/items/:id?resolve=1&depth=2` (or MCP `mirror_read` with `resolve: true, depth: 2`), reference modules from Wiki via `[[blueprint:canvas/<slug>]]`, and verify health via `GET /api/v1/lint`.
+
+## Public Schema Field Reference & Constraints
+
+- **`CanvasModulePayload`**: `moduleKind` (`project` | `domain` | `capability` | `service` | `process` | `rule` | `data` | `external`), `tone` (`indigo` | `violet` | `sky` | `teal` | `emerald` | `amber` | `orange` | `rose` | `slate`), `icon`, `owner`, `metrics` (`Record<string, string>`), `logic`, `canvas`.
+- **`CanvasModuleLogic` (`logic`)**: `summary`, `triggers`, `inputs`, `outputs`, `rules` (items: `id`, `title`, `condition`, `action`, `tag`, `severity`: `normal` | `key` | `edge` | `guard`), `steps`, `pseudocode`, `notes`.
+- **`CanvasBody` (`canvas`)**: `gridSize` (int `4..48`, default `12`), `defaultExpandDepth` (int `1..3`, default `1`), `layoutMode` (`hybrid` | `mindmap` | `free`), `groups`, `nodes`, `edges`.
+- **`CanvasGroup` (`canvas.groups[]`)**: `id`, `title`, `subtitle`, `tone`, `x`, `y`, `w` (`120..8000`), `h` (`80..6000`).
+- **`CanvasNode` (`canvas.nodes[]`)**: `id`, `nodeType` (`module` | `mirror_item` | `wiki_document` | `note`), `targetId`, `targetCategory`, `targetSlug`, `displayMode` (`card` | `nested`), `variant` (`pill` | `card` | `panel` | `note`), `defaultCollapsed`, `x`, `y`, `w` (`96..4000`), `h` (`32..3000`), `parentGroupId`, `attachedToNodeId`, `roleLabel`, `localNote`, `title`, `body`, `tone`.
+- **`CanvasEdge` (`canvas.edges[]`)**: `id`, `from`, `to`, `fromPort` (`auto` | `top` | `right` | `bottom` | `left`), `toPort` (`auto` | `top` | `right` | `bottom` | `left`), `label`, `edgeKind` (`flow` | `sync` | `async` | `data` | `control` | `fallback`), `dashed`, `bidirectional`, `condition`, `plain`, `desc`, `dataContract`, `steps`.
+- **Validator limits & drilldown invariants**: max `200` nodes (`MAX_CANVAS_NODES`), max `500` edges (`MAX_CANVAS_EDGES`), max `50` groups (`MAX_CANVAS_GROUPS`); strict DFS cycle check (`CANVAS_NESTING_CYCLE`) and self-reference rejection (`CANVAS_SELF_REFERENCE`); recursive drilldown via `GET /api/v1/mirror/items/:id?resolve=1&depth=1..3` (zero plaintext secrets).

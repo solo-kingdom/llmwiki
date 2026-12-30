@@ -909,7 +909,20 @@ function PageInfoDialog({
       await onSaved()
       onClose()
     },
-    onError: (err) => notify.error(err, "保存元信息失败"),
+    onError: (err) => {
+      if (err instanceof ApiError && (err.status === 409 || err.code === "VERSION_CONFLICT")) {
+        const currentVersion =
+          typeof err.details?.current_version === "number" ? err.details.current_version : undefined
+        notify.error(
+          err,
+          currentVersion !== undefined
+            ? `保存失败：版本冲突（服务器当前版本 v${currentVersion}，编辑基于 v${doc.version}）`
+            : "保存失败：文档版本冲突",
+        )
+        return
+      }
+      notify.error(err, "保存元信息失败")
+    },
   })
 
   return (
@@ -1393,35 +1406,38 @@ function Reader({
   const editing = editingDocId === docId && !isReadOnly
   const [conflictState, setConflictState] = React.useState<{
     docId: string
-    version: number
+    expectedVersion?: number
     currentVersion?: number
     message: string
   } | null>(null)
   const conflictInfo =
-    conflictState && conflictState.docId === docId && conflictState.version === doc?.version
+    conflictState && conflictState.docId === docId
       ? {
           ...(conflictState.currentVersion !== undefined ? { currentVersion: conflictState.currentVersion } : {}),
+          ...(conflictState.expectedVersion !== undefined ? { expectedVersion: conflictState.expectedVersion } : {}),
           message: conflictState.message,
         }
       : null
 
   const saveContentMut = useMutation({
-    mutationFn: (content: string) =>
-      updateDocumentContent(docId, content, { expected_version: doc?.version }),
+    mutationFn: ({ content, expectedVersion }: { content: string; expectedVersion: number }) =>
+      updateDocumentContent(docId, content, { expected_version: expectedVersion }),
     onSuccess: async () => {
       setConflictState(null)
       notify.success("页面内容已保存")
       await invalidateDocQueries()
     },
-    onError: (err) => {
+    onError: (err, vars) => {
       if (err instanceof ApiError && (err.status === 409 || err.code === "VERSION_CONFLICT")) {
         const currentVersion =
           typeof err.details?.current_version === "number" ? err.details.current_version : undefined
+        const expectedVersion =
+          typeof err.details?.expected_version === "number" ? err.details.expected_version : vars.expectedVersion
         setConflictState({
           docId,
-          version: doc?.version ?? 0,
+          expectedVersion,
           ...(currentVersion !== undefined ? { currentVersion } : {}),
-          message: "该页面已被其他人或后台任务更新，请先加载最新版本后再合并保存。",
+          message: "该页面已被其他人或后台任务更新，当前草稿已保留；请先加载最新版本后再合并保存。",
         })
         notify.error(err, "保存失败：文档版本冲突")
         return
@@ -2030,13 +2046,14 @@ function Reader({
             spaceId={activeSpaceId}
             saving={saveContentMut.isPending}
             conflictInfo={conflictInfo}
-            onSave={async (nextContent) => {
-              await saveContentMut.mutateAsync(nextContent)
+            onSave={async (nextContent, expectedVersion) => {
+              const saved = await saveContentMut.mutateAsync({ content: nextContent, expectedVersion })
+              return { version: saved.version }
             }}
             onReloadLatest={async () => {
               setConflictState(null)
               const result = await documentQuery.refetch()
-              return result.data?.content
+              return result.data ? { content: result.data.content ?? "", version: result.data.version } : undefined
             }}
             onExit={() => {
               setConflictState(null)

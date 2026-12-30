@@ -197,8 +197,12 @@ export async function applyBlocksToStore(
     const updatePaths = new Set(
       writes.filter((w) => w.operation === "update").map((w) => w.relative_path),
     );
-    await storeReferenceEntries(state.db, extracted, updatePaths);
-    await rebuildReferences(state.db, result.written);
+    const writtenDocs = writes
+      .map((w) => w.document)
+      .filter((d): d is Document => Boolean(d && d.id));
+    const refCatalog = await loadSpaceReferenceCatalog(state.db, writtenDocs);
+    await storeReferenceEntries(state.db, extracted, updatePaths, refCatalog);
+    await rebuildReferences(state.db, result.written, refCatalog);
   } catch (error) {
     state.recorder?.record("apply_files", "warn", `rebuild references: ${errorMessage(error)}`, null);
   }
@@ -307,9 +311,24 @@ export async function pageChunksForStore(db: Store, docId: string, content: stri
   return pageChunks(docId, content, config);
 }
 
-export async function rebuildReferences(db: Store, relPaths: string[]): Promise<void> {
-  if (relPaths.length === 0) return;
-  const docs = await db.listDocumentsFiltered({ archived: "include" });
+export interface SpaceReferenceCatalog {
+  parser: ReferenceParser;
+  docsByRelPath: ReadonlyMap<string, Document>;
+}
+
+/**
+ * Load a request-scoped space document catalog snapshot once for sharing across
+ * storeReferenceEntries + rebuildReferences within a single write operation.
+ * Uses the lightweight listDocumentCatalog query when available (excluding full content).
+ */
+export async function loadSpaceReferenceCatalog(
+  db: Store,
+  knownDocs: Iterable<Document> = [],
+): Promise<SpaceReferenceCatalog> {
+  const docs =
+    typeof db.listDocumentCatalog === "function"
+      ? await db.listDocumentCatalog({ archived: "include" })
+      : await db.listDocumentsFiltered({ archived: "include" });
   const parser = new ReferenceParser(
     docs.map((doc) => ({
       id: doc.id,
@@ -319,10 +338,26 @@ export async function rebuildReferences(db: Store, relPaths: string[]): Promise<
       aliases: doc.aliases ?? [],
     })),
   );
+  const docsByRelPath = new Map<string, Document>();
+  for (const doc of knownDocs) {
+    if (doc.relative_path && doc.id) {
+      docsByRelPath.set(doc.relative_path, doc);
+    }
+  }
+  return { parser, docsByRelPath };
+}
+
+export async function rebuildReferences(
+  db: Store,
+  relPaths: string[],
+  catalog?: SpaceReferenceCatalog,
+): Promise<void> {
+  if (relPaths.length === 0) return;
+  const resolved = catalog ?? (await loadSpaceReferenceCatalog(db));
   for (const rel of relPaths) {
-    const doc = await db.getDocumentByRelativePath(rel);
+    const doc = resolved.docsByRelPath.get(rel) ?? (await db.getDocumentByRelativePath(rel));
     if (!doc) continue;
-    const refs = parser.parseReferences(doc.content, `${doc.path}${doc.filename}`);
+    const refs = resolved.parser.parseReferences(doc.content, `${doc.path}${doc.filename}`);
     // Structured reference entries (stripped trailing sections) also count as edges
     // so graph/backlinks stay complete for stored content without inline links.
     const entries = await db.listReferenceEntries(doc.id);
@@ -355,26 +390,18 @@ export async function storeReferenceEntries(
   db: Store,
   extracted: Map<string, ExtractedReferenceEntry[]>,
   updatePaths: ReadonlySet<string> = new Set(),
+  catalog?: SpaceReferenceCatalog,
 ): Promise<void> {
   if (extracted.size === 0) return;
-  const docs = await db.listDocumentsFiltered({ archived: "include" });
-  const parser = new ReferenceParser(
-    docs.map((doc) => ({
-      id: doc.id,
-      filename: doc.filename,
-      title: doc.title,
-      path: doc.path,
-      aliases: doc.aliases ?? [],
-    })),
-  );
+  const resolved = catalog ?? (await loadSpaceReferenceCatalog(db));
   for (const [rel, entries] of extracted) {
-    const doc = await db.getDocumentByRelativePath(rel);
+    const doc = resolved.docsByRelPath.get(rel) ?? (await db.getDocumentByRelativePath(rel));
     if (!doc) continue;
     const docPath = `${doc.path}${doc.filename}`;
     const mapped = entries.map((entry) => ({
       kind: entry.kind,
       rawText: entry.rawText,
-      targetDocumentId: parser.resolveLink(entry.rawText, docPath),
+      targetDocumentId: resolved.parser.resolveLink(entry.rawText, docPath),
       annotation: entry.annotation,
       position: entry.position,
     }));

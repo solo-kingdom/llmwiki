@@ -58,8 +58,7 @@ function makeTestApp(dbOverrides: Record<string, unknown>) {
     setArchiveFileIngestJobId: vi.fn(async () => undefined),
     listRuleFiles: vi.fn(async () => []),
     insertIngestJobEvent: vi.fn(async () => undefined),
-    createActivity: vi.fn(async () => undefined),
-    insertActivity: vi.fn(async () => undefined),
+    createActivityLog: vi.fn(async () => undefined),
     ...dbOverrides,
   } as unknown as Store;
 

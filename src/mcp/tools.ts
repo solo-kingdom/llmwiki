@@ -32,6 +32,7 @@ import {
 import { workspaceLayoutSummary } from "../engine/workspace_layout.js";
 import {
   buildPageChunks,
+  loadSpaceReferenceCatalog,
   pageDocument,
   rebuildReferences,
   storeReferenceEntries,
@@ -42,9 +43,10 @@ import {
   stripPrivateSourceReferences,
 } from "../promote/sanitize.js";
 import { hasSpaceRole, getEffectiveSpaceRole, type AuthContext } from "../server/auth.js";
-import { submitTextIngestItem } from "../api/ingest_jobs.js";
+import { isTerminalIngestStatus, parseWaitMs, submitTextIngestItem } from "../api/ingest_jobs.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
-import { DEFAULT_SPACE_ID, type Document, type SpaceRole } from "../store/types.js";
+import { VersionConflictError } from "../store/postgres/revisions.js";
+import { DEFAULT_SPACE_ID, type Document, type IngestJob, type PageWritePreconditions, type SpaceRole } from "../store/types.js";
 import {
   executeLocalRead,
   executeLocalSearch,
@@ -253,13 +255,14 @@ export function registerTools(
           spaces: {
             type: "array",
             items: { type: "string" },
-            description: "Optional explicit list of readable spaces for federated search",
+            description: "Optional explicit list of readable spaces for federated search (or ['all_readable'] to search all spaces readable by caller)",
           },
           mode: { type: "string", enum: ["list", "search", "references", "lint"], default: "list" },
           query: { type: "string", default: "" },
           path: { type: "string", default: "*" },
           folder: { type: "string", description: "Optional wiki/archive subfolder filter" },
           limit: { type: "integer", default: 10 },
+          offset: { type: "integer", default: 0 },
           search_mode: { type: "string", enum: ["hybrid", "keyword", "semantic"], default: "hybrid" },
           match: { type: "string", enum: ["fuzzy", "all_terms", "phrase", "regex"], default: "fuzzy" },
           case_sensitive: { type: "boolean", default: false },
@@ -639,6 +642,18 @@ export function registerTools(
             description: "Optional placement/taxonomy hints for full mode (page_type, experience_kind, target_folder, tags, symptoms)",
           },
           on_conflict: { type: "string", enum: ["fail", "update"], default: "fail" },
+          expected_version: {
+            type: "integer",
+            description: "Optional optimistic lock expected version for direct mode update",
+          },
+          expected_content_hash: {
+            type: "string",
+            description: "Optional optimistic lock expected content_hash for direct mode update",
+          },
+          wait: {
+            type: "string",
+            description: "Optional wait duration for async full mode (e.g. '10s', '500ms')",
+          },
         },
         required: ["content"],
       },
@@ -647,6 +662,11 @@ export function registerTools(
       if (!db) return "Error: database not connected";
       const resolved = resolveMcpSpace(db, args, callCtx, "rw");
       if (resolved.error) return resolved.error;
+      const waitMs = typeof args["wait"] === "string" ? parseWaitMs(args["wait"]) : 0;
+      const expectedVersion =
+        typeof args["expected_version"] === "number" && Number.isFinite(args["expected_version"])
+          ? args["expected_version"]
+          : undefined;
       const res = await submitTextIngestItem(
         {
           db: resolved.db,
@@ -673,23 +693,35 @@ export function registerTools(
               ? (args["hints"] as Record<string, unknown>)
               : undefined,
           on_conflict: args["on_conflict"] === "update" ? "update" : "fail",
+          ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+          ...(typeof args["expected_content_hash"] === "string"
+            ? { expected_content_hash: args["expected_content_hash"] }
+            : {}),
         },
-        { actor: "mcp" },
+        { actor: "mcp", waitMs },
       );
-      if (res.status !== 201) {
+      if (res.status !== 200 && res.status !== 201) {
         return `Error (${res.status}): ${res.error_message || String(res.body["error"] ?? "ingest failed")}`;
       }
-      const job = res.body["job"] as { id?: string; status?: string } | undefined;
+      const job = res.body["job"] as IngestJob | undefined;
       const af = res.body["archive_file"] as { id?: string } | undefined;
+      const status = String(res.body["status"] ?? job?.status ?? "");
+      const terminal = isTerminalIngestStatus(status);
       return JSON.stringify(
         {
           ok: true,
-          space_id: resolved.spaceId,
-          job_id: job?.id ?? "",
-          status: job?.status ?? "",
+          space_id: String(res.body["space_id"] ?? resolved.spaceId),
+          job_id: String(res.body["job_id"] ?? job?.id ?? ""),
+          deduplicated: Boolean(res.body["deduplicated"]),
+          timed_out: Boolean(res.body["timed_out"]),
+          status,
+          terminal,
+          terminal_state: terminal ? status : null,
+          error_code: String(res.body["error_code"] ?? job?.error_code ?? ""),
+          remediation: String(res.body["remediation"] ?? job?.remediation ?? ""),
           archive_file_id: af?.id ?? "",
           mode: (res.body["mode"] as string | undefined) ?? "full",
-          ...(res.body["document"] ? { document: res.body["document"] } : {}),
+          document: res.body["document"] ?? null,
         },
         null,
         2,
@@ -731,10 +763,15 @@ export function registerTools(
         if (!job) {
           not_found.push(id);
         } else {
+          const terminal = isTerminalIngestStatus(job.status);
           jobs.push({
             id: job.id,
-            space_id: resolved.spaceId,
+            job_id: job.id,
+            space_id: job.space_id || resolved.spaceId,
             status: job.status,
+            terminal,
+            terminal_state: terminal ? job.status : null,
+            execution_mode: job.execution_mode ?? "async",
             error_code: job.error_code,
             error_message: job.error_message,
             remediation: job.remediation,
@@ -855,13 +892,36 @@ async function searchToolHandler(
     : [];
 
   if (rawSpaces.length > 0) {
-    for (const sid of rawSpaces) {
-      if (auth && !hasSpaceRole(auth, sid, "r")) {
-        return `Error: forbidden: insufficient r permission for space "${sid}"`;
+    const wantsAllReadable = rawSpaces.some((sid) => sid.toLowerCase() === "all_readable");
+    let effectiveSpaces: string[];
+    if (wantsAllReadable) {
+      const resolved = resolveMcpSpace(rootDb, args, callCtx, "r");
+      const readable: string[] = [];
+      if (typeof rootDb.listSpaces === "function") {
+        const allSpaces = await rootDb.listSpaces(false).catch(() => []);
+        for (const s of allSpaces) {
+          if (!auth || hasSpaceRole(auth, s.id, "r")) readable.push(s.id);
+        }
+      } else if (!resolved.error) {
+        readable.push(resolved.spaceId);
       }
+      const uniqueReadable = [...new Set(readable)];
+      if (uniqueReadable.length === 0) {
+        return 'Error: forbidden: no readable spaces available';
+      }
+      effectiveSpaces = uniqueReadable.includes(resolved.spaceId)
+        ? [resolved.spaceId, ...uniqueReadable.filter((id) => id !== resolved.spaceId)]
+        : uniqueReadable;
+    } else {
+      for (const sid of rawSpaces) {
+        if (auth && !hasSpaceRole(auth, sid, "r")) {
+          return `Error: forbidden: insufficient r permission for space "${sid}"`;
+        }
+      }
+      effectiveSpaces = [...new Set(rawSpaces)];
     }
-    const primary = rawSpaces[0]!;
-    const mounted = rawSpaces.slice(1);
+    const primary = effectiveSpaces[0]!;
+    const mounted = effectiveSpaces.slice(1);
     return executeLocalSearch(workspace, scopedStore(rootDb, primary), args, {
       mountedSpaceIds: mounted,
       rootDb,
@@ -1024,8 +1084,9 @@ async function promoteToolHandler(
     ],
   );
   const extracted = new Map<string, ExtractedReferenceEntry[]>([[suggestedPath, norm.entries]]);
-  await storeReferenceEntries(targetDb, extracted, new Set(existing ? [suggestedPath] : [])).catch(() => {});
-  await rebuildReferences(targetDb, [suggestedPath]).catch(() => {});
+  const promoteCatalog = await loadSpaceReferenceCatalog(targetDb, [targetDoc]).catch(() => undefined);
+  await storeReferenceEntries(targetDb, extracted, new Set(existing ? [suggestedPath] : []), promoteCatalog).catch(() => {});
+  await rebuildReferences(targetDb, [suggestedPath], promoteCatalog).catch(() => {});
   wakeEmbeddingWorker?.();
   await activity?.logDocument(targetDb, existing ? "updated" : "created", targetDoc.id, suggestedPath, "mcp");
 
@@ -1095,27 +1156,40 @@ async function writeToolHandler(
     doc.id = existing.id;
     doc.version = existing.version;
     const chunkConfig = await loadChunkConfig(db);
-    await db.applyChangeSet(
-      {
-        id: randomUUID(),
-        kind: "manual",
-        summary: `mcp ${mode} ${existing.relative_path}`,
-        page_count: 1,
-        created_at: "",
-      },
-      [
+    const preconditions: PageWritePreconditions = {
+      ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+      ...(expectedHash ? { expected_content_hash: expectedHash } : {}),
+    };
+    try {
+      await db.applyChangeSet(
         {
-          relative_path: existing.relative_path,
-          document: doc,
-          operation: "update",
-          chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
-          refs: [],
+          id: randomUUID(),
+          kind: "manual",
+          summary: `mcp ${mode} ${existing.relative_path}`,
+          page_count: 1,
+          created_at: "",
         },
-      ],
-    );
+        [
+          {
+            relative_path: existing.relative_path,
+            document: doc,
+            operation: "update",
+            chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
+            refs: [],
+            ...(Object.keys(preconditions).length > 0 ? { preconditions } : {}),
+          },
+        ],
+      );
+    } catch (error) {
+      if (error instanceof VersionConflictError) {
+        return `Error: VERSION_CONFLICT (expected ${error.expected_version ?? expectedVersion ?? "?"}, current ${error.current_version ?? "?"}, content_hash=${error.current_content_hash ?? ""})`;
+      }
+      throw error;
+    }
     const extracted = new Map<string, ExtractedReferenceEntry[]>([[existing.relative_path, norm.entries]]);
-    await storeReferenceEntries(db, extracted, new Set([existing.relative_path])).catch(() => {});
-    await rebuildReferences(db, [existing.relative_path]).catch(() => {});
+    const patchCatalog = await loadSpaceReferenceCatalog(db, [doc]).catch(() => undefined);
+    await storeReferenceEntries(db, extracted, new Set([existing.relative_path]), patchCatalog).catch(() => {});
+    await rebuildReferences(db, [existing.relative_path], patchCatalog).catch(() => {});
     wakeEmbeddingWorker?.();
     await activity?.logDocument(db, "updated", doc.id, existing.relative_path, "mcp");
     return `Patched: ${doc.title || doc.filename} (ID: ${doc.id}, path: ${existing.relative_path}, applied_edits=${patched.applied_edits}, line_delta=${patched.line_delta})`;
@@ -1195,27 +1269,40 @@ async function writeToolHandler(
 
   const operation = existing ? "update" : "create";
   const chunkConfig = await loadChunkConfig(db);
-  await db.applyChangeSet(
-    {
-      id: randomUUID(),
-      kind: "manual",
-      summary: `mcp write ${relPath}`,
-      page_count: 1,
-      created_at: "",
-    },
-    [
+  const preconditions: PageWritePreconditions = {
+    ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+    ...(expectedHash ? { expected_content_hash: expectedHash } : {}),
+  };
+  try {
+    await db.applyChangeSet(
       {
-        relative_path: relPath,
-        document: doc,
-        operation,
-        chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
-        refs: [],
+        id: randomUUID(),
+        kind: "manual",
+        summary: `mcp write ${relPath}`,
+        page_count: 1,
+        created_at: "",
       },
-    ],
-  );
+      [
+        {
+          relative_path: relPath,
+          document: doc,
+          operation,
+          chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
+          refs: [],
+          ...(Object.keys(preconditions).length > 0 ? { preconditions } : {}),
+        },
+      ],
+    );
+  } catch (error) {
+    if (error instanceof VersionConflictError) {
+      return `Error: VERSION_CONFLICT (expected ${error.expected_version ?? expectedVersion ?? "?"}, current ${error.current_version ?? "?"}, content_hash=${error.current_content_hash ?? ""})`;
+    }
+    throw error;
+  }
   const extracted = new Map<string, ExtractedReferenceEntry[]>([[relPath, norm.entries]]);
-  await storeReferenceEntries(db, extracted, new Set(existing ? [relPath] : [])).catch(() => {});
-  await rebuildReferences(db, [relPath]).catch(() => {});
+  const writeCatalog = await loadSpaceReferenceCatalog(db, [doc]).catch(() => undefined);
+  await storeReferenceEntries(db, extracted, new Set(existing ? [relPath] : []), writeCatalog).catch(() => {});
+  await rebuildReferences(db, [relPath], writeCatalog).catch(() => {});
   wakeEmbeddingWorker?.();
   await activity?.logDocument(db, existing ? "updated" : "created", doc.id, relPath, "mcp");
   return existing

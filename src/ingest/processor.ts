@@ -206,6 +206,11 @@ export class JobProcessor {
   }
 
   private async runClaimedJob(job: IngestJob): Promise<void> {
+    if (job.execution_mode === "direct") {
+      logger.warn({ jobId: job.id }, "ingest processor: refusing to process direct-mode job asynchronously");
+      await this.db.clearIngestJobLease(job.id).catch(() => undefined);
+      return;
+    }
     // One pipeline per job: it holds per-job state (recorder, model, change set) and cannot be shared.
     const pipeline = this.createPipeline(this.lockManager, this.db);
     logIngestJob(this.db, job, "running", "processor");
@@ -842,6 +847,7 @@ export class JobProcessor {
         source_path: hit.path,
         source_ref: sourceRef,
         status: "queued",
+        execution_mode: "async",
         retries: 0,
         max_retries: 1,
         error: "",
@@ -1448,6 +1454,7 @@ export async function enqueueReviewPlanJob(
     source_ref: reviewSourceRef(review.id),
     archive_file_id: review.archive_file_id ?? "",
     status: "queued",
+    execution_mode: "async",
     retries: 0,
     max_retries: 3,
     error: "",
@@ -1478,6 +1485,7 @@ export async function enqueueReviewApplyJob(
     source_ref: reviewSourceRef(review.id),
     archive_file_id: review.archive_file_id ?? "",
     status: "queued",
+    execution_mode: "async",
     retries: 0,
     max_retries: 3,
     error: "",

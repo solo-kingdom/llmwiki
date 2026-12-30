@@ -17,6 +17,7 @@ import type {
   ArchiveDefaultSyncPolicy,
   ArchiveFile,
   ArchiveFileKind,
+  ArchiveFilter,
   ArchiveFolder,
   ArchiveFolderWithCounts,
   ArchiveLinkedDocument,
@@ -39,6 +40,7 @@ import type {
   FolderDeleteMode,
   GraphData,
   GraphEdge,
+  IngestExecutionMode,
   IngestJob,
   IngestJobEvent,
   IngestReview,
@@ -70,6 +72,7 @@ import type {
   MoveMirrorFolderResult,
   PageRevision,
   PageWrite,
+  PageWritePreconditions,
   ProviderInfo,
   ProviderInstance,
   ProviderInstanceUpdatePatch,
@@ -106,6 +109,18 @@ import type {
   Workspace,
 } from "./types.js";
 
+export interface DocumentCatalogEntry {
+  id: string;
+  filename: string;
+  title: string;
+  path: string;
+  relative_path: string;
+  source_kind: string;
+  deleted_at?: string;
+  archived_at?: string;
+  aliases?: string[];
+}
+
 export interface DocumentStore {
   createDocument(doc: Document): Promise<void>;
   getDocument(id: string): Promise<Document | null>;
@@ -126,6 +141,7 @@ export interface DocumentStore {
   archiveDocuments(ids: string[]): Promise<number>;
   listDocuments(): Promise<Document[]>;
   listDocumentsFiltered(filter: ListDocumentsFilter): Promise<Document[]>;
+  listDocumentCatalog?(filter?: { archived?: ArchiveFilter; source_kind?: string }): Promise<DocumentCatalogEntry[]>;
   listDocumentsWithContent(): Promise<Document[]>;
 }
 
@@ -172,8 +188,28 @@ export interface IndexStore {
   ): Promise<SimilarDocumentsVectorResult>;
 }
 
+export type { IngestExecutionMode, PageWritePreconditions };
+
+export interface DirectIngestCommitInput {
+  changeSet: ChangeSet;
+  write: PageWrite;
+  job: IngestJob;
+  archiveFileId?: string;
+  archiveSha256?: string;
+  linkRelation?: string;
+  supersedeReason?: string;
+  rulesHash?: string;
+}
+
+export interface DirectIngestCommitResult {
+  change_set_id: string;
+  document: Document;
+  job: IngestJob;
+}
+
 export interface RevisionStore {
   applyChangeSet(cs: ChangeSet, writes: PageWrite[]): Promise<void>;
+  commitDirectIngest?(input: DirectIngestCommitInput): Promise<DirectIngestCommitResult>;
   getChangeSet(id: string): Promise<ChangeSet | null>;
   listChangeSets(filter: ChangeSetListFilter): Promise<ChangeSetListResult>;
   listChangeSetRevisions(changeSetID: string): Promise<PageRevision[]>;

@@ -102,6 +102,7 @@ describe("JobProcessor archive_delete convergence", () => {
       getJobEventsMaxCount: vi.fn(async () => 100),
       clearIngestJobLease: vi.fn(async () => undefined),
       touchIngestJobHeartbeat: vi.fn(async () => undefined),
+      createActivityLog: vi.fn(async () => undefined),
       getAllConfig: vi.fn(async () => ({})),
     } as unknown as Store;
 
@@ -145,6 +146,7 @@ describe("JobProcessor archive_delete convergence", () => {
       deleteArchiveFile,
       markIngestJobSucceeded,
       getIngestJob: vi.fn(async () => null),
+      createActivityLog: vi.fn(async () => undefined),
       getAllConfig: vi.fn(async () => ({})),
     } as unknown as Store;
 
@@ -189,6 +191,7 @@ describe("JobProcessor archive_delete convergence", () => {
       deleteArchiveFile,
       markIngestJobSucceeded,
       getIngestJob: vi.fn(async () => null),
+      createActivityLog: vi.fn(async () => undefined),
       getAllConfig: vi.fn(async () => ({})),
     } as unknown as Store;
 

@@ -69,6 +69,36 @@ describe("Migration v14 multi-space schema", () => {
   });
 });
 
+describe("Migration v29 space_id ON DELETE CASCADE", () => {
+  it("recreates space_id foreign keys with ON DELETE CASCADE on all 12 v14 tables", () => {
+    const v29 = MIGRATIONS.find((m) => m.version === 29);
+    expect(v29).toBeDefined();
+    const ddl = v29!.statements.join("\n");
+
+    const expectedTables = [
+      "documents",
+      "wiki_folders",
+      "archive_folders",
+      "archive_files",
+      "source_blobs",
+      "change_sets",
+      "page_revisions",
+      "ingest_jobs",
+      "ingest_sessions",
+      "ingest_reviews",
+      "ingest_cache",
+      "activity_logs",
+    ];
+    for (const table of expectedTables) {
+      expect(ddl).toContain(`'${table}'`);
+    }
+    expect(ddl).toContain("pg_constraint");
+    expect(ddl).toContain("contype = 'f'");
+    expect(ddl).toContain("confrelid = 'spaces'::regclass");
+    expect(ddl).toContain("FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE");
+  });
+});
+
 describe("spacesRepo", () => {
   it("validates space IDs and blocks deleting default", async () => {
     expect(validateSpaceId("Work-1")).toBe("work-1");

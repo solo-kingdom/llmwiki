@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openStore } from "./db.js";
 import { FolderConflictError, FolderValidationError } from "./folders.js";
+import { SpaceConflictError } from "./spaces.js";
 import type { Store } from "../interfaces.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -1077,6 +1078,111 @@ describe.skipIf(!databaseUrl)("postgres store integration", () => {
       await pool.query("DELETE FROM documents WHERE space_id = $1", [sp]);
       await pool.query("DELETE FROM wiki_folders WHERE space_id = $1", [sp]);
       await pool.query("DELETE FROM change_sets WHERE space_id = $1", [sp]);
+      await pool.query("DELETE FROM spaces WHERE id = $1", [sp]);
+    }
+  });
+
+  it("deleteSpace cascades space-scoped records while still guarding active documents and archive files", async () => {
+    const sp = `del-space-${suffix}`;
+    await store.createSpace!({ id: sp, name: "Delete Cascade Test", kind: "private" });
+    const db = store.forSpace!(sp);
+
+    try {
+      // 1. Active document blocks deleteSpace
+      const doc = {
+        id: "",
+        user_id: "default",
+        filename: "note.md",
+        title: "Active Note",
+        path: `/del-${suffix}/`,
+        relative_path: `wiki/del-${suffix}/note.md`,
+        source_kind: "wiki",
+        file_type: "md",
+        file_size: 10,
+        document_number: 0,
+        status: "ready",
+        page_count: 1,
+        content: "# Active Note",
+        tags: [],
+        date: "",
+        metadata: "{}",
+        error_message: "",
+        version: 0,
+        parser: "",
+        content_hash: "h-del-1",
+        stale_since: "",
+        highlights: "[]",
+        created_at: "",
+        updated_at: "",
+      };
+      await db.createDocument(doc);
+      await expect(store.deleteSpace!(sp)).rejects.toThrow(SpaceConflictError);
+
+      // Soft-delete the document so it remains in documents with deleted_at set
+      expect(await db.archiveDocuments([doc.id])).toBe(1);
+
+      // 2. Archive file still blocks deleteSpace
+      const af = await db.createArchiveFile(
+        {
+          id: "",
+          space_id: sp,
+          folder_path: "inbox",
+          filename: "raw.md",
+          title: "Raw Archive",
+          relative_path: "inbox/raw.md",
+          media_type: "text/markdown",
+          kind: "markdown",
+          size: 8,
+          sha256: `sha-del-${suffix}`,
+          storage_backend: "db",
+          storage_key: "",
+          origin: "upload",
+          source_ref: "",
+          ingest_job_id: "",
+          tags: [],
+          sync_policy: "manual",
+          created_at: "",
+          updated_at: "",
+        },
+        null,
+        "raw body",
+      );
+      await expect(store.deleteSpace!(sp)).rejects.toThrow(SpaceConflictError);
+      expect((await db.deleteArchiveFile(af.id))?.id).toBe(af.id);
+
+      // 3. Populate activity_logs and wiki_folders alongside the soft-deleted document
+      await db.createFolder({
+        path: `del-folder-${suffix}`,
+        display_name: "Delete Folder",
+        description: "",
+      });
+      await db.createActivityLog({
+        id: 0,
+        space_id: sp,
+        created_at: "",
+        level: "info",
+        category: "space",
+        action: "test_activity",
+        message: "activity before space delete",
+        resource_type: "space",
+        resource_id: sp,
+        status: "ok",
+        details: "",
+        source: "test",
+      });
+
+      // 4. deleteSpace succeeds and cascades activity_logs, soft-deleted documents, and wiki_folders
+      expect(await store.deleteSpace!(sp)).toBe(true);
+      expect(await store.getSpace!(sp)).toBeNull();
+
+      for (const table of ["activity_logs", "documents", "wiki_folders"]) {
+        const res = await pool.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM ${table} WHERE space_id = $1`,
+          [sp],
+        );
+        expect(res.rows[0]?.cnt).toBe("0");
+      }
+    } finally {
       await pool.query("DELETE FROM spaces WHERE id = $1", [sp]);
     }
   });

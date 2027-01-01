@@ -1181,6 +1181,52 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_ingest_jobs_async_claim ON ingest_jobs(execution_mode, status, created_at, id) WHERE execution_mode = 'async'`,
     ],
   },
+  {
+    version: 29,
+    statements: [
+      // Ensure deleting a space cascades to all 12 v14 space-scoped tables
+      `DO $$
+      DECLARE
+        tbl TEXT;
+        c RECORD;
+      BEGIN
+        FOREACH tbl IN ARRAY ARRAY[
+          'documents',
+          'wiki_folders',
+          'archive_folders',
+          'archive_files',
+          'source_blobs',
+          'change_sets',
+          'page_revisions',
+          'ingest_jobs',
+          'ingest_sessions',
+          'ingest_reviews',
+          'ingest_cache',
+          'activity_logs'
+        ] LOOP
+          FOR c IN
+            SELECT con.conname
+            FROM pg_constraint con
+            JOIN pg_attribute att
+              ON att.attrelid = con.conrelid
+             AND att.attnum = ANY(con.conkey)
+            WHERE con.conrelid = format('%I', tbl)::regclass
+              AND con.contype = 'f'
+              AND con.confrelid = 'spaces'::regclass
+              AND att.attname = 'space_id'
+              AND array_length(con.conkey, 1) = 1
+          LOOP
+            EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', tbl, c.conname);
+          END LOOP;
+          EXECUTE format(
+            'ALTER TABLE %I ADD CONSTRAINT %I FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE',
+            tbl,
+            tbl || '_space_id_fkey'
+          );
+        END LOOP;
+      END $$`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

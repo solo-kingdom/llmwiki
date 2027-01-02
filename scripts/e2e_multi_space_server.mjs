@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,19 @@ const PNG_1X1 = Buffer.from(
 
 const workspace = await mkdir(path.join(os.tmpdir(), `llmwiki-e2e-${process.pid}`), { recursive: true })
   .then(() => path.join(os.tmpdir(), `llmwiki-e2e-${process.pid}`));
+
+let cleanedUp = false;
+function cleanupSync() {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  try {
+    rmSync(workspace, { recursive: true, force: true });
+  } catch {
+    // ignore cleanup errors on shutdown
+  }
+}
+
+process.once("exit", cleanupSync);
 
 const archivesRoot = path.join(workspace, "archives");
 const workPngRel = "spaces/work/diagrams/work-diagram.png";
@@ -474,11 +488,29 @@ const server = serve({
   console.log(`E2E_READY http://127.0.0.1:${info.port}`);
 });
 
-async function shutdown() {
-  server.close();
-  await rm(workspace, { recursive: true, force: true }).catch(() => {});
-  process.exit(0);
+let shuttingDown = false;
+function shutdown(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  cleanupSync();
+  try {
+    server.close();
+  } catch {
+    // ignore server close errors on shutdown
+  }
+  process.exit(exitCode);
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => shutdown(0));
+process.on("SIGTERM", () => shutdown(0));
+process.on("SIGHUP", () => shutdown(0));
+process.on("uncaughtException", (err) => {
+  console.error(err);
+  cleanupSync();
+  process.exit(1);
+});
+process.on("unhandledRejection", (err) => {
+  console.error(err);
+  cleanupSync();
+  process.exit(1);
+});

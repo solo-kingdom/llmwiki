@@ -217,12 +217,32 @@ describe("JobProcessor scheduling", () => {
   });
 
   it("fills up to job_max_concurrent while parallel processing is on", async () => {
+    let release1: (() => void) | null = null;
+    let release2: (() => void) | null = null;
+    let release3: (() => void) | null = null;
+    const gate1 = new Promise<void>((resolve) => {
+      release1 = resolve;
+    });
+    const gate2 = new Promise<void>((resolve) => {
+      release2 = resolve;
+    });
+    const gate3 = new Promise<void>((resolve) => {
+      release3 = resolve;
+    });
     const shared = new PageLockManager();
     const { jobs, processor } = await startProcessor({ parallel: true, maxConcurrent: 3, count: 8 }, {
-      "job-01": { durationMs: 40 },
-      "job-02": { durationMs: 40 },
-      "job-03": { durationMs: 40 },
+      "job-01": { gate: gate1 },
+      "job-02": { gate: gate2 },
+      "job-03": { gate: gate3 },
     }, shared);
+
+    await waitFor(() => FakePipeline.active === 3);
+    expect(FakePipeline.peak).toBe(3);
+
+    release1?.();
+    await waitFor(() => FakePipeline.finished.includes("job-01"));
+    release2?.();
+    release3?.();
 
     await processor.idle();
 

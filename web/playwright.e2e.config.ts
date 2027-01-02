@@ -18,9 +18,10 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
   },
   webServer: {
-    command: `PORT=${port} node ${path.join(repoRoot, "scripts", "e2e_multi_space_server.mjs")}`,
+    command: `PORT=${port} exec node ${path.join(repoRoot, "scripts", "e2e_multi_space_server.mjs")}`,
     url: `http://127.0.0.1:${port}/api/v1/health`,
     reuseExistingServer: false,
     timeout: 15_000,
+    gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
   },
 })

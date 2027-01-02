@@ -1,5 +1,5 @@
 import * as React from "react"
-import { FileTextIcon, SparklesIcon } from "lucide-react"
+import { FileTextIcon, SparklesIcon, XIcon } from "lucide-react"
 import { cn } from "cn"
 import { filterRedundantSourceEntries, parseInlineMarkdown } from "@/lib/references-format"
 import type { ArchiveSourceSummary, ReferenceEntry, ReverseMirrorLinkSummary } from "@/types"
@@ -135,6 +135,7 @@ export function ReferencesBlock({
   onOpen,
   onOpenArchive,
   onOpenMirror,
+  onDeleteEntry,
 }: {
   entries: ReferenceEntry[]
   archiveSources?: ArchiveSourceSummary[]
@@ -143,6 +144,7 @@ export function ReferencesBlock({
   onOpen: (docId: string) => void
   onOpenArchive?: (archiveId: string) => void
   onOpenMirror?: (itemId: string) => void
+  onDeleteEntry?: ((entry: ReferenceEntry) => void) | undefined
 }) {
   const [expanded, setExpanded] = React.useState(false)
   const [sourcesExpanded, setSourcesExpanded] = React.useState(false)
@@ -170,12 +172,24 @@ export function ReferencesBlock({
       <Group label={LABELS.related[lang]} count={related.length}>
         <div className="flex flex-wrap gap-x-3 gap-y-1.5">
           {shownRelated.map((entry, index) => (
-            <Pill
-              key={`${entry.raw_text}-${index}`}
-              label={entry.target_title || entry.raw_text}
-              annotation={entry.annotation}
-              onClick={entry.target_document_id ? () => onOpen(entry.target_document_id) : undefined}
-            />
+            <span key={`${entry.raw_text}-${index}`} className="inline-flex items-center gap-0.5">
+              <Pill
+                label={entry.target_title || entry.raw_text}
+                annotation={entry.annotation}
+                onClick={entry.target_document_id ? () => onOpen(entry.target_document_id) : undefined}
+              />
+              {onDeleteEntry ? (
+                <button
+                  type="button"
+                  onClick={() => onDeleteEntry(entry)}
+                  aria-label={`移除引用 ${entry.raw_text}`}
+                  title={lang === "en" ? "Remove reference entry" : "移除该引用条目"}
+                  className="inline-flex size-4 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-muted hover:text-destructive"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              ) : null}
+            </span>
           ))}
           {overflow > 0 && !expanded && (
             <button
@@ -237,6 +251,17 @@ export function ReferencesBlock({
                   <InlineMarkdown text={entry.annotation} />
                 </span>
               )}
+              {onDeleteEntry ? (
+                <button
+                  type="button"
+                  onClick={() => onDeleteEntry(entry)}
+                  aria-label={`移除来源 ${entry.raw_text}`}
+                  title={lang === "en" ? "Remove reference entry" : "移除该引用条目"}
+                  className="inline-flex size-4 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-muted hover:text-destructive"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>

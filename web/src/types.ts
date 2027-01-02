@@ -708,12 +708,24 @@ export interface ArchiveSourceSummary {
   created_at: string
 }
 
+export type LintIssueDomain = "wiki" | "mirror" | "archive"
+export type LintIssueTargetType =
+  | "document"
+  | "folder"
+  | "mirror_item"
+  | "mirror_folder"
+  | "mirror_canvas"
+  | "archive_folder"
+
 export interface LintIssue {
   severity: "error" | "warning" | "info" | string
   code: string
   path: string
   message: string
   line?: number
+  domain?: LintIssueDomain
+  target_type?: LintIssueTargetType
+  target_id?: string
 }
 
 export interface LintStats {
@@ -725,13 +737,123 @@ export interface LintStats {
   draft: number
   validated: number
   deprecated: number
-  review_overdue: number
 }
 
 export interface LintReport {
   issues: LintIssue[]
   stats: LintStats
   checked_at: string
+  data_revision?: number
+  from_snapshot?: boolean
+  snapshot_id?: string
+}
+
+export interface LintSnapshotSummary {
+  id: string
+  space_id: string
+  data_revision: number
+  error_count: number
+  warning_count: number
+  info_count: number
+  issue_count: number
+  created_at: string
+}
+
+export interface LintHistoryResponse {
+  space_id: string
+  snapshots: LintSnapshotSummary[]
+  latest_delta: {
+    issue_delta: number
+    error_delta: number
+    warning_delta: number
+    added_count: number
+    fixed_count: number
+  } | null
+}
+
+export interface LintFederatedSpaceSummary {
+  space_id: string
+  space_name: string
+  data_revision: number
+  snapshot_revision: number | null
+  stale_snapshot: boolean
+  issue_count: number
+  error_count: number
+  warning_count: number
+  info_count: number
+  checked_at: string | null
+}
+
+export interface LintFederatedSummaryResponse {
+  total_spaces: number
+  checked_spaces: number
+  total_issues: number
+  total_errors: number
+  total_warnings: number
+  total_infos: number
+  spaces: LintFederatedSpaceSummary[]
+}
+
+export type LintFixRule =
+  | "clean_dead_reference_entries"
+  | "fill_confidence"
+  | "extract_description"
+  | "clear_verified_stale"
+
+export interface LintFixItem {
+  document_id: string
+  relative_path: string
+  title: string
+  rule: LintFixRule
+  summary: string
+  before?: string
+  after?: string
+}
+
+export interface LintFixResponse {
+  dry_run: boolean
+  applied: boolean
+  change_set_id?: string
+  total_fixes: number
+  affected_documents: number
+  by_rule: Record<LintFixRule, number>
+  items: LintFixItem[]
+}
+
+export interface UncitedSource {
+  filename: string
+  title: string
+  path: string
+  file_type: string
+}
+
+export interface OvercrowdedFolderItem {
+  kind: "wiki" | "archive"
+  path: string
+  direct_count: number
+  threshold: number
+}
+
+export interface OvercrowdedFoldersResponse {
+  overcrowded: OvercrowdedFolderItem[]
+  candidates: Array<{
+    path: string
+    direct_count: number
+    reason: "overcrowded" | "cluster_detected" | "both"
+    candidate_clusters: Array<{ label: string; slug: string; count: number }>
+  }>
+}
+
+export interface DocumentReferenceEntriesResponse {
+  document_id: string
+  entries: Array<{
+    kind: "related" | "source"
+    raw_text: string
+    target_document_id: string
+    annotation: string
+    position: number
+    target_title: string
+  }>
 }
 
 export interface ArchiveReconcilePlanItem {
@@ -1661,7 +1783,6 @@ export interface DashboardSummary {
   wiki_draft: number
   wiki_validated: number
   wiki_deprecated: number
-  review_overdue: number
   archive_files: number
   recent_created_pages: number
   recent_updated_pages: number
@@ -1785,7 +1906,6 @@ export interface DashboardSpaceOverview {
   jobs_running: number
   jobs_failed: number
   reviews_pending: number
-  review_overdue: number
   last_updated: string
 }
 

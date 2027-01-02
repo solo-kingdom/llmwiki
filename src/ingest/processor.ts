@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import path from "node:path";
 import { logIngestJob, logSession, record } from "../activity/index.js";
+import { invalidateReferencesIndexCache } from "../api/context.js";
 import { buildArchivedDocument } from "../engine/archive.js";
 import { loadChunkConfig } from "../engine/chunker.js";
 import {
@@ -13,7 +14,6 @@ import {
   isLegacyOrSystemTopicFolder,
 } from "../engine/auto_cluster.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
-import { upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { resolveEffectiveSpacePolicies } from "../engine/system_contract.js";
 import { buildSemanticClusterPlan } from "../engine/semantic_cluster.js";
@@ -1003,6 +1003,7 @@ export class JobProcessor {
     }
     try {
       await rebuildReferencesForChangeSet(this.db, rollback.id);
+      invalidateReferencesIndexCache(this.db, this.db.spaceId);
     } catch (error) {
       await this.failJob(job.id, "rollback_failed", `rebuild index after rollback: ${errorMessage(error)}`, "", "");
       return;
@@ -1106,11 +1107,10 @@ export class JobProcessor {
         if (typeof this.db.unlinkDocumentArchiveSource === "function") {
           await this.db.unlinkDocumentArchiveSource(doc.id, archiveRecord.id).catch(() => false);
         }
-        const staleContent = upsertFrontmatterFields(doc.content ?? "", { status: "stale" });
+        // Only stamp stale_since; never overwrite frontmatter/page_status with "stale"
+        // (experience status must stay within draft/validated/active/deprecated).
         const staleDoc = {
           ...doc,
-          content: staleContent,
-          page_status: "stale",
           stale_since: formatUtcTimestamp(new Date()),
         };
         await this.db.applyChangeSet(

@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { chunkText, defaultChunkConfig, loadChunkConfig, type ChunkConfig } from "../engine/chunker.js";
+import { assertValidWikiDocumentMutation } from "../engine/document_mutation.js";
 import {
   getMetadataJSON,
   parseFrontmatter,
@@ -149,12 +150,24 @@ export async function applyBlocksToStore(
   const writes: PageWrite[] = [];
   const extracted = new Map<string, ExtractedReferenceEntry[]>();
   for (const rel of result.written) {
-    let text = contents.get(rel) ?? "";
-    const norm = normalizeWikiContent(text, "wiki", "md");
-    extracted.set(rel, norm.entries);
-    if (norm.entries.length > 0 || text !== norm.content) {
-      text = norm.content;
+    const rawText = contents.get(rel) ?? "";
+    const prepared = assertValidWikiDocumentMutation({
+      relPath: rel,
+      content: rawText,
+      sourceKind: "wiki",
+      fileType: "md",
+      hasArchiveSource: Boolean(state.archiveFileId),
+    });
+    if (prepared.warnings.length > 0) {
+      state.recorder?.record(
+        "apply_files",
+        "info",
+        `lint warnings (${rel}): ${prepared.warnings.map((w) => w.code).join(", ")}`,
+        null,
+      );
     }
+    const text = prepared.content;
+    extracted.set(rel, prepared.entries);
     const doc = await pageDocument(state.db, rel, Buffer.from(text, "utf8"));
     const existing = existingByPath.get(rel);
     writes.push({
@@ -175,6 +188,7 @@ export async function applyBlocksToStore(
     });
   }
 
+  const preCatalog = await prepareAtomicWriteRefs(state.db, writes, extracted).catch(() => undefined);
   await state.db.applyChangeSet(changeSet, writes);
   if (state.archiveFileId && typeof state.db.linkDocumentArchiveSource === "function") {
     for (const rel of result.written) {
@@ -193,18 +207,25 @@ export async function applyBlocksToStore(
       }
     }
   }
-  try {
-    const updatePaths = new Set(
-      writes.filter((w) => w.operation === "update").map((w) => w.relative_path),
-    );
-    const writtenDocs = writes
-      .map((w) => w.document)
-      .filter((d): d is Document => Boolean(d && d.id));
-    const refCatalog = await loadSpaceReferenceCatalog(state.db, writtenDocs);
-    await storeReferenceEntries(state.db, extracted, updatePaths, refCatalog);
-    await rebuildReferences(state.db, result.written, refCatalog);
-  } catch (error) {
-    state.recorder?.record("apply_files", "warn", `rebuild references: ${errorMessage(error)}`, null);
+  const unpersistedWrites = writes.filter((w) => w.document && !w.refs_persisted_in_tx);
+  if (unpersistedWrites.length > 0) {
+    try {
+      const updatePaths = new Set(
+        unpersistedWrites.filter((w) => w.operation === "update").map((w) => w.relative_path),
+      );
+      const writtenDocs = unpersistedWrites
+        .map((w) => w.document)
+        .filter((d): d is Document => Boolean(d && d.id));
+      const refCatalog = preCatalog ?? (await loadSpaceReferenceCatalog(state.db, writtenDocs));
+      await storeReferenceEntries(state.db, extracted, updatePaths, refCatalog);
+      await rebuildReferences(
+        state.db,
+        unpersistedWrites.map((w) => w.relative_path),
+        refCatalog,
+      );
+    } catch (error) {
+      state.recorder?.record("apply_files", "warn", `rebuild references: ${errorMessage(error)}`, null);
+    }
   }
   for (const rel of result.written) {
     try {
@@ -345,6 +366,66 @@ export async function loadSpaceReferenceCatalog(
     }
   }
   return { parser, docsByRelPath };
+}
+
+/**
+ * Populate `write.refs`, `write.ref_entries`, and `write.ref_entries_mode` before calling
+ * `applyChangeSet` / `commitDirectIngest` so Postgres transactions write documents, chunks,
+ * reference entries, and derived reference edges atomically without a zero-edge window.
+ */
+export async function prepareAtomicWriteRefs(
+  db: Store,
+  writes: PageWrite[],
+  extractedByRelPath: ReadonlyMap<string, ExtractedReferenceEntry[]>,
+  existingCatalog?: SpaceReferenceCatalog,
+): Promise<SpaceReferenceCatalog> {
+  const knownDocs = writes
+    .map((w) => w.document)
+    .filter((d): d is Document => Boolean(d && d.id));
+  const catalog = existingCatalog ?? (await loadSpaceReferenceCatalog(db, knownDocs));
+  const docsForParser = knownDocs.filter((d) => d.source_kind === "wiki");
+  let parser = catalog.parser;
+  if (
+    docsForParser.length > 0 &&
+    typeof db.listDocumentCatalog !== "function" &&
+    typeof db.listDocumentsFiltered !== "function"
+  ) {
+    parser = new ReferenceParser(
+      docsForParser.map((doc) => ({
+        id: doc.id,
+        filename: doc.filename,
+        title: doc.title,
+        path: doc.path,
+        aliases: doc.aliases ?? [],
+      })),
+    );
+  }
+
+  for (const write of writes) {
+    const doc = write.document;
+    if (!doc) continue;
+    const docPath = `${doc.path}${doc.filename}`;
+    const entries = extractedByRelPath.get(write.relative_path) ?? [];
+    const shouldPersistEntries = write.operation === "create" || entries.length > 0;
+    if (shouldPersistEntries) {
+      write.ref_entries = entries.map((entry) => ({
+        kind: entry.kind,
+        rawText: entry.rawText,
+        targetDocumentId: parser.resolveLink(entry.rawText, docPath),
+        annotation: entry.annotation,
+        position: entry.position,
+      }));
+      write.ref_entries_mode = write.operation === "create" ? "replace" : "merge";
+    }
+    const parsedRefs = parser.parseReferences(doc.content ?? "", docPath);
+    write.refs = parsedRefs.map((ref) => ({
+      source_id: doc.id,
+      target_id: ref.targetPath,
+      ref_type: ref.refType,
+      page: ref.page,
+    }));
+  }
+  return catalog;
 }
 
 export async function rebuildReferences(

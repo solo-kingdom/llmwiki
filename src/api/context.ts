@@ -16,6 +16,7 @@ import { loadChunkConfig } from "../engine/chunker.js";
 import {
   buildPageChunks,
   loadSpaceReferenceCatalog,
+  prepareAtomicWriteRefs,
   rebuildReferences,
   storeReferenceEntries,
 } from "../ingest/dbapply.js";
@@ -182,16 +183,20 @@ export async function applyPageWrite(
   doc: Document,
   operation: RevisionOperation,
   preconditions?: PageWritePreconditions,
+  preExtractedEntries?: ExtractedReferenceEntry[],
 ): Promise<string> {
   if (!doc) throw new Error("nil document");
   // Trailing reference sections never persist in content; they are extracted
   // into document_reference_entries at every write path.
   const norm = normalizeWikiContent(doc.content ?? "", doc.source_kind, doc.file_type);
+  const entries =
+    preExtractedEntries && preExtractedEntries.length > 0 ? preExtractedEntries : norm.entries;
   doc.content = norm.content;
   doc.content_hash = contentHash(doc.content);
   if (!doc.relative_path && doc.filename) {
     doc.relative_path = trimJoin(doc.path, doc.filename);
   }
+  if (!doc.id) doc.id = randomUUID();
   const changeSet: ChangeSet = {
     id: randomUUID(),
     kind,
@@ -208,20 +213,23 @@ export async function applyPageWrite(
     refs: [],
     ...(preconditions ? { preconditions } : {}),
   };
+  const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, entries]]);
+  const preCatalog = await prepareAtomicWriteRefs(ctx.db, [write], extracted).catch(() => undefined);
   await ctx.db.applyChangeSet(changeSet, [write]);
   invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId ?? doc.space_id);
   if (!doc.id && doc.relative_path) {
     const persisted = await ctx.db.getDocumentByRelativePath(doc.relative_path).catch(() => null);
     if (persisted?.id) doc.id = persisted.id;
   }
-  const shouldStoreRefEntries = operation === "create" || norm.entries.length > 0;
-  const refCatalog = await loadSpaceReferenceCatalog(ctx.db, doc.id ? [doc] : []);
-  if (shouldStoreRefEntries) {
-    const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, norm.entries]]);
-    const updatePaths = operation === "update" ? new Set([doc.relative_path]) : undefined;
-    await storeReferenceEntries(ctx.db, extracted, updatePaths, refCatalog);
+  if (!write.refs_persisted_in_tx) {
+    const shouldStoreRefEntries = operation === "create" || entries.length > 0;
+    const refCatalog = preCatalog ?? (await loadSpaceReferenceCatalog(ctx.db, doc.id ? [doc] : []));
+    if (shouldStoreRefEntries) {
+      const updatePaths = operation === "update" ? new Set([doc.relative_path]) : undefined;
+      await storeReferenceEntries(ctx.db, extracted, updatePaths, refCatalog);
+    }
+    await rebuildReferences(ctx.db, [doc.relative_path], refCatalog);
   }
-  await rebuildReferences(ctx.db, [doc.relative_path], refCatalog);
   await syncWikiDocumentBlueprintLinksFromContent(ctx.db, doc, ctx.globalDb).catch(() => undefined);
   ctx.wakeEmbeddingWorker?.();
   return changeSet.id;
@@ -314,6 +322,7 @@ export interface WikilinkPayload {
 
 interface CachedRefIndex {
   expiresAt: number;
+  dataRevision?: number;
   parser: ReferenceParser;
   docById: Map<string, { title: string; filename: string }>;
 }
@@ -364,11 +373,21 @@ export async function buildReferencesPayload(
   const loadIndex = async (): Promise<CachedRefIndex> => {
     const spaceKey = db.spaceId ?? doc.space_id ?? DEFAULT_SPACE_ID;
     const now = Date.now();
+    const currentRev =
+      typeof db.getSpaceDataRevision === "function"
+        ? await db.getSpaceDataRevision().catch(() => undefined)
+        : undefined;
     if (cacheRoot) {
       const bySpace = refIndexCacheByRoot.get(cacheRoot);
       const cached = bySpace?.get(spaceKey);
-      if (cached && cached.expiresAt > now) {
-        return cached;
+      if (cached) {
+        const revMatches =
+          currentRev !== undefined && cached.dataRevision !== undefined
+            ? cached.dataRevision === currentRev
+            : cached.expiresAt > now;
+        if (revMatches) {
+          return cached;
+        }
       }
     }
     const docs = await db.listDocumentsFiltered({ archived: "include" });
@@ -385,7 +404,12 @@ export async function buildReferencesPayload(
     for (const d of docs) {
       docById.set(d.id, { title: d.title, filename: d.filename });
     }
-    const built: CachedRefIndex = { expiresAt: now + REF_INDEX_CACHE_TTL_MS, parser, docById };
+    const built: CachedRefIndex = {
+      expiresAt: now + REF_INDEX_CACHE_TTL_MS,
+      ...(currentRev !== undefined ? { dataRevision: currentRev } : {}),
+      parser,
+      docById,
+    };
     if (cacheRoot) {
       let bySpace = refIndexCacheByRoot.get(cacheRoot);
       if (!bySpace) {

@@ -20,7 +20,6 @@ import {
   LINT_CODE_MISSING_FRONTMATTER,
   LINT_CODE_ORPHAN_PAGE,
   LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT,
-  LINT_CODE_REVIEW_OVERDUE,
   LINT_CODE_SOURCE_INVALID,
   LINT_CODE_SOURCES_MISSING,
   LINT_CODE_SYMPTOMS_MISSING,
@@ -227,7 +226,7 @@ describe("lintPages wiki-data rules", () => {
     expect(warnings.some((w) => w.code === LINT_CODE_CONFIDENCE_MISSING && w.path === "wiki/concepts/legacy.md")).toBe(
       true,
     );
-    expect(warnings.some((w) => w.code === LINT_CODE_REVIEW_OVERDUE)).toBe(false);
+    expect(warnings.some((w) => w.code === "review_overdue")).toBe(false);
     expect(
       warnings.some(
         (w) => w.code === LINT_CODE_PATTERN_INSTANCES_INSUFFICIENT && w.path === "wiki/experiences/pattern-1.md",
@@ -246,7 +245,6 @@ describe("lintPages wiki-data rules", () => {
       draft: 1,
       validated: 1,
       deprecated: 0,
-      review_overdue: 0,
     });
   });
 
@@ -840,7 +838,7 @@ describe("lintPages pyramid structure", () => {
     expect(
       report.issues.some(
         (i) =>
-          (i.code === LINT_CODE_DATE_INVALID || i.code === LINT_CODE_REVIEW_OVERDUE) &&
+          (i.code === LINT_CODE_DATE_INVALID || i.code === "review_overdue") &&
           i.path === "wiki/ai-agent/runtime/inverted-dates.md",
       ),
     ).toBe(false);

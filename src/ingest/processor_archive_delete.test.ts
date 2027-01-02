@@ -159,9 +159,9 @@ describe("JobProcessor archive_delete convergence", () => {
     expect(propagateStaleness).toHaveBeenCalledWith("doc-multi");
     expect(applied).toHaveLength(1);
     expect(applied[0]?.writes[0]?.operation).toBe("update");
-    expect(applied[0]?.writes[0]?.document?.page_status).toBe("stale");
+    expect(applied[0]?.writes[0]?.document?.page_status).not.toBe("stale");
     expect(applied[0]?.writes[0]?.document?.stale_since).toBeTruthy();
-    expect(applied[0]?.writes[0]?.document?.content).toContain("status: stale");
+    expect(applied[0]?.writes[0]?.document?.content).not.toContain("status: stale");
     expect(applied[0]?.writes[0]?.document?.archived_at).toBeFalsy();
     expect(deleteArchiveFile).toHaveBeenCalledWith("af-2");
     expect(markIngestJobSucceeded).toHaveBeenCalledWith(
@@ -202,7 +202,9 @@ describe("JobProcessor archive_delete convergence", () => {
 
     expect(applied).toHaveLength(1);
     expect(applied[0]?.writes[0]?.operation).toBe("update");
-    expect(applied[0]?.writes[0]?.document?.page_status).toBe("stale");
+    expect(applied[0]?.writes[0]?.document?.page_status).not.toBe("stale");
+    expect(applied[0]?.writes[0]?.document?.stale_since).toBeTruthy();
+    expect(applied[0]?.writes[0]?.document?.content).not.toContain("status: stale");
     expect(applied[0]?.writes[0]?.document?.archived_at).toBeFalsy();
     expect(deleteArchiveFile).toHaveBeenCalledWith("af-3");
     expect(markIngestJobSucceeded).toHaveBeenCalledWith(

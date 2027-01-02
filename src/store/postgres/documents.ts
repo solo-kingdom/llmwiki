@@ -18,6 +18,7 @@ import {
 } from "./doc_meta.js";
 import { ensureFolderAncestorsTx } from "./folders.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
+import { bumpSpaceDataRevisionTx } from "./lint_snapshots.js";
 
 const DOCUMENT_SELECT = `
   COALESCE(d.id, ''), COALESCE(d.user_id, ''), COALESCE(d.filename, ''),
@@ -313,7 +314,23 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
           client,
           `DELETE FROM document_references
            WHERE (source_document_id = ANY($1::text[]) OR target_document_id = ANY($1::text[]))
-             AND source_document_id IN (SELECT id FROM documents WHERE space_id = $2)`,
+             AND (source_document_id IN (SELECT id FROM documents WHERE space_id = $2)
+                  OR target_document_id IN (SELECT id FROM documents WHERE space_id = $2))`,
+          [ids, spaceId],
+        );
+        await exec(
+          client,
+          `UPDATE document_reference_entries
+           SET target_document_id = NULL
+           WHERE target_document_id = ANY($1::text[])
+             AND document_id IN (SELECT id FROM documents WHERE space_id = $2)`,
+          [ids, spaceId],
+        );
+        await exec(
+          client,
+          `DELETE FROM document_reference_entries
+           WHERE document_id = ANY($1::text[])
+             AND document_id IN (SELECT id FROM documents WHERE space_id = $2)`,
           [ids, spaceId],
         );
         await exec(
@@ -322,6 +339,9 @@ export function documentsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): DocumentS
            WHERE space_id = $2 AND target_type = 'wiki_document' AND target_id = ANY($1::text[])`,
           [ids, spaceId],
         );
+        if (archived > 0) {
+          await bumpSpaceDataRevisionTx(client, spaceId);
+        }
         return archived;
       });
     },

@@ -222,7 +222,6 @@ describe("GET /api/v1/dashboard", () => {
       wiki_draft: 1,
       wiki_validated: 1,
       wiki_deprecated: 0,
-      review_overdue: 0,
       archive_files: 1,
       recent_created_pages: 1,
       recent_updated_pages: 2,
@@ -414,7 +413,6 @@ describe("GET /api/v1/dashboard", () => {
       kind: "private",
       role: "admin",
       wiki_active: 1,
-      review_overdue: 0,
       jobs_running: 1,
     });
     expect(adminBody.spaces[1]).toMatchObject({
@@ -650,6 +648,7 @@ describe("GET /api/v1/dashboard", () => {
       verified_ratio: 0.3333,
       overdue_count: 0,
       orphan_count: 1,
+      no_inlink_count: 2,
       dirty_archive_count: 1,
       untracked_archive_count: 1,
     });
@@ -969,7 +968,6 @@ describe("GET /api/v1/dashboard", () => {
       wiki_draft: 1,
       wiki_validated: 2,
       wiki_deprecated: 1,
-      review_overdue: 0,
       archive_files: 2,
       recent_created_pages: 2,
       recent_updated_pages: 4,
@@ -994,6 +992,7 @@ describe("GET /api/v1/dashboard", () => {
       verified_ratio: 0.5,
       overdue_count: 0,
       orphan_count: 1,
+      no_inlink_count: 3,
       dirty_archive_count: 1,
       untracked_archive_count: 1,
     });

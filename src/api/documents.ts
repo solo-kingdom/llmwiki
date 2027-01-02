@@ -15,6 +15,10 @@ import {
   type FrontmatterMergePatch,
 } from "../engine/frontmatter.js";
 import { CanonicalPageConflictError } from "../engine/canonical.js";
+import {
+  assertValidWikiDocumentMutation,
+  DocumentMutationValidationError,
+} from "../engine/document_mutation.js";
 import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import { assertCanonicalWikiWritePath, resolveSpaceIngestPolicy } from "../engine/placement_policy.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
@@ -538,7 +542,26 @@ export function documentsApi(ctx: ApiContext) {
               today: todayIsoDate(),
             })
           : rawContent;
-      const effectiveFm = sourceKind === "wiki" ? parseFrontmatter(initialContent) : fm;
+      let prepared;
+      try {
+        prepared = assertValidWikiDocumentMutation({
+          relPath,
+          content: initialContent,
+          sourceKind,
+          fileType: path.extname(relPath).replace(/^\./, ""),
+          pageType: resolvedPageType,
+        });
+      } catch (error) {
+        if (error instanceof DocumentMutationValidationError) {
+          return writeJson(c, error.status, {
+            error: error.message,
+            code: error.code,
+            issues: error.issues,
+          });
+        }
+        return writeError(c, 400, errorMessage(error));
+      }
+      const effectiveFm = sourceKind === "wiki" ? prepared.fm : fm;
 
       const doc: Document = {
         id: "",
@@ -553,29 +576,41 @@ export function documentsApi(ctx: ApiContext) {
         document_number: 0,
         status: "ready",
         page_count: 0,
-        content: initialContent,
+        content: prepared.content,
         tags: req.tags ?? effectiveFm.tags ?? [],
         date: effectiveFm.date || "",
         metadata: "",
         error_message: "",
         version: 0,
         parser: "",
-        content_hash: contentHash(initialContent),
+        content_hash: prepared.contentHash,
         stale_since: "",
         highlights: "[]",
         created_at: "",
         updated_at: "",
-        page_type: resolvedPageType,
+        page_type: prepared.pageType || resolvedPageType,
       };
 
       try {
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
-          applyPageWrite(ctx, "manual", "create page", doc, "create", { must_not_exist: true }),
+          applyPageWrite(
+            ctx,
+            "manual",
+            "create page",
+            doc,
+            "create",
+            { must_not_exist: true },
+            prepared.entries,
+          ),
         );
         const saved = await ctx.db.getDocument(doc.id);
         if (saved) Object.assign(doc, saved);
         logDocument(ctx.db, "created", doc.id, doc.relative_path, "api");
-        return writeJson(c, 201, { ...doc, change_set_id: changeSetId });
+        return writeJson(c, 201, {
+          ...doc,
+          change_set_id: changeSetId,
+          lint_warnings: prepared.warnings,
+        });
       } catch (error) {
         if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
         if (error instanceof CanonicalPageConflictError) {
@@ -598,25 +633,40 @@ export function documentsApi(ctx: ApiContext) {
         const conflict = checkDocumentConcurrency(c, doc, preconditions);
         if (conflict) return conflict;
 
-        doc.content = req.content ?? "";
+        const prepared = assertValidWikiDocumentMutation({
+          relPath: doc.relative_path,
+          content: req.content ?? "",
+          sourceKind: doc.source_kind,
+          fileType: doc.file_type,
+          pageType: doc.page_type,
+        });
+        doc.content = prepared.content;
+        doc.stale_since = "";
         if (doc.source_kind === "wiki") {
-          const fm = parseFrontmatter(doc.content);
-          if (fm.review_after) {
-            doc.content = upsertFrontmatterFields(doc.content, {}, ["review_after"]);
-          }
-          if (fm.type) {
-            doc.page_type = resolvePageType(fm.type, doc.page_type ?? "", doc.relative_path);
+          if (prepared.pageType) {
+            doc.page_type = prepared.pageType;
           }
           syncDocumentMetaFromContent(doc);
         }
-        doc.content_hash = contentHash(doc.content);
+        doc.content_hash = prepared.contentHash;
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
-          applyPageWrite(ctx, "manual", "update page content", doc, "update", preconditions),
+          applyPageWrite(ctx, "manual", "update page content", doc, "update", preconditions, prepared.entries),
         );
         const updated = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, doc.relative_path, "api");
-        return writeJson(c, 200, { ...(updated ?? doc), change_set_id: changeSetId });
+        return writeJson(c, 200, {
+          ...(updated ?? doc),
+          change_set_id: changeSetId,
+          lint_warnings: prepared.warnings,
+        });
       } catch (error) {
+        if (error instanceof DocumentMutationValidationError) {
+          return writeJson(c, error.status, {
+            error: error.message,
+            code: error.code,
+            issues: error.issues,
+          });
+        }
         if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
         if (error instanceof CanonicalPageConflictError) {
           return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
@@ -700,17 +750,26 @@ export function documentsApi(ctx: ApiContext) {
           });
         }
 
-        doc.content = finalContent;
-        doc.content_hash = contentHash(doc.content);
+        const prepared = assertValidWikiDocumentMutation({
+          relPath: doc.relative_path,
+          content: finalContent,
+          sourceKind: doc.source_kind,
+          fileType: doc.file_type,
+          pageType: doc.page_type,
+        });
+        doc.content = prepared.content;
+        doc.content_hash = prepared.contentHash;
+        if (finalChanged) {
+          doc.stale_since = "";
+        }
         if (doc.source_kind === "wiki") {
-          const fm = parseFrontmatter(doc.content);
-          if (fm.type) {
-            doc.page_type = resolvePageType(fm.type, doc.page_type ?? "", doc.relative_path);
+          if (prepared.pageType) {
+            doc.page_type = prepared.pageType;
           }
           syncDocumentMetaFromContent(doc);
         }
         const changeSetId = await withPageLock(ctx, doc.relative_path, () =>
-          applyPageWrite(ctx, "manual", "patch page content", doc, "update", preconditions),
+          applyPageWrite(ctx, "manual", "patch page content", doc, "update", preconditions, prepared.entries),
         );
         const updated = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, doc.relative_path, "api");
@@ -720,8 +779,16 @@ export function documentsApi(ctx: ApiContext) {
           changed: finalChanged,
           line_delta: finalLineDelta,
           change_set_id: changeSetId,
+          lint_warnings: prepared.warnings,
         });
       } catch (error) {
+        if (error instanceof DocumentMutationValidationError) {
+          return writeJson(c, error.status, {
+            error: error.message,
+            code: error.code,
+            issues: error.issues,
+          });
+        }
         if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
         if (error instanceof CanonicalPageConflictError) {
           return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
@@ -817,8 +884,19 @@ export function documentsApi(ctx: ApiContext) {
         }
         if (req.metadata) existing.metadata = req.metadata;
 
+        let metadataWarnings: Array<{ severity: "error" | "warning"; code: string; message: string }> = [];
         if (existing.source_kind === "wiki" && Object.keys(fmUpdates).length > 0) {
           existing.content = upsertFrontmatterFields(existing.content ?? "", fmUpdates);
+          const preparedMeta = assertValidWikiDocumentMutation({
+            relPath: existing.relative_path,
+            content: existing.content,
+            sourceKind: existing.source_kind,
+            fileType: existing.file_type,
+            pageType: existing.page_type,
+          });
+          existing.content = preparedMeta.content;
+          existing.content_hash = preparedMeta.contentHash;
+          metadataWarnings = preparedMeta.warnings;
           syncDocumentMetaFromContent(existing);
         }
         const changeSetId = await withPageLock(ctx, existing.relative_path, () =>
@@ -826,8 +904,19 @@ export function documentsApi(ctx: ApiContext) {
         );
         const doc = await ctx.db.getDocument(id);
         logDocument(ctx.db, "updated", id, existing.relative_path, "api");
-        return writeJson(c, 200, { ...(doc ?? existing), change_set_id: changeSetId });
+        return writeJson(c, 200, {
+          ...(doc ?? existing),
+          change_set_id: changeSetId,
+          lint_warnings: metadataWarnings,
+        });
       } catch (error) {
+        if (error instanceof DocumentMutationValidationError) {
+          return writeJson(c, error.status, {
+            error: error.message,
+            code: error.code,
+            issues: error.issues,
+          });
+        }
         if (error instanceof VersionConflictError) return versionConflictResponse(c, error);
         if (error instanceof CanonicalPageConflictError) {
           return writeJson(c, 409, { error: error.message, code: "CANONICAL_CONFLICT" });
@@ -1180,6 +1269,136 @@ export function documentsApi(ctx: ApiContext) {
         }
 
         return writeJson(c, 200, { documents, not_found: notFound });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async listDocumentReferenceEntries(c: Context): Promise<Response> {
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "missing document id");
+      try {
+        const doc = await ctx.db.getDocument(id);
+        if (!doc || doc.deleted_at) return writeError(c, 404, "document not found");
+        const entries = await ctx.db.listReferenceEntries(doc.id);
+        return writeJson(c, 200, {
+          document_id: doc.id,
+          entries: entries.map((e) => ({
+            kind: e.kind,
+            raw_text: e.rawText,
+            target_document_id: e.targetDocumentId,
+            annotation: e.annotation,
+            position: e.position,
+            target_title: e.targetTitle || e.targetFilename,
+          })),
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async replaceDocumentReferenceEntries(c: Context): Promise<Response> {
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "missing document id");
+      const req = await readJsonBody<{
+        entries?: Array<{
+          kind?: string;
+          raw_text?: string;
+          target_document_id?: string;
+          annotation?: string;
+        }>;
+      }>(c);
+      if (!req || !Array.isArray(req.entries)) {
+        return writeError(c, 400, "entries array is required");
+      }
+      try {
+        const doc = await ctx.db.getDocument(id);
+        if (!doc || doc.deleted_at) return writeError(c, 404, "document not found");
+        const mapped = req.entries
+          .map((item, idx) => ({
+            kind: (item.kind === "source" ? "source" : "related") as "related" | "source",
+            rawText: String(item.raw_text ?? "").trim(),
+            targetDocumentId: String(item.target_document_id ?? "").trim(),
+            annotation: String(item.annotation ?? "").trim(),
+            position: idx,
+          }))
+          .filter((e) => e.rawText.length > 0);
+        await withPageLock(ctx, doc.relative_path, async () => {
+          await ctx.db.replaceReferenceEntriesInTx(doc.id, mapped);
+          await rebuildReferences(ctx.db, [doc.relative_path]).catch(() => undefined);
+          if (typeof ctx.db.bumpSpaceDataRevision === "function") {
+            await ctx.db.bumpSpaceDataRevision().catch(() => undefined);
+          }
+        });
+        invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId ?? doc.space_id);
+        const updated = await ctx.db.listReferenceEntries(doc.id);
+        return writeJson(c, 200, {
+          document_id: doc.id,
+          entries: updated.map((e) => ({
+            kind: e.kind,
+            raw_text: e.rawText,
+            target_document_id: e.targetDocumentId,
+            annotation: e.annotation,
+            position: e.position,
+            target_title: e.targetTitle || e.targetFilename,
+          })),
+        });
+      } catch (error) {
+        return writeError(c, 500, errorMessage(error));
+      }
+    },
+
+    async deleteDocumentReferenceEntries(c: Context): Promise<Response> {
+      const id = getID(c);
+      if (!id) return writeError(c, 400, "missing document id");
+      const rawTextFilter = (c.req.query("raw_text") ?? "").trim();
+      const kindFilter = (c.req.query("kind") ?? "").trim();
+      const posParam = c.req.param("position");
+      try {
+        if (posParam !== undefined && posParam !== "") {
+          const parsedPos = Number.parseInt(posParam, 10);
+          if (!Number.isFinite(parsedPos) || parsedPos < 0) {
+            return writeError(c, 400, "invalid position parameter");
+          }
+        }
+        const doc = await ctx.db.getDocument(id);
+        if (!doc || doc.deleted_at) return writeError(c, 404, "document not found");
+        const { removedCount, remainingCount } = await withPageLock(ctx, doc.relative_path, async () => {
+          const current = await ctx.db.listReferenceEntries(doc.id);
+          let remaining = current;
+          if (posParam !== undefined && posParam !== "") {
+            const targetPos = Number.parseInt(posParam, 10);
+            remaining = current.filter((e, idx) => e.position !== targetPos && idx !== targetPos);
+          } else if (rawTextFilter) {
+            remaining = current.filter(
+              (e) => !(e.rawText === rawTextFilter && (!kindFilter || e.kind === kindFilter)),
+            );
+          } else {
+            remaining = [];
+          }
+          const removed = current.length - remaining.length;
+          await ctx.db.replaceReferenceEntriesInTx(
+            doc.id,
+            remaining.map((e, idx) => ({
+              kind: e.kind,
+              rawText: e.rawText,
+              targetDocumentId: e.targetDocumentId,
+              annotation: e.annotation,
+              position: idx,
+            })),
+          );
+          await rebuildReferences(ctx.db, [doc.relative_path]).catch(() => undefined);
+          if (typeof ctx.db.bumpSpaceDataRevision === "function") {
+            await ctx.db.bumpSpaceDataRevision().catch(() => undefined);
+          }
+          return { removedCount: removed, remainingCount: remaining.length };
+        });
+        invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId ?? doc.space_id);
+        return writeJson(c, 200, {
+          document_id: doc.id,
+          removed: removedCount,
+          remaining: remainingCount,
+        });
       } catch (error) {
         return writeError(c, 500, errorMessage(error));
       }

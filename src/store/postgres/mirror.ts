@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import {
   MIRROR_CATEGORIES,
@@ -14,6 +14,7 @@ import {
 } from "../../mirror/categories.js";
 import { validateMirrorAtlasPayload } from "../../mirror/flow_validator.js";
 import { validateMirrorPayload } from "../../mirror/payload_schema.js";
+import { rewriteBlueprintSlugLinks } from "../../mirror/wiki_sync.js";
 import type { MirrorItemCreateInput, MirrorItemListFilter, MirrorItemUpdatePatch, MirrorStore } from "../interfaces.js";
 import {
   DEFAULT_SPACE_ID,
@@ -39,6 +40,7 @@ import {
   type ReverseMirrorLinkSummary,
 } from "../types.js";
 import { escapeLikePattern, extractSearchSnippet } from "./archives.js";
+import { bumpSpaceDataRevisionTx } from "./lint_snapshots.js";
 import { buildTokenGroupMatchSql, formatVector, tokenizeSearchQuery, vectorDistanceSql } from "./chunks.js";
 import {
   buildCoverageTermTsqueries,
@@ -513,6 +515,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           [randomUUID(), primarySpaceId, cleanCat, normPath, displayName.trim(), description.trim()],
         );
         if (!row) throw new Error("failed to create mirror folder");
+        await bumpSpaceDataRevisionTx(client, primarySpaceId);
         return scanFolder(row);
       });
     },
@@ -551,6 +554,9 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
          RETURNING ${FOLDER_SELECT}`,
         args,
       );
+      if (row) {
+        await bumpSpaceDataRevisionTx(pool, primarySpaceId);
+      }
       return row ? scanFolder(row) : null;
     },
 
@@ -627,6 +633,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           );
         }
 
+        await bumpSpaceDataRevisionTx(client, primarySpaceId);
         return {
           category: cleanCat,
           from: fromPath,
@@ -696,6 +703,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
            WHERE space_id = $1 AND category = $2 AND (path = $3 OR path LIKE $4 ESCAPE '\\')`,
           [primarySpaceId, cleanCat, normPath, likePattern],
         );
+        await bumpSpaceDataRevisionTx(client, primarySpaceId);
 
         return {
           category: cleanCat,
@@ -850,6 +858,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           ],
         );
         if (!row) throw new Error("failed to create mirror item");
+        await bumpSpaceDataRevisionTx(client, primarySpaceId);
         return scanItemFull(row);
       });
     },
@@ -1012,6 +1021,39 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
             primarySpaceId,
           ],
         );
+        if (row && nextSlug !== existing.slug) {
+          const pattern = `%${escapeLikePattern(`${existing.category}/${existing.slug}`)}%`;
+          const candidateDocs = await queryRows<[string, string]>(
+            client,
+            `SELECT id, COALESCE(content, '') FROM documents
+             WHERE space_id = $1 AND source_kind = 'wiki'
+               AND COALESCE(deleted_at, '') = '' AND COALESCE(archived_at, '') = ''
+               AND content ILIKE $2 ESCAPE '\\'`,
+            [primarySpaceId, pattern],
+          );
+          for (const docRow of candidateDocs) {
+            const docId = asString(docRow[0]);
+            const oldContent = asString(docRow[1]);
+            const rewritten = rewriteBlueprintSlugLinks(oldContent, existing.category, existing.slug, nextSlug);
+            if (!rewritten.changed) continue;
+            const nextHash = createHash("sha256").update(rewritten.content, "utf8").digest("hex");
+            await client.query(
+              `UPDATE documents
+               SET content = $2, content_hash = $3, version = version + 1, updated_at = ${NOW_TEXT}
+               WHERE id = $1 AND space_id = $4`,
+              [docId, rewritten.content, nextHash, primarySpaceId],
+            );
+            await client.query(
+              `INSERT INTO mirror_links (id, space_id, source_item_id, target_type, target_id, relation, meta_json, created_at)
+               VALUES ($1, $2, $3, 'wiki_document', $4, 'documented_by', $5::jsonb, ${NOW_TEXT})
+               ON CONFLICT (space_id, source_item_id, target_type, target_id, relation) DO NOTHING`,
+              [randomUUID(), primarySpaceId, id, docId, JSON.stringify({ note: "auto:wikilink" })],
+            );
+          }
+        }
+        if (row) {
+          await bumpSpaceDataRevisionTx(client, primarySpaceId);
+        }
         return row ? scanItemFull(row) : null;
       });
     },
@@ -1032,6 +1074,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
           `DELETE FROM mirror_embeddings WHERE space_id = $1 AND item_id = $2`,
           [primarySpaceId, id],
         );
+        await bumpSpaceDataRevisionTx(client, primarySpaceId);
         return true;
       });
     },
@@ -1531,6 +1574,7 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         [randomUUID(), primarySpaceId, sourceId, input.target_type, targetId, relation, JSON.stringify(input.meta ?? {})],
       );
       if (!row) throw new Error("failed to create mirror link");
+      await bumpSpaceDataRevisionTx(pool, primarySpaceId);
       return scanLink(row);
     },
 
@@ -1540,6 +1584,9 @@ export function mirrorRepo(pool: Pool, spaceIdOrIds: string | string[] = DEFAULT
         `DELETE FROM mirror_links WHERE id = $1 AND space_id = $2`,
         [linkId, primarySpaceId],
       );
+      if (res > 0) {
+        await bumpSpaceDataRevisionTx(pool, primarySpaceId);
+      }
       return res > 0;
     },
 

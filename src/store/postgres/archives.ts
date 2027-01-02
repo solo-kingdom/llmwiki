@@ -35,6 +35,7 @@ import {
   buildTsqueryFromGroups,
 } from "./fts_text.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
+import { bumpSpaceDataRevisionTx } from "./lint_snapshots.js";
 
 export class ArchiveValidationError extends Error {
   constructor(message: string) {
@@ -361,6 +362,7 @@ export function archivesRepo(
           [spaceId, folderPath, displayName, (input.description ?? "").trim(), input.sort_order ?? 0, syncPolicy],
         );
         if (!row) throw new Error("create archive folder failed");
+        await bumpSpaceDataRevisionTx(client, spaceId);
         return scanFolder(row);
       });
     },
@@ -381,6 +383,9 @@ export function archivesRepo(
          RETURNING path, display_name, description, sort_order, sync_policy, created_at, updated_at`,
         [spaceId, norm, displayName, description, sortOrder, syncPolicy],
       );
+      if (row) {
+        await bumpSpaceDataRevisionTx(pool, spaceId);
+      }
       return row ? scanFolder(row) : null;
     },
 
@@ -494,6 +499,7 @@ export function archivesRepo(
           [spaceId, fromPath, `${fromPath}/%`],
         );
 
+        await bumpSpaceDataRevisionTx(client, spaceId);
         return {
           from_path: fromPath,
           to_path: toPath,
@@ -541,6 +547,7 @@ export function archivesRepo(
             spaceId,
             folderPath,
           ]);
+          await bumpSpaceDataRevisionTx(client, spaceId);
           return {
             path: folderPath,
             mode,
@@ -634,6 +641,7 @@ export function archivesRepo(
             `DELETE FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
             [spaceId, folderPath, `${folderPath}/%`],
           );
+          await bumpSpaceDataRevisionTx(client, spaceId);
           return {
             path: folderPath,
             mode,
@@ -668,6 +676,7 @@ export function archivesRepo(
           `DELETE FROM archive_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
           [spaceId, folderPath, `${folderPath}/%`],
         );
+        await bumpSpaceDataRevisionTx(client, spaceId);
         return {
           path: folderPath,
           mode,
@@ -847,6 +856,7 @@ export function archivesRepo(
             ],
           );
           if (!row) throw new Error("create archive file failed");
+          await bumpSpaceDataRevisionTx(client, spaceId);
           return scanArchiveFile(row);
         } catch (error) {
           if (isPgUniqueViolation(error)) {
@@ -888,6 +898,7 @@ export function archivesRepo(
             [id, folderPath, filename, relPath, tsvInput, spaceId],
           );
           if (!row) throw new ArchiveNotFoundError(`archive file not found: ${id}`);
+          await bumpSpaceDataRevisionTx(client, spaceId);
           return scanArchiveFile(row);
         } catch (error) {
           if (isPgUniqueViolation(error)) {
@@ -981,6 +992,9 @@ export function archivesRepo(
           spaceId,
         ],
       );
+      if (row) {
+        await bumpSpaceDataRevisionTx(pool, spaceId);
+      }
       return row ? scanArchiveFile(row) : null;
     },
 
@@ -1437,15 +1451,23 @@ export function archivesRepo(
     },
 
     async softDeleteArchiveFile(id: string): Promise<ArchiveFile | null> {
-      const row = await queryOne(
-        pool,
-        `UPDATE archive_files
-         SET deleted_at = ${NOW_TEXT}, sync_status = 'pending', updated_at = ${NOW_TEXT}
-         WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = ''
-         RETURNING ${ARCHIVE_FILE_COLUMNS}`,
-        [id, spaceId],
-      );
-      return row ? scanArchiveFile(row) : null;
+      return withTransaction(pool, async (client) => {
+        const row = await queryOne(
+          client,
+          `UPDATE archive_files
+           SET deleted_at = ${NOW_TEXT}, sync_status = 'pending', updated_at = ${NOW_TEXT}
+           WHERE id = $1 AND space_id = $2 AND COALESCE(deleted_at, '') = ''
+           RETURNING ${ARCHIVE_FILE_COLUMNS}`,
+          [id, spaceId],
+        );
+        if (!row) return null;
+        await client.query(
+          `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = 'archive_file' AND target_id = $2`,
+          [spaceId, id],
+        );
+        await bumpSpaceDataRevisionTx(client, spaceId);
+        return scanArchiveFile(row);
+      });
     },
 
     async deleteArchiveFile(id: string): Promise<ArchiveFile | null> {
@@ -1457,6 +1479,7 @@ export function archivesRepo(
           [spaceId, id],
         );
         await client.query(`DELETE FROM archive_files WHERE id = $1 AND space_id = $2`, [id, spaceId]);
+        await bumpSpaceDataRevisionTx(client, spaceId);
       });
       return existing;
     },
@@ -1484,6 +1507,7 @@ export function archivesRepo(
          DO UPDATE SET change_set_id = EXCLUDED.change_set_id, relation = EXCLUDED.relation`,
         [documentId, archiveFileId, changeSetId, relation],
       );
+      await bumpSpaceDataRevisionTx(pool, spaceId);
     },
 
     async unlinkDocumentArchiveSource(documentId: string, archiveFileId: string): Promise<boolean> {
@@ -1495,6 +1519,9 @@ export function archivesRepo(
            AND das.document_id = $1 AND das.archive_file_id = $2 AND d.space_id = $3`,
         [documentId, archiveFileId, spaceId],
       );
+      if (affected > 0) {
+        await bumpSpaceDataRevisionTx(pool, spaceId);
+      }
       return affected > 0;
     },
 
@@ -1525,6 +1552,25 @@ export function archivesRepo(
         sync_status: (asString(row[10]) || "untracked") as ArchiveSyncStatus,
         updated_at: asUtcTimestamp(row[11]),
       }));
+    },
+
+    async listDocumentArchiveSourceCountsBySpace(): Promise<Map<string, number>> {
+      const rows = await queryRows(
+        pool,
+        `SELECT das.document_id, COUNT(*)::int
+         FROM document_archive_sources das
+         JOIN documents d ON d.id = das.document_id AND d.space_id = $1 AND COALESCE(d.deleted_at, '') = ''
+         JOIN archive_files af ON af.id = das.archive_file_id AND af.space_id = $1 AND COALESCE(af.deleted_at, '') = ''
+         GROUP BY das.document_id`,
+        [spaceId],
+      );
+      const counts = new Map<string, number>();
+      for (const row of rows) {
+        const docId = asString(row[0]);
+        if (!docId) continue;
+        counts.set(docId, asNumber(row[1]));
+      }
+      return counts;
     },
 
     async listUnlinkedArchiveFiles(): Promise<ArchiveFile[]> {

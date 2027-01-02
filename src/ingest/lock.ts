@@ -136,3 +136,44 @@ export async function withPageLocks<T>(
     release();
   }
 }
+
+export interface AdvisoryLockClient {
+  query(text: string, values?: unknown[]): Promise<unknown>;
+  release(): void;
+}
+
+export interface AdvisoryLockPool<C extends AdvisoryLockClient = AdvisoryLockClient> {
+  connect(): Promise<C>;
+}
+
+/**
+ * Multi-instance safe page locking via PostgreSQL `pg_advisory_xact_lock`.
+ * Acquires locks in sorted deterministic order inside a transaction and passes the
+ * checked-out transaction `client` to `critical` so callers execute on the same
+ * connection without borrowing a second pool connection (preventing pool deadlock).
+ */
+export async function withAdvisoryPageLocks<T, C extends AdvisoryLockClient = AdvisoryLockClient>(
+  pool: AdvisoryLockPool<C>,
+  spaceId: string,
+  paths: string[],
+  critical: (client: C) => Promise<T>,
+): Promise<T> {
+  const uniqueKeys = [
+    ...new Set(paths.map((p) => `llmwiki:page:${qualifySpaceLockPath(spaceId, p)}`)),
+  ].sort();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const key of uniqueKeys) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [key]);
+    }
+    const result = await critical(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}

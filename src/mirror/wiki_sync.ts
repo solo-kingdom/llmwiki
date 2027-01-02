@@ -78,3 +78,62 @@ export async function syncWikiDocumentBlueprintLinksFromContent(
     removed: res.removed,
   };
 }
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Rewrite `[[blueprint:<category>/<oldSlug>]]` and `[[mirror:<category>/<oldSlug>]]`
+ * (including optional `|display` labels) to `<newSlug>` while preserving fenced code blocks
+ * and inline code spans untouched.
+ */
+export function rewriteBlueprintSlugLinks(
+  content: string,
+  category: string,
+  oldSlug: string,
+  newSlug: string,
+): { content: string; changed: boolean } {
+  if (!content || !category || !oldSlug || !newSlug || oldSlug === newSlug) {
+    return { content, changed: false };
+  }
+  const tokenRe = new RegExp(
+    `(\\[\\[\\s*(?:blueprint|mirror):\\s*${escapeRegExp(category)}\\/)${escapeRegExp(oldSlug)}((?:#[^\\]|]*)?\\s*(?:\\|[^\\]]*)?\\]\\])`,
+    "gi",
+  );
+  let changed = false;
+  const lines = content.split(/\r?\n/);
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  const rewriteNonCodeSegment = (segment: string): string =>
+    segment.replace(tokenRe, (_full, prefix: string, suffix: string) => {
+      changed = true;
+      return `${prefix}${newSlug}${suffix}`;
+    });
+
+  const rewrittenLines = lines.map((line) => {
+    const trimmed = line.trimStart();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!fenceChar) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && trimmed.slice(marker.length).trim() === "") {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      return line;
+    }
+    if (fenceChar) return line;
+    // Preserve inline code spans (`...`) while rewriting outside them.
+    return line
+      .split(/(`[^`]*`)/g)
+      .map((part, idx) => (idx % 2 === 1 ? part : rewriteNonCodeSegment(part)))
+      .join("");
+  });
+
+  const joined = rewrittenLines.join("\n");
+  return { content: changed ? joined : content, changed };
+}

@@ -663,12 +663,12 @@ export function bearerAuth(
       return c.json({ error: "forbidden: global admin required" }, 403);
     }
 
-    const isAllSpacesDashboard =
-      reqPath === "/api/v1/dashboard" &&
+    const isCrossSpaceReadOnly =
       (method === "GET" || method === "HEAD") &&
-      c.req.query("scope")?.trim().toLowerCase() === "all";
+      ((reqPath === "/api/v1/dashboard" && c.req.query("scope")?.trim().toLowerCase() === "all") ||
+        reqPath === "/api/v1/lint/summary");
 
-    if (isSpaceScopedBusinessRoute(reqPath) && !isAllSpacesDashboard) {
+    if (isSpaceScopedBusinessRoute(reqPath) && !isCrossSpaceReadOnly) {
       const targetSpace = resolveTargetSpace(c, auth);
       auth.resolvedSpaceId = targetSpace;
       const required = requiredRoleForRequest(method, reqPath);

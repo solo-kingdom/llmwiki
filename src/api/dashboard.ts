@@ -34,7 +34,6 @@ export interface DashboardSummary {
   wiki_draft: number;
   wiki_validated: number;
   wiki_deprecated: number;
-  review_overdue: number;
   archive_files: number;
   recent_created_pages: number;
   recent_updated_pages: number;
@@ -70,7 +69,10 @@ export interface DashboardMirrorSummary {
 export interface DashboardHealthSummary {
   verified_ratio: number;
   overdue_count: number;
+  /** Isolated active wiki pages with 0 total graph edges (in_degree + out_degree === 0), aligned with Graph `orphans_only`. */
   orphan_count: number;
+  /** Active wiki pages with 0 incoming wiki links (in_degree === 0), aligned with Lint `orphan_page`. */
+  no_inlink_count: number;
   dirty_archive_count: number;
   untracked_archive_count: number;
 }
@@ -158,7 +160,6 @@ export interface DashboardSpaceOverview {
   jobs_running: number;
   jobs_failed: number;
   reviews_pending: number;
-  review_overdue: number;
   last_updated: string;
 }
 
@@ -280,6 +281,7 @@ interface SpaceDashboardData {
   folderNames: Record<string, string>;
   mirrorSummary: DashboardMirrorSummary;
   orphanCount: number;
+  noInlinkCount: number;
   dirtyArchiveCount: number;
   untrackedArchiveCount: number;
 }
@@ -508,15 +510,26 @@ async function collectSpaceDashboardData(
   };
 
   const connectedWikiPaths = new Set<string>();
+  const incomingWikiPaths = new Set<string>();
   for (const edge of wikiGraphEdges) {
     if (edge.source) connectedWikiPaths.add(edge.source);
-    if (edge.target) connectedWikiPaths.add(edge.target);
+    if (edge.target) {
+      connectedWikiPaths.add(edge.target);
+      if (edge.source && edge.source !== edge.target) {
+        incomingWikiPaths.add(edge.target);
+      }
+    }
   }
   let orphanCount = 0;
+  let noInlinkCount = 0;
   for (const doc of activePages) {
     const rel = doc.relative_path || doc.path;
     if (!rel || rel === "wiki/overview.md" || doc.filename === "_overview.md") continue;
     if (!connectedWikiPaths.has(rel)) orphanCount += 1;
+    // Exclude top-level wiki/sources/* from no_inlink_count to align with Lint isOrphanExcluded().
+    const isTopLevelSource =
+      rel.startsWith("wiki/sources/") && !rel.slice("wiki/sources/".length).includes("/");
+    if (!isTopLevelSource && !incomingWikiPaths.has(rel)) noInlinkCount += 1;
   }
   let dirtyArchiveCount = 0;
   let untrackedArchiveCount = 0;
@@ -534,7 +547,6 @@ async function collectSpaceDashboardData(
       wiki_draft: wikiDraft,
       wiki_validated: wikiValidated,
       wiki_deprecated: wikiDeprecated,
-      review_overdue: 0,
       archive_files: archiveFiles.length,
       recent_created_pages: recentCreatedPages,
       recent_updated_pages: recentUpdatedPages,
@@ -557,6 +569,7 @@ async function collectSpaceDashboardData(
     folderNames,
     mirrorSummary,
     orphanCount,
+    noInlinkCount,
     dirtyArchiveCount,
     untrackedArchiveCount,
   };
@@ -580,7 +593,6 @@ function toSpaceOverview(
     jobs_running: summary.jobs_running,
     jobs_failed: summary.jobs_failed,
     reviews_pending: summary.reviews_pending,
-    review_overdue: summary.review_overdue,
     last_updated: summary.last_updated,
   };
 }
@@ -629,7 +641,6 @@ async function buildSpaceOverview(
     jobs_running: 0,
     jobs_failed: 0,
     reviews_pending: 0,
-    review_overdue: 0,
     last_updated: "",
   };
   if (typeof rootDb.forSpace !== "function") {
@@ -693,7 +704,6 @@ async function buildSpaceOverview(
     jobs_running: (jobResult.counts.queued ?? 0) + (jobResult.counts.running ?? 0),
     jobs_failed: jobResult.counts.failed ?? 0,
     reviews_pending: 0,
-    review_overdue: 0,
     last_updated: lastUpdated,
   };
 }
@@ -768,7 +778,6 @@ export function dashboardApi(ctx: ApiContext) {
             wiki_draft: 0,
             wiki_validated: 0,
             wiki_deprecated: 0,
-            review_overdue: 0,
             archive_files: 0,
             recent_created_pages: 0,
             recent_updated_pages: 0,
@@ -786,6 +795,7 @@ export function dashboardApi(ctx: ApiContext) {
           let mirrorDraft = 0;
           let mirrorDeprecated = 0;
           let orphanCount = 0;
+          let noInlinkCount = 0;
           let dirtyArchiveCount = 0;
           let untrackedArchiveCount = 0;
 
@@ -807,7 +817,6 @@ export function dashboardApi(ctx: ApiContext) {
             summary.wiki_draft += data.summary.wiki_draft;
             summary.wiki_validated += data.summary.wiki_validated;
             summary.wiki_deprecated += data.summary.wiki_deprecated;
-            summary.review_overdue += data.summary.review_overdue;
             summary.archive_files += data.summary.archive_files;
             summary.recent_created_pages += data.summary.recent_created_pages;
             summary.recent_updated_pages += data.summary.recent_updated_pages;
@@ -832,6 +841,7 @@ export function dashboardApi(ctx: ApiContext) {
             }
 
             orphanCount += data.orphanCount;
+            noInlinkCount += data.noInlinkCount;
             dirtyArchiveCount += data.dirtyArchiveCount;
             untrackedArchiveCount += data.untrackedArchiveCount;
 
@@ -905,8 +915,9 @@ export function dashboardApi(ctx: ApiContext) {
             health: {
               verified_ratio:
                 summary.wiki_active > 0 ? Number((summary.wiki_validated / summary.wiki_active).toFixed(4)) : 0,
-              overdue_count: summary.review_overdue,
+              overdue_count: 0,
               orphan_count: orphanCount,
+              no_inlink_count: noInlinkCount,
               dirty_archive_count: dirtyArchiveCount,
               untracked_archive_count: untrackedArchiveCount,
             },
@@ -953,8 +964,9 @@ export function dashboardApi(ctx: ApiContext) {
             currentData.summary.wiki_active > 0
               ? Number((currentData.summary.wiki_validated / currentData.summary.wiki_active).toFixed(4))
               : 0,
-          overdue_count: currentData.summary.review_overdue,
+          overdue_count: 0,
           orphan_count: currentData.orphanCount,
+          no_inlink_count: currentData.noInlinkCount,
           dirty_archive_count: currentData.dirtyArchiveCount,
           untracked_archive_count: currentData.untrackedArchiveCount,
         };

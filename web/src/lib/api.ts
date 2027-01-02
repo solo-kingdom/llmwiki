@@ -26,7 +26,14 @@ import type {
   WorkspaceRuleFilesPreview,
   ReferenceSummary,
   StalePage,
+  UncitedSource,
+  OvercrowdedFoldersResponse,
+  DocumentReferenceEntriesResponse,
   KnowledgeGraphResponse,
+  LintFixResponse,
+  LintFixRule,
+  LintFederatedSummaryResponse,
+  LintHistoryResponse,
   LintReport,
   IngestJob,
   IngestJobList,
@@ -569,6 +576,64 @@ export function getForwardReferences(
 
 export function getStalePages(): Promise<StalePage[]> {
   return request<StalePage[]>("/api/v1/graph/stale")
+}
+
+export function getUncitedSources(): Promise<UncitedSource[]> {
+  return request<UncitedSource[]>("/api/v1/graph/uncited")
+}
+
+export function getOvercrowdedFolders(): Promise<OvercrowdedFoldersResponse> {
+  return request<OvercrowdedFoldersResponse>("/api/v1/organize/overcrowded")
+}
+
+export function triggerReindex(): Promise<{ indexed?: number; documents?: number; status?: string }> {
+  return request<{ indexed?: number; documents?: number; status?: string }>("/api/v1/reindex", {
+    method: "POST",
+  })
+}
+
+export function getDocumentReferenceEntries(id: string): Promise<DocumentReferenceEntriesResponse> {
+  return request<DocumentReferenceEntriesResponse>(
+    `/api/v1/documents/${encodeURIComponent(id)}/reference-entries`,
+  )
+}
+
+export function replaceDocumentReferenceEntries(
+  id: string,
+  entries: Array<{
+    kind: "related" | "source"
+    raw_text: string
+    target_document_id?: string
+    annotation?: string
+  }>,
+): Promise<DocumentReferenceEntriesResponse> {
+  return request<DocumentReferenceEntriesResponse>(
+    `/api/v1/documents/${encodeURIComponent(id)}/reference-entries`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ entries }),
+    },
+  )
+}
+
+export function deleteDocumentReferenceEntry(
+  id: string,
+  params: { position?: number; raw_text?: string; kind?: string },
+): Promise<{ document_id: string; removed: number; remaining: number }> {
+  if (params.position !== undefined) {
+    return request<{ document_id: string; removed: number; remaining: number }>(
+      `/api/v1/documents/${encodeURIComponent(id)}/reference-entries/${encodeURIComponent(String(params.position))}`,
+      { method: "DELETE" },
+    )
+  }
+  const q = new URLSearchParams()
+  if (params.raw_text) q.set("raw_text", params.raw_text)
+  if (params.kind) q.set("kind", params.kind)
+  const qs = q.toString()
+  return request<{ document_id: string; removed: number; remaining: number }>(
+    `/api/v1/documents/${encodeURIComponent(id)}/reference-entries${qs ? `?${qs}` : ""}`,
+    { method: "DELETE" },
+  )
 }
 
 export function getKnowledgeGraph(params?: {
@@ -1459,8 +1524,27 @@ export function reconcileArchivesPlan(payload?: {
   })
 }
 
-export function getLintReport(): Promise<LintReport> {
-  return request<LintReport>("/api/v1/lint")
+export function getLintReport(opts?: { refresh?: boolean }): Promise<LintReport> {
+  return request<LintReport>(opts?.refresh ? "/api/v1/lint?refresh=1" : "/api/v1/lint")
+}
+
+export function getLintHistory(limit = 10): Promise<LintHistoryResponse> {
+  return request<LintHistoryResponse>(`/api/v1/lint/history?limit=${encodeURIComponent(String(limit))}`)
+}
+
+export function getLintSummary(): Promise<LintFederatedSummaryResponse> {
+  return request<LintFederatedSummaryResponse>("/api/v1/lint/summary")
+}
+
+export function runLintFix(payload?: {
+  dry_run?: boolean
+  rules?: LintFixRule[]
+  document_ids?: string[]
+}): Promise<LintFixResponse> {
+  return request<LintFixResponse>("/api/v1/lint/fix", {
+    method: "POST",
+    body: JSON.stringify(payload ?? { dry_run: true }),
+  })
 }
 
 export function checkArchiveStorage(body?: Record<string, unknown>): Promise<ArchiveStorageCheckResult> {

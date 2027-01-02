@@ -12,6 +12,7 @@ import {
   type SpaceVisibility,
 } from "../types.js";
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, withTransaction } from "./sql.js";
+import { bumpSpaceDataRevisionTx } from "./lint_snapshots.js";
 
 const SPACE_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const RESERVED_SPACE_IDS = new Set(["all", "*"]);
@@ -273,6 +274,7 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
       if (patch.archived_at !== undefined) push("archived_at", patch.archived_at);
 
       if (sets.length === 0) return existing;
+      sets.push(`data_revision = COALESCE(data_revision, 0) + 1`);
       sets.push(`updated_at = ${NOW_TEXT}`);
       args.push(id);
       const row = await queryOne<unknown[]>(
@@ -360,6 +362,7 @@ export function spacesRepo(pool: Pool): Required<SpaceManagementStore> {
             [spaceId, target],
           );
         }
+        await bumpSpaceDataRevisionTx(client, spaceId);
         const rows = await client.query<unknown[]>(
           `SELECT space_id, target_space_id, mode, created_at
            FROM space_mounts

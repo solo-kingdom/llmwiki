@@ -88,7 +88,6 @@ export function resolveDashboardSpaces(
     jobs_running: 0,
     jobs_failed: 0,
     reviews_pending: 0,
-    review_overdue: 0,
     last_updated: "",
   }))
 }

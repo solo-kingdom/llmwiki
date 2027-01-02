@@ -68,6 +68,7 @@ import {
   getFolderOverview,
   getForwardReferences,
   getMirrorTree,
+  deleteDocumentReferenceEntry,
   getRevision,
   getWikiTree,
   listDocuments,
@@ -1857,6 +1858,23 @@ function Reader({
             onOpen={(id) => navigate(buildWikiTargetUrl(id, { spaceId: activeSpaceId }))}
             onOpenArchive={(archiveId) => navigate(`/archives/${encodeURIComponent(archiveId)}`)}
             onOpenMirror={(itemId) => navigate(buildMirrorItemTargetUrl(itemId, activeSpaceId))}
+            onDeleteEntry={
+              !isReadOnly
+                ? (entry) => {
+                    void deleteDocumentReferenceEntry(doc.id, {
+                      raw_text: entry.raw_text,
+                      kind: entry.kind,
+                    })
+                      .then(() => {
+                        notify.success("已移除引用条目")
+                        return queryClient.invalidateQueries({ queryKey: ["document", activeSpaceId, doc.id] })
+                      })
+                      .catch((err: unknown) =>
+                        notify.error(err instanceof Error ? err : new Error(String(err)), "移除引用条目失败"),
+                      )
+                  }
+                : undefined
+            }
           />
           {backlinkItems.length > 0 ? (
             <section className="mt-8 space-y-2.5 border-t border-border/60 pt-4" data-prose-ignore aria-label="反向引用">

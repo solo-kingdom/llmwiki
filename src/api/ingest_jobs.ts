@@ -20,6 +20,10 @@ import {
 import { CanonicalPageConflictError } from "../engine/canonical.js";
 import { loadChunkConfig } from "../engine/chunker.js";
 import {
+  assertValidWikiDocumentMutation,
+  DocumentMutationValidationError,
+} from "../engine/document_mutation.js";
+import {
   fillMissingWikiFrontmatter,
   isValidIsoDate,
   parseFrontmatter,
@@ -47,6 +51,7 @@ import { DirectIngestStepError, VersionConflictError } from "../store/postgres/r
 import {
   buildPageChunks,
   loadSpaceReferenceCatalog,
+  prepareAtomicWriteRefs,
   rebuildReferences,
   storeReferenceEntries,
 } from "../ingest/dbapply.js";
@@ -70,6 +75,7 @@ import {
   type IngestExecutionMode,
   type IngestJob,
   type IngestJobHints,
+  type PageWrite,
   type PageWritePreconditions,
 } from "../store/types.js";
 import {
@@ -656,6 +662,32 @@ export async function submitTextIngestItem(
             updated_at: "",
             page_type: resolvedPageType,
           };
+      let preparedDirect;
+      try {
+        preparedDirect = assertValidWikiDocumentMutation({
+          relPath: directRelPath,
+          content: doc.content ?? "",
+          sourceKind: "wiki",
+          fileType: doc.file_type,
+          pageType: doc.page_type,
+          hasArchiveSource: Boolean(archiveFile.id),
+        });
+      } catch (error) {
+        if (error instanceof DocumentMutationValidationError) {
+          return {
+            status: error.status,
+            body: {
+              error: error.message,
+              code: error.code,
+              issues: error.issues,
+            },
+          };
+        }
+        return { status: 400, body: { error: errorMessage(error) } };
+      }
+      doc.content = preparedDirect.content;
+      doc.content_hash = preparedDirect.contentHash;
+      if (preparedDirect.pageType) doc.page_type = preparedDirect.pageType;
       syncDocumentMetaFromContent(doc);
 
       const preconditions: PageWritePreconditions = {};
@@ -674,9 +706,7 @@ export async function submitTextIngestItem(
       let latestJob: IngestJob;
 
       if (typeof itemCtx.db.commitDirectIngest === "function") {
-        const norm = normalizeWikiContent(doc.content ?? "", doc.source_kind, doc.file_type);
-        doc.content = norm.content;
-        doc.content_hash = contentHash(doc.content);
+        if (!doc.id) doc.id = randomUUID();
         const chunkConfig = await loadChunkConfig(itemCtx.db);
         let rulesHash = "";
         try {
@@ -700,19 +730,23 @@ export async function submitTextIngestItem(
           created_at: "",
         };
 
+        const directWrite: PageWrite = {
+          relative_path: doc.relative_path,
+          document: doc,
+          operation,
+          chunks: buildPageChunks(doc.id, doc.content, chunkConfig),
+          refs: [],
+          ...(hasPreconditions ? { preconditions } : {}),
+        };
+        const extracted = new Map<string, ExtractedReferenceEntry[]>([[doc.relative_path, preparedDirect.entries]]);
+        const preCatalog = await prepareAtomicWriteRefs(itemCtx.db, [directWrite], extracted).catch(() => undefined);
+
         const release = itemCtx.lockMgr ? await itemCtx.lockMgr.lock(doc.relative_path) : null;
         let committed;
         try {
           committed = await itemCtx.db.commitDirectIngest({
             changeSet,
-            write: {
-              relative_path: doc.relative_path,
-              document: doc,
-              operation,
-              chunks: buildPageChunks(doc.id, doc.content, chunkConfig),
-              refs: [],
-              ...(hasPreconditions ? { preconditions } : {}),
-            },
+            write: directWrite,
             job: directJob,
             archiveFileId: archiveFile.id,
             archiveSha256: archiveFile.sha256,
@@ -727,14 +761,15 @@ export async function submitTextIngestItem(
         savedDoc = committed.document;
         latestJob = committed.job;
         invalidateReferencesIndexCache(itemCtx.globalDb ?? itemCtx.db, itemCtx.spaceId ?? savedDoc.space_id);
-        const shouldStoreRefEntries = operation === "create" || norm.entries.length > 0;
-        const refCatalog = await loadSpaceReferenceCatalog(itemCtx.db, savedDoc.id ? [savedDoc] : []);
-        if (shouldStoreRefEntries) {
-          const extracted = new Map<string, ExtractedReferenceEntry[]>([[savedDoc.relative_path, norm.entries]]);
-          const updatePaths = operation === "update" ? new Set([savedDoc.relative_path]) : undefined;
-          await storeReferenceEntries(itemCtx.db, extracted, updatePaths, refCatalog).catch(() => undefined);
+        if (!directWrite.refs_persisted_in_tx) {
+          const shouldStoreRefEntries = operation === "create" || preparedDirect.entries.length > 0;
+          const refCatalog = preCatalog ?? (await loadSpaceReferenceCatalog(itemCtx.db, savedDoc.id ? [savedDoc] : []));
+          if (shouldStoreRefEntries) {
+            const updatePaths = operation === "update" ? new Set([savedDoc.relative_path]) : undefined;
+            await storeReferenceEntries(itemCtx.db, extracted, updatePaths, refCatalog).catch(() => undefined);
+          }
+          await rebuildReferences(itemCtx.db, [savedDoc.relative_path], refCatalog).catch(() => undefined);
         }
-        await rebuildReferences(itemCtx.db, [savedDoc.relative_path], refCatalog).catch(() => undefined);
         await syncWikiDocumentBlueprintLinksFromContent(itemCtx.db, savedDoc, itemCtx.globalDb).catch(() => undefined);
         itemCtx.wakeEmbeddingWorker?.();
       } else {
@@ -806,8 +841,9 @@ export async function submitTextIngestItem(
 
       return {
         status: 201,
-        body: buildIngestReceiptBody({
-          spaceId: itemCtx.spaceId,
+        body: {
+          ...buildIngestReceiptBody({
+            spaceId: itemCtx.spaceId,
           job: latestJob,
           archiveFile,
           mode: "direct",
@@ -824,6 +860,8 @@ export async function submitTextIngestItem(
             ...(savedDoc.last_verified ? { last_verified: savedDoc.last_verified } : {}),
           },
         }),
+          lint_warnings: preparedDirect.warnings,
+        },
       };
     }
 

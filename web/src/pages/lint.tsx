@@ -6,13 +6,21 @@ import {
   AlertTriangleIcon,
   ArrowRightIcon,
   CheckCircle2Icon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  DatabaseIcon,
   ExternalLinkIcon,
+  FileQuestionIcon,
+  FolderKanbanIcon,
   FolderSyncIcon,
+  InfoIcon,
   Loader2Icon,
   RefreshCwIcon,
   SearchIcon,
   ShieldCheckIcon,
   SparklesIcon,
+  WrenchIcon,
   XIcon,
 } from "lucide-react"
 import { useConfirm } from "@/components/blocks/confirm"
@@ -43,11 +51,15 @@ import {
 import { useAuth } from "@/context/auth-context"
 import {
   createIngestSession,
-  getArchiveTree,
+  getLintHistory,
   getLintReport,
-  getMirrorTree,
-  listDocuments,
+  getLintSummary,
+  getOvercrowdedFolders,
+  getStalePages,
+  getUncitedSources,
   reconcileArchivesPlan,
+  runLintFix,
+  triggerReindex,
 } from "@/lib/api"
 import {
   buildOrganizePromptForLintIssues,
@@ -62,7 +74,141 @@ import {
   type LintFilterState,
 } from "@/lib/lint-helpers"
 import { withSpaceQuery } from "@/lib/space-route"
-import type { ArchiveReconcilePlanResponse, LintIssue } from "@/types"
+import type { ArchiveReconcilePlanResponse, LintFixResponse, LintFixRule, LintIssue } from "@/types"
+
+const LINT_FIX_RULE_LABELS: Record<LintFixRule, string> = {
+  clean_dead_reference_entries: "清理死链/归档尾部引用",
+  fill_confidence: "补齐默认 confidence",
+  extract_description: "首段提取 description",
+  clear_verified_stale: "清除已核实页 stale_since",
+}
+
+function LintFixDialog({
+  open,
+  onOpenChange,
+  onApplied,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onApplied: () => Promise<void>
+}) {
+  const confirm = useConfirm()
+  const [preview, setPreview] = React.useState<LintFixResponse | null>(null)
+
+  const previewMut = useMutation({
+    mutationFn: () => runLintFix({ dry_run: true }),
+    onSuccess: (res) => setPreview(res),
+    onError: (err: Error) => notify.error(err, "生成确定性修复预演失败"),
+  })
+
+  const applyMut = useMutation({
+    mutationFn: () => runLintFix({ dry_run: false }),
+    onSuccess: async (res) => {
+      setPreview(res)
+      notify.success(`已完成 ${res.total_fixes} 项确定性修复（涉及 ${res.affected_documents} 页）`)
+      await onApplied()
+    },
+    onError: (err: Error) => notify.error(err, "执行确定性修复失败"),
+  })
+
+  const { mutate: runPreview } = previewMut
+  React.useEffect(() => {
+    if (open) runPreview()
+  }, [open, runPreview])
+
+  const handleApply = async () => {
+    if (!preview || preview.total_fixes === 0) return
+    const ok = await confirm({
+      title: `确认执行 ${preview.total_fixes} 项确定性修复？`,
+      description: `将在单个原子变更集中更新 ${preview.affected_documents} 篇页面，并同步刷新引用与体检报告。`,
+      confirmLabel: "执行修复",
+    })
+    if (ok) applyMut.mutate()
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>确定性一键修复预演</DialogTitle>
+          <DialogDescription>
+            仅执行高确定性机械修复（清理死链尾部引用、补齐默认 confidence、首段提取 description、清除已核实页 stale_since），所有改动单事务提交且可回滚。
+          </DialogDescription>
+        </DialogHeader>
+        <Stack gap="md">
+          {previewMut.isPending && !preview ? (
+            <RowsSkeleton rows={4} />
+          ) : preview ? (
+            <Stack gap="sm">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {(Object.keys(LINT_FIX_RULE_LABELS) as LintFixRule[]).map((rule) => (
+                  <Panel key={rule} padding="md">
+                    <div className="text-xs text-muted-foreground">{LINT_FIX_RULE_LABELS[rule]}</div>
+                    <div className="text-lg font-semibold tabular-nums">{preview.by_rule[rule] ?? 0}</div>
+                  </Panel>
+                ))}
+              </div>
+              {preview.items.length === 0 ? (
+                <EmptyState
+                  icon={<CheckCircle2Icon className="text-emerald-500" />}
+                  title="无需确定性修复"
+                  description="当前空间未发现可自动机械修复的元数据、过时标记或尾部死链引用。"
+                />
+              ) : (
+                <div className="flex max-h-72 min-h-0 flex-col rounded-md border border-border">
+                  <ScrollRegion name="lint-fix-preview">
+                    <Rows label="修复预览明细">
+                      {preview.items.slice(0, 100).map((item, idx) => (
+                        <Row key={`${item.document_id}-${item.rule}-${idx}`}>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="outline" className="text-[11px]">
+                                {LINT_FIX_RULE_LABELS[item.rule]}
+                              </Badge>
+                              <span className="break-all font-mono text-xs text-muted-foreground">
+                                {item.relative_path}
+                              </span>
+                            </div>
+                            <div className="text-xs text-foreground">{item.summary}</div>
+                            {item.before || item.after ? (
+                              <div className="font-mono text-[11px] text-muted-foreground">
+                                {item.before ?? ""} → {item.after ?? ""}
+                              </div>
+                            ) : null}
+                          </div>
+                        </Row>
+                      ))}
+                    </Rows>
+                  </ScrollRegion>
+                </div>
+              )}
+            </Stack>
+          ) : null}
+        </Stack>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            关闭
+          </Button>
+          <Button
+            variant="outline"
+            disabled={previewMut.isPending}
+            onClick={() => previewMut.mutate()}
+          >
+            {previewMut.isPending ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+            重新预演
+          </Button>
+          <Button
+            disabled={!preview || preview.total_fixes === 0 || applyMut.isPending || !preview.dry_run}
+            onClick={() => void handleApply()}
+          >
+            {applyMut.isPending ? <Loader2Icon className="animate-spin" /> : <WrenchIcon />}
+            执行修复 ({preview?.total_fixes ?? 0})
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 function parsePrefixes(raw: string): string[] | undefined {
   const parts = raw
@@ -252,34 +398,107 @@ function ReconcileArchivesDialog({
   )
 }
 
+const LINT_PAGE_SIZE = 50
+
+function parseSeverityParam(raw: string | null): LintFilterState["severity"] {
+  if (raw === "error" || raw === "warning" || raw === "info") return raw
+  return "all"
+}
+
+function parseDomainParam(raw: string | null): LintFilterState["domain"] {
+  if (raw === "wiki" || raw === "archives" || raw === "mirror") return raw
+  return "all"
+}
+
+type LintWorkbenchTab = "issues" | "stale" | "uncited" | "overcrowded"
+
+function parseTabParam(raw: string | null): LintWorkbenchTab {
+  if (raw === "stale" || raw === "uncited" || raw === "overcrowded") return raw
+  return "issues"
+}
+
 export function LintPage() {
-  const { activeSpaceId, activeSpace, activeSpaceRole } = useAuth()
+  const { activeSpaceId, activeSpaceRole } = useAuth()
   const isReadOnly = activeSpaceRole === "r"
+  const confirm = useConfirm()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
-  const urlCode = searchParams.get("code")?.trim() || "all"
+  const activeTab = parseTabParam(searchParams.get("tab"))
 
-  const [localFilters, setLocalFilters] = React.useState<Omit<LintFilterState, "code">>({
-    severity: "all",
-    domain: "all",
-    query: "",
-  })
-  const filters: LintFilterState = React.useMemo(
-    () => ({ ...localFilters, code: urlCode }),
-    [localFilters, urlCode],
-  )
-  const [selectedKeys, setSelectedKeys] = React.useState<ReadonlySet<string>>(() => new Set())
-  const [reconcileOpen, setReconcileOpen] = React.useState(false)
-
-  const setCodeFilter = React.useCallback(
-    (nextCode: string) => {
+  const setActiveTab = React.useCallback(
+    (nextTab: LintWorkbenchTab) => {
       const next = new URLSearchParams(searchParams)
-      if (nextCode === "all") next.delete("code")
-      else next.set("code", nextCode)
+      if (nextTab === "issues") next.delete("tab")
+      else next.set("tab", nextTab)
       setSearchParams(next, { replace: true })
     },
     [searchParams, setSearchParams],
+  )
+
+  const filters: LintFilterState = React.useMemo(
+    () => ({
+      severity: parseSeverityParam(searchParams.get("severity")),
+      domain: parseDomainParam(searchParams.get("domain")),
+      code: searchParams.get("code")?.trim() || "all",
+      query: searchParams.get("query") ?? "",
+    }),
+    [searchParams],
+  )
+  const [selectionState, setSelectionState] = React.useState<{
+    spaceId: string
+    keys: ReadonlySet<string>
+  }>(() => ({ spaceId: activeSpaceId, keys: new Set() }))
+  const selectedKeys = React.useMemo(
+    () => (selectionState.spaceId === activeSpaceId ? selectionState.keys : new Set<string>()),
+    [activeSpaceId, selectionState],
+  )
+  const setSelectedKeys = React.useCallback(
+    (updater: ReadonlySet<string> | ((prev: ReadonlySet<string>) => ReadonlySet<string>)) => {
+      setSelectionState((prev) => {
+        const base = prev.spaceId === activeSpaceId ? prev.keys : new Set<string>()
+        const next = typeof updater === "function" ? updater(base) : updater
+        return { spaceId: activeSpaceId, keys: next }
+      })
+    },
+    [activeSpaceId],
+  )
+
+  const [pageState, setPageState] = React.useState<{ spaceId: string; value: number }>(() => ({
+    spaceId: activeSpaceId,
+    value: 1,
+  }))
+  const page = pageState.spaceId === activeSpaceId ? pageState.value : 1
+  const setPage = React.useCallback(
+    (updater: number | ((prev: number) => number)) => {
+      setPageState((prev) => {
+        const base = prev.spaceId === activeSpaceId ? prev.value : 1
+        const next = typeof updater === "function" ? updater(base) : updater
+        return { spaceId: activeSpaceId, value: next }
+      })
+    },
+    [activeSpaceId],
+  )
+
+  const [reconcileOpen, setReconcileOpen] = React.useState(false)
+  const [fixDialogOpen, setFixDialogOpen] = React.useState(false)
+
+  const updateFilters = React.useCallback(
+    (patch: Partial<LintFilterState>) => {
+      const nextFilters: LintFilterState = { ...filters, ...patch }
+      const next = new URLSearchParams(searchParams)
+      if (nextFilters.severity === "all") next.delete("severity")
+      else next.set("severity", nextFilters.severity)
+      if (nextFilters.domain === "all") next.delete("domain")
+      else next.set("domain", nextFilters.domain)
+      if (!nextFilters.code || nextFilters.code === "all") next.delete("code")
+      else next.set("code", nextFilters.code)
+      if (!nextFilters.query) next.delete("query")
+      else next.set("query", nextFilters.query)
+      setSearchParams(next, { replace: true })
+      setPage(1)
+    },
+    [filters, searchParams, setPage, setSearchParams],
   )
 
   const lintQuery = useQuery({
@@ -287,24 +506,74 @@ export function LintPage() {
     queryFn: () => getLintReport(),
   })
 
-  const docsQuery = useQuery({
-    queryKey: ["lint-route-docs", activeSpaceId],
-    queryFn: () => listDocuments({ source_kind: "wiki", archived: "include" }),
+  const lintHistoryQuery = useQuery({
+    queryKey: ["lint-history", activeSpaceId],
+    queryFn: () => getLintHistory(10),
+    enabled: Boolean(lintQuery.data),
     staleTime: 60_000,
   })
 
-  const archiveTreeQuery = useQuery({
-    queryKey: ["archive-tree", activeSpaceId],
-    queryFn: () => getArchiveTree(),
+  const lintSummaryQuery = useQuery({
+    queryKey: ["lint-summary"],
+    queryFn: () => getLintSummary(),
+    enabled: Boolean(lintQuery.data),
     staleTime: 60_000,
   })
 
-  const mirrorTreeQuery = useQuery({
-    queryKey: ["mirror-tree", activeSpaceId],
-    queryFn: () => getMirrorTree(),
-    enabled: Boolean(activeSpace?.mirror_enabled),
-    staleTime: 60_000,
+  const forceRefreshMut = useMutation({
+    mutationFn: () => getLintReport({ refresh: true }),
+    onSuccess: async (freshReport) => {
+      queryClient.setQueryData(["lint-report", activeSpaceId], freshReport)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["lint-history", activeSpaceId] }),
+        queryClient.invalidateQueries({ queryKey: ["lint-summary"] }),
+      ])
+    },
+    onError: (err: Error) => notify.error(err, "重新体检失败"),
   })
+
+  const staleQuery = useQuery({
+    queryKey: ["lint-stale-pages", activeSpaceId],
+    queryFn: () => getStalePages(),
+    enabled: activeTab === "stale",
+  })
+
+  const uncitedQuery = useQuery({
+    queryKey: ["lint-uncited-sources", activeSpaceId],
+    queryFn: () => getUncitedSources(),
+    enabled: activeTab === "uncited",
+  })
+
+  const overcrowdedQuery = useQuery({
+    queryKey: ["lint-overcrowded-folders", activeSpaceId],
+    queryFn: () => getOvercrowdedFolders(),
+    enabled: activeTab === "overcrowded",
+  })
+
+  const reindexMut = useMutation({
+    mutationFn: () => triggerReindex(),
+    onSuccess: async () => {
+      notify.success("已完成索引重建")
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["lint-report"] }),
+        queryClient.invalidateQueries({ queryKey: ["lint-history"] }),
+        queryClient.invalidateQueries({ queryKey: ["lint-summary"] }),
+        queryClient.invalidateQueries({ queryKey: ["lint-stale-pages"] }),
+        queryClient.invalidateQueries({ queryKey: ["lint-uncited-sources"] }),
+        queryClient.invalidateQueries({ queryKey: ["lint-overcrowded-folders"] }),
+      ])
+    },
+    onError: (err: Error) => notify.error(err, "重建索引失败"),
+  })
+
+  const handleReindex = async () => {
+    const ok = await confirm({
+      title: "确认重建空间索引？",
+      description: "将重新解析文档元数据、分块与引用边（不会修改文档正文）。",
+      confirmLabel: "重建索引",
+    })
+    if (ok) reindexMut.mutate()
+  }
 
   const report = lintQuery.data
   const issues = React.useMemo(() => report?.issues ?? [], [report?.issues])
@@ -334,15 +603,14 @@ export function LintPage() {
     return indexedIssues.filter((entry) => allowed.has(entry.issue))
   }, [filters, indexedIssues, issues])
 
-  const routeLookup = React.useMemo(() => {
-    const mirrorItems = mirrorTreeQuery.data?.items ?? []
-    return {
-      documents: docsQuery.data ?? [],
-      archiveFiles: archiveTreeQuery.data?.files ?? [],
-      mirrorItems,
-      spaceId: activeSpaceId,
-    }
-  }, [activeSpaceId, archiveTreeQuery.data?.files, docsQuery.data, mirrorTreeQuery.data?.items])
+  const totalPages = Math.max(1, Math.ceil(filteredIndexed.length / LINT_PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pagedIndexed = React.useMemo(() => {
+    const start = (safePage - 1) * LINT_PAGE_SIZE
+    return filteredIndexed.slice(start, start + LINT_PAGE_SIZE)
+  }, [filteredIndexed, safePage])
+
+  const routeLookup = React.useMemo(() => ({ spaceId: activeSpaceId }), [activeSpaceId])
 
   const activeSelectedEntries = React.useMemo(
     () => filteredIndexed.filter((entry) => selectedKeys.has(entry.key)),
@@ -398,12 +666,7 @@ export function LintPage() {
     filters.query.trim() !== ""
 
   const clearFilters = () => {
-    setLocalFilters({ severity: "all", domain: "all", query: "" })
-    if (searchParams.has("code")) {
-      const next = new URLSearchParams(searchParams)
-      next.delete("code")
-      setSearchParams(next, { replace: true })
-    }
+    updateFilters({ severity: "all", domain: "all", code: "all", query: "" })
   }
 
   return (
@@ -415,10 +678,14 @@ export function LintPage() {
         <Button
           size="sm"
           variant="outline"
-          disabled={lintQuery.isFetching}
-          onClick={() => void lintQuery.refetch()}
+          disabled={lintQuery.isFetching || forceRefreshMut.isPending}
+          onClick={() => forceRefreshMut.mutate()}
         >
-          {lintQuery.isFetching ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+          {lintQuery.isFetching || forceRefreshMut.isPending ? (
+            <Loader2Icon className="animate-spin" />
+          ) : (
+            <RefreshCwIcon />
+          )}
           重新体检
         </Button>
       }
@@ -426,9 +693,19 @@ export function LintPage() {
         ...(!isReadOnly
           ? [
               {
+                label: "确定性一键修复",
+                icon: <WrenchIcon />,
+                onSelect: () => setFixDialogOpen(true),
+              },
+              {
                 label: "档案对称整理预演",
                 icon: <FolderSyncIcon />,
                 onSelect: () => setReconcileOpen(true),
+              },
+              {
+                label: "重建索引",
+                icon: <DatabaseIcon />,
+                onSelect: () => void handleReindex(),
               },
             ]
           : []),
@@ -443,16 +720,15 @@ export function LintPage() {
           ) : (
             <Stack gap="md">
               {/* Top KPI Strip */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 <Panel padding="md">
                   <button
                     type="button"
                     className="w-full text-left"
                     onClick={() =>
-                      setLocalFilters((f) => ({
-                        ...f,
-                        severity: f.severity === "error" ? "all" : "error",
-                      }))
+                      updateFilters({
+                        severity: filters.severity === "error" ? "all" : "error",
+                      })
                     }
                   >
                     <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -469,10 +745,9 @@ export function LintPage() {
                     type="button"
                     className="w-full text-left"
                     onClick={() =>
-                      setLocalFilters((f) => ({
-                        ...f,
-                        severity: f.severity === "warning" ? "all" : "warning",
-                      }))
+                      updateFilters({
+                        severity: filters.severity === "warning" ? "all" : "warning",
+                      })
                     }
                   >
                     <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -482,16 +757,32 @@ export function LintPage() {
                     <div className="mt-1 text-2xl font-semibold tabular-nums">{summary.warnings}</div>
                   </button>
                 </Panel>
+                <Panel padding="md">
+                  <button
+                    type="button"
+                    className="w-full text-left"
+                    onClick={() =>
+                      updateFilters({
+                        severity: filters.severity === "info" ? "all" : "info",
+                      })
+                    }
+                  >
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>提示</span>
+                      <InfoIcon className="size-3.5 text-muted-foreground" />
+                    </div>
+                    <div className="mt-1 text-2xl font-semibold tabular-nums">{summary.infos}</div>
+                  </button>
+                </Panel>
                 {(["wiki", "archives", "mirror"] as LintDomain[]).map((domain) => (
                   <Panel key={domain} padding="md">
                     <button
                       type="button"
                       className="w-full text-left"
                       onClick={() =>
-                        setLocalFilters((f) => ({
-                          ...f,
-                          domain: f.domain === domain ? "all" : domain,
-                        }))
+                        updateFilters({
+                          domain: filters.domain === domain ? "all" : domain,
+                        })
                       }
                     >
                       <div className="text-xs text-muted-foreground">
@@ -511,6 +802,28 @@ export function LintPage() {
                     <span>活跃页：{report.stats.active}</span>
                     <span>·</span>
                     <span>已归档：{report.stats.archived}</span>
+                    {report.from_snapshot !== undefined ? (
+                      <>
+                        <span>·</span>
+                        <Badge variant="outline" className="text-[11px]">
+                          {report.from_snapshot ? "快照命中" : "实时计算"}
+                          {report.data_revision !== undefined ? ` #${report.data_revision}` : ""}
+                        </Badge>
+                      </>
+                    ) : null}
+                    {lintHistoryQuery.data?.latest_delta ? (
+                      <>
+                        <span>·</span>
+                        <span>
+                          较上次：
+                          {lintHistoryQuery.data.latest_delta.fixed_count > 0
+                            ? `已修复 ${lintHistoryQuery.data.latest_delta.fixed_count} 项`
+                            : lintHistoryQuery.data.latest_delta.added_count > 0
+                              ? `新增 ${lintHistoryQuery.data.latest_delta.added_count} 项`
+                              : "无变化"}
+                        </span>
+                      </>
+                    ) : null}
                   </Inline>
                   <span>
                     上次体检：<Time value={report.checked_at} mode="datetime" />
@@ -518,13 +831,183 @@ export function LintPage() {
                 </div>
               ) : null}
 
+              {lintSummaryQuery.data && lintSummaryQuery.data.total_spaces > 1 ? (
+                <Panel padding="md">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      多空间健康总览（{lintSummaryQuery.data.checked_spaces}/{lintSummaryQuery.data.total_spaces} 已体检，共 {lintSummaryQuery.data.total_errors} 错误 / {lintSummaryQuery.data.total_warnings} 警告）
+                    </span>
+                    <Inline gap="xs" wrap>
+                      {lintSummaryQuery.data.spaces.map((sp) => (
+                        <Button
+                          key={sp.space_id}
+                          asChild
+                          size="xs"
+                          variant={sp.space_id === activeSpaceId ? "secondary" : "outline"}
+                        >
+                          <AppLink to={withSpaceQuery("/lint", sp.space_id)}>
+                            {sp.space_name || sp.space_id}
+                            <span className="tabular-nums opacity-75">
+                              ({sp.error_count}/{sp.warning_count})
+                            </span>
+                          </AppLink>
+                        </Button>
+                      ))}
+                    </Inline>
+                  </div>
+                </Panel>
+              ) : null}
+
+              {/* Workbench sub-tabs */}
+              <Inline gap="xs" wrap>
+                <Button
+                  size="sm"
+                  variant={activeTab === "issues" ? "default" : "outline"}
+                  onClick={() => setActiveTab("issues")}
+                >
+                  <ShieldCheckIcon />体检问题 ({summary.total})
+                </Button>
+                <Button
+                  size="sm"
+                  variant={activeTab === "stale" ? "default" : "outline"}
+                  onClick={() => setActiveTab("stale")}
+                >
+                  <ClockIcon />过时页面{staleQuery.data ? ` (${staleQuery.data.length})` : ""}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={activeTab === "uncited" ? "default" : "outline"}
+                  onClick={() => setActiveTab("uncited")}
+                >
+                  <FileQuestionIcon />未引用源{uncitedQuery.data ? ` (${uncitedQuery.data.length})` : ""}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={activeTab === "overcrowded" ? "default" : "outline"}
+                  onClick={() => setActiveTab("overcrowded")}
+                >
+                  <FolderKanbanIcon />拥挤目录{overcrowdedQuery.data ? ` (${overcrowdedQuery.data.overcrowded.length})` : ""}
+                </Button>
+              </Inline>
+
+              {activeTab === "stale" ? (
+                staleQuery.isLoading ? (
+                  <RowsSkeleton rows={5} />
+                ) : staleQuery.isError ? (
+                  <ErrorState error={staleQuery.error} onRetry={() => void staleQuery.refetch()} />
+                ) : (staleQuery.data?.length ?? 0) === 0 ? (
+                  <EmptyState
+                    icon={<CheckCircle2Icon className="text-emerald-500" />}
+                    title="暂无过时页面"
+                    description="当前空间所有活跃页面均未标记 stale_since。"
+                  />
+                ) : (
+                  <Panel padding="none">
+                    <Rows label="过时页面列表">
+                      {(staleQuery.data ?? []).map((pageItem) => (
+                        <Row key={`${pageItem.path}${pageItem.filename}`}>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-sm font-medium text-foreground">
+                              {pageItem.title || pageItem.filename}
+                            </div>
+                            <div className="font-mono text-xs text-muted-foreground">
+                              {pageItem.path}
+                              {pageItem.filename}
+                            </div>
+                          </div>
+                          <Badge variant="outline" className="shrink-0 text-[11px]">
+                            过时于 <Time value={pageItem.stale_since} mode="datetime" />
+                          </Badge>
+                        </Row>
+                      ))}
+                    </Rows>
+                  </Panel>
+                )
+              ) : activeTab === "uncited" ? (
+                uncitedQuery.isLoading ? (
+                  <RowsSkeleton rows={5} />
+                ) : uncitedQuery.isError ? (
+                  <ErrorState error={uncitedQuery.error} onRetry={() => void uncitedQuery.refetch()} />
+                ) : (uncitedQuery.data?.length ?? 0) === 0 ? (
+                  <EmptyState
+                    icon={<CheckCircle2Icon className="text-emerald-500" />}
+                    title="暂无未引用源"
+                    description="当前空间所有原始资料均已被至少一篇 Wiki 页面引用。"
+                  />
+                ) : (
+                  <Panel padding="none">
+                    <Rows label="未引用源列表">
+                      {(uncitedQuery.data ?? []).map((src) => (
+                        <Row key={`${src.path}${src.filename}`}>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-sm font-medium text-foreground">
+                              {src.title || src.filename}
+                            </div>
+                            <div className="font-mono text-xs text-muted-foreground">
+                              {src.path}
+                              {src.filename}
+                            </div>
+                          </div>
+                          <Badge variant="secondary" className="shrink-0 text-[11px]">
+                            {src.file_type || "source"}
+                          </Badge>
+                        </Row>
+                      ))}
+                    </Rows>
+                  </Panel>
+                )
+              ) : activeTab === "overcrowded" ? (
+                overcrowdedQuery.isLoading ? (
+                  <RowsSkeleton rows={5} />
+                ) : overcrowdedQuery.isError ? (
+                  <ErrorState error={overcrowdedQuery.error} onRetry={() => void overcrowdedQuery.refetch()} />
+                ) : (overcrowdedQuery.data?.overcrowded.length ?? 0) === 0 ? (
+                  <EmptyState
+                    icon={<CheckCircle2Icon className="text-emerald-500" />}
+                    title="暂无拥挤目录"
+                    description="当前空间 Wiki 与档案目录均在建议容量阈值内。"
+                  />
+                ) : (
+                  <Panel padding="none">
+                    <Rows label="拥挤目录列表">
+                      {(overcrowdedQuery.data?.overcrowded ?? []).map((folder) => {
+                        const folderUrl = withSpaceQuery(
+                          folder.kind === "archive"
+                            ? `/archives/folder/${folder.path}`
+                            : `/wiki/folder/${folder.path}`,
+                          activeSpaceId,
+                        )
+                        return (
+                          <Row key={`${folder.kind}:${folder.path}`}>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <Badge variant="secondary">{folder.kind === "archive" ? "档案" : "Wiki"}</Badge>
+                                <span className="font-mono text-xs text-foreground">{folder.path}</span>
+                              </div>
+                              <div className="text-xs text-muted-foreground">
+                                直属条目 {folder.direct_count}（阈值 {folder.threshold}）
+                              </div>
+                            </div>
+                            <Button asChild size="xs" variant="outline">
+                              <AppLink to={folderUrl}>
+                                <ExternalLinkIcon />直达
+                              </AppLink>
+                            </Button>
+                          </Row>
+                        )
+                      })}
+                    </Rows>
+                  </Panel>
+                )
+              ) : (
+                <>
               {/* Multi-filter bar */}
               <Panel padding="md">
                 <div className="flex flex-wrap items-center gap-2">
                   <Select
                     value={filters.severity}
                     onValueChange={(v) =>
-                      setLocalFilters((f) => ({ ...f, severity: v as LintFilterState["severity"] }))
+                      updateFilters({ severity: v as LintFilterState["severity"] })
                     }
                   >
                     <SelectTrigger aria-label="按严重度筛选" className="w-34">
@@ -534,13 +1017,14 @@ export function LintPage() {
                       <SelectItem value="all">全部严重度</SelectItem>
                       <SelectItem value="error">错误</SelectItem>
                       <SelectItem value="warning">警告</SelectItem>
+                      <SelectItem value="info">提示</SelectItem>
                     </SelectContent>
                   </Select>
 
                   <Select
                     value={filters.domain}
                     onValueChange={(v) =>
-                      setLocalFilters((f) => ({ ...f, domain: v as LintFilterState["domain"] }))
+                      updateFilters({ domain: v as LintFilterState["domain"] })
                     }
                   >
                     <SelectTrigger aria-label="按域筛选" className="w-28">
@@ -556,7 +1040,7 @@ export function LintPage() {
 
                   <Select
                     value={filters.code}
-                    onValueChange={setCodeFilter}
+                    onValueChange={(v) => updateFilters({ code: v })}
                   >
                     <SelectTrigger aria-label="按问题码筛选" className="w-48">
                       <SelectValue placeholder="全部问题类型" />
@@ -580,7 +1064,7 @@ export function LintPage() {
                     <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
                       value={filters.query}
-                      onChange={(e) => setLocalFilters((f) => ({ ...f, query: e.target.value }))}
+                      onChange={(e) => updateFilters({ query: e.target.value })}
                       placeholder="按路径、错误码或说明筛选…"
                       aria-label="筛选体检问题"
                       className="pl-8"
@@ -662,10 +1146,22 @@ export function LintPage() {
               ) : (
                 <Panel padding="none">
                   <Rows label="体检问题列表">
-                    {filteredIndexed.map((entry) => {
+                    {pagedIndexed.map((entry) => {
                       const { issue, key, domain } = entry
                       const checked = selectedKeys.has(key)
                       const targetUrl = resolveLintIssueTargetUrl(issue, routeLookup)
+                      const severityVariant =
+                        issue.severity === "error"
+                          ? "destructive"
+                          : issue.severity === "info"
+                            ? "secondary"
+                            : "outline"
+                      const severityText =
+                        issue.severity === "error"
+                          ? "ERROR"
+                          : issue.severity === "info"
+                            ? "INFO"
+                            : "WARN"
                       return (
                         <Row key={key}>
                           <Checkbox
@@ -676,8 +1172,8 @@ export function LintPage() {
                           />
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge variant={issue.severity === "error" ? "destructive" : "outline"}>
-                                {issue.severity === "error" ? "ERROR" : "WARN"}
+                              <Badge variant={severityVariant}>
+                                {severityText}
                               </Badge>
                               <Badge variant="secondary">{lintDomainLabel(domain)}</Badge>
                               <Badge variant="outline" className="font-mono text-[11px]">
@@ -715,12 +1211,54 @@ export function LintPage() {
                       )
                     })}
                   </Rows>
+                  {totalPages > 1 ? (
+                    <div className="border-t border-border px-4 py-2.5">
+                      <Actions align="between">
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          第 {safePage} / {totalPages} 页（共 {filteredIndexed.length} 条，每页 {LINT_PAGE_SIZE} 条）
+                        </span>
+                        <Inline gap="xs">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={safePage <= 1}
+                            onClick={() => setPage((p) => Math.max(1, p - 1))}
+                          >
+                            <ChevronLeftIcon />上一页
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={safePage >= totalPages}
+                            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                          >
+                            下一页<ChevronRightIcon />
+                          </Button>
+                        </Inline>
+                      </Actions>
+                    </div>
+                  ) : null}
                 </Panel>
+              )}
+                </>
               )}
             </Stack>
           )}
         </Body>
       </ScrollRegion>
+
+      <LintFixDialog
+        open={fixDialogOpen}
+        onOpenChange={setFixDialogOpen}
+        onApplied={async () => {
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["lint-report"] }),
+            queryClient.invalidateQueries({ queryKey: ["lint-history"] }),
+            queryClient.invalidateQueries({ queryKey: ["lint-summary"] }),
+            queryClient.invalidateQueries({ queryKey: ["lint-stale-pages"] }),
+          ])
+        }}
+      />
 
       <ReconcileArchivesDialog
         open={reconcileOpen}

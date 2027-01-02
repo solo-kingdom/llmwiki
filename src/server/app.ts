@@ -321,11 +321,18 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/v1/documents/:id/promote", api.promoteDocument);
   app.post("/api/v1/documents/:id/archive-sources", api.linkDocumentArchiveSource);
   app.delete("/api/v1/documents/:id/archive-sources/:archiveId", api.unlinkDocumentArchiveSource);
+  app.get("/api/v1/documents/:id/reference-entries", api.listDocumentReferenceEntries);
+  app.put("/api/v1/documents/:id/reference-entries", api.replaceDocumentReferenceEntries);
+  app.delete("/api/v1/documents/:id/reference-entries", api.deleteDocumentReferenceEntries);
+  app.delete("/api/v1/documents/:id/reference-entries/:position", api.deleteDocumentReferenceEntries);
   app.delete("/api/v1/documents/:id", api.deleteDocument);
 
   // Search, lint, graph
   app.get("/api/v1/search", api.search);
   app.get("/api/v1/lint", api.lint);
+  app.get("/api/v1/lint/summary", api.lintSummary);
+  app.get("/api/v1/lint/history", api.lintHistory);
+  app.post("/api/v1/lint/fix", api.fixLint);
   app.get("/api/v1/graph", api.knowledgeGraph);
   app.get("/api/v1/graph/backlinks/:id", api.backlinks);
   app.get("/api/v1/graph/forward/:id", api.forwardReferences);

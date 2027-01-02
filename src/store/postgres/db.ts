@@ -14,6 +14,7 @@ import { ingestJobsRepo } from "./ingest_jobs.js";
 import { ingestCacheRepo } from "./ingest_cache.js";
 import { ingestReviewsRepo } from "./ingest_reviews.js";
 import { ingestSessionsRepo } from "./ingest_sessions.js";
+import { lintSnapshotsRepo } from "./lint_snapshots.js";
 import { migrate } from "./migrations.js";
 import { mirrorRepo } from "./mirror.js";
 import { oauthRepo } from "./oauth.js";
@@ -48,6 +49,7 @@ function buildScopedStore(pool: Pool, spaceId: string, isRoot: boolean): Store {
     ...apiKeysRepo(pool),
     ...apiAccessLogsRepo(pool),
     ...spacesRepo(pool),
+    ...lintSnapshotsRepo(pool, normalizedSpace),
     ...mirrorRepo(pool, normalizedSpace),
     ...usersRepo(pool),
     ...oauthRepo(pool),

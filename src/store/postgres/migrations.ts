@@ -1227,6 +1227,37 @@ export const MIGRATIONS: Migration[] = [
       END $$`,
     ],
   },
+  {
+    version: 30,
+    statements: [
+      `UPDATE documents SET stale_since = NULL WHERE stale_since = ''`,
+    ],
+  },
+  {
+    version: 31,
+    statements: [
+      `DROP INDEX IF EXISTS idx_documents_review_after`,
+    ],
+  },
+  {
+    version: 32,
+    statements: [
+      `ALTER TABLE spaces ADD COLUMN IF NOT EXISTS data_revision BIGINT NOT NULL DEFAULT 0`,
+      `CREATE TABLE IF NOT EXISTS lint_snapshots (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        data_revision BIGINT NOT NULL DEFAULT 0,
+        stats_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        issues_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        error_count INTEGER NOT NULL DEFAULT 0,
+        warning_count INTEGER NOT NULL DEFAULT 0,
+        info_count INTEGER NOT NULL DEFAULT 0,
+        issue_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (${nowText})
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_lint_snapshots_space_rev ON lint_snapshots(space_id, data_revision DESC, created_at DESC)`,
+    ],
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<void> {

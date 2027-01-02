@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
+import {
+  assertValidWikiDocumentMutation,
+  DocumentMutationValidationError,
+} from "../engine/document_mutation.js";
 import { parseFrontmatter, upsertFrontmatterFields } from "../engine/frontmatter.js";
 import { assertCanonicalWikiWritePath, resolveEffectiveDocLanguage } from "../engine/placement_policy.js";
 import { ReferenceParser } from "../engine/references.js";
@@ -251,6 +255,25 @@ export function promoteApi(ctx: ApiContext) {
         if (parseFrontmatter(cleanContent).review_after) {
           cleanContent = upsertFrontmatterFields(cleanContent, {}, ["review_after"]);
         }
+        let preparedPromote;
+        try {
+          preparedPromote = assertValidWikiDocumentMutation({
+            relPath: suggestedPath,
+            content: cleanContent,
+            sourceKind: "wiki",
+            fileType: "md",
+            pageType: doc.page_type,
+          });
+        } catch (error) {
+          if (error instanceof DocumentMutationValidationError) {
+            return writeJson(c, error.status, {
+              error: error.message,
+              code: error.code,
+              issues: error.issues,
+            });
+          }
+          return writeError(c, 400, errorMessage(error));
+        }
         const { path: dirPath, filename } = splitDirAndFilename(suggestedPath);
 
         const targetDoc: Document = {
@@ -263,18 +286,18 @@ export function promoteApi(ctx: ApiContext) {
           relative_path: suggestedPath,
           source_kind: "wiki",
           file_type: "md",
-          file_size: Buffer.byteLength(cleanContent, "utf8"),
+          file_size: Buffer.byteLength(preparedPromote.content, "utf8"),
           document_number: existing?.document_number ?? 0,
-          status: "indexed",
+          status: "ready",
           page_count: 1,
-          content: cleanContent,
+          content: preparedPromote.content,
           tags: [...(doc.tags ?? [])],
           date: doc.date ?? "",
           metadata: "{}",
           error_message: "",
           version: (existing?.version ?? 0) + 1,
           parser: "md",
-          content_hash: "",
+          content_hash: preparedPromote.contentHash,
           stale_since: "",
           highlights: "",
           created_at: existing?.created_at ?? "",
@@ -299,6 +322,8 @@ export function promoteApi(ctx: ApiContext) {
           "promoted sanitized knowledge page",
           targetDoc,
           existing ? "update" : "create",
+          undefined,
+          preparedPromote.entries,
         );
 
         return writeJson(c, existing ? 200 : 201, {
@@ -306,6 +331,7 @@ export function promoteApi(ctx: ApiContext) {
           target_space_id: targetSpaceId,
           operation: existing ? "update" : "create",
           link_warnings: linkWarnings,
+          lint_warnings: preparedPromote.warnings,
           document: {
             id: targetDoc.id,
             space_id: targetSpaceId,

@@ -38,6 +38,11 @@ import {
 import { loadChunkConfigTx, replaceChunksInTx } from "./chunks.js";
 import { parseStringArrayJson, stringArrayJson, syncDocumentMetaFromContent } from "./doc_meta.js";
 import { ensureFolderAncestorsTx, releaseSoftDeletedPath } from "./folders.js";
+import { bumpSpaceDataRevisionTx } from "./lint_snapshots.js";
+import {
+  mergeReferenceEntriesWithClient,
+  replaceReferenceEntriesWithClient,
+} from "./reference_entries.js";
 import {
   NOW_TEXT,
   asNumber,
@@ -367,6 +372,78 @@ async function replaceRefs(client: PoolClient, sourceID: string, refs: RefEdge[]
   }
 }
 
+function candidateLinkKeysForNewDoc(doc: Document): Set<string> {
+  const keys = new Set<string>();
+  const add = (raw: string | undefined) => {
+    const clean = (raw ?? "").trim().replace(/^\/+|\/+$/g, "").toLowerCase();
+    if (!clean) return;
+    keys.add(clean);
+    if (clean.endsWith(".md")) keys.add(clean.slice(0, -3));
+    if (clean.startsWith("wiki/")) {
+      const noWiki = clean.slice("wiki/".length);
+      keys.add(noWiki);
+      if (noWiki.endsWith(".md")) keys.add(noWiki.slice(0, -3));
+    }
+  };
+  add(doc.relative_path);
+  add(doc.filename);
+  add(doc.title);
+  for (const alias of doc.aliases ?? []) add(alias);
+  return keys;
+}
+
+function extractRawEntryLinkKey(rawText: string): string {
+  const stripped = rawText
+    .trim()
+    .replace(/^\[\[/, "")
+    .replace(/\]\]$/, "")
+    .split("|")[0]!
+    .split("#")[0]!
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .toLowerCase();
+  return stripped.endsWith(".md") ? stripped.slice(0, -3) : stripped;
+}
+
+async function backfillUnboundReferenceEntriesTx(
+  client: PoolClient,
+  spaceId: string,
+  newDoc: Document,
+): Promise<void> {
+  if (newDoc.source_kind !== "wiki" || !newDoc.id) return;
+  const keys = candidateLinkKeysForNewDoc(newDoc);
+  if (keys.size === 0) return;
+  const unboundRows = await queryRows<[string, string, string]>(
+    client,
+    `SELECT e.id, e.document_id, e.raw_text
+     FROM document_reference_entries e
+     JOIN documents src ON src.id = e.document_id
+       AND src.space_id = $1
+       AND COALESCE(src.deleted_at, '') = ''
+       AND COALESCE(src.archived_at, '') = ''
+     WHERE e.target_document_id IS NULL AND e.document_id != $2`,
+    [spaceId, newDoc.id],
+  );
+  for (const row of unboundRows) {
+    const entryId = asString(row[0]);
+    const sourceDocId = asString(row[1]);
+    const rawText = asString(row[2]);
+    if (!entryId || !sourceDocId || !rawText) continue;
+    const key = extractRawEntryLinkKey(rawText);
+    if (!key || !keys.has(key)) continue;
+    await client.query(
+      `UPDATE document_reference_entries SET target_document_id = $2 WHERE id = $1`,
+      [entryId, newDoc.id],
+    );
+    await client.query(
+      `INSERT INTO document_references (id, source_document_id, target_document_id, reference_type, page)
+       VALUES ($1, $2, $3, 'links_to', NULL)
+       ON CONFLICT (source_document_id, target_document_id, reference_type) DO NOTHING`,
+      [randomUUID(), sourceDocId, newDoc.id],
+    );
+  }
+}
+
 export class VersionConflictError extends Error {
   readonly code = "VERSION_CONFLICT";
   readonly status = 409;
@@ -514,7 +591,15 @@ async function applyPageWrite(
       [existing.id, spaceId],
     );
     await client.query("DELETE FROM document_chunks WHERE document_id = $1", [existing.id]);
-    await client.query("DELETE FROM document_references WHERE source_document_id = $1", [existing.id]);
+    await client.query(
+      "DELETE FROM document_references WHERE source_document_id = $1 OR target_document_id = $1",
+      [existing.id],
+    );
+    await client.query(
+      "UPDATE document_reference_entries SET target_document_id = NULL WHERE target_document_id = $1",
+      [existing.id],
+    );
+    await client.query("DELETE FROM document_reference_entries WHERE document_id = $1", [existing.id]);
     await client.query(
       "DELETE FROM mirror_links WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2",
       [spaceId, existing.id],
@@ -562,7 +647,7 @@ async function applyPageWrite(
         page_type, confidence, page_status, experience_kind, last_verified, review_after,
         archived_at, archive_reason, superseded_by, aliases, symptoms,
         deleted_at, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,'',${NOW_TEXT},${NOW_TEXT})`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,NULLIF($22, ''),$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,'',${NOW_TEXT},${NOW_TEXT})`,
       [
         doc.id,
         spaceId,
@@ -610,7 +695,7 @@ async function applyPageWrite(
       `UPDATE documents SET user_id=$2, filename=$3, title=$4, path=$5, relative_path=$6,
         source_kind=$7, file_type=$8, file_size=$9, document_number=$10, status=$11,
         page_count=$12, content=$13, tags=$14, date=$15, metadata=$16, error_message=$17,
-        version=$18, parser=$19, content_hash=$20, stale_since=$21, highlights=$22,
+        version=$18, parser=$19, content_hash=$20, stale_since=NULLIF($21, ''), highlights=$22,
         page_type=$23, confidence=$24, page_status=$25, experience_kind=$26,
         last_verified=$27, review_after=$28, archived_at=$29, archive_reason=$30,
         superseded_by=$31, aliases=$32, symptoms=$33, deleted_at='', updated_at=(${NOW_TEXT})
@@ -664,7 +749,49 @@ async function applyPageWrite(
     write.operation || (existing ? "update" : "create");
   await insertRevision(client, spaceId, changeSetID, kind, doc.id, relPath, operation, doc);
   await replaceChunksInTx(client, doc.id, write.chunks, doc.title || doc.filename);
-  await replaceRefs(client, doc.id, write.refs);
+
+  // Atomically persist reference entries and derived document_references inside the same transaction
+  // to eliminate any zero-edge window between document commit and reference rebuild.
+  if (write.ref_entries !== undefined) {
+    const mode = write.ref_entries_mode ?? (!existing ? "replace" : "merge");
+    if (mode === "replace") {
+      await replaceReferenceEntriesWithClient(client, doc.id, write.ref_entries);
+    } else if (write.ref_entries.length > 0) {
+      await mergeReferenceEntriesWithClient(client, doc.id, write.ref_entries);
+    }
+  }
+
+  const boundEntryRows = await queryRows<[string]>(
+    client,
+    `SELECT DISTINCT target_document_id FROM document_reference_entries
+     WHERE document_id = $1 AND target_document_id IS NOT NULL AND target_document_id != ''`,
+    [doc.id],
+  );
+  const seenEdge = new Set<string>();
+  const mergedRefs: RefEdge[] = [];
+  for (const edge of write.refs) {
+    const normalized: RefEdge = { ...edge, source_id: doc.id };
+    const k = `${normalized.target_id}\0${normalized.ref_type}`;
+    if (!normalized.target_id || seenEdge.has(k)) continue;
+    seenEdge.add(k);
+    mergedRefs.push(normalized);
+  }
+  for (const row of boundEntryRows) {
+    const targetId = asString(row[0]);
+    const k = `${targetId}\0links_to`;
+    if (!targetId || targetId === doc.id || seenEdge.has(k)) continue;
+    seenEdge.add(k);
+    mergedRefs.push({ source_id: doc.id, target_id: targetId, ref_type: "links_to", page: null });
+  }
+  await replaceRefs(client, doc.id, mergedRefs);
+  if (write.ref_entries !== undefined || write.refs.length > 0) {
+    write.refs_persisted_in_tx = true;
+  }
+
+  if (!existing) {
+    await backfillUnboundReferenceEntriesTx(client, spaceId, doc);
+  }
+
   write.document.id = doc.id;
   write.document.version = doc.version;
   return doc;
@@ -719,6 +846,9 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
         for (const write of writes) {
           if (write.document && !write.document.id) write.document.id = randomUUID();
           await applyPageWrite(client, spaceId, changeSet.id, changeSet.kind, write);
+        }
+        if (writes.length > 0) {
+          await bumpSpaceDataRevisionTx(client, spaceId);
         }
       });
     },
@@ -859,6 +989,7 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
           [savedDoc.id, spaceId],
         );
         const finalDoc = persistedDocRow ? scanRevisionDocument(persistedDocRow) : savedDoc;
+        await bumpSpaceDataRevisionTx(client, spaceId);
         return {
           change_set_id: changeSet.id,
           document: finalDoc,
@@ -1057,6 +1188,9 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
           await applyPageWrite(client, spaceId, newChangeSet.id, newChangeSet.kind, write);
           newChangeSet.page_count += 1;
         }
+        if (newChangeSet.page_count > 0) {
+          await bumpSpaceDataRevisionTx(client, spaceId);
+        }
 
         newChangeSet.created_at = nowString();
         return newChangeSet;
@@ -1104,6 +1238,7 @@ export function revisionsRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): RevisionS
           };
         }
         await applyPageWrite(client, spaceId, newChangeSet.id, newChangeSet.kind, write);
+        await bumpSpaceDataRevisionTx(client, spaceId);
         newChangeSet.created_at = nowString();
         return newChangeSet;
       });

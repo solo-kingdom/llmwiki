@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildArchivedDocument, buildReopenedDocument } from "../engine/archive.js";
 import { loadChunkConfig } from "../engine/chunker.js";
+import {
+  assertValidWikiDocumentMutation,
+  DocumentMutationValidationError,
+} from "../engine/document_mutation.js";
 import { isOverviewPseudoPath } from "../engine/folder_overview.js";
 import { normalizeWikiContent, type ExtractedReferenceEntry } from "../engine/ref_sections.js";
 import { applyTextEdits, TextPatchError, type TextEdit } from "../engine/text_patch.js";
@@ -34,9 +38,12 @@ import {
   buildPageChunks,
   loadSpaceReferenceCatalog,
   pageDocument,
+  prepareAtomicWriteRefs,
   rebuildReferences,
   storeReferenceEntries,
 } from "../ingest/dbapply.js";
+import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
+import { invalidateReferencesIndexCache } from "../api/context.js";
 import {
   sanitizeForPromote,
   scanUnredactedForApply,
@@ -46,7 +53,7 @@ import { hasSpaceRole, getEffectiveSpaceRole, type AuthContext } from "../server
 import { isTerminalIngestStatus, parseWaitMs, submitTextIngestItem } from "../api/ingest_jobs.js";
 import { scopedStore, type Store } from "../store/interfaces.js";
 import { VersionConflictError } from "../store/postgres/revisions.js";
-import { DEFAULT_SPACE_ID, type Document, type IngestJob, type PageWritePreconditions, type SpaceRole } from "../store/types.js";
+import { DEFAULT_SPACE_ID, type Document, type IngestJob, type PageWrite, type PageWritePreconditions, type SpaceRole } from "../store/types.js";
 import {
   executeLocalRead,
   executeLocalSearch,
@@ -1035,7 +1042,21 @@ async function promoteToolHandler(
   const filename = lastSlash >= 0 ? suggestedPath.slice(lastSlash + 1) : suggestedPath;
   const dirPath = lastSlash >= 0 ? `/${suggestedPath.slice(0, lastSlash)}/` : "/";
 
-  const norm = normalizeWikiContent(cleanContent, "wiki", "md");
+  let preparedPromote;
+  try {
+    preparedPromote = assertValidWikiDocumentMutation({
+      relPath: suggestedPath,
+      content: cleanContent,
+      sourceKind: "wiki",
+      fileType: "md",
+      pageType: doc.page_type,
+    });
+  } catch (error) {
+    if (error instanceof DocumentMutationValidationError) {
+      return `Error: ${error.message}`;
+    }
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
+  }
   const targetDoc: Document = {
     id: existing?.id ?? randomUUID(),
     space_id: targetSpaceId,
@@ -1046,18 +1067,18 @@ async function promoteToolHandler(
     relative_path: suggestedPath,
     source_kind: "wiki",
     file_type: "md",
-    file_size: Buffer.byteLength(norm.content, "utf8"),
+    file_size: Buffer.byteLength(preparedPromote.content, "utf8"),
     document_number: existing?.document_number ?? 0,
-    status: "indexed",
+    status: "ready",
     page_count: 1,
-    content: norm.content,
+    content: preparedPromote.content,
     tags: [...(doc.tags ?? [])],
     date: doc.date ?? "",
     metadata: "{}",
     error_message: "",
     version: (existing?.version ?? 0) + 1,
     parser: "md",
-    content_hash: "",
+    content_hash: preparedPromote.contentHash,
     stale_since: "",
     highlights: "",
     created_at: existing?.created_at ?? "",
@@ -1065,6 +1086,15 @@ async function promoteToolHandler(
   };
 
   const chunkConfig = await loadChunkConfig(targetDb);
+  const promoteWrite: PageWrite = {
+    relative_path: suggestedPath,
+    document: targetDoc,
+    operation: existing ? "update" : "create",
+    chunks: buildPageChunks(targetDoc.id, preparedPromote.content, chunkConfig),
+    refs: [],
+  };
+  const extracted = new Map<string, ExtractedReferenceEntry[]>([[suggestedPath, preparedPromote.entries]]);
+  const preCatalog = await prepareAtomicWriteRefs(targetDb, [promoteWrite], extracted).catch(() => undefined);
   await targetDb.applyChangeSet(
     {
       id: randomUUID(),
@@ -1073,20 +1103,15 @@ async function promoteToolHandler(
       page_count: 1,
       created_at: "",
     },
-    [
-      {
-        relative_path: suggestedPath,
-        document: targetDoc,
-        operation: existing ? "update" : "create",
-        chunks: buildPageChunks(targetDoc.id, norm.content, chunkConfig),
-        refs: [],
-      },
-    ],
+    [promoteWrite],
   );
-  const extracted = new Map<string, ExtractedReferenceEntry[]>([[suggestedPath, norm.entries]]);
-  const promoteCatalog = await loadSpaceReferenceCatalog(targetDb, [targetDoc]).catch(() => undefined);
-  await storeReferenceEntries(targetDb, extracted, new Set(existing ? [suggestedPath] : []), promoteCatalog).catch(() => {});
-  await rebuildReferences(targetDb, [suggestedPath], promoteCatalog).catch(() => {});
+  invalidateReferencesIndexCache(rootDb, targetSpaceId);
+  if (!promoteWrite.refs_persisted_in_tx) {
+    const promoteCatalog = preCatalog ?? (await loadSpaceReferenceCatalog(targetDb, [targetDoc]).catch(() => undefined));
+    await storeReferenceEntries(targetDb, extracted, new Set(existing ? [suggestedPath] : []), promoteCatalog).catch(() => {});
+    await rebuildReferences(targetDb, [suggestedPath], promoteCatalog).catch(() => {});
+  }
+  await syncWikiDocumentBlueprintLinksFromContent(targetDb, targetDoc, rootDb).catch(() => undefined);
   wakeEmbeddingWorker?.();
   await activity?.logDocument(targetDb, existing ? "updated" : "created", targetDoc.id, suggestedPath, "mcp");
 
@@ -1151,15 +1176,40 @@ async function writeToolHandler(
     if (dryRun) {
       return `Dry-run OK: ${existing.relative_path} (applied_edits=${patched.applied_edits}, changed=${patched.changed}, line_delta=${patched.line_delta})\n---\n${patched.content}`;
     }
-    const norm = normalizeWikiContent(patched.content, existing.source_kind || "wiki", existing.file_type || "md");
-    const doc = await pageDocument(db, existing.relative_path, Buffer.from(norm.content, "utf8"));
+    let preparedPatch;
+    try {
+      preparedPatch = assertValidWikiDocumentMutation({
+        relPath: existing.relative_path,
+        content: patched.content,
+        sourceKind: existing.source_kind || "wiki",
+        fileType: existing.file_type || "md",
+        pageType: existing.page_type,
+      });
+    } catch (error) {
+      if (error instanceof DocumentMutationValidationError) {
+        return `Error: ${error.code} (${error.status}) - ${error.message}`;
+      }
+      return `Error: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    const doc = await pageDocument(db, existing.relative_path, Buffer.from(preparedPatch.content, "utf8"));
     doc.id = existing.id;
     doc.version = existing.version;
+    if (patched.changed) doc.stale_since = "";
     const chunkConfig = await loadChunkConfig(db);
     const preconditions: PageWritePreconditions = {
       ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
       ...(expectedHash ? { expected_content_hash: expectedHash } : {}),
     };
+    const patchWrite: PageWrite = {
+      relative_path: existing.relative_path,
+      document: doc,
+      operation: "update",
+      chunks: buildPageChunks(doc.id, preparedPatch.content, chunkConfig),
+      refs: [],
+      ...(Object.keys(preconditions).length > 0 ? { preconditions } : {}),
+    };
+    const extracted = new Map<string, ExtractedReferenceEntry[]>([[existing.relative_path, preparedPatch.entries]]);
+    const preCatalog = await prepareAtomicWriteRefs(db, [patchWrite], extracted).catch(() => undefined);
     try {
       await db.applyChangeSet(
         {
@@ -1169,16 +1219,7 @@ async function writeToolHandler(
           page_count: 1,
           created_at: "",
         },
-        [
-          {
-            relative_path: existing.relative_path,
-            document: doc,
-            operation: "update",
-            chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
-            refs: [],
-            ...(Object.keys(preconditions).length > 0 ? { preconditions } : {}),
-          },
-        ],
+        [patchWrite],
       );
     } catch (error) {
       if (error instanceof VersionConflictError) {
@@ -1186,10 +1227,13 @@ async function writeToolHandler(
       }
       throw error;
     }
-    const extracted = new Map<string, ExtractedReferenceEntry[]>([[existing.relative_path, norm.entries]]);
-    const patchCatalog = await loadSpaceReferenceCatalog(db, [doc]).catch(() => undefined);
-    await storeReferenceEntries(db, extracted, new Set([existing.relative_path]), patchCatalog).catch(() => {});
-    await rebuildReferences(db, [existing.relative_path], patchCatalog).catch(() => {});
+    invalidateReferencesIndexCache(db, db.spaceId);
+    if (!patchWrite.refs_persisted_in_tx) {
+      const patchCatalog = preCatalog ?? (await loadSpaceReferenceCatalog(db, [doc]).catch(() => undefined));
+      await storeReferenceEntries(db, extracted, new Set([existing.relative_path]), patchCatalog).catch(() => {});
+      await rebuildReferences(db, [existing.relative_path], patchCatalog).catch(() => {});
+    }
+    await syncWikiDocumentBlueprintLinksFromContent(db, doc).catch(() => undefined);
     wakeEmbeddingWorker?.();
     await activity?.logDocument(db, "updated", doc.id, existing.relative_path, "mcp");
     return `Patched: ${doc.title || doc.filename} (ID: ${doc.id}, path: ${existing.relative_path}, applied_edits=${patched.applied_edits}, line_delta=${patched.line_delta})`;
@@ -1259,13 +1303,28 @@ async function writeToolHandler(
     }
   }
 
-  const norm = normalizeWikiContent(content, "wiki", "md");
-  const doc = await pageDocument(db, relPath, Buffer.from(norm.content, "utf8"));
+  let preparedWrite;
+  try {
+    preparedWrite = assertValidWikiDocumentMutation({
+      relPath,
+      content,
+      sourceKind: "wiki",
+      fileType: "md",
+      pageType: existing?.page_type,
+    });
+  } catch (error) {
+    if (error instanceof DocumentMutationValidationError) {
+      return `Error: ${error.code} (${error.status}) - ${error.message}`;
+    }
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  const doc = await pageDocument(db, relPath, Buffer.from(preparedWrite.content, "utf8"));
   if (title.trim()) doc.title = title.trim();
   else if (existing?.title) doc.title = existing.title;
   if (tags.length > 0) doc.tags = tags;
   else if (existing?.tags?.length) doc.tags = existing.tags;
   if (!doc.id) doc.id = existing?.id || randomUUID();
+  doc.stale_since = "";
 
   const operation = existing ? "update" : "create";
   const chunkConfig = await loadChunkConfig(db);
@@ -1273,6 +1332,16 @@ async function writeToolHandler(
     ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
     ...(expectedHash ? { expected_content_hash: expectedHash } : {}),
   };
+  const mcpWrite: PageWrite = {
+    relative_path: relPath,
+    document: doc,
+    operation,
+    chunks: buildPageChunks(doc.id, preparedWrite.content, chunkConfig),
+    refs: [],
+    ...(Object.keys(preconditions).length > 0 ? { preconditions } : {}),
+  };
+  const extracted = new Map<string, ExtractedReferenceEntry[]>([[relPath, preparedWrite.entries]]);
+  const preCatalog = await prepareAtomicWriteRefs(db, [mcpWrite], extracted).catch(() => undefined);
   try {
     await db.applyChangeSet(
       {
@@ -1282,16 +1351,7 @@ async function writeToolHandler(
         page_count: 1,
         created_at: "",
       },
-      [
-        {
-          relative_path: relPath,
-          document: doc,
-          operation,
-          chunks: buildPageChunks(doc.id, norm.content, chunkConfig),
-          refs: [],
-          ...(Object.keys(preconditions).length > 0 ? { preconditions } : {}),
-        },
-      ],
+      [mcpWrite],
     );
   } catch (error) {
     if (error instanceof VersionConflictError) {
@@ -1299,10 +1359,13 @@ async function writeToolHandler(
     }
     throw error;
   }
-  const extracted = new Map<string, ExtractedReferenceEntry[]>([[relPath, norm.entries]]);
-  const writeCatalog = await loadSpaceReferenceCatalog(db, [doc]).catch(() => undefined);
-  await storeReferenceEntries(db, extracted, new Set(existing ? [relPath] : []), writeCatalog).catch(() => {});
-  await rebuildReferences(db, [relPath], writeCatalog).catch(() => {});
+  invalidateReferencesIndexCache(db, db.spaceId);
+  if (!mcpWrite.refs_persisted_in_tx) {
+    const writeCatalog = preCatalog ?? (await loadSpaceReferenceCatalog(db, [doc]).catch(() => undefined));
+    await storeReferenceEntries(db, extracted, new Set(existing ? [relPath] : []), writeCatalog).catch(() => {});
+    await rebuildReferences(db, [relPath], writeCatalog).catch(() => {});
+  }
+  await syncWikiDocumentBlueprintLinksFromContent(db, doc).catch(() => undefined);
   wakeEmbeddingWorker?.();
   await activity?.logDocument(db, existing ? "updated" : "created", doc.id, relPath, "mcp");
   return existing
@@ -1335,6 +1398,10 @@ async function deleteToolHandler(
     },
     [{ relative_path: relPath, document: null, operation: "delete", chunks: [], refs: [] }],
   );
+  invalidateReferencesIndexCache(db, db.spaceId);
+  if (doc.id && typeof db.deleteMirrorLinksForTarget === "function") {
+    await db.deleteMirrorLinksForTarget("wiki_document", doc.id).catch(() => undefined);
+  }
   const folder = folderPathFromWikiRelPath(relPath);
   void folder;
   await activity?.logDocument(db, "deleted", doc.id, relPath, "mcp");
@@ -1454,6 +1521,7 @@ async function folderToolHandler(
         if (result.updated_link_paths.length > 0) {
           wakeEmbeddingWorker?.();
         }
+        invalidateReferencesIndexCache(db, db.spaceId);
         return `Moved folder: ${result.from_path} -> ${result.to_path} (${result.moved_folders} folders, ${result.moved_documents} docs)`;
       }
       case "delete": {
@@ -1473,6 +1541,7 @@ async function folderToolHandler(
         if (mode === "move_to_parent" && result.moved_documents > 0) {
           wakeEmbeddingWorker?.();
         }
+        invalidateReferencesIndexCache(db, db.spaceId);
         await activity?.logDocument(db, "folder_deleted", folderPath, `wiki/${result.path}`, "mcp");
         return `Deleted folder: ${result.path} (mode=${result.mode}, moved=${result.moved_documents}, deleted=${result.deleted_documents})`;
       }

@@ -7,6 +7,7 @@ import {
   type GraphData,
   type GraphEdge,
   type GraphNode,
+  type GraphOrphanMode,
 } from "../types.js";
 import { hiddenSubdirsWhere } from "./documents.js";
 import { asNumber, asString, queryRows } from "./sql.js";
@@ -17,12 +18,14 @@ function normalizeGraphOptions(
   folderPrefix: string;
   domains: Set<"wiki" | "mirror" | "archives">;
   orphansOnly: boolean;
+  orphanMode: GraphOrphanMode;
 } {
   if (typeof folderOrOptions === "string" || folderOrOptions === undefined) {
     return {
       folderPrefix: folderOrOptions ?? "",
       domains: new Set(["wiki"]),
       orphansOnly: false,
+      orphanMode: "isolated",
     };
   }
   const domains = new Set<"wiki" | "mirror" | "archives">();
@@ -36,6 +39,7 @@ function normalizeGraphOptions(
     folderPrefix: folderOrOptions.folderPrefix ?? "",
     domains,
     orphansOnly: Boolean(folderOrOptions.orphansOnly),
+    orphanMode: folderOrOptions.orphanMode === "no_inlink" ? "no_inlink" : "isolated",
   };
 }
 
@@ -306,8 +310,9 @@ export function graphRepo(
         });
       }
 
+      // Default `isolated` filters 0-edge nodes (link_count === 0); `no_inlink` matches Lint `orphan_page` (in_degree === 0).
       const filteredNodes = opts.orphansOnly
-        ? allNodes.filter((n) => n.link_count === 0)
+        ? allNodes.filter((n) => (opts.orphanMode === "no_inlink" ? (n.in_degree ?? 0) === 0 : n.link_count === 0))
         : allNodes;
 
       filteredNodes.sort((a, b) => b.link_count - a.link_count || a.id.localeCompare(b.id));
@@ -317,9 +322,10 @@ export function graphRepo(
       const effectiveLimit = limit <= 0 || totalNodes <= limit ? totalNodes : limit;
       const nodes = filteredNodes.slice(0, effectiveLimit);
       const selectedIds = new Set(nodes.map((n) => n.id));
-      const edges = opts.orphansOnly
-        ? []
-        : dedupEdges.filter((edge) => selectedIds.has(edge.source) && selectedIds.has(edge.target));
+      const edges =
+        opts.orphansOnly && opts.orphanMode === "isolated"
+          ? []
+          : dedupEdges.filter((edge) => selectedIds.has(edge.source) && selectedIds.has(edge.target));
 
       return { nodes, edges, total_nodes: totalNodes, truncated };
     },

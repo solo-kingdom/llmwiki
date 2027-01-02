@@ -4,6 +4,11 @@ import { buildArchivedDocument, buildReopenedDocument } from "./archive.js";
 import { syncWikiDocumentBlueprintLinksFromContent } from "../mirror/wiki_sync.js";
 import { loadChunkConfig } from "./chunker.js";
 import { CanonicalPageConflictError, findCanonicalPageConflict } from "./canonical.js";
+import {
+  assertValidWikiDocumentMutation,
+  DocumentMutationValidationError,
+  type DocumentMutationIssue,
+} from "./document_mutation.js";
 import { isOverviewPseudoPath } from "./folder_overview.js";
 import { assertCanonicalWikiWritePath, resolveSpaceIngestPolicy } from "./placement_policy.js";
 import {
@@ -30,6 +35,7 @@ import {
 import {
   buildPageChunks,
   loadSpaceReferenceCatalog,
+  prepareAtomicWriteRefs,
   rebuildReferences,
   storeReferenceEntries,
 } from "../ingest/dbapply.js";
@@ -152,6 +158,7 @@ export interface BatchExecuteResult {
     relative_path: string;
     old_relative_path?: string;
   }>;
+  lint_warnings?: Array<DocumentMutationIssue & { relative_path: string }>;
 }
 
 function sha256(content: string): string {
@@ -738,6 +745,7 @@ export async function executeWikiBatch(
   const extracted = new Map<string, ExtractedReferenceEntry[]>();
   const replaceExistingEntries = new Set<string>();
   const rebuildPaths = new Set<string>();
+  const lintWarnings: Array<DocumentMutationIssue & { relative_path: string }> = [];
 
   for (const entry of staged.values()) {
     if (!entry.doc) {
@@ -751,22 +759,47 @@ export async function executeWikiBatch(
       });
       continue;
     }
-    const norm = normalizeWikiContent(entry.doc.content ?? "", entry.doc.source_kind, entry.doc.file_type);
-    entry.doc.content = norm.content;
-    entry.doc.content_hash = sha256(norm.content);
+    let prepared;
+    try {
+      prepared = assertValidWikiDocumentMutation({
+        relPath: entry.relPath,
+        content: entry.doc.content ?? "",
+        sourceKind: entry.doc.source_kind,
+        fileType: entry.doc.file_type,
+        pageType: entry.doc.page_type,
+        skipValidation: entry.operation === "archive",
+      });
+    } catch (err) {
+      if (err instanceof DocumentMutationValidationError) {
+        throw new BatchOperationError(400, err.code, err.message, undefined, {
+          relative_path: entry.relPath,
+          issues: err.issues,
+        });
+      }
+      throw err;
+    }
+    for (const w of prepared.warnings) {
+      lintWarnings.push({ ...w, relative_path: entry.relPath });
+    }
+    entry.doc.content = prepared.content;
+    entry.doc.content_hash = prepared.contentHash;
+    if (entry.doc.source_kind === "wiki" && prepared.pageType) {
+      entry.doc.page_type = prepared.pageType;
+    }
     writes.push({
       relative_path: entry.relPath,
       document: entry.doc,
       operation: entry.operation,
-      chunks: buildPageChunks(entry.doc.id, norm.content, chunkConfig),
+      chunks: buildPageChunks(entry.doc.id, prepared.content, chunkConfig),
       refs: [],
       ...(entry.preconditions ? { preconditions: entry.preconditions } : {}),
     });
-    extracted.set(entry.relPath, norm.entries);
+    extracted.set(entry.relPath, prepared.entries);
     if (entry.operation !== "create") replaceExistingEntries.add(entry.relPath);
     rebuildPaths.add(entry.relPath);
   }
 
+  const preCatalog = await prepareAtomicWriteRefs(db, writes, extracted).catch(() => undefined);
   const changeSetId = randomUUID();
   const summary = (input.summary ?? "").trim() || `batch ${ops.length} op(s) (${actor})`;
   const changeSetKind = input.change_set_kind ?? "manual";
@@ -781,16 +814,21 @@ export async function executeWikiBatch(
     writes,
   );
 
-  if (extracted.size > 0 || rebuildPaths.size > 0) {
-    const writtenDocs = [...staged.values()]
-      .map((entry) => entry.doc)
+  const unpersistedWrites = writes.filter((w) => w.document && !w.refs_persisted_in_tx);
+  if (unpersistedWrites.length > 0 && (extracted.size > 0 || rebuildPaths.size > 0)) {
+    const writtenDocs = unpersistedWrites
+      .map((w) => w.document)
       .filter((d): d is Document => Boolean(d && d.id));
-    const refCatalog = await loadSpaceReferenceCatalog(db, writtenDocs).catch(() => undefined);
+    const refCatalog = preCatalog ?? (await loadSpaceReferenceCatalog(db, writtenDocs).catch(() => undefined));
     if (extracted.size > 0) {
       await storeReferenceEntries(db, extracted, replaceExistingEntries, refCatalog).catch(() => undefined);
     }
     if (rebuildPaths.size > 0) {
-      await rebuildReferences(db, [...rebuildPaths], refCatalog).catch(() => undefined);
+      await rebuildReferences(
+        db,
+        unpersistedWrites.map((w) => w.relative_path),
+        refCatalog,
+      ).catch(() => undefined);
     }
   }
   for (const entry of staged.values()) {
@@ -813,5 +851,6 @@ export async function executeWikiBatch(
     affected_pages: writes.length,
     rewritten_link_pages: rewrittenLinkPages,
     results,
+    ...(lintWarnings.length > 0 ? { lint_warnings: lintWarnings } : {}),
   };
 }

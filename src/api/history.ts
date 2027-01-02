@@ -13,6 +13,7 @@ import {
 import type { IngestJob } from "../store/types.js";
 import {
   getID,
+  invalidateReferencesIndexCache,
   parseQueryInt,
   readJsonBody,
   writeError,
@@ -168,6 +169,7 @@ export function historyApi(ctx: ApiContext) {
       try {
         const changeSet = await ctx.db.restoreRevision(getID(c), "api");
         await rebuildReferencesForChangeSet(ctx.db, changeSet.id);
+        invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId);
         ctx.wakeEmbeddingWorker?.();
         record(ctx.db, {
           level: "info",

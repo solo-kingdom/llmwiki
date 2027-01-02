@@ -49,6 +49,8 @@ import type {
   IngestSession,
   IngestSessionMessage,
   IngestSessionReference,
+  LintSnapshot,
+  LintSnapshotSummary,
   ListDocumentsFilter,
   MirrorCategoryType,
   MirrorEmbedding,
@@ -161,6 +163,7 @@ export interface IndexStore {
   replaceReferenceEntriesInTx(docID: string, entries: ReferenceEntryInput[]): Promise<void>;
   mergeReferenceEntriesInTx(docID: string, entries: ReferenceEntryInput[]): Promise<void>;
   listReferenceEntries(docID: string): Promise<ReferenceEntryView[]>;
+  listReferenceEntriesBySpace?(): Promise<Map<string, ReferenceEntryView[]>>;
   getBacklinks(docID: string): Promise<ReferenceSummary[]>;
   getForwardReferences(docID: string): Promise<ReferenceSummary[]>;
   findUncitedSources(): Promise<UncitedSource[]>;
@@ -565,6 +568,7 @@ export interface ArchiveStore {
   ): Promise<void>;
   unlinkDocumentArchiveSource(documentId: string, archiveFileId: string): Promise<boolean>;
   listDocumentArchiveSources(documentId: string): Promise<ArchiveSourceSummary[]>;
+  listDocumentArchiveSourceCountsBySpace?(): Promise<Map<string, number>>;
   listArchiveFileDocuments(archiveFileId: string): Promise<ArchiveLinkedDocument[]>;
 }
 
@@ -607,6 +611,20 @@ export interface SpaceUpdatePatch {
   notify_policy?: SpaceNotifyPolicy;
   sort_order?: number;
   archived_at?: string;
+}
+
+export interface LintSnapshotStore {
+  getSpaceDataRevision?(): Promise<number>;
+  bumpSpaceDataRevision?(delta?: number): Promise<number>;
+  getLatestLintSnapshot?(): Promise<LintSnapshot | null>;
+  saveLintSnapshot?(input: {
+    data_revision: number;
+    stats: Record<string, unknown>;
+    issues: LintSnapshot["issues"];
+    retainLimit?: number;
+  }): Promise<LintSnapshot>;
+  listLintSnapshots?(limit?: number): Promise<LintSnapshotSummary[]>;
+  listLatestLintSnapshotsBySpaces?(spaceIds: string[]): Promise<LintSnapshotSummary[]>;
 }
 
 export interface SpaceManagementStore {
@@ -918,6 +936,7 @@ export interface Store
     IngestCacheStore,
     ApiAccessStatsStore,
     SpaceManagementStore,
+    LintSnapshotStore,
     MirrorStore,
     UserStore,
     OAuthStore {

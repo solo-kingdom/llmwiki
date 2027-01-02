@@ -19,7 +19,7 @@ import {
   FolderValidationError,
 } from "../store/postgres/folders.js";
 import type { ArchiveFilter, FolderDeleteMode } from "../store/types.js";
-import { readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
+import { invalidateReferencesIndexCache, readJsonBody, writeError, writeJson, type ApiContext } from "./context.js";
 
 function mapFolderError(c: Context, error: unknown): Response {
   const message = error instanceof Error ? error.message : String(error);
@@ -308,6 +308,7 @@ export function foldersApi(ctx: ApiContext) {
         if (result.updated_link_paths.length > 0) {
           ctx.wakeEmbeddingWorker?.();
         }
+        invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId);
         record(ctx.db, {
           level: "info",
           category: "folder",
@@ -355,6 +356,7 @@ export function foldersApi(ctx: ApiContext) {
         if (rawMode === "move_to_parent" && result.moved_documents > 0) {
           ctx.wakeEmbeddingWorker?.();
         }
+        invalidateReferencesIndexCache(ctx.globalDb ?? ctx.db, ctx.spaceId);
         logDocument(ctx.db, "folder_deleted", folderPath, `wiki/${result.path}`, "api");
         return writeJson(c, 200, result);
       } catch (error) {

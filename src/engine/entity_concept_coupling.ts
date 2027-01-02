@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseFrontmatter, titleFromFilename } from "./frontmatter.js";
+import { parseFrontmatter, titleFromFilename, type Frontmatter } from "./frontmatter.js";
 import type { WikiPage } from "./lint.js";
 import {
   LINT_CODE_ENTITY_CONCEPT_COUPLING,
@@ -44,15 +44,15 @@ interface EntityNameEntry {
 export function lintEntityConceptCoupling(
   pages: WikiPage[],
   pageContents: Map<string, string>,
+  parsedFrontmatters?: Map<string, Frontmatter>,
 ): LintIssue[] {
-  const entities = collectEntityNameEntries(pages, pageContents);
+  const entities = collectEntityNameEntries(pages, pageContents, parsedFrontmatters);
   if (entities.length === 0) return [];
 
   const issues: LintIssue[] = [];
   for (const page of pages) {
     if (!page.inTypedSubdir || page.isSystem) continue;
-    const content = pageContents.get(page.relPath) ?? "";
-    const frontmatter = parseFrontmatter(content);
+    const frontmatter = parsedFrontmatters?.get(page.relPath) ?? parseFrontmatter(pageContents.get(page.relPath) ?? "");
     const pageType = frontmatter.type.trim().toLowerCase() || (page.subdir === "concepts" ? "concept" : "");
     if (pageType !== "concept") continue;
     let title = frontmatter.title.trim();
@@ -82,6 +82,7 @@ export function lintEntityConceptCoupling(
 function collectEntityNameEntries(
   pages: WikiPage[],
   pageContents: Map<string, string>,
+  parsedFrontmatters?: Map<string, Frontmatter>,
 ): EntityNameEntry[] {
   const seen = new Set<string>();
   const entries: EntityNameEntry[] = [];
@@ -98,8 +99,7 @@ function collectEntityNameEntries(
 
   for (const page of pages) {
     if (!page.inTypedSubdir || page.isSystem) continue;
-    const content = pageContents.get(page.relPath) ?? "";
-    const frontmatter = parseFrontmatter(content);
+    const frontmatter = parsedFrontmatters?.get(page.relPath) ?? parseFrontmatter(pageContents.get(page.relPath) ?? "");
     const pageType = frontmatter.type.trim().toLowerCase() || (page.subdir === "entities" ? "entity" : "");
     if (pageType !== "entity") continue;
     if (frontmatter.title) add(frontmatter.title);

@@ -622,7 +622,12 @@ export function chunksRepo(
   spaceScope: string | string[] = DEFAULT_SPACE_ID,
 ): Omit<
   IndexStore,
-  "listWikiGraphEdges" | "buildKnowledgeGraph" | "replaceReferenceEntriesInTx" | "mergeReferenceEntriesInTx" | "listReferenceEntries"
+  | "listWikiGraphEdges"
+  | "buildKnowledgeGraph"
+  | "replaceReferenceEntriesInTx"
+  | "mergeReferenceEntriesInTx"
+  | "listReferenceEntries"
+  | "listReferenceEntriesBySpace"
 > {
   const spaceIds = Array.isArray(spaceScope)
     ? [...new Set(spaceScope.filter(Boolean))]
@@ -1035,7 +1040,7 @@ export function chunksRepo(
         pool,
         `SELECT d.filename, d.title, d.path, d.stale_since
          FROM documents d
-         WHERE d.space_id = $1 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = '' AND d.stale_since IS NOT NULL
+         WHERE d.space_id = $1 AND d.status != 'failed' AND COALESCE(d.deleted_at, '') = '' AND COALESCE(d.archived_at, '') = '' AND COALESCE(d.stale_since, '') != ''
          ORDER BY d.stale_since DESC`,
         [primarySpaceId],
       );
@@ -1054,8 +1059,8 @@ export function chunksRepo(
          WHERE id IN (
            SELECT source_document_id FROM document_references
            WHERE target_document_id = $1 AND reference_type = 'links_to'
-         ) AND stale_since IS NULL AND COALESCE(deleted_at, '') = ''`,
-        [docID],
+         ) AND COALESCE(stale_since, '') = '' AND COALESCE(deleted_at, '') = '' AND space_id = $2`,
+        [docID, primarySpaceId],
       );
     },
 

@@ -41,7 +41,6 @@ interface WorkspaceLifecycle {
   draft: number;
   validated: number;
   deprecated: number;
-  review_overdue: number;
 }
 
 interface WorkspaceSpaceRulesSummary {
@@ -140,7 +139,6 @@ export function workspaceApi(ctx: ApiContext) {
           draft: 0,
           validated: 0,
           deprecated: 0,
-          review_overdue: 0,
         };
         for (const doc of docs) {
           overview.counts.documents += 1;

@@ -32,6 +32,7 @@ import {
 import { NOW_TEXT, asNumber, asString, asUtcTimestamp, exec, queryOne, queryRows, toDbUtcTimestamp, withTransaction } from "./sql.js";
 import { loadChunkConfigTx, replaceChunksInTx } from "./chunks.js";
 import { parseStringArrayJson } from "./doc_meta.js";
+import { bumpSpaceDataRevisionTx } from "./lint_snapshots.js";
 
 export class FolderValidationError extends Error {
   constructor(message: string) {
@@ -563,6 +564,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
            FROM wiki_folders WHERE space_id = $1 AND path = $2`,
           [spaceId, folderPath],
         );
+        await bumpSpaceDataRevisionTx(client, spaceId);
         return scanFolder(created!);
       });
     },
@@ -591,6 +593,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
          WHERE space_id = $1 AND path = $2`,
         [spaceId, normalized, displayName, description, sortOrder],
       );
+      await bumpSpaceDataRevisionTx(pool, spaceId);
       const updated = await queryOne(
         pool,
         `SELECT path, display_name, description, sort_order, created_at, updated_at
@@ -684,6 +687,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
           `SELECT ${FULL_DOC_COLS} FROM documents WHERE id = $1`,
           [doc.id],
         );
+        await bumpSpaceDataRevisionTx(client, spaceId);
         return {
           document: scanFullDocument(refreshed!),
           old_relative_path: oldRelPath,
@@ -826,6 +830,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
         }
 
         const updatedLinkPaths = await rewriteLinksForMovedDocs(client, spaceId, changeSetId, rewrites, actor);
+        await bumpSpaceDataRevisionTx(client, spaceId);
 
         return {
           from_path: from,
@@ -874,6 +879,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
             );
           }
           await client.query(`DELETE FROM wiki_folders WHERE space_id = $1 AND path = $2`, [spaceId, folder]);
+          await bumpSpaceDataRevisionTx(client, spaceId);
           return {
             path: folder,
             mode,
@@ -966,6 +972,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
             `DELETE FROM wiki_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
             [spaceId, folder, `${folder}/%`],
           );
+          await bumpSpaceDataRevisionTx(client, spaceId);
 
           return {
             path: folder,
@@ -990,7 +997,15 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
               [doc.id, spaceId],
             );
             await client.query(`DELETE FROM document_chunks WHERE document_id = $1`, [doc.id]);
-            await client.query(`DELETE FROM document_references WHERE source_document_id = $1`, [doc.id]);
+            await client.query(
+              `DELETE FROM document_references WHERE source_document_id = $1 OR target_document_id = $1`,
+              [doc.id],
+            );
+            await client.query(
+              `UPDATE document_reference_entries SET target_document_id = NULL WHERE target_document_id = $1`,
+              [doc.id],
+            );
+            await client.query(`DELETE FROM document_reference_entries WHERE document_id = $1`, [doc.id]);
             await client.query(
               `DELETE FROM mirror_links WHERE space_id = $1 AND target_type = 'wiki_document' AND target_id = $2`,
               [spaceId, doc.id],
@@ -1016,6 +1031,7 @@ export function foldersRepo(pool: Pool, spaceId = DEFAULT_SPACE_ID): FolderStore
           `DELETE FROM wiki_folders WHERE space_id = $1 AND (path = $2 OR path LIKE $3)`,
           [spaceId, folder, `${folder}/%`],
         );
+        await bumpSpaceDataRevisionTx(client, spaceId);
         return {
           path: folder,
           mode,

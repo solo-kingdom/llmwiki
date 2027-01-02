@@ -50,6 +50,7 @@ export interface Space {
   redaction_terms: string[];
   notify_policy: SpaceNotifyPolicy;
   sort_order: number;
+  data_revision?: number;
   archived_at: string;
   created_at: string;
   updated_at: string;
@@ -300,10 +301,15 @@ export interface RefEdge {
 
 export type GraphNodeDomain = "wiki" | "mirror" | "archive";
 
+export type GraphOrphanMode = "isolated" | "no_inlink";
+
 export interface BuildKnowledgeGraphOptions {
   folderPrefix?: string;
   includeDomains?: Array<"wiki" | "mirror" | "archives">;
+  /** When true, filter to orphan nodes. Semantics controlled by `orphanMode` (default `"isolated"`, i.e. 0 total edges). */
   orphansOnly?: boolean;
+  /** `"isolated"` = link_count === 0 (0 edges, default); `"no_inlink"` = in_degree === 0 (aligned with Lint orphan_page). */
+  orphanMode?: GraphOrphanMode;
 }
 
 export interface GraphNode {
@@ -659,6 +665,12 @@ export interface PageWrite {
   operation: RevisionOperation;
   chunks: Chunk[];
   refs: RefEdge[];
+  /** Optional structured reference entries persisted atomically in the write transaction. */
+  ref_entries?: ReferenceEntryInput[];
+  /** "replace" wipes & inserts entries (default for create); "merge" merges by (kind, rawText). */
+  ref_entries_mode?: "replace" | "merge";
+  /** Internal marker set by transactional stores (e.g. Postgres revisionsRepo) when refs & entries were persisted in-tx. */
+  refs_persisted_in_tx?: boolean;
   expected_version?: number;
   expected_content_hash?: string;
   must_not_exist?: boolean;
@@ -1352,6 +1364,40 @@ export interface MoveMirrorFolderResult {
   to: string;
   folders_moved: number;
   items_moved: number;
+}
+
+export interface LintSnapshot {
+  id: string;
+  space_id: string;
+  data_revision: number;
+  stats: Record<string, unknown>;
+  issues: Array<{
+    severity: string;
+    code: string;
+    path: string;
+    message: string;
+    line?: number;
+    domain?: string;
+    target_type?: string;
+    target_id?: string;
+  }>;
+  error_count: number;
+  warning_count: number;
+  info_count: number;
+  issue_count: number;
+  created_at: string;
+}
+
+export interface LintSnapshotSummary {
+  id: string;
+  space_id: string;
+  data_revision: number;
+  error_count: number;
+  warning_count: number;
+  info_count: number;
+  issue_count: number;
+  stats: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface DeleteMirrorFolderResult {
